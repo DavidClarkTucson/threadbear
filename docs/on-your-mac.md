@@ -65,7 +65,8 @@ File references are where to look.
   `desktop-web-panels.json`. Every file it writes there (those, and its
   drafts, review drafts, crash and hang records) is readable by your account
   only from the moment it's made (`desktop/core/src/private_file.rs`). Both apps claim `threadbear://` links (BrowserBear's
-  Open thread pill), so install-app.sh makes the GPUI app the one macOS opens
+  Open thread pill; in the GPUI app also `threadbear://new`, which only
+  fills the new-thread box and never sends), so install-app.sh makes the GPUI app the one macOS opens
   them with (`--keep-links` leaves them where they are), and
   `desktop/scripts/thread-links.sh swift` gives them back to the Swift app.
 - **Rust, for building the Mac app** (`./threadbear setup` runs

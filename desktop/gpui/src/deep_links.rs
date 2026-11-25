@@ -1,16 +1,18 @@
-// threadbear://thread/<id> links from outside the app: BrowserBear's Open
-// thread pill on an agent's Chrome tab runs `open` on one, and the thread comes
-// up in the window as it does from a notification (the Swift app's
-// `application(_:open:)`). The bundle claims the scheme in its Info.plist
-// (desktop/scripts/install-app.sh, which also says which of the two apps gets
-// the links while both are installed). A link is input from outside the app,
-// so all it can do is name a thread to show (threadbear_core::thread_link);
+// threadbear:// links from outside the app. `threadbear://thread/<id>`:
+// BrowserBear's Open thread pill on an agent's Chrome tab runs `open` on one,
+// and the thread comes up in the window as it does from a notification (the
+// Swift app's `application(_:open:)`). `threadbear://new?text=…`: the
+// new-thread box with those words in it, for Mike to read and send. The bundle
+// claims the scheme in its Info.plist (desktop/scripts/install-app.sh, which
+// also says which of the two apps gets the links while both are installed). A
+// link is input from outside the app, so all it can do is name a thread to
+// show or fill the box (threadbear_core::thread_link); it never sends, and
 // anything else under the scheme is left alone.
 use crate::app::Threadbear;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::StreamExt as _;
 use gpui_kit::*;
-use threadbear_core::thread_link;
+use threadbear_core::thread_link::{self, Link, NewThreadLink};
 
 /// The links the system hands over, from before the window is made. The
 /// system's callback gets no app to work in, so it only queues them, and
@@ -33,14 +35,41 @@ pub(crate) fn listen(
 ) {
     cx.spawn(async move |cx| {
         while let Some(urls) = links.next().await {
-            let Some(id) = thread_link::last_thread(urls.iter().map(String::as_str)) else {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let Some(link) = thread_link::last_link(urls.iter().map(String::as_str), &home) else {
                 continue;
             };
             let app = app.clone();
-            cx.update(|cx| show(&app, window, id, true, cx));
+            cx.update(|cx| follow(&app, window, link, true, cx));
         }
     })
     .detach();
+}
+
+/// What a link asks for: its thread shown, or the new-thread box filled.
+pub(crate) fn follow(
+    app: &WeakEntity<Threadbear>,
+    window: AnyWindowHandle,
+    link: Link,
+    activate: bool,
+    cx: &mut App,
+) {
+    match link {
+        Link::Thread(id) => show(app, window, id, activate, cx),
+        Link::NewThread(new) => {
+            if activate {
+                cx.activate(true);
+            }
+            window
+                .update(cx, |_, window, cx| {
+                    app.update(cx, |this, cx| {
+                        this.open_new_thread_link(new, activate, window, cx)
+                    })
+                    .ok();
+                })
+                .ok();
+        }
+    }
 }
 
 /// The thread a link names, in front: the app and its window come forward
@@ -93,6 +122,44 @@ impl Threadbear {
         }
         self.set_mode(crate::shell::SidebarMode::Inbox, cx);
         self.open(id, window, cx);
+    }
+}
+
+impl Threadbear {
+    /// A `threadbear://new` link: the new-thread page, in the link's project
+    /// or folder when it names one this Mac has, with its words in the box
+    /// ahead of anything already typed there. Never sent from here: the link
+    /// could come from any page, so Mike reads it and presses Send.
+    pub(crate) fn open_new_thread_link(
+        &mut self,
+        link: NewThreadLink,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if activate {
+            window.activate_window();
+        }
+        let project = link.project.filter(|id| self.project(id).is_some());
+        match project {
+            Some(id) => self.new_thread_in_project(&id, cx),
+            None => {
+                self.set_mode(crate::shell::SidebarMode::Inbox, cx);
+                self.new_thread(cx);
+                // This Mac's runner, as the folder is a path on this Mac.
+                self.choose_new_thread_runner(None, true, cx);
+            }
+        }
+        if let Some(folder) = link.folder.filter(|f| std::path::Path::new(f).is_dir()) {
+            self.new_thread.picks.cwd = Some(folder);
+        }
+        if !link.text.is_empty() {
+            let composer = self.ensure_new_composer(window, cx);
+            composer.update(cx, |c, cx| {
+                c.restore_draft(crate::composer::RestoreDraft::plain(link.text, vec![]), cx)
+            });
+        }
+        cx.notify();
     }
 }
 
@@ -155,11 +222,12 @@ pub(crate) fn automation(
     cx: &mut App,
 ) -> Result<serde_json::Value, String> {
     let url = cmd["url"].as_str().ok_or("url is the link")?;
-    match thread_link::thread_id(url) {
-        Some(id) => {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match thread_link::link(url, &home) {
+        Some(link) => {
             // After this command's own update of the window is over.
             let weak = app.downgrade();
-            cx.defer(move |cx| show(&weak, window, id, false, cx));
+            cx.defer(move |cx| follow(&weak, window, link, false, cx));
             Ok(serde_json::json!("ok"))
         }
         None => Ok(serde_json::json!("ok not a thread link")),
