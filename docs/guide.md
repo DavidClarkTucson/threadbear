@@ -1167,7 +1167,9 @@ check with its time, and clicking one opens its log.
 
 Review approves it or asks for changes, with what you typed in the comment
 box. Merge merges it the way its menu's Default says (rebase, squash or a
-merge commit, whichever the repo allows). Close without merging is at the
+merge commit, whichever the repo allows). A draft has Ready for review in
+Merge's place: it marks the draft ready on GitHub, and Merge shows once the
+PR is read again. Close without merging is at the
 bottom. Every button spins until GitHub has answered, then the PR is read
 again. Start a thread puts the PR in a new thread's message box in the same
 folder; Ask Claude to review starts a thread there that reads the PR and

@@ -759,6 +759,11 @@ impl SidePane {
                 ));
             }
         }
+        // A draft can't be merged: Ready for review stands where Merge
+        // would, and once GitHub has it the PR reads again with Merge.
+        if pr.can_merge && pr.state == PrState::Draft {
+            right = right.child(self.ready_button(url, busy == Some("ready"), held, checking, cx));
+        }
         // The buttons go under the views when the pane's too narrow for both.
         let bar = h_flex()
             .flex_none()
@@ -787,6 +792,56 @@ impl SidePane {
                         )),
                 )
             })
+    }
+
+    /// Ready for review on a draft: GitHub's own step before it can merge,
+    /// in Merge's fill as it's what moves the PR on.
+    fn ready_button(
+        &self,
+        url: &str,
+        spinning: bool,
+        held: bool,
+        checking: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let text = gpui::white();
+        let mut b = div()
+            .id("pr-ready")
+            .h(px(24.))
+            .px(px(10.))
+            .gap(px(5.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .bg(hsla(0.36, 0.45, 0.33, 1.))
+            .text_size(px(style::size::LABEL))
+            .text_color(text)
+            .font_medium();
+        if spinning {
+            b = b.child(crate::spinner::TurningArc::new(11., text));
+        }
+        b = b.child(if spinning {
+            "Marking ready…"
+        } else {
+            "Ready for review"
+        });
+        if held {
+            b = b.opacity(0.7);
+        } else {
+            b = b.cursor_pointer();
+        }
+        let tip = if checking {
+            CHECKING
+        } else {
+            "Marks the draft ready for review on GitHub, so it can be merged"
+        };
+        let url = url.to_owned();
+        tipped(b, tip.to_owned()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            if held {
+                return;
+            }
+            this.pr_act(&url, "ready", json!({ "action": "ready" }), window, cx);
+        }))
     }
 
     /// A button that opens its menu below itself; `primary` is Merge's fill.
