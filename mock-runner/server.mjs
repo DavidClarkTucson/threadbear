@@ -495,6 +495,8 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_THREAD_CANVAS ? ['threadCanvas'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
+    // threadbear://new links filling the New Thread box, with TB_MOCK_NEW_THREAD_LINKS.
+    ...(process.env.TB_MOCK_NEW_THREAD_LINKS ? ['newThreadLinks'] : []),
   ];
 }
 

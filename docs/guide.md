@@ -2246,14 +2246,9 @@ your Convex deployment as they are, so nothing can scrub a secret from one, and
 thread on a runner's default folder and login. On your Mac,
 `threadbear://thread/<id>` opens a thread in the app instead (the Open
 thread button on a tab BrowserBear has marked for an agent uses it).
-`threadbear://new?text=<words>&context=<more>&folder=<path>&project=<id>`
-opens a new thread with those words in its box, for another app's "Start
-in Threadbear" button. Every part is optional and URL-encoded; `context`
-goes under `text` after a blank line, `folder` can start with `~/`, and a
-folder or project this Mac doesn't have is left out. It never sends: you
-read the words, change them if you like, and press Send. Anything already
-in the box stays, after the link's words. Only the new desktop app takes
-these links; the Swift app opens thread links only. With
+With the New-thread links experiment on (Settings > General >
+Experiments), `threadbear://new?text=…` opens a new thread with those words
+in its box, for you to read and send; its ⓘ says how. With
 the new desktop app installed beside the Mac app, those links open the new
 one; `desktop/scripts/thread-links.sh swift` sends them back to the Mac app.
 

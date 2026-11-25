@@ -46,6 +46,9 @@ pub(crate) fn listen(
     .detach();
 }
 
+/// The experiment `threadbear://new` links wait on.
+pub(crate) const NEW_THREAD_LINKS: &str = "newThreadLinks";
+
 /// What a link asks for: its thread shown, or the new-thread box filled.
 pub(crate) fn follow(
     app: &WeakEntity<Threadbear>,
@@ -57,6 +60,14 @@ pub(crate) fn follow(
     match link {
         Link::Thread(id) => show(app, window, id, activate, cx),
         Link::NewThread(new) => {
+            // An experiment for now (runner/src/experiments/newThreadLinks.md):
+            // off, the link does nothing, as any other unknown link.
+            let on = app
+                .read_with(cx, |this, _| this.experiment_on(NEW_THREAD_LINKS))
+                .unwrap_or(false);
+            if !on {
+                return;
+            }
             if activate {
                 cx.activate(true);
             }
