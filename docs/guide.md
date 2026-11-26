@@ -525,7 +525,10 @@ shown on the composer (the box you type in) and changed by clicking it.
   would have handed you is refused straight away, the agent carries on
   without it and says in its final reply what it couldn't do, and the
   question goes to one Permission requests thread to answer whenever you
-  like. Always allow saves an exact rule for that folder (`Bash(npm test)`,
+  like. Each answer on the card says when to pick it and what it risks,
+  written by a fresh call to Opus that sees only the blocked action, its
+  folder and the rules on offer, never the thread, so the agent that was
+  blocked can't argue its own case. Always allow saves an exact rule for that folder (`Bash(npm test)`,
   or `Bash(npm test:*)` for any `npm test …`; one file, or everything under
   its folder), which lets the call through next time without the reviewer.
   A prefix rule never covers a command that chains, pipes or redirects.
