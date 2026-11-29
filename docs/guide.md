@@ -537,6 +537,14 @@ shown on the composer (the box you type in) and changed by clicking it.
   you, or an edit to a file Threadbear runs as code, can only be allowed
   once, and only on a Mac. The rules are kept in `asks-later.json` in the
   data folder.
+  With `"defaults": { "alwaysAuto": true }` in `runner.json`, every new
+  Claude thread starts in Auto, whatever mode it was started with: Full
+  access or Ask before edits picked in the new-thread box, a schedule, an
+  email, or another thread's create_thread. The new-thread box shows Auto
+  for a Claude thread before you send, so it says what you'll get. Plan
+  first still starts as Plan first, Codex threads keep the mode they asked
+  for (Auto there waits on cards like Ask before edits), threads that
+  already exist keep theirs, and you can still switch any thread by hand.
 - **Plan first**: the agent looks around and writes a plan, but changes
   nothing yet. The plan shows as a card with Go ahead and Send back. Go
   ahead (or Return in an empty message box) lets it start, back in the mode

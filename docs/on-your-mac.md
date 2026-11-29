@@ -475,7 +475,8 @@ File references are where to look.
   full access (Claude with `bypassPermissions`, Codex with
   `danger-full-access`). `"defaults": { "permissionMode": ... }` in
   `runner.json` (`"full"`, `"auto"` or `"ask"`) sets it, and each thread
-  can pick its own. The threads the runner starts by itself (bringing in
+  can pick its own. `"defaults": { "alwaysAuto": true }` starts every new
+  Claude thread on Auto whatever it asked for, Plan first excepted. The threads the runner starts by itself (bringing in
   Mike's releases, fixing a failed update to main and rebuilding your
   changes to the old Mac app, all below, and a note about this Mac) start on that default too
   (`runner/src/own-threads.ts`); on Ask, or Codex's Auto, what they can't

@@ -21,7 +21,6 @@ import { effortTitle, isClaudeModel, modelRow, modelTitle } from './models.ts';
 import { newRuntime } from './runtime.ts';
 import { providerInfo, providerName } from '../providers.ts';
 import { cutSafely } from '../safe-cut.ts';
-import { experimentOn } from '../experiments.ts';
 
 export const newThreadsPart = {
   create(this: Runner, params: {
@@ -371,12 +370,13 @@ export const newThreadsPart = {
 export type NewThreadsPart = RunnerPart<typeof newThreadsPart>;
 
 // The mode a new thread starts in. None named: runner.json's default (a new
-// install's is auto), else full. With the autoEverywhere experiment on
+// install's is auto), else full. With runner.json's defaults.alwaysAuto
 // (David, 25 Nov 2026), a Claude thread starts in Auto whatever it asked
 // for, so what it's refused waits in Permission requests (asks-later.ts).
 // Plan first stays: the user picked it to read a plan first. Codex threads
-// stay too: Auto there acts like Ask before edits and waits on cards.
+// stay too: Auto there acts like Ask before edits and waits on cards. The
+// app's new-thread box shows Auto from hello's defaults.alwaysAuto.
 function startingMode(r: Runner, provider: Provider, asked: PermissionMode | undefined): PermissionMode {
   const mode = asked ?? r.cfg.defaults.permissionMode ?? 'full';
-  return mode !== 'plan' && provider === 'claude' && experimentOn(r.cfg.home, 'autoEverywhere') ? 'auto' : mode;
+  return mode !== 'plan' && provider === 'claude' && r.cfg.defaults.alwaysAuto ? 'auto' : mode;
 }

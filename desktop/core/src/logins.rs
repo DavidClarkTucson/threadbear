@@ -140,6 +140,10 @@ pub struct RunnerDefaults {
     pub efforts: HashMap<String, String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub permission_mode: Option<String>,
+    /// New Claude threads start in Auto whatever mode they ask for, Plan
+    /// first excepted (runner.json's `defaults.alwaysAuto`).
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub always_auto: bool,
 }
 
 impl RunnerDefaults {

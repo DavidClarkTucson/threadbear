@@ -955,15 +955,22 @@ impl Draft<'_> {
     }
 
     /// `AppModel.newThreadPermission`: picked, else the last one picked for a
-    /// new thread, else the runner's default, else full access.
+    /// new thread, else the runner's default, else full access. A runner
+    /// that starts every Claude thread in Auto (`defaults.alwaysAuto`) gets
+    /// Auto shown for one, Plan first excepted, since that's what it'll be.
     pub fn permission(&self) -> String {
-        self.picks
+        let mode = self
+            .picks
             .permission
             .clone()
             .or_else(|| self.mem.last_permission.clone())
             .or_else(|| self.logins.defaults.permission_mode.clone())
             .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "full".to_owned())
+            .unwrap_or_else(|| "full".to_owned());
+        if self.logins.defaults.always_auto && mode != "plan" && self.provider() == "claude" {
+            return "auto".to_owned();
+        }
+        mode
     }
 
     /// What the note names after "on": the pool, or the login.
@@ -1652,6 +1659,40 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(draft(&l, &picked, &mem).permission(), "ask");
+    }
+
+    #[test]
+    fn a_runner_that_starts_claude_threads_in_auto_shows_auto_before_the_first_send() {
+        let mut l = with_pools();
+        l.defaults.always_auto = true;
+        let mut mem = Remembered::default();
+        mem.set_permission("full");
+        let picks = NewThreadPicks::default();
+        assert_eq!(
+            draft(&l, &picks, &mem).permission(),
+            "auto",
+            "Full access remembered from before, but the runner starts it in Auto"
+        );
+        let plan = NewThreadPicks {
+            permission: Some("plan".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            draft(&l, &plan, &mem).permission(),
+            "plan",
+            "Plan first stays"
+        );
+        let codex = NewThreadPicks {
+            account: Some("codex-main".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            draft(&l, &codex, &mem).permission(),
+            "full",
+            "a Codex thread keeps the mode asked for"
+        );
+        l.defaults.always_auto = false;
+        assert_eq!(draft(&l, &picks, &mem).permission(), "full");
     }
 
     #[test]

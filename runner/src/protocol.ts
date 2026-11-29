@@ -218,6 +218,10 @@ export type RunnerDefaults = {
   // The mode a threads.create with none starts on (runner.json's
   // defaults.permissionMode). Absent: full.
   permissionMode?: Exclude<PermissionMode, 'plan'>;
+  // New Claude threads start in Auto whatever mode they ask for, Plan first
+  // excepted (runner.json's defaults.alwaysAuto), so the new-thread box
+  // shows Auto for them. Absent: the mode asked for.
+  alwaysAuto?: boolean;
 };
 
 export type ThreadStatus = 'idle' | 'starting' | 'running' | 'waiting' | 'error' | 'stopped';

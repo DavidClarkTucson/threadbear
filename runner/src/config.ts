@@ -94,6 +94,10 @@ export type Config = {
     // Unset is full, so an install from before it changes nothing; setup
     // writes "auto" into a new install's runner.json (scripts/setup.mjs).
     permissionMode?: DefaultMode;
+    // Every new Claude thread starts in Auto, whatever mode it asked for
+    // (runner.json's defaults.alwaysAuto; David, 25 Nov 2026, standard from
+    // 29 Nov). Plan first excepted; Codex threads keep theirs.
+    alwaysAuto?: boolean;
   };
   // Where accounts are discovered. Tests can narrow these.
   claudeMainDir: string;
@@ -222,6 +226,7 @@ export type RunnerJson = {
     models?: Partial<Record<Provider, string>>;
     efforts?: Partial<Record<Provider, EffortLevel>>;
     permissionMode?: DefaultMode;
+    alwaysAuto?: boolean;
   };
   claudePath?: string;
   idleMinutes?: number;
@@ -511,6 +516,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { readOnl
       ...(models ? { models } : {}),
       ...(efforts ? { efforts } : {}),
       ...((m) => (m ? { permissionMode: m } : {}))(defaultModeOf(json.defaults?.permissionMode)),
+      ...(json.defaults?.alwaysAuto === true ? { alwaysAuto: true } : {}),
     },
     claudeMainDir: expand(env.THREADBEAR_CLAUDE_MAIN_DIR || '~/.claude'),
     claudeMainJson: expand(env.THREADBEAR_CLAUDE_MAIN_JSON || '~/.claude.json'),
