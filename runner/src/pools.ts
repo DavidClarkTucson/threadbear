@@ -161,8 +161,14 @@ export function poolAccounts(pool: Pool, accounts: Account[]): Account[] {
 // Preferred logins (preferredAccounts) go before the rest while they have
 // room, but only for a pick with no OK `current`: a started thread stays
 // where it is, as moving it back costs a cold start (David, 20 Nov).
-export function pickInPool(pool: Pool, accounts: Account[], o: { provider: Provider; exclude?: string[]; current?: string; prefer?: string; now?: number }): string | undefined {
-  const members = poolAccounts(pool, accounts).filter((a) => a.provider === o.provider && !o.exclude?.includes(a.id));
+type LoginPick = { provider: Provider; exclude?: string[]; current?: string; prefer?: string; now?: number };
+
+export function pickInPool(pool: Pool, accounts: Account[], o: LoginPick): string | undefined {
+  return pickLogin(poolAccounts(pool, accounts), o);
+}
+
+export function pickLogin(accounts: Account[], o: LoginPick): string | undefined {
+  const members = accounts.filter((a) => a.provider === o.provider && !o.exclude?.includes(a.id));
   const current = members.find((a) => a.id === o.current && !a.spare);
   if (current && loginOk(current)) return current.id;
   const main = members.filter((a) => !a.spare);

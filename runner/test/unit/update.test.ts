@@ -1201,3 +1201,18 @@ test('the follower compares the same release paths deploy.mjs records, or it reb
   assert.deepEqual([...RELEASE_PATHS].sort(), [...recorded].sort());
 });
 
+test('beforeBuild runs ahead of deploy and its failure does not stop the build', async () => {
+  const order: string[] = [];
+  const h = harness({}, {
+    beforeBuild: async () => {
+      order.push('before');
+      throw new Error('disk check failed');
+    },
+    deploy: async () => {
+      order.push('deploy');
+      return { ok: false, error: 'boom', transient: true };
+    },
+  });
+  await h.u.check();
+  assert.deepEqual(order, ['before', 'deploy']);
+});
