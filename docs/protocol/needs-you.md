@@ -175,7 +175,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks.
   can't tell whether the turn tried, as turns are busy with other work, so it
   asks; and it can't see a hand-over written as plain prose off the card.
 - **A card in plain words.** A card with answers to pick from is refused once
-  a turn too, with an error result that starts `Not ended: read this card as
+  in ten cards that ask (`PLAIN_CARD_EVERY`, sooner after a compaction or an edit), with an error result that starts `Not ended: read this card as
   the user will` (`plainCardNudge`), asking the agent to reread its question,
   labels and `does` lines as someone who hasn't seen its working or the files
   it links, and reword any name it coined. Called again, it's taken as it is.
@@ -184,7 +184,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks.
   a line in the description: in replays of cards Mike couldn't follow, the
   line changed nothing and the note rewrote every one.
 - **Done in a project still going.** A Done card (`needs: "nothing"`) in a
-  thread Mike started (no `startedBy`) that's in a project not archived is
+  thread Mike started (no `startedBy`) that's in a project not archived, with asks or follow-ups from earlier cards nobody answered that no earlier note listed (`notYetNoted`), is
   refused once a turn, with an error result that starts `Not ended: this
   card says Done, and this thread is part of a project that isn't finished`
   (`projectStepNudge`). It quotes the project's state (first 400
