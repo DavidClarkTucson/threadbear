@@ -9,7 +9,7 @@ import { projectRouter, type PrimaryLink } from '../../src/handover.ts';
 import type { PocketCardInput, PocketCardSummary } from '../../src/sync.ts';
 import { Librarian, type LibrarianPocket, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM } from '../../src/librarian.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
-import { PROJECT_STEP_NUDGE } from '../../src/needs.ts';
+import { PROJECT_STEP_NUDGE, HANDOFF_NUDGE, HANDOFF_CONTEXT_TOKENS, EMPTY_STOP_NOTE, oneReplyAlreadyWritten, endTurnMessageStands } from '../../src/needs.ts';
 import { AGENT_MESSAGE_PREFIX, type Schedule } from '../../src/protocol.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger, type Logger } from '../../src/log.ts';
@@ -809,6 +809,12 @@ test('update_project editNotes: changes one line in place, refuses what doesn\'t
   assert.equal((await call('update_project', { project: p.id, notes: 'x', editNotes: [{ old: 'a', new: 'b' }] })).error, true);
   assert.equal((await call('update_project', { project: p.id, editNotes: [{ old: '- Owed: docs', new: '' }], appendNote: 'Gotcha: tags.' })).error, false);
   assert.equal(projects.list()[0].notes, 'Decided: npm.\n\n- Host: Fly, picked 20 Nov\n\nGotcha: tags.');
+  // An empty list is no edits, not a refusal, and goes with notes too (30 Nov 2026).
+  assert.deepEqual(await call('update_project', { project: p.id, editNotes: [], state: 'Empty edits' }), { text: `Updated "App" (${p.id}).`, error: false });
+  assert.equal(projects.list()[0].state, 'Empty edits');
+  assert.equal(projects.list()[0].notes, 'Decided: npm.\n\n- Host: Fly, picked 20 Nov\n\nGotcha: tags.');
+  assert.equal((await call('update_project', { project: p.id, notes: 'Decided: npm.\n\n- Host: Fly, picked 20 Nov\n\nGotcha: tags.', editNotes: [] })).error, false);
+  projects.update(p.id, { state: '' });
   // One step where the notes live: the notes judged, or nothing.
   assert.throws(() => projects.editNotes(p.id, [{ old: 'Decided: npm.', new: 'Decided: pnpm.' }], { ifNotes: 'what the card showed', state: 'x' }), /changed while this waited/);
   assert.equal(projects.list()[0].state, '');
@@ -1017,6 +1023,104 @@ test('end_turn: no project-step note while a background job or sub-agent of its 
   t.nextTurn('reviewed');
   r = await t.endTurn({ needs: 'nothing' });
   assert.ok(r.text.startsWith(PROJECT_STEP_NUDGE), r.text);
+});
+
+// 30 Nov 2026: a thread chained seven jobs, saved its project's state eight
+// times, grew to ~485K tokens and never offered a fresh thread. A turn that
+// saves the state in a long thread is asked to offer one, once a job.
+test('end_turn: a long thread that saved its project state is asked to offer a fresh thread, once a job', async () => {
+  const { h, repo, projects, create } = setup();
+  const app = repo('dev/cal');
+  const { thread } = create();
+  const tools = buildThreadbearTools(h.runner, thread.id, Date.now, undefined, projects, undefined, { oneReply: () => true, plainCardNote: false, tryFirstNote: false, projectStepNote: false, sleep: async () => {} });
+  const tool = (name: string) => tools.find((x) => x.name === name)!;
+  await tool('create_project').handler({ title: 'Repos', folders: [app], goals: 'Sort the repos', state: 'Starting.' } as never, {} as never);
+  let s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
+  s.init();
+  let n = 0;
+  const endTurn = async (input: Record<string, unknown>) => {
+    const itemId = `e${++n}`;
+    s.out({ kind: 'event', event: { type: 'tool.call', itemId, name: 'mcp__threadbear__end_turn', kind: 'mcp', title: 'end_turn', input } });
+    const r = (await tool('end_turn').handler(input as never, {} as never)) as { content: { text: string }[]; isError?: boolean };
+    const text = r.content.map((c) => c.text).join('');
+    s.out({ kind: 'event', event: { type: 'tool.result', itemId, ok: !r.isError, text, truncated: false, images: [] } });
+    return { text, error: Boolean(r.isError) };
+  };
+  // The agent's update_project, as the thread's events have it.
+  const saveState = (ok = true) => {
+    const itemId = `u${++n}`;
+    s.out({ kind: 'event', event: { type: 'tool.call', itemId, name: 'mcp__threadbear__update_project', kind: 'mcp', title: 'update_project', input: { project: 'Repos', state: 'Job done.' } } });
+    s.out({ kind: 'event', event: { type: 'tool.result', itemId, ok, text: ok ? 'Updated' : 'No project', truncated: false, images: [] } });
+  };
+  const nextTurn = (text: string) => {
+    s.result('completed');
+    h.runner.send(thread.id, text);
+    s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
+    s.init();
+    s.text(`m${++n}`, 'Done.');
+  };
+  s.text('m0', 'Sorted them.');
+  // Short thread: saving the state is no reason to move.
+  s.out({ kind: 'context', contextTokens: HANDOFF_CONTEXT_TOKENS - 1 });
+  saveState();
+  let r = await endTurn({ needs: 'nothing' });
+  assert.equal(r.error, false, r.text);
+  // Long, but this turn saved nothing, or its save was refused: no note.
+  nextTurn('analyze them');
+  s.out({ kind: 'context', contextTokens: 310_000 });
+  saveState(false);
+  r = await endTurn({ needs: 'nothing' });
+  assert.equal(r.error, false, r.text);
+  // Long and the state saved: the note, with the size.
+  nextTurn('now the next one');
+  saveState();
+  r = await endTurn({ needs: 'nothing' });
+  assert.ok(r.text.startsWith(HANDOFF_NUDGE), r.text);
+  assert.match(r.text, /about 310K tokens/);
+  // Once a turn: sent again as it was, it's taken.
+  r = await endTurn({ needs: 'nothing' });
+  assert.equal(r.error, false, r.text);
+  // Once a job: the next save, a card later, gets no note again yet...
+  nextTurn('and another');
+  saveState();
+  r = await endTurn({ needs: 'nothing' });
+  assert.equal(r.error, false, r.text);
+  nextTurn('more');
+  r = await endTurn({ needs: 'nothing' });
+  assert.equal(r.error, false, r.text);
+  // ...but a few cards on, it does.
+  nextTurn('one more job');
+  saveState();
+  r = await endTurn({ needs: 'nothing' });
+  assert.ok(r.text.startsWith(HANDOFF_NUDGE), r.text);
+  // A card that already offers it is taken at once, as is one that archives.
+  nextTurn('keep going');
+  for (let i = 0; i < 3; i++) {
+    await endTurn({ needs: 'nothing' });
+    nextTurn(`turn ${i}`);
+  }
+  saveState();
+  r = await endTurn({ needs: 'nothing', next: ['Start the next job in a fresh thread with a handoff'] });
+  assert.equal(r.error, false, r.text);
+  nextTurn('last');
+  for (let i = 0; i < 3; i++) {
+    await endTurn({ needs: 'nothing' });
+    nextTurn(`again ${i}`);
+  }
+  saveState();
+  r = await endTurn({ needs: 'nothing', archive: true });
+  assert.equal(r.error, false, r.text);
+  assert.ok(!r.text.startsWith(HANDOFF_NUDGE), r.text);
+});
+
+// The late end_turn's "Stop here" got the CLI's no-visible-output nudge on a
+// one-reply session, and the agent wrote its whole reply again (1 Dec 2026).
+test('oneReplyAlreadyWritten: says what to do when the CLI asks for visible output', () => {
+  for (const needsYou of [true, false]) {
+    const said = oneReplyAlreadyWritten(needsYou);
+    assert.ok(said.endsWith(EMPTY_STOP_NOTE), said);
+    assert.ok(endTurnMessageStands({ ok: true, text: said }), 'still read as a message that stands');
+  }
 });
 
 // The primary's side of a handover in these tests: projects with no

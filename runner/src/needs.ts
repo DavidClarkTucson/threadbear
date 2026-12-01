@@ -766,6 +766,59 @@ export function unansweredItems(events: PersistedEvent[], now: string[] = []): s
   return [...open.values()].map((i) => i.text).slice(-MAX_OPEN_ITEMS);
 }
 
+// What end_turn says to a card closing a job in a long thread: offer to
+// carry on in a fresh one. David's own CLAUDE.md asks for that offer once a
+// job is done and its state saved, and it never came: on 30 Nov 2026 a
+// thread ("Sort and analyze Gaggle repos") chained seven jobs, called
+// update_project eight times, grew to ~485K tokens of context and cost $34,
+// about 65% of it in calls above 300K. A saved project state is the
+// mechanical sign a job just finished, so the note comes on a turn that
+// called update_project, past HANDOFF_CONTEXT_TOKENS, and then not again for
+// HANDOFF_EVERY cards: once a job, not every turn.
+export const HANDOFF_NUDGE = 'Not ended: this thread has grown long, and you saved where its work stands this turn.';
+export const HANDOFF_CONTEXT_TOKENS = 200_000;
+export const HANDOFF_EVERY = 3;
+export function handoffNudge(tokens: number): string {
+  return `${HANDOFF_NUDGE} Its context is about ${Math.round(tokens / 1000)}K tokens, and every call re-reads all of it, so the next job costs far more here than in a new thread. Offer to carry on in a fresh thread: with needs "nothing", a follow-up in next such as "Start the next job in a fresh thread with a handoff"; with needs "you", that as an ask or an option. If the user takes it, write a short handoff (what's done, decisions and why, what's next, key files and commands) and start the new thread with create_thread. If they already said to keep going here, or there's no next job, call end_turn again as it was: this note comes once a job, not on every card.`;
+}
+// Whether the card already offers a fresh thread.
+export function offersHandoff(asks: Ask[], next: string[] | undefined): boolean {
+  const said = [...(next ?? []), ...asks.flatMap((a) => [a.action, a.why ?? '', ...(a.options ?? []), ...(a.optionNotes ?? [])])];
+  return said.some((t) => /\b(?:fresh|new) thread\b|\bhand-?off\b/i.test(t));
+}
+// Whether this turn called update_project and it went through. Not a Codex
+// child's call (<child>/<id>): its job isn't the thread's.
+export function updatedProjectThisTurn(events: PersistedEvent[], serverName = 'threadbear'): boolean {
+  const name = `mcp__${serverName}__update_project`;
+  let start = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].type === 'turn.started') {
+      start = i + 1;
+      break;
+    }
+  }
+  const calls = new Set<string>();
+  for (const e of events.slice(start)) {
+    if (e.type === 'tool.call' && e.name === name && !e.itemId.includes('/')) calls.add(e.itemId);
+    else if (e.type === 'tool.result' && e.ok && calls.has(e.itemId)) return true;
+  }
+  return false;
+}
+// Whether the note went out within the last HANDOFF_EVERY turns that left a
+// card, not since cut out by an edit (plainCardNudged, likewise). A
+// compaction doesn't reset it: the thread is no shorter for it.
+export function handoffNudged(events: PersistedEvent[]): boolean {
+  const cuts = events.flatMap((e) => (e.type === 'thread.rewound' ? [{ from: e.fromSeq, to: e.toSeq }] : []));
+  let cards = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (cuts.some((c) => e.seq >= c.from && e.seq <= c.to)) continue;
+    if (e.type === 'turn.completed' && e.needs && ++cards >= HANDOFF_EVERY) return false;
+    if (e.type === 'tool.result' && typeof e.text === 'string' && e.text.startsWith(HANDOFF_NUDGE)) return true;
+  }
+  return false;
+}
+
 // Whether this turn has had the note (connectors.ts, nudgedThisTurn, is the same).
 export function triedFirstNudged(events: PersistedEvent[]): boolean {
   return nudgedSince(events, TRY_FIRST_NUDGE);
@@ -987,10 +1040,17 @@ const ASKS_NEED_THE_REPLY =
 // that was 13 of 84 one-reply turns, one trading 2,359 characters for 96, and
 // a real answer folded under "The bear picture test is still waiting on you".
 const MESSAGE_STANDS = 'your message above is the reply';
+// With one reply, end_turn isn't one of the CLI's terminal tools (adapter.ts,
+// terminalMcpTools), so stopping with no text after this result gets the
+// CLI's "Your previous response had no visible output" nudge, and agents
+// answered it by writing their whole reply again (David Clark's fork, the
+// "Merge a full GitHub stack" thread, 1 Dec 2026). The runner drops text
+// after this result anyway, so a word is enough.
+export const EMPTY_STOP_NOTE = 'If you are then told your response had no visible output, answer "Done." alone: never write the reply again.';
 export function oneReplyAlreadyWritten(needsYou: boolean, restart = ''): string {
   return needsYou
-    ? `${ENDED} will wait in Needs you.${restart} Stop here, with no more text: ${MESSAGE_STANDS}, the asks go in a card under it, and nothing written now reaches the user.`
-    : `${ENDED} is done. Stop here, with no more text: ${MESSAGE_STANDS}, and nothing written now reaches the user.`;
+    ? `${ENDED} will wait in Needs you.${restart} Stop here, with no more text: ${MESSAGE_STANDS}, the asks go in a card under it, and nothing written now reaches the user. ${EMPTY_STOP_NOTE}`
+    : `${ENDED} is done. Stop here, with no more text: ${MESSAGE_STANDS}, and nothing written now reaches the user. ${EMPTY_STOP_NOTE}`;
 }
 
 // That answer, read back: the turn has its reply, so the Stop hook doesn't

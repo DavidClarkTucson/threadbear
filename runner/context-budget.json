@@ -1,20 +1,20 @@
 {
   "claude": {
     "instructions": 3214,
-    "tools": 40982,
-    "total": 44196
+    "tools": 41005,
+    "total": 44219
   },
   "codex": {
     "instructions": 2291,
-    "tools": 41081,
-    "total": 43372
+    "tools": 41104,
+    "total": 43395
   },
   "worktreeInstructions": 591,
   "perTool": {
     "add_button": 1947,
     "ask_secret": 1326,
     "create_project": 1433,
-    "create_thread": 2574,
+    "create_thread": 2597,
     "delete_schedule": 267,
     "delete_thread": 445,
     "end_turn": 9314,

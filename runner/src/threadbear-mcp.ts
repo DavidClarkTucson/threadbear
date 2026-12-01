@@ -11,7 +11,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { z } from 'zod';
 import type { Runner } from './runner.ts';
 import { diffLines, splitLines } from './diff.ts';
-import type { Account, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Project, Schedule, ThreadSummary } from './protocol.ts';
+import type { Account, Ask, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Project, Schedule, ThreadSummary } from './protocol.ts';
 import type { ToolApprovalAnswer } from './adapters/types.ts';
 import { cardInput, tooLongForCard } from './tools.ts';
 import { resetTime, usageLine } from './usage.ts';
@@ -27,7 +27,7 @@ import { SAID_MAX } from './wake-when.ts';
 
 export { parseWhen, relativeFuture, relativeTime };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { askWhenFromTool, jobsNudge, jobsNudged, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, plainCardNudge, plainCardNudged, wantsPlainCard, turnReply, unreadMessageRefusal, type TurnReply, notYetNoted, PLAIN_CARD_EVERY } from './needs.ts';
+import { askWhenFromTool, jobsNudge, jobsNudged, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, plainCardNudge, plainCardNudged, wantsPlainCard, turnReply, unreadMessageRefusal, type TurnReply, notYetNoted, PLAIN_CARD_EVERY, HANDOFF_CONTEXT_TOKENS, HANDOFF_EVERY, handoffNudge, handoffNudged, offersHandoff, updatedProjectThisTurn } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -290,6 +290,9 @@ export function buildThreadbearTools(
     // The once-a-turn note to a Done card in a project still going
     // (needs.ts, projectStepNudge), off likewise.
     projectStepNote?: boolean;
+    // The note offering a fresh thread once a job ends in a long thread
+    // (needs.ts, handoffNudge), off likewise.
+    handoffNote?: boolean;
   } = {},
 ) {
   const codex = opts.provider === 'codex';
@@ -439,6 +442,30 @@ export function buildThreadbearTools(
     if (!live.length) return undefined;
     projectNotedTurn = turn;
     return projectStepNudge(live, open);
+  };
+
+  // The note to a card that closes a job in a long thread (needs.ts,
+  // handoffNudge): this turn saved the project's state, the context is past
+  // HANDOFF_CONTEXT_TOKENS, the card doesn't offer a fresh thread already,
+  // and the note hasn't gone out within the last HANDOFF_EVERY cards. Not
+  // when the card archives, sleeps or waits on other threads, nor in a
+  // thread another one started, nor in one already carried on elsewhere.
+  // Capped at once a turn in memory too, for a Codex sub-agent's call
+  // (projectNotedTurn, above).
+  let handoffNotedTurn: number | undefined;
+  const handoffNote = async (input: { archive?: unknown; snooze?: unknown; waitFor?: unknown }, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): Promise<string | undefined> => {
+    if (opts.handoffNote === false) return undefined;
+    if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length)) return undefined;
+    if (!updatedProjectThisTurn(events, SERVER_NAME) || offersHandoff(asks, next)) return undefined;
+    const turn = events.findLast((e) => e.type === 'turn.started')?.seq;
+    if (turn !== undefined && turn === handoffNotedTurn) return undefined;
+    const me = await inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined);
+    const tokens = me?.contextTokens ?? 0;
+    if (!me || me.startedBy?.kind === 'thread' || me.continuedIn || tokens < HANDOFF_CONTEXT_TOKENS) return undefined;
+    if (!codex && !(await replied()).landed) return undefined;
+    if (handoffNudged(await recentEvents(HANDOFF_EVERY))) return undefined;
+    handoffNotedTurn = turn;
+    return handoffNudge(tokens);
   };
 
   // Whether the turn has replied to Mike (needs.ts, turnReply). The SDK
@@ -1484,7 +1511,10 @@ export function buildThreadbearTools(
           ),
         parent: z.string().optional().describe(PARENT_HELP + ' Empty undoes it.'),
       },
-      handle(async ({ project: q, title, mikeAsked, goals, state, notes, editNotes, appendNote, links, addLinks, removeLinks, addFolders, removeFolders, icon, notion, parent }, extra) => {
+      handle(async ({ project: q, title, mikeAsked, goals, state, notes, editNotes: edits, appendNote, links, addLinks, removeLinks, addFolders, removeFolders, icon, notion, parent }, extra) => {
+        // An empty list is no edits, as an agent sending every field sends
+        // it (David Clark's fork, 30 Nov 2026), rather than a refusal.
+        const editNotes = edits?.length ? edits : undefined;
         const pc = mustProjects();
         const p = await project(q);
         if (editNotes !== undefined && notes !== undefined) throw new Error('Give notes or editNotes, not both: notes replaces them all.');
@@ -1779,6 +1809,8 @@ export function buildThreadbearTools(
         await checkJobs(input, needs, events);
         const projectNote = await projectStepNote(input, needs, parsed?.next, events);
         if (projectNote) throw new Error(projectNote);
+        const handoff = await handoffNote(input, asks, parsed?.next, events);
+        if (handoff) throw new Error(handoff);
         let restart = '';
         if (needs === 'you' && appRestarts && asksForAppRestart(asks)) {
           if (!appRestarts.isWatching(selfId)) appRestarts.watch(selfId);
@@ -1915,6 +1947,8 @@ export function buildThreadbearTools(
         await checkJobs(args, needs, events);
         const projectNote = await projectStepNote(args, needs, parsed?.next, events);
         if (projectNote) throw new Error(projectNote);
+        const handoff = await handoffNote(args, asks ?? [], parsed?.next, events);
+        if (handoff) throw new Error(handoff);
         // Asking Mike to Restart to Update means wanting to know when he
         // has, to check the change in the running app: the same as
         // wait_for_app_restart, unless that was already asked for.
@@ -2151,7 +2185,8 @@ export function buildThreadbearTools(
       'create_thread',
       'Starts a new Threadbear thread and sends it a first message straight away; it runs on its own, like the user starting it from the app. Returns the new thread\'s id. Use read_thread later to see how it went.',
       {
-        text: z.string().min(1).describe('The first message: a complete brief, since the new thread knows nothing else.'),
+        text: z.string().optional().describe('The first message: a complete brief, since the new thread knows nothing else.'),
+        prompt: z.string().optional().describe('Same as text.'),
         title: z.string().optional().describe('Title for the sidebar. Default: the first line of text.'),
         folder: z.string().optional().describe("Working folder. Default: this thread's folder. Relative paths are from this thread's folder."),
         pool: z.string().optional().describe("Pool id or title (see list_accounts). The runner picks the pool's login with room for each turn and moves the thread when one runs dry. Default: the folder's pool, else the one with the model's provider, else the last one picked."),
@@ -2163,7 +2198,10 @@ export function buildThreadbearTools(
         runner: z.string().optional().describe('Another of the user\'s machines to start it on: its name, or "main". folder is a path there (~ for its home). Where this machine can\'t, it asks the user first and waits.'),
         nested: z.boolean().optional().describe("false when the new thread isn't part of this thread's work (the user asked for one about something else), so it doesn't sit under this one."),
       },
-      handle(async ({ text, title, folder: f, pool: p, account: acc, model, effort, permissionMode: asked, why, runner, nested }, extra) => {
+      handle(async ({ text: given, prompt, title, folder: f, pool: p, account: acc, model, effort, permissionMode: asked, why, runner, nested }, extra) => {
+        // prompt too, the name agents reach for first (David Clark's fork, 30 Nov 2026).
+        const text = given?.trim() ? given : prompt;
+        if (!text?.trim()) throw new Error('create_thread needs text: the first message, a complete brief for the new thread.');
         // From a thread not in full mode, the new thread gets its mode
         // unless the call says otherwise, and anything above it asks
         // (raising access, above). On another machine too.
