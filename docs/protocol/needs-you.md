@@ -155,8 +155,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks.
   form. Claude's CLI ends the turn at an accepted `end_turn` only with
   bullets, so today's form answers, reading either form's asks: under one
   reply, a call in the older form is told "Stop here" if its message is
-  already written (`oneReplyAlreadyWritten`, so the Stop hook doesn't ask
-  for another and its bullets don't replace it) and to write its reply if
+  already written (`oneReplyAlreadyWritten`: no Stop hook ask, no bullets in
+  its place, and "Done." alone to the CLI's no-visible-output nudge) and to write its reply if
   not. With One reply off, a one-reply call is refused until it has
   written a message (`NO_REPLY`). Claude's server lists today's form but
   lets any arguments through its own validation, so the handler does the
@@ -208,29 +208,6 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks.
   saying "Next is Peter's review of the live site" and three follow-ups
   never answered, and Mike nearly archived it. He didn't want old questions
   carried onto cards by rule, as some no longer apply.
-- **A job done in a long thread.** A card from a turn that called
-  `update_project` and had it go through (`updatedProjectThisTurn`), in a
-  thread whose `contextTokens` is at least 200,000 (`HANDOFF_CONTEXT_TOKENS`),
-  is refused with an error result that starts `Not ended: this thread has
-  grown long, and you saved where its work stands this turn`
-  (`handoffNudge`). It gives the size and asks the agent to offer carrying
-  on in a fresh thread, as a follow-up in `next` or an ask, and to write a
-  handoff and use `create_thread` if the user takes it. Once a job: not
-  again within three cards (`HANDOFF_EVERY`), and once a turn in memory for
-  a Codex sub-agent. A card that already offers one (a fresh or new thread,
-  or a handoff, named in its asks, options or `next`) is taken at once, as
-  is one that archives, snoozes or waits on threads, one in a thread another
-  thread started, and one in a thread already carried on elsewhere
-  (`continuedIn`). Called again, it's taken as it is. Since 1 Dec 2026, in
-  David Clark's fork: a thread chained seven jobs, saved its project's state
-  eight times, reached ~485K tokens and never offered a fresh thread, though
-  his CLAUDE.md asks for one when a job is done.
-- **"No visible output" after Stop here.** Under one reply `end_turn` isn't a
-  terminal tool for the CLI, so an agent obeying `oneReplyAlreadyWritten`'s
-  "Stop here" got the CLI's "Your previous response had no visible output"
-  nudge and wrote its whole reply again (the runner dropped it, as text after
-  that result, but it cost the tokens). The result now ends with
-  `EMPTY_STOP_NOTE`: answer that nudge with "Done." alone.
 - **Bullet replies off.** `Settings.bulletReplies: false` (runner.json
   only since 2 Nov; Mike, 30 Oct 2026: he liked the folded working but not always
   the bullets in place of the agent's message). `end_turn`'s description

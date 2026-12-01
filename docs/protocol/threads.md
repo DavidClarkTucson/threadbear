@@ -366,6 +366,21 @@ with three choices:
   it reaches the next level, or its context drops (a compact) and grows
   back.
 
+The agent is asked too, when a job ends: end_turn refuses a card from a
+turn whose `update_project` went through (`updatedProjectThisTurn`) in a
+thread at 200,000 context tokens or more (`HANDOFF_CONTEXT_TOKENS`), with
+an error result starting `Not ended: this thread has grown long, and you
+saved where its work stands this turn` (`handoffNudge`). It asks the agent
+to offer a fresh thread in `next` or an ask, and to write a handoff and
+`create_thread` if the user takes it. Once a job: not again within three
+cards (`HANDOFF_EVERY`), once a turn in memory for a Codex sub-agent. A card
+that already offers one (a fresh or new thread, or a handoff), archives,
+snoozes or waits on threads is taken at once, as is one in a thread another
+thread started or already `continuedIn`. Called again, it's taken as it is.
+Since 1 Dec 2026, in David Clark's fork: a thread chained seven jobs, saved
+its project's state eight times and reached ~485K tokens without the offer
+his CLAUDE.md asks for.
+
 ## Who started a thread
 
 A thread that turns up without Mike having started it leaves him with no
