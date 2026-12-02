@@ -31,7 +31,7 @@ import { SAID_MAX } from './wake-when.ts';
 
 export { parseWhen, relativeFuture, relativeTime };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { askWhenFromTool, jobsNudge, jobsNudged, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, plainCardNudge, plainCardNudged, wantsPlainCard, turnReply, unreadMessageRefusal, type TurnReply, notYetNoted, PLAIN_CARD_EVERY, HANDOFF_CONTEXT_TOKENS, HANDOFF_EVERY, handoffNudge, handoffNudged, offersHandoff, updatedProjectThisTurn } from './needs.ts';
+import { askWhenFromTool, jobsNudge, jobsNudged, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, plainCardNudge, plainCardNudged, wantsPlainCard, turnReply, unreadMessageRefusal, type TurnReply, notYetNoted, PLAIN_CARD_EVERY, HANDOFF_CONTEXT_TOKENS, HANDOFF_EVERY, handoffNudge, handoffNudged, offersHandoff, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardHandoffNudge } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -418,8 +418,11 @@ export function buildThreadbearTools(
   const projectStepNote = async (input: { archive?: unknown; snooze?: unknown; waitFor?: unknown }, needs: string, next: string[] | undefined, events: PersistedEvent[]): Promise<string | undefined> => {
     if (opts.coordinators?.()?.forThread(selfId)) return undefined;
     if (opts.projectStepNote === false || needs !== 'nothing' || !projects) return undefined;
-    if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length) || alreadyNoted('project', events, projectStepNudged(events))) return undefined;
+    if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length)) return undefined;
     if (appRestarts?.isWatching(selfId)) return undefined;
+    // The card the note sent back, sent again as it was (needs.ts, sameCardAgain).
+    if (sameCardAgain(events, 'project', input, SERVER_NAME) && !control.ownWorkRunning?.(selfId) && !(await bookedToSelf())) return sameCardProjectNudge();
+    if (alreadyNoted('project', events, projectStepNudged(events))) return undefined;
     // Nor when it has done what the note asks, and something will run it
     // again: a background job or sub-agent of its own still going, or a
     // live schedule sending to this thread. On 23 Nov 2026 a thread fixing
@@ -459,6 +462,7 @@ export function buildThreadbearTools(
     if (opts.handoffNote === false) return undefined;
     if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length)) return undefined;
     if (!updatedProjectThisTurn(events, SERVER_NAME) || offersHandoff(asks, next)) return undefined;
+    if (sameCardAgain(events, 'handoff', input, SERVER_NAME)) return sameCardHandoffNudge();
     if (alreadyNoted('handoff', events, false)) return undefined;
     const me = await inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined);
     const tokens = me?.contextTokens ?? 0;

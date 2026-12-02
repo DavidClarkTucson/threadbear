@@ -203,7 +203,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks.
   out don't count towards the ten. A project it can't read within 2 seconds
   is left out. Since 23 Nov 2026 it's also left alone while something will
   run the thread again: a background job or sub-agent of its own still
-  going, or a schedule sending to it that isn't paused or finished. Called again, it's taken as it is. Since 20 Nov
+  going, or a schedule sending to it that isn't paused or finished. The same card sent again (needs, asks and next unchanged) is refused again (`sameCardAgain`, `SAME_CARD_PROJECT`) until `update_project` goes through. Since 20 Nov
   2026: the calendar site's thread said Done twice with its project's state
   saying "Next is Peter's review of the live site" and three follow-ups
   never answered, and Mike nearly archived it. He didn't want old questions
@@ -331,7 +331,9 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks.
   9.
 - **Once a turn, or once a message.** A second `end_turn` after an accepted
   one in the same turn is refused ("Already ended") and changes nothing; Opus
-  once sent its card four times. A `user.message` since then opens the turn
+  once sent its card four times. On Claude any other tool after it is
+  refused too, by a PreToolUse hook (`AFTER_END_TURN`), until a message or
+  wake note is handed over (1 Dec 2026: a second reply buried the first). A `user.message` since then opens the turn
   again, as it's owed an answer of its own (a message sent during a call that
   came back accepted counts, since the agent can't have read it), so that
   message's `end_turn` is taken and its card replaces the last. The other

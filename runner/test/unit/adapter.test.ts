@@ -10,7 +10,7 @@ import { nullLogger } from '../../src/log.ts';
 import { tmpDir } from '../helpers/fakes.ts';
 import { cardDecisive } from '../../src/tools.ts';
 import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS } from '../../src/threadbear-mcp.ts';
-import { END_TURN_FULL_NAME, END_TURN_NUDGE, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, ARCHIVE_ADDED, oneReplyAccepted, oneReplyAlreadyWritten, REPLY_ASKS } from '../../src/needs.ts';
+import { END_TURN_FULL_NAME, END_TURN_NUDGE, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, ARCHIVE_ADDED, AFTER_END_TURN, oneReplyAccepted, oneReplyAlreadyWritten, REPLY_ASKS } from '../../src/needs.ts';
 
 test('"Always allow" keeps only allow rules, scoped to the session', () => {
   const { updates, rules } = alwaysAllow('Bash', [
@@ -254,6 +254,35 @@ test('Stop hook: a turn that skipped end_turn is sent back once to call it', asy
   assert.equal((await stop({ hook_event_name: 'Stop', stop_hook_active: false })).decision, 'block');
   // Background work it started will wake a turn that ends it.
   assert.deepEqual(await stop({ hook_event_name: 'Stop', stop_hook_active: false, background_tasks: [{ id: 'b1' }] }), {});
+  state.close!();
+});
+
+// 1 Dec 2026 retro: an agent called ShareOnboardingGuide after its taken
+// end_turn and wrote a second reply, burying its report.
+test('PreToolUse: a tool call after a taken end_turn is refused, until a message or wake note comes in', async () => {
+  const { session, state } = start([], {}, { mcpServersFor: () => ({ threadbear: { type: 'sdk', name: 'threadbear' } }) });
+  const pre = state.options.hooks.PreToolUse.at(-1).hooks[0];
+  const post = state.options.hooks.PostToolUse[0].hooks[0];
+  const call = (tool_name: string, extra: Record<string, unknown> = {}) => pre({ hook_event_name: 'PreToolUse', tool_name, tool_input: {}, ...extra });
+  assert.deepEqual(await call('Bash'), {}, 'before end_turn, anything goes');
+  await post({ hook_event_name: 'PostToolUse', tool_name: END_TURN_FULL_NAME });
+  const refused = await call('ShareOnboardingGuide');
+  assert.equal(refused.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.equal(refused.hookSpecificOutput?.permissionDecisionReason, AFTER_END_TURN);
+  assert.equal((await call('mcp__threadbear__pin')).hookSpecificOutput?.permissionDecision, 'deny');
+  // end_turn again (adding archive) and a sub-agent's call go through.
+  assert.deepEqual(await call(END_TURN_FULL_NAME), {});
+  assert.deepEqual(await call('Bash', { agent_id: 'a1' }), {});
+  // A message the CLI hands over after it is the agent's to act on.
+  session.send({ id: 'u9', text: 'Also check the logs', images: [] });
+  await state.frame!({ type: 'command_lifecycle', command_uuid: 'u9', state: 'queued' });
+  assert.equal((await call('Bash')).hookSpecificOutput?.permissionDecision, 'deny', 'queued is not yet read');
+  await state.frame!({ type: 'command_lifecycle', command_uuid: 'u9', state: 'started' });
+  assert.deepEqual(await call('Bash'), {});
+  // The next turn starts afresh.
+  await state.options.hooks.Stop[0].hooks[0]({ hook_event_name: 'Stop', stop_hook_active: false });
+  await post({ hook_event_name: 'PostToolUse', tool_name: END_TURN_FULL_NAME });
+  assert.equal((await call('Read')).hookSpecificOutput?.permissionDecision, 'deny');
   state.close!();
 });
 

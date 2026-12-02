@@ -545,8 +545,15 @@ function askFrom(item: string): Ask {
 // end_turn's description doubles as the instructions: a resumed Claude
 // session keeps the system prompt it started with, but sees every tool's
 // description afresh.
+// The card rules end_turn's checks hold it to, up front and short, so a
+// first card meets them rather than being sent back (the 2 Dec 2026 retro in
+// David Clark's fork: about 12 cards refused in 5 threads over two days).
+const CARD_RULES =
+  'Before calling it: word the card in the user\'s terms, not names you coined; do any step you can yourself rather than handing it over; in a project, save where it stands with update_project before a Done card; in a long thread, offer the next job in a fresh thread. ';
+
 const END_TURN_WHAT =
-  'Ends the turn: says what it did (summary) and whether the user has to do anything (asks), so Threadbear can put the thread in Needs you or leave it as done. ';
+  'Ends the turn: says what it did (summary) and whether the user has to do anything (asks), so Threadbear can put the thread in Needs you or leave it as done. ' +
+  CARD_RULES;
 
 // Mike, 29 Oct 2026, after Codex desktop: the least context to load when
 // he comes back to a thread, then what's next, with links back into the
@@ -735,7 +742,7 @@ export function projectStepNudge(projects: { title: string; state: string }[], o
   const earlier = open.length
     ? ` Earlier in this thread you asked or suggested these, and no answer to them came back: ${open.map((o) => `"${o}"`).join('; ')}. Keep any that still matter, as an ask or in next, and leave out ones that were settled another way or no longer apply.`
     : '';
-  return `${PROJECT_STEP_NUDGE} It's in ${which}. Done means the user can archive the thread: the whole job, not this step. If the next step is theirs (looking at what you made, sending it to someone, a decision), put it on the card as an ask with needs "you". If it's yours to do later, book it with schedule_message, which runs you then.${earlier} If this thread's part really is finished, call end_turn again as you were: this note comes once a turn.`;
+  return `${PROJECT_STEP_NUDGE} It's in ${which}. Done means the user can archive the thread: the whole job, not this step. If the next step is theirs (looking at what you made, sending it to someone, a decision), put it on the card as an ask with needs "you". If it's yours to do later, book it with schedule_message, which runs you then.${earlier} If this thread's part really is finished, save that with update_project, then call end_turn again: the same card sent again unchanged is refused.`;
 }
 // The open items an earlier note in this thread hasn't listed yet. Once an
 // agent has seen an item in the note and still said Done, it judged it
@@ -804,7 +811,7 @@ export const HANDOFF_NUDGE = 'Not ended: this thread has grown long, and you sav
 export const HANDOFF_CONTEXT_TOKENS = 200_000;
 export const HANDOFF_EVERY = 3;
 export function handoffNudge(tokens: number): string {
-  return `${HANDOFF_NUDGE} Its context is about ${Math.round(tokens / 1000)}K tokens, and every call re-reads all of it, so the next job costs far more here than in a new thread. Offer to carry on in a fresh thread: with needs "nothing", a follow-up in next such as "Start the next job in a fresh thread with a handoff"; with needs "you", that as an ask or an option. If the user takes it, write a short handoff (what's done, decisions and why, what's next, key files and commands) and start the new thread with create_thread. If they already said to keep going here, or there's no next job, call end_turn again as it was: this note comes once a job, not on every card.`;
+  return `${HANDOFF_NUDGE} Its context is about ${Math.round(tokens / 1000)}K tokens, and every call re-reads all of it, so the next job costs far more here than in a new thread. Offer to carry on in a fresh thread: with needs "nothing", a follow-up in next such as "Start the next job in a fresh thread with a handoff"; with needs "you", that as an ask or an option. If the user takes it, write a short handoff (what's done, decisions and why, what's next, key files and commands) and start the new thread with create_thread. If they already said to keep going here, or there's no next job, say that in next instead: the same card sent again unchanged is refused.`;
 }
 // Whether the card already offers a fresh thread.
 export function offersHandoff(asks: Ask[], next: string[] | undefined): boolean {
@@ -842,6 +849,64 @@ export function handoffNudged(events: PersistedEvent[]): boolean {
     if (e.type === 'tool.result' && typeof e.text === 'string' && e.text.startsWith(HANDOFF_NUDGE)) return true;
   }
   return false;
+}
+
+// A card sent back by a note, then sent again unchanged. The project-step
+// and handoff notes each come once, and until 2 Dec 2026 a second call was
+// taken as it was: in David Clark's fork two threads re-sent the very card
+// the project note refused and it went through, and one re-sent the same
+// next list past the handoff note. Now an unchanged card is refused again
+// (sameCardAgain), until the card changes or, for the project note, the
+// project's state is saved since (update_project).
+export const SAME_CARD_PROJECT = 'Not ended: this is the same Done card the note above sent back, unchanged.';
+export const SAME_CARD_HANDOFF = 'Not ended: this is the same card the long-thread note above sent back, unchanged.';
+export function sameCardProjectNudge(): string {
+  return `${SAME_CARD_PROJECT} If this thread's part is finished, save that with update_project (what's done and what's left for the project), then call end_turn again. Otherwise change the card: put the user's next step on it as an ask with needs "you", or a step of yours in next or booked with schedule_message.`;
+}
+export function sameCardHandoffNudge(): string {
+  return `${SAME_CARD_HANDOFF} Change the card: offer the next job in a fresh thread, in next or as an ask. If the user already said to keep going here, say so in next instead ("Carry on in this thread rather than a fresh one, as you asked").`;
+}
+// The card's parts the notes are about: needs, asks and next.
+function cardKey(input: unknown): string {
+  const i = (input ?? {}) as Record<string, unknown>;
+  const parsed = needsFromTool(i);
+  return JSON.stringify({ needs: parsed?.needs ?? 'nothing', asks: i.asks ?? [], next: i.next ?? [] });
+}
+// The card the latest note starting with `note` sent back this turn (since
+// the turn started or a message came in), with where its result is.
+function refusedCard(events: PersistedEvent[], note: string, serverName: string): { input: Record<string, unknown>; at: number } | undefined {
+  const endTurn = `mcp__${serverName}__${END_TURN_TOOL}`;
+  let start = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].type === 'turn.started' || events[i].type === 'user.message') {
+      start = i + 1;
+      break;
+    }
+  }
+  const calls = new Map<string, Record<string, unknown>>();
+  let found: { input: Record<string, unknown>; at: number } | undefined;
+  for (let i = start; i < events.length; i++) {
+    const e = events[i];
+    if (e.type === 'tool.call' && e.name === endTurn && !e.itemId.includes('/')) calls.set(e.itemId, e.input);
+    else if (e.type === 'tool.result' && typeof e.text === 'string' && (e.text.startsWith(note) || e.text.startsWith(`Encountered error in step execution: ${note}`)) && calls.has(e.itemId)) found = { input: calls.get(e.itemId)!, at: i };
+  }
+  return found;
+}
+// Whether this call is the card the note (or a repeat of it) sent back,
+// unchanged. For the project note, a project state saved since lets it by.
+export function sameCardAgain(events: PersistedEvent[], kind: 'project' | 'handoff', input: unknown, serverName = 'threadbear'): boolean {
+  const notes = kind === 'project' ? [PROJECT_STEP_NUDGE, SAME_CARD_PROJECT] : [HANDOFF_NUDGE, SAME_CARD_HANDOFF];
+  const refused = notes.map((n) => refusedCard(events, n, serverName)).filter((r) => r !== undefined).sort((a, b) => b.at - a.at)[0];
+  if (!refused || cardKey(refused.input) !== cardKey(input)) return false;
+  if (kind === 'project') {
+    const name = `mcp__${serverName}__update_project`;
+    const calls = new Set<string>();
+    for (const e of events.slice(refused.at + 1)) {
+      if (e.type === 'tool.call' && e.name === name && !e.itemId.includes('/')) calls.add(e.itemId);
+      else if (e.type === 'tool.result' && e.ok && calls.has(e.itemId)) return false;
+    }
+  }
+  return true;
 }
 
 export const REVIEW_NUDGE = 'Not ended: a helper finished and its task is still in review:';
@@ -1040,7 +1105,8 @@ const ONE_REPLY_FIELDS =
 
 const ONE_REPLY_WHAT =
   'Ends the turn\'s work and sets up what the user sees under your reply: the card of asks, or the done card. ' +
-  'Call it once, when the work is finished. ';
+  'Call it once, when the work is finished. ' +
+  CARD_RULES;
 
 export const ONE_REPLY_DESCRIPTION = ONE_REPLY_WHAT + ONE_REPLY_REPLY + ONE_REPLY_FIELDS;
 export const CODEX_ONE_REPLY_DESCRIPTION = ONE_REPLY_WHAT + CODEX_END_TURN_HOW + ONE_REPLY_REPLY.replace('your final message', 'your final answer') + ONE_REPLY_FIELDS;
@@ -1594,6 +1660,9 @@ export const END_TURN_NUDGE =
   'Call end_turn now (load it with ToolSearch first if you need to), with the summary, needs, and any asks or next follow-ups from what you just wrote. ' +
   "Your message above is the reply: don't write it again, and write nothing after end_turn.";
 
+// What the Claude adapter's PreToolUse hook says to a tool call after a
+// taken end_turn (adapter.ts, onAfterEndTurn).
+export const AFTER_END_TURN = 'Refused: this turn has had its end_turn, so it takes no more tools. Write your reply if you haven\'t, and stop. Anything more is for a later turn: offer it in next, or book it with schedule_message before ending the turn.';
 export const ALREADY_ENDED = 'Already ended: this turn has had its end_turn, and the user has its summary and asks. Stop here, with no more text.';
 
 // A repeat end_turn that only adds archive: the card that was taken stands
