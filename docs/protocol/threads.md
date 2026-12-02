@@ -387,9 +387,8 @@ with three choices:
   thread gets `continuedIn` and a `system.note`, and is left where it is.
   A turn that fails, is stopped or says nothing gets a `system.note` and
   no new thread. `continuing` is set while the handoff turn runs.
-- **Not now** is the app's own: it hides the card for that thread until
-  it reaches the next level, or its context drops (a compact) and grows
-  back.
+- **Not now** is the app's own: it hides the card for that thread until it
+  reaches the next level, or its context drops (a compact) and grows back.
 
 The agent is asked too, when a job ends: end_turn refuses a card from a
 turn whose `update_project` went through (`updatedProjectThisTurn`) in a

@@ -174,16 +174,15 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   left out. Called again, it's taken as it is. Nothing reaches the app. It
   can't tell whether the turn tried, as turns are busy with other work, so it
   asks; and it can't see a hand-over written as plain prose off the card.
-- **A card in plain words.** A card with answers to pick from, or a Done card
-  (`needs: "nothing"`) with `next` rows, is refused once in ten cards
-  (`PLAIN_CARD_EVERY`, sooner after a compaction or an edit), starting
+- **A card in plain words.** A card with answers to pick from, or a Done card (`needs:
+  "nothing"`) with `next` rows, is refused once in ten cards (`PLAIN_CARD_EVERY`), starting
   `Not ended: read this card as the user will` (`plainCardNudge`), asking the
   agent to reread its question, labels and `does` lines (or its `next` rows,
   hours later with the thread forgotten: no jargon, coined names, unexplained
   follow-ups, or filler) and reword them plainly. Called again, it is taken as
-  it is. A card linking `review:` is left alone (lettered mockups are fine).
-  Nothing reaches the app. It is a note, not a description line: in replays of
-  cards Mike could not follow, the line changed nothing and the note rewrote them.
+  it is. A card linking `review:` is left alone (lettered mockups are fine). Nothing
+  reaches the app. It's a note, not a description line: in replays of cards Mike
+  couldn't follow, the line changed nothing and the note rewrote them.
 - **Done in a project still going.** A Done card (`needs: "nothing"`) in a
   thread Mike started (no `startedBy`) that's in a project not archived, with asks or follow-ups from earlier cards nobody answered that no earlier note listed (`notYetNoted`), is
   refused once a turn, with an error result that starts `Not ended: this
