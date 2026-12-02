@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tmpDir } from '../helpers/fakes.ts';
+import { tmpDir } from '../helpers/tmp.ts';
 import { makePng } from '../helpers/png.ts';
 import { checkPanel } from '../helpers/protocol-check.ts';
-import { CONVEX_DASHBOARD, CONVEX_LOCAL_DASHBOARD, convexDashboardUrl, parseEnvValue, projectPanels, renderPanel } from '../../src/patches.ts';
+import { CONVEX_DASHBOARD, CONVEX_LOCAL_DASHBOARD, convexDashboardUrl, convexSelfHostedDashboard, parseEnvValue, projectPanels, renderPanel } from '../../src/patches.ts';
 
 function project(home: string, rel: string, files: Record<string, string | null> = {}): string {
   const dir = path.join(home, rel);
@@ -86,6 +86,20 @@ test('dashboard URLs: no deployment, anonymous local, quoted .env values, .env.l
   const home = tmpDir();
   const dir = project(home, 'p', { convex: null, 'package.json': '{}', '.env': 'CONVEX_DEPLOYMENT=prod:from-env\n', '.env.local': 'CONVEX_DEPLOYMENT=dev:from-local\n' });
   assert.equal(projectPanels(dir, home)[0]?.note, 'from-local (dev)');
+});
+
+test("a self-hosted backend's panel opens its own dashboard, not dashboard.convex.dev", () => {
+  assert.deepEqual(convexSelfHostedDashboard('https://box.example.ts.net:3210'), { url: 'https://box.example.ts.net:6791', note: 'self-hosted, box.example.ts.net' });
+  assert.equal(convexSelfHostedDashboard('http://127.0.0.1:13210')?.url, 'http://127.0.0.1:16791');
+  assert.equal(convexSelfHostedDashboard('https://convex.example.com'), undefined);
+  assert.equal(convexSelfHostedDashboard('not a url'), undefined);
+  assert.equal(convexSelfHostedDashboard(undefined), undefined);
+  const home = tmpDir();
+  const dir = project(home, 'p', { convex: null, 'package.json': '{}', '.env.local': 'CONVEX_SELF_HOSTED_URL=https://box.example.ts.net:3210\n' });
+  const [panel] = projectPanels(dir, home);
+  assert.equal(panel?.url, 'https://box.example.ts.net:6791');
+  assert.equal(panel?.note, 'self-hosted, box.example.ts.net');
+  assert.equal(panel?.convex, undefined);
 });
 
 test('an Xcode project gets the Simulator panel; both patches can apply', () => {
@@ -599,17 +613,17 @@ test('live state and list panels see the thread: its title and projects, so a pa
   const home = tmpDir();
   const app = project(home, 'dev/app', { 'package.json': '{}' });
   writePatch(path.join(app, '.threadbear/patches'), 'at.ts', `
-    const inAT = ({ thread }) => thread.projects.some((p) => p.title === "Acceptance testing" || p.parent?.title === "Acceptance testing");
+    const inAT = ({ thread }) => thread.projects.some((p) => p.title === "Acceptance testing");
     export default {
       panels: [
         { title: "AT runs", url: "http://127.0.0.1:1/", when: inAT },
-        { title: "Titled", items: ({ thread }) => [{ title: thread.title }, ...thread.projects.map((p) => ({ title: p.id + " " + p.title + " " + (p.parent?.id ?? "-") }))] },
+        { title: "Titled", items: ({ thread }) => [{ title: thread.title }, ...thread.projects.map((p) => ({ title: p.id + " " + p.title }))] },
       ],
     };
   `);
   const base = await loadPatchSet(app, home);
   const run = async (command: string, cwd: string) => runCommand(command, { cwd, env: process.env });
-  const at = { title: 'Login flow', projects: [{ id: 'p_l', title: 'Login', parent: { id: 'p_at', title: 'Acceptance testing' } }] };
+  const at = { title: 'Login flow', projects: [{ id: 'p_at', title: 'Acceptance testing' }] };
   const other = { title: 'Fix the header', projects: [{ id: 'p_w', title: 'Website' }] };
   const shown = await applyLive(base, { cwd: app, threadId: 't1', thread: at, run });
   assert.deepEqual(shown.panels.map((p) => p.title), ['AT runs', 'Titled']);
@@ -620,7 +634,7 @@ test('live state and list panels see the thread: its title and projects, so a pa
   assert.deepEqual(bare.panels.map((p) => p.title), ['Titled']);
   const titled = base.panels.find((p) => p.title === 'Titled')!;
   const rows = await renderListPanel(titled, base, { cwd: app, threadId: 't1', thread: at, run });
-  assert.deepEqual(rows.items?.map((r) => r.title), ['Login flow', 'p_l Login p_at']);
+  assert.deepEqual(rows.items?.map((r) => r.title), ['Login flow', 'p_at Acceptance testing']);
 });
 
 test('icons on chips: the patch file\'s, unless an action has its own', () => {

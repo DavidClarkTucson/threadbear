@@ -8,11 +8,10 @@ use crate::input::{
     cursor::CursorSelection,
 };
 
-/// Threadbear's change: with this global set to true, Up on a multi-line
-/// box's first row goes to the start of the text and Down on its last row to
-/// the end, as text views do on macOS. The kit leaves the caret where it is
-/// there; that stays the default, so nothing changes unless an app sets it.
-/// Shift-Up and Shift-Down already reach the ends either way
+/// Threadbear's: set to true, Up on a multi-line box's first row goes to the
+/// start of the text and Down on its last row to the end, as Mac text views
+/// do. The kit leaves the caret where it is there, and still does unless an
+/// app sets this. Shift-Up and Shift-Down reach the ends either way
 /// (`vertical_selection_target`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ArrowsReachEnds(pub bool);
@@ -367,8 +366,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let to_ends = arrows_reach_ends(cx);
-        self.move_vertical(-1, true, to_ends, window, cx);
+        self.move_vertical(-1, true, arrows_reach_ends(cx), window, cx);
     }
 
     pub(super) fn down(&mut self, action: &MoveDown, window: &mut Window, cx: &mut Context<Self>) {
@@ -376,8 +374,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let to_ends = arrows_reach_ends(cx);
-        self.move_vertical(1, true, to_ends, window, cx);
+        self.move_vertical(1, true, arrows_reach_ends(cx), window, cx);
     }
 
     pub(super) fn page_up(&mut self, _: &MovePageUp, window: &mut Window, cx: &mut Context<Self>) {

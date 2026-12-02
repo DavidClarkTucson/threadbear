@@ -65,6 +65,7 @@ pub(crate) struct CoordinatorsState {
     pub(crate) saved_picks: Option<threadbear_core::new_thread::NewThreadPicks>,
     pub(crate) busy: HashSet<String>,
     pub(crate) agent_memory_open: HashSet<String>,
+    pub(crate) goals_open: HashSet<String>,
     pub(crate) undo_loop: Option<UndoLoop>,
     pub(crate) replying_loop: Option<LoopReplyDraft>,
     pub(crate) loops_scroll: ScrollHandle,
@@ -102,11 +103,35 @@ impl Threadbear {
             .flatten()
     }
 
-    pub(crate) fn coordinator_project_for_thread(&self, id: &str) -> Option<String> {
+    pub(crate) fn coordinator_for_thread(&self, id: &str) -> Option<&Coordinator> {
         self.coordinators_on()
             .then(|| self.coordinators.list.iter().find(|c| c.thread_id == id))
             .flatten()
+    }
+
+    pub(crate) fn coordinator_project_for_thread(&self, id: &str) -> Option<String> {
+        self.coordinator_for_thread(id)
             .map(|c| c.project_id.clone())
+    }
+
+    pub(crate) fn is_active_coordinator_thread(&self, id: &str) -> bool {
+        self.coordinator_for_thread(id)
+            .is_some_and(|c| c.state == State::Active)
+    }
+
+    pub(crate) fn guard_active_coordinator_archive(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_active_coordinator_thread(id) {
+            return false;
+        }
+        self.show_error(
+            "Pause this project’s coordinator before archiving its conversation.".into(),
+            cx,
+        );
+        true
     }
 
     pub(crate) fn load_coordinators(&mut self, cx: &mut Context<Self>) {
@@ -115,7 +140,7 @@ impl Threadbear {
                 self.coordinators.setup_close_dialog = true;
                 self.close_coordinator_setup(None, cx);
             }
-            self.receive_coordinators(&json!([]));
+            self.receive_coordinators(&json!([]), cx);
             return;
         }
         // Wait for any in-flight/queued toggle of the coordinator experiment
@@ -141,7 +166,7 @@ impl Threadbear {
                 }
                 this.coordinators.loading = false;
                 match result {
-                    Ok(value) => this.receive_coordinators(&value["coordinators"]),
+                    Ok(value) => this.receive_coordinators(&value["coordinators"], cx),
                     Err(error) => this.show_error(error.message, cx),
                 }
                 cx.notify();
@@ -151,14 +176,32 @@ impl Threadbear {
         .detach();
     }
 
-    pub(crate) fn receive_coordinators(&mut self, value: &Value) {
+    fn notify_coordinator_composer(&self, thread_id: &str, cx: &mut Context<Self>) {
+        if let Some(composer) = self.composers.get(thread_id) {
+            composer.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    pub(crate) fn receive_coordinators(&mut self, value: &Value, cx: &mut Context<Self>) {
         if !value.is_array() {
             return;
         }
+        let mut touched: HashSet<String> = self
+            .coordinators
+            .list
+            .iter()
+            .map(|c| c.thread_id.clone())
+            .collect();
         self.coordinators.generation += 1;
         self.coordinators.loading = false;
         self.coordinators.list = threadbear_core::coordinators::Coordinator::list(value);
+        for c in &self.coordinators.list {
+            touched.insert(c.thread_id.clone());
+        }
         self.invalidate_coordinator_sections();
+        for thread_id in touched {
+            self.notify_coordinator_composer(&thread_id, cx);
+        }
     }
 
     pub(crate) fn close_coordinator_setup(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
@@ -193,11 +236,11 @@ impl Threadbear {
                 params[name] = value.clone();
             }
         }
-        let client = self.client.clone();
+        let going = crate::call_action(self.client.clone(), "coordinators.start", params);
         let project = project.to_owned();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = call(client, "coordinators.start", params).await;
+            let result = going.await;
             this.update_in(cx, |this, window, cx| {
                 this.coordinators.busy.remove(&key);
                 let same_dialog = this.coordinators.setup_id == setup_id
@@ -260,12 +303,14 @@ impl Threadbear {
         if !self.coordinators.busy.insert(key.clone()) {
             return;
         }
-        let client = self.client.clone();
+        let thread_id = coordinator.thread_id.clone();
         let params =
             json!({"projectId":coordinator.project_id,"paused":coordinator.state != State::Paused});
+        let going = crate::call_action(self.client.clone(), "coordinators.pause", params);
+        self.notify_coordinator_composer(&thread_id, cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = call(client, "coordinators.pause", params).await;
+            let result = going.await;
             this.update(cx, |this, cx| {
                 this.coordinators.busy.remove(&key);
                 match result {
@@ -275,6 +320,7 @@ impl Threadbear {
                         this.load_coordinators(cx);
                     }
                 }
+                this.notify_coordinator_composer(&thread_id, cx);
                 cx.notify();
             })
             .ok();
@@ -284,6 +330,7 @@ impl Threadbear {
 
     pub(crate) fn replace_coordinator(&mut self, value: &Value, cx: &mut Context<Self>) {
         if let Some(coordinator) = Coordinator::decode(value) {
+            let thread_id = coordinator.thread_id.clone();
             let was_loading = self.coordinators.loading;
             self.coordinators.generation += 1;
             self.coordinators.loading = false;
@@ -298,6 +345,7 @@ impl Threadbear {
                 self.coordinators.list.push(coordinator);
             }
             self.invalidate_coordinator_sections();
+            self.notify_coordinator_composer(&thread_id, cx);
             if was_loading {
                 self.load_coordinators(cx);
             }
@@ -327,6 +375,27 @@ impl Threadbear {
         cx.notify();
     }
 
+    pub(crate) fn goals_open(&self, project_id: &str) -> bool {
+        self.coordinators.goals_open.contains(project_id)
+            || self.projects.editing.as_ref().is_some_and(|e| {
+                e.project == project_id && e.field == threadbear_core::projects::TextField::Goals
+            })
+    }
+
+    pub(crate) fn toggle_goals(&mut self, project_id: &str, cx: &mut Context<Self>) {
+        let editing_goals = self.projects.editing.as_ref().is_some_and(|e| {
+            e.project == project_id && e.field == threadbear_core::projects::TextField::Goals
+        });
+        if self.coordinators.goals_open.contains(project_id) {
+            if !editing_goals {
+                self.coordinators.goals_open.remove(project_id);
+            }
+        } else {
+            self.coordinators.goals_open.insert(project_id.to_owned());
+        }
+        cx.notify();
+    }
+
     pub(crate) fn close_coordinator_loop(
         &mut self,
         project_id: &str,
@@ -346,13 +415,13 @@ impl Threadbear {
         {
             self.coordinators.replying_loop = None;
         }
-        let client = self.client.clone();
         let params = json!({"projectId": project_id, "loopId": loop_id});
+        let going = crate::call_action(self.client.clone(), "coordinators.closeLoop", params);
         let project_id = project_id.to_owned();
         let loop_id = loop_id.to_owned();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = call(client, "coordinators.closeLoop", params).await;
+            let result = going.await;
             this.update(cx, |this, cx| {
                 this.coordinators.busy.remove(&key);
                 match result {
@@ -386,12 +455,12 @@ impl Threadbear {
         if !self.coordinators.busy.insert(key.clone()) {
             return;
         }
-        let client = self.client.clone();
         let params = json!({"projectId": project_id, "loopId": loop_id});
+        let going = crate::call_action(self.client.clone(), "coordinators.reopenLoop", params);
         let loop_id = loop_id.to_owned();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = call(client, "coordinators.reopenLoop", params).await;
+            let result = going.await;
             this.update(cx, |this, cx| {
                 this.coordinators.busy.remove(&key);
                 match result {
@@ -483,17 +552,17 @@ impl Threadbear {
         if !self.coordinators.busy.insert(key.clone()) {
             return;
         }
-        let client = self.client.clone();
         let params = json!({
             "projectId": project_id,
             "loopId": loop_id,
             "text": trimmed,
             "close": close,
         });
+        let going = crate::call_action(self.client.clone(), "coordinators.replyLoop", params);
         let loop_id = loop_id.to_owned();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = call(client, "coordinators.replyLoop", params).await;
+            let result = going.await;
             this.update(cx, |this, cx| {
                 this.coordinators.busy.remove(&key);
                 match result {

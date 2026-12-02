@@ -68,7 +68,8 @@ thing on Tinker Desk's desktop from a throwaway copy (`ssh tinker-desk
   `git worktree add`) and gives it back with `--give-back <dir>` once landed. In a shared
   checkout, stage your own paths by name, never `git add -A`.
 - Land through `tb land` in your worktree (`runner/bin/tb` if `tb` isn't found), in the
-  background with the longest timeout. Never push main or merge by hand. If it refuses,
+  background with a 2-hour timeout (7200000 ms: a landing waiting in the queue outlasts
+  30 minutes). Never push main or merge by hand. If it refuses,
   it says what to fix (docs/thread-worktrees.md).
   It moves this Mac's main, not GitHub's: call that "local main" in your reply.
 - On Mike's Hetzner Cloud runner git may push only `cloud/**` branches: push your work as
@@ -89,7 +90,9 @@ thing on Tinker Desk's desktop from a throwaway copy (`ssh tinker-desk
 
 ## Changing behaviour
 
-- Test first for anything non-trivial.
+- Test first for non-trivial logic, protocol/security boundaries, and state machines — skip unit
+  tests for copy/UI tweaks already covered by `features/` or `scenarios.test.ts`. Put new tests
+  in an existing area file and keep helpers narrow (`docs/dev-tools.md`, "Writing runner unit tests").
 - The protocol is the contract: change its file in docs/protocol/ first, then both sides, and keep
   both sides tolerant of unknown fields and event types.
 - Changing a threadbear tool's arguments: keep taking the old ones. A resumed session

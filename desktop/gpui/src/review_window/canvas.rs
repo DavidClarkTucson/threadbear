@@ -22,6 +22,24 @@ use threadbear_core::review_canvas::{
     self as board, Board, Camera, Drawing, Lit, Measure, Rect, Stop, Stroke,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+enum PageWaiting {
+    Prompt,
+    Opening,
+    Stopped,
+}
+
+fn page_waiting(state: &threadbear_core::web_runtime::State, not_now: bool) -> PageWaiting {
+    use threadbear_core::web_runtime::State;
+    if matches!(state, State::Unavailable) || (not_now && !state.busy()) {
+        PageWaiting::Stopped
+    } else if matches!(state, State::Ready) {
+        PageWaiting::Opening
+    } else {
+        PageWaiting::Prompt
+    }
+}
+
 /// How long a flight between stops takes.
 const FLIGHT_MS: f32 = 650.;
 /// How long a stop's notes take to scribble themselves in.
@@ -104,10 +122,19 @@ pub(crate) struct CanvasState {
     /// The clip or page playing where it sits on the board (option, shot):
     /// one at a time, with its sound and controls (Mike, 24 Nov 2026: a
     /// double-click took him off the board to hear a music bed).
-    pub(crate) playing: Option<(usize, usize)>,
+    pub(crate) playing: board::Playback,
     /// A sound's bar starts paused (the pane's): set by Play, so the first
     /// frame with it up presses its play.
     start_sound: bool,
+    /// Sealed macOS WKWebView hosting the shared HTML comparison board.
+    #[cfg(target_os = "macos")]
+    html: Option<Rc<std::cell::RefCell<super::html_canvas::HtmlCanvas>>>,
+    #[cfg(target_os = "macos")]
+    html_task: Option<Task<()>>,
+    #[cfg(target_os = "macos")]
+    html_snapshot: Option<super::html_canvas::HtmlCanvasSnapshot>,
+    #[cfg(target_os = "macos")]
+    html_failed: bool,
 }
 
 impl CanvasState {
@@ -127,8 +154,16 @@ impl CanvasState {
             bounds: Rc::new(Cell::new(None)),
             placed: None,
             want: None,
-            playing: None,
+            playing: board::Playback::default(),
             start_sound: false,
+            #[cfg(target_os = "macos")]
+            html: None,
+            #[cfg(target_os = "macos")]
+            html_task: None,
+            #[cfg(target_os = "macos")]
+            html_snapshot: None,
+            #[cfg(target_os = "macos")]
+            html_failed: false,
         }
     }
 
@@ -529,8 +564,16 @@ impl Scene {
                 }
             });
             if shot_laid.caption.h > 0. && !caption.is_empty() && self.text_on(17.) {
+                let label = cam.rect(&shot_laid.caption);
+                let width = if shot.page().is_some() {
+                    board::html_label_width(label, cam.rect(&shot_laid.picture))
+                } else {
+                    label.w
+                };
                 parts.push(
                     self.placed_width(&shot_laid.caption)
+                        .w(gpui_kit::px(width))
+                        .text_ellipsis()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(gpui_kit::px(17. * cam.s))
                         .text_color(self.secondary)
@@ -696,7 +739,9 @@ impl ReviewWindow {
         let laid = board::layout(self.session.review(), &measured);
         canvas.stops = board::stops(&laid);
         canvas.board = Some(laid);
-        if let Some((option, shot)) = canvas.want.take() {
+        // Keep the requested picture for the HTML board too: laying out the
+        // native fallback does not mean WebKit has received its first sync.
+        if let Some((option, shot)) = canvas.want {
             canvas.stop = stop_of(&canvas.stops, option, shot).unwrap_or(0);
         }
     }
@@ -707,6 +752,13 @@ impl ReviewWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.ensure_board(window);
+        #[cfg(target_os = "macos")]
+        if let Some(el) = self.render_html_canvas(window, cx) {
+            return el;
+        }
+        if let Some(canvas) = self.canvas.as_mut() {
+            canvas.want = None;
+        }
         let review = self.session.review().clone();
         let draft_marks = self.session.draft().marks.clone();
         let Some(scene) = self.scene(window, cx) else {
@@ -715,6 +767,7 @@ impl ReviewWindow {
         let Some(laid) = self.canvas.as_ref().and_then(|c| c.board.clone()) else {
             return div().into_any_element();
         };
+        let player = self.canvas_player(&scene, &laid, window, cx);
         let mut layer = div().absolute().inset_0();
         let mut pens: Vec<Pen> = Vec::new();
         if let Some(lead) = scene.lead(&laid, &review) {
@@ -729,7 +782,7 @@ impl ReviewWindow {
         let (badges, more) = scene.my_marks(&laid, &review, &draft_marks, drawing.as_ref());
         pens.extend(more);
         layer = layer.children(badges);
-        layer = layer.children(self.canvas_player(&scene, &laid, window, cx));
+        layer = layer.children(player);
         let Some(cv) = self.canvas.as_ref() else {
             return div().into_any_element();
         };
@@ -957,6 +1010,22 @@ impl ReviewWindow {
         let starred = review.recommended.as_deref() == Some(option.id.as_str());
         let id = option.id.clone();
         let pick_id = option.id.clone();
+        let width = self
+            .canvas
+            .as_ref()
+            .and_then(|c| c.board.as_ref())
+            .and_then(|b| b.shot(index, 0))
+            .filter(|_| option.shot(0).page().is_some())
+            .map(|s| {
+                board::html_label_width(
+                    Rect {
+                        h: r.h.max(size * 1.4),
+                        ..r
+                    },
+                    scene.cam.rect(&s.picture),
+                )
+            })
+            .unwrap_or(r.w);
         h_flex()
             .id(("canvas-frame-label", index))
             .role(Role::Button)
@@ -964,7 +1033,9 @@ impl ReviewWindow {
             .absolute()
             .left(gpui_kit::px(r.x))
             .top(gpui_kit::px(r.y))
+            .w(gpui_kit::px(width))
             .h(gpui_kit::px(r.h.max(size * 1.4)))
+            .overflow_hidden()
             .gap(gpui_kit::px(size * 0.45))
             .items_center()
             .text_size(gpui_kit::px(size))
@@ -992,8 +1063,16 @@ impl ReviewWindow {
                         })),
                 )
             })
-            .child(option.label())
-            .when(starred, |d| d.child(super::parts::recommended_mark(cx)))
+            .child(
+                div()
+                    .flex_initial()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(option.label()),
+            )
+            .when(starred && width >= 190., |d| {
+                d.child(super::parts::recommended_mark(cx))
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if let Some(i) = this
                     .session
@@ -1010,7 +1089,7 @@ impl ReviewWindow {
 
     /// The tools at the top of the canvas: move, circle, highlight, pin, then
     /// the switch for the agent's notes and Fit everything.
-    fn render_canvas_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_canvas_tools_pill(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(canvas) = self.canvas.as_ref() else {
             return div().into_any_element();
         };
@@ -1041,105 +1120,106 @@ impl ReviewWindow {
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_tool(t, cx)))
             };
         h_flex()
+            .gap(px(2.))
+            .p(px(4.))
+            .rounded(px(11.))
+            .bg(cx.theme().background.opacity(0.94))
+            .border_1()
+            .border_color(style::hairline(cx))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(tool_button(Tool::Move, "\u{270B}", "Move and zoom (V)", cx))
+            .child(tool_button(
+                Tool::Circle,
+                "\u{25EF}",
+                "Circle a part (O)",
+                cx,
+            ))
+            .child(tool_button(
+                Tool::Highlight,
+                "\u{1F58D}",
+                "Highlight a part (H)",
+                cx,
+            ))
+            .child(tool_button(Tool::Pin, "\u{1F4CD}", "Drop a pin (P)", cx))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h(px(20.))
+                    .mx(px(4.))
+                    .bg(style::hairline(cx)),
+            )
+            .child(
+                crate::highlights::tipped(
+                    h_flex()
+                        .id("canvas-notes")
+                        .h(px(32.))
+                        .px(px(8.))
+                        .gap(px(7.))
+                        .items_center()
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .text_color(label)
+                        .hover(|d| d.bg(style::hover_fill(cx)))
+                        .child(
+                            div()
+                                .w(px(28.))
+                                .h(px(16.))
+                                .rounded(px(8.))
+                                .bg(if notes_on {
+                                    rgb(0xF3B01C).into()
+                                } else {
+                                    style::primary_opacity(cx, 0.2)
+                                })
+                                .child(
+                                    div()
+                                        .mt(px(2.))
+                                        .ml(px(if notes_on { 14. } else { 2. }))
+                                        .size(px(12.))
+                                        .rounded(px(6.))
+                                        .bg(white()),
+                                ),
+                        )
+                        .child("Notes"),
+                    if notes_on {
+                        "Hide the agent's notes (N)"
+                    } else {
+                        "Show the agent's notes (N)"
+                    },
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_notes(cx))),
+            )
+            .child(
+                crate::highlights::tipped(
+                    div()
+                        .id("canvas-fit")
+                        .h(px(32.))
+                        .px(px(10.))
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(13.))
+                        .text_color(label)
+                        .hover(|d| d.bg(style::hover_fill(cx)))
+                        .child("See everything"),
+                    "See everything (0)",
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.canvas_everything(cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_canvas_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
             .id("canvas-tools")
             .absolute()
             .top(px(12.))
             .left_0()
             .right_0()
             .justify_center()
-            .child(
-                h_flex()
-                    .gap(px(2.))
-                    .p(px(4.))
-                    .rounded(px(11.))
-                    .bg(cx.theme().background.opacity(0.94))
-                    .border_1()
-                    .border_color(style::hairline(cx))
-                    .shadow_md()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(tool_button(Tool::Move, "\u{270B}", "Move and zoom (V)", cx))
-                    .child(tool_button(
-                        Tool::Circle,
-                        "\u{25EF}",
-                        "Circle a part (O)",
-                        cx,
-                    ))
-                    .child(tool_button(
-                        Tool::Highlight,
-                        "\u{1F58D}",
-                        "Highlight a part (H)",
-                        cx,
-                    ))
-                    .child(tool_button(Tool::Pin, "\u{1F4CD}", "Drop a pin (P)", cx))
-                    .child(
-                        div()
-                            .w(px(1.))
-                            .h(px(20.))
-                            .mx(px(4.))
-                            .bg(style::hairline(cx)),
-                    )
-                    .child(
-                        crate::highlights::tipped(
-                            h_flex()
-                                .id("canvas-notes")
-                                .h(px(32.))
-                                .px(px(8.))
-                                .gap(px(7.))
-                                .items_center()
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .text_size(px(13.))
-                                .text_color(label)
-                                .hover(|d| d.bg(style::hover_fill(cx)))
-                                .child(
-                                    div()
-                                        .w(px(28.))
-                                        .h(px(16.))
-                                        .rounded(px(8.))
-                                        .bg(if notes_on {
-                                            rgb(0xF3B01C).into()
-                                        } else {
-                                            style::primary_opacity(cx, 0.2)
-                                        })
-                                        .child(
-                                            div()
-                                                .mt(px(2.))
-                                                .ml(px(if notes_on { 14. } else { 2. }))
-                                                .size(px(12.))
-                                                .rounded(px(6.))
-                                                .bg(white()),
-                                        ),
-                                )
-                                .child("Notes"),
-                            if notes_on {
-                                "Hide the agent's notes (N)"
-                            } else {
-                                "Show the agent's notes (N)"
-                            },
-                        )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_notes(cx))),
-                    )
-                    .child(
-                        crate::highlights::tipped(
-                            div()
-                                .id("canvas-fit")
-                                .h(px(32.))
-                                .px(px(10.))
-                                .rounded(px(8.))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(px(13.))
-                                .text_color(label)
-                                .hover(|d| d.bg(style::hover_fill(cx)))
-                                .child("See everything"),
-                            "See everything (0)",
-                        )
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.canvas_everything(cx)),
-                        ),
-                    ),
-            )
+            .child(self.render_canvas_tools_pill(cx))
             .into_any_element()
     }
 
@@ -1210,6 +1290,9 @@ impl ReviewWindow {
     // ------------------------------------------------------------ moving round
 
     pub(super) fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if tool != Tool::Move {
+            self.canvas_stop_playing(cx);
+        }
         if let Some(c) = self.canvas.as_mut() {
             c.tool = tool;
             c.drawing = None;
@@ -1229,11 +1312,13 @@ impl ReviewWindow {
 
     /// The tour's stop `by` from this one (0: back to this one).
     pub(super) fn canvas_step(&mut self, by: i32, cx: &mut Context<Self>) {
+        self.canvas_stop_playing(cx);
         if let Some(c) = self.canvas.as_mut() {
             let last = c.stops.len().saturating_sub(1) as i32;
             let next = (c.stop as i32 + by).clamp(0, last) as usize;
             c.go(next);
         }
+        self.html_canvas_command(serde_json::json!({ "kind": "step", "by": by }));
         cx.notify();
     }
 
@@ -1257,6 +1342,7 @@ impl ReviewWindow {
     }
 
     pub(super) fn canvas_go_shot(&mut self, option: usize, shot: usize, cx: &mut Context<Self>) {
+        self.canvas_stop_playing(cx);
         if let Some(c) = self.canvas.as_mut() {
             if c.stops.is_empty() {
                 c.want = Some((option, shot));
@@ -1264,14 +1350,19 @@ impl ReviewWindow {
                 c.go(i);
             }
         }
+        self.html_canvas_command(
+            serde_json::json!({ "kind": "goOption", "option": option, "shot": shot }),
+        );
         cx.notify();
     }
 
     pub(super) fn canvas_everything(&mut self, cx: &mut Context<Self>) {
+        self.canvas_stop_playing(cx);
         if let Some(c) = self.canvas.as_mut() {
             let last = c.stops.len().saturating_sub(1);
             c.go(last);
         }
+        self.html_canvas_command(serde_json::json!({ "kind": "seeAll" }));
         cx.notify();
     }
 
@@ -1280,6 +1371,14 @@ impl ReviewWindow {
     pub(super) fn canvas_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         match key {
             "escape" => {
+                if self
+                    .canvas
+                    .as_ref()
+                    .is_some_and(|c| c.playing.active().is_some())
+                {
+                    self.canvas_stop_playing(cx);
+                    return true;
+                }
                 let tool = self.canvas.as_ref().map(|c| c.tool);
                 if tool.is_some_and(|t| t != Tool::Move) {
                     self.set_tool(Tool::Move, cx);
@@ -1301,6 +1400,7 @@ impl ReviewWindow {
 
     /// A click on a mark's chip: fly to the mark.
     pub(super) fn canvas_show_mark(&mut self, n: u32, cx: &mut Context<Self>) {
+        self.canvas_stop_playing(cx);
         let review = self.session.review().clone();
         let Some(mark) = self
             .session
@@ -1323,10 +1423,71 @@ impl ReviewWindow {
                 c.fly_to(around, board::STOP_ZOOM);
             }
         }
+        self.html_canvas_command(serde_json::json!({ "kind": "showMark", "n": n }));
         cx.notify();
     }
 
+    #[cfg(feature = "automation")]
+    pub(super) fn script_canvas_double_click(
+        &mut self,
+        option: usize,
+        shot: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let point = self
+            .canvas
+            .as_ref()
+            .and_then(|c| c.board.as_ref())
+            .and_then(|b| b.shot(option, shot))
+            .map(|s| s.picture.center());
+        if let Some(point) = point {
+            self.canvas_look_closer(point, cx);
+        }
+        self.html_canvas_command(
+            serde_json::json!({ "kind": "lookCloser", "option": option, "shot": shot }),
+        );
+    }
+
     /// What the board shows, for scripts and specs.
+    #[cfg(feature = "automation")]
+    pub(super) fn script_canvas_zoom(&mut self, factor: f32, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas.as_mut() {
+            c.camera = c.camera_now().zoom_at((0., 0.), factor);
+            c.flight = None;
+            c.roaming = true;
+        }
+        self.html_canvas_command(serde_json::json!({ "kind": "zoomBy", "factor": factor }));
+        cx.notify();
+    }
+
+    /// Mouse-wheel notches on the live board at a point (fractions of it).
+    #[cfg(all(feature = "automation", target_os = "macos"))]
+    pub(super) fn script_canvas_wheel(&mut self, fx: f64, fy: f64, notches: i32) {
+        if let Some(html) = self.canvas.as_ref().and_then(|c| c.html.as_ref()) {
+            html.borrow().debug_wheel(fx, fy, notches);
+        }
+    }
+
+    /// How far each live HTML card's own page has scrolled, for specs.
+    fn script_card_scrolls(&self) -> serde_json::Value {
+        #[cfg(all(feature = "automation", target_os = "macos"))]
+        if let Some(html) = self.canvas.as_ref().and_then(|c| c.html.as_ref()) {
+            return serde_json::json!(html.borrow().debug_card_scrolls());
+        }
+        serde_json::Value::Null
+    }
+
+    #[cfg(feature = "automation")]
+    pub(super) fn script_canvas_pan(&mut self, dx: f32, dy: f32, cx: &mut Context<Self>) {
+        if let Some(c) = self.canvas.as_mut() {
+            c.camera = c.camera_now().pan(dx, dy);
+            c.flight = None;
+            c.roaming = true;
+        }
+        self.html_canvas_command(serde_json::json!({ "kind": "panBy", "dx": dx, "dy": dy }));
+        cx.notify();
+    }
+
     pub(super) fn canvas_state(&self) -> serde_json::Value {
         let Some(c) = self.canvas.as_ref() else {
             return serde_json::Value::Null;
@@ -1339,6 +1500,30 @@ impl ReviewWindow {
             .flat_map(|o| o.all_shots())
             .map(|s| s.marks.len())
             .sum();
+        #[cfg(target_os = "macos")]
+        if let Some(snap) = c.html_snapshot.as_ref() {
+            return serde_json::json!({
+                "on": self.on_canvas(),
+                "engine": "webkit",
+                "stop": snap.stop,
+                "stops": snap.stops,
+                "lit": snap.lit,
+                "notesOn": c.notes_on,
+                "camera": snap.camera,
+                "flying": snap.flying,
+                "stopRect": c.stops.get(snap.stop.saturating_sub(1)).map(|s| [s.rect.x, s.rect.y, s.rect.w, s.rect.h]),
+                "peek": c.stops.get(snap.stop.saturating_sub(1)).and_then(|s| s.peek),
+                "agentMarks": notes,
+                "tool": c.tool.name(),
+                "activeCard": snap.active_card,
+                "liveCards": snap.live_cards,
+                "pageBounds": serde_json::Value::Null,
+                "mediaNotice": self.stage.notice,
+                "playing": snap.playing,
+                "marks": self.session.draft().marks.iter().map(|m| format!("{} {} {} {}", m.n, m.kind.name(), m.option_id, m.shot)).collect::<Vec<_>>(),
+                "cardScrolls": self.script_card_scrolls(),
+            });
+        }
         serde_json::json!({
             "on": self.on_canvas(),
             "stop": c.stop + 1,
@@ -1346,6 +1531,8 @@ impl ReviewWindow {
             "lit": c.stops.get(c.stop).map(|s| format!("{:?}", s.lit)).unwrap_or_default(),
             "notesOn": c.notes_on,
             "camera": [c.camera.s, c.camera.tx, c.camera.ty],
+            // A fly still under way, by the clock (camera_now lands it on the next frame).
+            "flying": c.flight.as_ref().is_some_and(|f| f.start.elapsed().as_secs_f32() * 1000. < FLIGHT_MS),
             "stopRect": c.stops.get(c.stop).map(|s| [s.rect.x, s.rect.y, s.rect.w, s.rect.h]),
             "peek": c.stops.get(c.stop).and_then(|s| s.peek),
             "agentMarks": notes,
@@ -1354,6 +1541,9 @@ impl ReviewWindow {
             // player, "sound" on its play bar ("sound paused" before it
             // starts), "page" in place, "waiting" for
             // any of them, or nothing.
+            "activeCard": c.playing.active(),
+            "pageBounds": self.stage.page.as_ref().map(|(_, p)| p.bounds()),
+            "mediaNotice": self.stage.notice,
             "playing": self.canvas_playing_shot().map(|shot| {
                 if shot.video().is_some_and(|v| crate::media_view::state_of(&canvas_key(v)).is_some()) {
                     "clip"
@@ -1413,12 +1603,25 @@ impl ReviewWindow {
     /// "3 of 8", for the stepper under the canvas.
     pub(super) fn canvas_where(&self) -> Option<(usize, usize)> {
         let c = self.canvas.as_ref()?;
+        #[cfg(target_os = "macos")]
+        if let Some(snap) = c.html_snapshot.as_ref() {
+            if snap.stops > 0 {
+                return Some((snap.stop, snap.stops));
+            }
+        }
         Some((c.stop + 1, c.stops.len()))
     }
 
     /// The option the tour is on, for the tabs.
     pub(super) fn canvas_option(&self) -> Option<usize> {
         let c = self.canvas.as_ref()?;
+        #[cfg(target_os = "macos")]
+        if let Some(snap) = c.html_snapshot.as_ref() {
+            let idx = snap.stop.saturating_sub(1);
+            if let Some(stop) = c.stops.get(idx) {
+                return stop.lit.option();
+            }
+        }
         c.stops.get(c.stop)?.lit.option()
     }
 
@@ -1542,8 +1745,9 @@ impl ReviewWindow {
     }
 
     /// A double-click: fly to the picture under it, or its frame, or out to
-    /// everything. A clip or a page plays where it is, flown to.
+    /// everything. Only clips and sounds play on double-click; HTML keeps its marks.
     fn canvas_look_closer(&mut self, at: (f32, f32), cx: &mut Context<Self>) {
+        self.canvas_stop_playing(cx);
         let Some(c) = self.canvas.as_mut() else {
             return;
         };
@@ -1556,7 +1760,7 @@ impl ReviewWindow {
                 .options
                 .get(option)
                 .map(|o| o.shot(index))
-                .is_some_and(|s| s.media.is_some());
+                .is_some_and(|s| s.video().is_some() || s.audio().is_some());
             c.roaming = true;
             c.fly_to(rect, board::STOP_ZOOM);
             if moving {
@@ -1597,7 +1801,19 @@ impl ReviewWindow {
             cx.notify();
             return;
         };
-        let cut_from = review
+        self.accept_user_mark(mark, window, cx);
+    }
+
+    fn accept_user_mark(
+        &mut self,
+        mark: threadbear_core::reducer::UserMark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let n = mark.n;
+        let cut_from = self
+            .session
+            .review()
             .options
             .iter()
             .find(|o| o.id == mark.option_id)
@@ -1625,7 +1841,7 @@ impl ReviewWindow {
                 .spawn(async move { cut_out(&path, part) })
                 .await;
             let Some(file) = made else { return };
-            let result = crate::call(
+            let result = crate::call_action(
                 client,
                 "media.import",
                 serde_json::json!({ "path": file.to_string_lossy() }),
@@ -1770,9 +1986,17 @@ impl ReviewWindow {
         if s.w < 90. {
             return div().into_any_element();
         }
-        let at = (index, shot_laid.shot);
-        let playing = self.canvas.as_ref().and_then(|c| c.playing) == Some(at);
         let page = shot.page().is_some();
+        let header = if page {
+            let Some(header) = board::html_control_rect(s) else {
+                return div().into_any_element();
+            };
+            Some(header)
+        } else {
+            None
+        };
+        let at = (index, shot_laid.shot);
+        let playing = self.canvas.as_ref().and_then(|c| c.playing.active()) == Some(at);
         let name = threadbear_core::review::shot_tip(option, shot_laid.shot);
         let (icon, words, tip) = match (playing, page) {
             (false, false) if shot.audio().is_some() => (
@@ -1787,8 +2011,8 @@ impl ReviewWindow {
             ),
             (false, true) => (
                 gpui_kit::assets::IconName::Globe,
-                "Show page",
-                format!("Show {name}'s page here"),
+                "Interact",
+                format!("Interact with {name} here, sealed and offline"),
             ),
             (true, false) => (
                 gpui_kit::assets::IconName::Square,
@@ -1797,30 +2021,26 @@ impl ReviewWindow {
             ),
             (true, true) => (
                 gpui_kit::assets::IconName::Close,
-                "Close page",
-                format!("Close {name}'s page"),
+                "Stop",
+                format!("Stop {name}"),
             ),
         };
         // Clear of the tools' row, which is drawn over the board and takes
         // a click aimed at a button under it: Stop goes under the picture
         // when there's no room over it (a sound's Stop sat under the row and
         // never stopped it, 24 Nov 2026).
-        let (right, top) = if !playing {
-            (
-                s.x + s.w - 8.,
-                (s.y + 8.).max(PLAY_TOP.min(s.y + s.h - 34.)),
-            )
+        let top = if let Some(header) = header {
+            header.y
+        } else if !playing {
+            (s.y + 8.).max(PLAY_TOP.min(s.y + s.h - 34.))
         } else if s.y - 34. >= PLAY_TOP || s.y + s.h + 34. > scene.view.1 {
-            (s.x + s.w, s.y - 34.)
+            s.y - 34.
         } else {
-            (s.x + s.w, s.y + s.h + 8.)
+            s.y + s.h + 8.
         };
-        crate::highlights::tipped(
+        let button = crate::highlights::tipped(
             h_flex()
                 .id(SharedString::from(format!("canvas-play-{}-{}", at.0, at.1)))
-                .absolute()
-                .right(gpui_kit::px(scene.view.0 - right))
-                .top(gpui_kit::px(top))
                 .h(px(26.))
                 .px(px(10.))
                 .gap(px(6.))
@@ -1849,12 +2069,22 @@ impl ReviewWindow {
                 this.canvas_play(at, cx);
             }
         }))
-        .into_any_element()
+        .into_any_element();
+        h_flex()
+            .absolute()
+            .left(gpui_kit::px(s.x))
+            .top(gpui_kit::px(top))
+            .w(gpui_kit::px(s.w))
+            .justify_end()
+            .child(button)
+            .into_any_element()
     }
 
     /// Plays the clip or shows the page of `at` where it sits on the board.
     pub(super) fn canvas_play(&mut self, at: (usize, usize), cx: &mut Context<Self>) {
         self.canvas_stop_playing(cx);
+        self.stage.page_failed = None;
+        self.stage.notice = None;
         // Where this window can't play a clip or a sound (Windows, Linux),
         // it opens in the app this computer plays it in, as the stage's
         // button does.
@@ -1870,8 +2100,40 @@ impl ReviewWindow {
             crate::open_gate::open_file(&video, threadbear_core::open_policy::Origin::ThisMac, cx);
             return;
         }
+        let html = self
+            .session
+            .review()
+            .options
+            .get(at.0)
+            .map(|o| o.shot(at.1))
+            .is_some_and(|s| s.page().is_some());
         if let Some(c) = self.canvas.as_mut() {
-            c.playing = Some(at);
+            if html {
+                if let (Some(rect), Some((vw, vh))) = (
+                    c.board
+                        .as_ref()
+                        .and_then(|b| b.shot(at.0, at.1))
+                        .map(|s| s.picture),
+                    c.viewport(),
+                ) {
+                    // Leave chrome and Stop clear. Settle before mounting the native view.
+                    let mut cam = Camera::fit(
+                        rect,
+                        vw,
+                        (vh - 86.).max(1.),
+                        board::STOP_PAD,
+                        board::STOP_ZOOM,
+                    );
+                    cam.ty += 86.;
+                    if !board::live_fits(c.camera.rect(&rect), (vw, vh)) {
+                        c.camera = cam;
+                    }
+                    c.flight = None;
+                    c.roaming = true;
+                }
+            }
+            c.playing.activate(at);
+            c.drag = None;
             c.start_sound = true;
             if c.tool != Tool::Move {
                 c.tool = Tool::Move;
@@ -1881,20 +2143,9 @@ impl ReviewWindow {
         cx.notify();
     }
 
-    pub(super) fn canvas_stop_playing(&mut self, cx: &mut Context<Self>) {
-        if let Some(c) = self.canvas.as_mut() {
-            if c.playing.take().is_some() {
-                // The board's page goes with it (the stage's is dropped in
-                // render when its shot isn't on show).
-                self.stage.page = None;
-            }
-        }
-        cx.notify();
-    }
-
     /// The shot playing on the board, while it's in sight.
     pub(super) fn canvas_playing_shot(&self) -> Option<threadbear_core::reducer::ReviewShot> {
-        let (option, shot) = self.canvas.as_ref()?.playing?;
+        let (option, shot) = self.canvas.as_ref()?.playing.active()?;
         let o = self.session.review().options.get(option)?;
         (shot < o.shot_count()).then(|| o.shot(shot))
     }
@@ -1910,7 +2161,7 @@ impl ReviewWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (option, index) = self.canvas.as_ref()?.playing?;
+        let (option, index) = self.canvas.as_ref()?.playing.active()?;
         let rect = laid
             .options
             .iter()
@@ -1920,13 +2171,12 @@ impl ReviewWindow {
             .find(|s| s.shot == index)?
             .picture;
         let Some(shot) = self.canvas_playing_shot() else {
-            self.canvas.as_mut()?.playing = None;
+            self.canvas.as_mut()?.playing.stop();
             return None;
         };
         let editable = self.canvas.as_ref().is_some_and(|c| c.tool == Tool::Move);
         if !scene.visible(&rect) || !editable {
-            self.canvas.as_mut()?.playing = None;
-            self.stage.page = None;
+            self.canvas_stop_playing(cx);
             return None;
         }
         let s = scene.cam.rect(&rect);
@@ -1948,17 +2198,14 @@ impl ReviewWindow {
             spot.size_0()
         };
         if let Some(page) = shot.page() {
-            if !whole {
-                if let Some((_, view)) = &self.stage.page {
-                    view.set_hidden(true);
-                }
+            if !board::live_fits(s, scene.view) || self.more_open || self.viewer.is_open() {
+                self.canvas_stop_playing(cx);
                 return None;
             }
-            if let Some(view) = self.stage_page(page, window, cx) {
+            if let Some(view) = self.canvas_live_page(page, window, cx) {
                 return Some(spot.child(view).into_any_element());
             }
-            // Couldn't show here: in the browser, once, as the stage's
-            // Open the page does.
+            // A failed seal restores the snapshot and offers no browser fallback.
             if self
                 .stage
                 .page_failed
@@ -1966,24 +2213,49 @@ impl ReviewWindow {
                 .is_some_and(|(p, _)| p == page)
             {
                 let page = page.to_owned();
-                self.canvas.as_mut()?.playing = None;
-                crate::open_gate::open_file(
-                    &page,
-                    threadbear_core::open_policy::Origin::ThisMac,
-                    cx,
-                );
+                self.canvas.as_mut()?.playing.stop();
+                self.stage.notice = Some(format!(
+                    "Couldn't run {} safely.",
+                    threadbear_core::highlights::last_component(&page)
+                ));
                 return None;
             }
-            // The web runtime's still starting.
+            let Some(runtime) = crate::web_runtime::runtime(cx) else {
+                self.canvas_stop_playing(cx);
+                self.stage.notice =
+                    Some("This HTML option stays a snapshot on this platform.".into());
+                return None;
+            };
+            let r = runtime.read(cx);
+            let waiting = page_waiting(&r.state, r.not_now);
+            if waiting == PageWaiting::Stopped
+                || matches!(r.engine, crate::web_runtime::Engine::Failed(_))
+            {
+                self.canvas_stop_playing(cx);
+                self.stage.notice = Some("This HTML option stays a snapshot. Install or retry the web runtime in Settings to interact.".into());
+                return None;
+            }
             return Some(
-                spot.flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(hsla(0., 0., 0., 0.45))
-                    .text_color(white())
-                    .text_size(px(13.))
-                    .child("Opening the page\u{2026}")
-                    .into_any_element(),
+                spot.child(
+                    gpui_kit::component::v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .p(px(20.))
+                        .bg(hsla(0., 0., 0., 0.45))
+                        .text_color(white())
+                        .text_size(px(13.))
+                        .children(crate::web_runtime::prompt(
+                            "canvas-page-runtime",
+                            "this HTML option",
+                            cx,
+                        ))
+                        .when(waiting == PageWaiting::Opening, |d| {
+                            d.child("Opening the page…")
+                        }),
+                )
+                .into_any_element(),
             );
         }
         // A sound: its waveform stays the picture, with the pane's play bar
@@ -2009,8 +2281,8 @@ impl ReviewWindow {
                     Some(spot.child(bar.child(view)).into_any_element())
                 }
                 Err(why) => {
-                    self.session.error = Some(why);
-                    self.canvas.as_mut()?.playing = None;
+                    self.stage.notice = Some(why);
+                    self.canvas.as_mut()?.playing.stop();
                     None
                 }
             };
@@ -2030,11 +2302,276 @@ impl ReviewWindow {
         match view {
             Ok(view) => Some(spot.child(view).into_any_element()),
             Err(why) => {
-                self.session.error = Some(why);
-                self.canvas.as_mut()?.playing = None;
+                self.stage.notice = Some(why);
+                self.canvas.as_mut()?.playing.stop();
                 None
             }
         }
+    }
+
+    // ------------------------------------------------------------ embedded HTML canvas (macOS WKWebView)
+
+    #[cfg(target_os = "macos")]
+    fn render_html_canvas(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use futures::StreamExt as _;
+        if !super::html_canvas::supported() {
+            return None;
+        }
+        if self.canvas.as_ref().is_some_and(|c| c.html_failed) {
+            return None;
+        }
+        let needs_open = self.canvas.as_ref().is_some_and(|c| c.html.is_none());
+        if needs_open {
+            let parent = crate::web_panels::native_view(window)?;
+            let review = self.session.review().clone();
+            let Some((host, mut events)) = super::html_canvas::HtmlCanvas::open(parent, &review)
+            else {
+                if let Some(c) = self.canvas.as_mut() {
+                    c.html_failed = true;
+                }
+                return None;
+            };
+            let handle = self.handle;
+            let task = cx.spawn(async move |this, cx| {
+                while let Some(ev) = events.next().await {
+                    let ok = cx
+                        .update_window(handle, |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.handle_html_canvas_event(ev, window, cx)
+                            })
+                            .ok();
+                        })
+                        .is_ok();
+                    if !ok {
+                        break;
+                    }
+                }
+            });
+            if let Some(c) = self.canvas.as_mut() {
+                c.html = Some(Rc::new(std::cell::RefCell::new(host)));
+                c.html_task = Some(task);
+            }
+        }
+        let dark = cx.theme().is_dark();
+        let review = self.session.review().clone();
+        let draft = self.session.draft().clone();
+        let (html, bounds_cell, tool_name, notes_on, want) = {
+            let c = self.canvas.as_mut()?;
+            let want = c.want;
+            (
+                c.html.clone()?,
+                c.bounds.clone(),
+                c.tool.name(),
+                c.notes_on,
+                want,
+            )
+        };
+        if html
+            .borrow_mut()
+            .sync(&review, &draft, dark, tool_name, notes_on, want)
+        {
+            self.canvas.as_mut()?.want = None;
+        }
+        let hidden = self.more_open || self.viewer.is_open();
+        let html_for_paint = html;
+        let slot = canvas(
+            move |bounds, _, _| {
+                bounds_cell.set(Some(bounds));
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                html_for_paint.borrow().place(
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    w,
+                    h,
+                    hidden || w < 2. || h < 2.,
+                );
+            },
+            |_, _, _, _| {},
+        )
+        .size_full();
+        let tools_bar = h_flex()
+            .id("canvas-tools")
+            .flex_none()
+            .w_full()
+            .py(px(6.))
+            .justify_center()
+            .bg(if dark {
+                rgb(CANVAS_DARK)
+            } else {
+                rgb(CANVAS_LIGHT)
+            })
+            .border_b_1()
+            .border_color(style::hairline(cx))
+            .child(self.render_canvas_tools_pill(cx));
+        Some(
+            gpui_kit::component::v_flex()
+                .id("review-canvas")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(tools_bar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .bg(if dark {
+                            rgb(CANVAS_DARK)
+                        } else {
+                            rgb(CANVAS_LIGHT)
+                        })
+                        .child(slot),
+                )
+                .into_any_element(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handle_html_canvas_event(
+        &mut self,
+        event: super::html_canvas::CanvasEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::html_canvas::CanvasEvent;
+        match event {
+            CanvasEvent::Ready => {
+                if let Some(html) = self.canvas.as_ref().and_then(|c| c.html.as_ref()) {
+                    html.borrow_mut().mark_ready();
+                }
+                cx.notify();
+            }
+            CanvasEvent::TogglePick(option_id) => {
+                self.pick(&option_id, cx);
+            }
+            CanvasEvent::AddMark(req) => {
+                let n = board::next_mark_number(&self.session.draft().marks);
+                let mark = threadbear_core::reducer::UserMark {
+                    n,
+                    kind: req.kind,
+                    option_id: req.option_id,
+                    shot: req.shot,
+                    bbox: req.bbox,
+                    path: req.path,
+                    image: None,
+                };
+                self.accept_user_mark(mark, window, cx);
+            }
+            CanvasEvent::Snapshot(snap) => {
+                if let Some(c) = self.canvas.as_mut() {
+                    if snap.stop > 0 {
+                        c.stop = snap.stop - 1;
+                    }
+                    c.roaming = snap.roaming;
+                    c.camera = Camera {
+                        s: snap.camera[0],
+                        tx: snap.camera[1],
+                        ty: snap.camera[2],
+                    };
+                    if let Some(at) = snap.active_card {
+                        c.playing.activate(at);
+                    } else {
+                        c.playing.stop();
+                    }
+                    c.html_snapshot = Some(snap);
+                }
+                cx.notify();
+            }
+            CanvasEvent::SetTool(name) => {
+                let tool = match name.as_str() {
+                    "circle" => Tool::Circle,
+                    "highlight" => Tool::Highlight,
+                    "pin" => Tool::Pin,
+                    _ => Tool::Move,
+                };
+                self.set_tool(tool, cx);
+            }
+            CanvasEvent::Key(key) => {
+                if self.canvas_key(&key, cx) {
+                    cx.notify();
+                }
+            }
+            CanvasEvent::Focused(focused) => {
+                if focused {
+                    self.release_reply_keys(window, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn html_canvas_command(&mut self, cmd: serde_json::Value) {
+        #[cfg(target_os = "macos")]
+        if let Some(html) = self.canvas.as_ref().and_then(|c| c.html.as_ref()) {
+            html.borrow_mut().command(cmd);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cmd;
+    }
+
+    pub(super) fn canvas_has_keys(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.canvas
+                .as_ref()
+                .and_then(|c| c.html.as_ref())
+                .is_some_and(|h| h.borrow().has_keyboard())
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    pub(super) fn canvas_edit_command(&self, command: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.canvas
+                .as_ref()
+                .and_then(|c| c.html.as_ref())
+                .is_some_and(|h| h.borrow().edit(command))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = command;
+            false
+        }
+    }
+
+    pub(super) fn canvas_focus_html(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(html) = self.canvas.as_ref().and_then(|c| c.html.as_ref()) {
+            html.borrow().focus();
+        }
+    }
+
+    pub(super) fn canvas_close_html(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(c) = self.canvas.as_mut() {
+            c.html_task = None;
+            c.html = None;
+        }
+    }
+
+    pub(super) fn canvas_check_changed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            let changed = self
+                .canvas
+                .as_ref()
+                .and_then(|c| c.html.as_ref())
+                .and_then(|h| h.borrow_mut().check_changed_cards());
+            if let Some(name) = changed {
+                self.stage.notice = Some(format!(
+                    "{name}: the page changed on disk, so it returned to its snapshot."
+                ));
+                cx.notify();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
     }
 }
 
@@ -2042,6 +2579,32 @@ impl ReviewWindow {
 mod tests {
     use super::cut_plan;
     use crate::fit_picture::{BUDGET_BYTES, LIMITS};
+
+    #[test]
+    fn runtime_prompt_distinguishes_installation_opening_and_declining() {
+        use super::{page_waiting, PageWaiting};
+        use threadbear_core::web_runtime::State;
+        for state in [
+            State::Missing,
+            State::Failed("download failed".into()),
+            State::Downloading {
+                received: 1,
+                total: 10,
+            },
+            State::Unpacking,
+        ] {
+            assert_eq!(page_waiting(&state, false), PageWaiting::Prompt);
+        }
+        assert_eq!(page_waiting(&State::Ready, false), PageWaiting::Opening);
+        for state in [State::Missing, State::Failed("no".into()), State::Ready] {
+            assert_eq!(page_waiting(&state, true), PageWaiting::Stopped);
+        }
+        assert_eq!(
+            page_waiting(&State::Unavailable, false),
+            PageWaiting::Stopped
+        );
+        assert_eq!(page_waiting(&State::Unpacking, true), PageWaiting::Prompt);
+    }
 
     // Daybreak 170, round 4: an 8,192-square picture on screen keeps 134 MB,
     // and its cut-out asked for 896 MB besides, so it never fitted.

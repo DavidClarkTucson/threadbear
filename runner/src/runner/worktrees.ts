@@ -7,15 +7,20 @@ import type { RunnerPart } from './part.ts';
 import type { Action, EventBody } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { threadBinDir, threadEnv } from '../restart.ts';
-import { cleanUpWorktree, clearBuildCaches, mainCheckoutOf, makeWorktree, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
+import { cleanUpWorktree, clearBuildCaches, git, mainCheckoutOf, makeWorktree, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
 import { isDirectory } from '../fsutil.ts';
 import { CLICKS_ONLY_NOTE } from '../platform.ts';
 import { sweepBorrows } from '../borrows.ts';
 import { openThreadFolders, runnerHomes } from '../lived-in.ts';
 import { claimsOf, readSlots, writeSlot, type SlotEvent, type SlotMove } from '../slot.ts';
+import { worktreeOpOf, worktreeRuntime, type WorktreeOpEvent, type WorktreeOpMove } from '../worktree-runtime.ts';
 import type { Logger } from '../log.ts';
 import { automaticTrust, findWorktreePatch, isInside, readWorktreePatch, runCommand, type PatchSet, type WorktreePatch, worktreePatchFiles } from '../patches.ts';
+import { repoTop } from '../module-scan.ts';
+import { sanitizeExecutionEnv } from '../script-trust.ts';
+import { plainShell } from '../system-tools.ts';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { ThreadState } from '../runner.ts';
 
@@ -38,19 +43,74 @@ export const worktreesPart = {
   // setup there. Anything going wrong is said, and the thread starts
   // where it was asked to.
   async prepareWorktree(this: Runner, st: ThreadState, turnId: string): Promise<void> {
+    await this.prepareWorktreeNow(st, turnId);
+  },
+
+  // Runs a worktree prepare step (`prepareWorktreeNow`, `leaveRemovedWorktreeNow`,
+  // `leaveLentFolderNow`) under the explicit `WorktreeOp` state machine so
+  // archives and handovers wait for it, and a delete (`trashed`) cleans up the
+  // newly made worktree atomically via `end.out.runTrashCleanup`.
+  async runPreparing<T>(this: Runner, st: ThreadState, fn: () => Promise<T>): Promise<T | undefined> {
     const { rec, rt } = st;
-    try {
-      await this.prepareWorktreeNow(st, turnId);
-    } finally {
-      // Deleted meanwhile: delete() left the worktree to this (it would
-      // have removed it from under the setup, or never known of it), so
-      // it goes now rather than be left with no thread. Not one let go to
-      // another runner, which has the worktree now (a handover keeps a
-      // thread being set up, but a crash or a move may not).
-      if (rt.trashed && rec.worktree && !rec.worktree.removedAt) {
-        await this.cleanUpWorktree(st, true).catch((e: unknown) => this.log.error('worktree cleanup failed', { threadId: rec.id, error: String(e) }));
-      }
+    while (rt.cleaning || rt.preparing) {
+      await (rt.cleaning ?? rt.preparing);
     }
+    if (rt.deleted || rt.trashed) return undefined;
+    let result!: T;
+    let err: { value: unknown } | undefined;
+    let start!: () => void;
+    const gate = new Promise<void>((resolve) => { start = resolve; });
+    let held!: Promise<void>;
+    held = gate
+      .then(fn)
+      .then(
+        (v) => { result = v; },
+        (e: unknown) => { err = { value: e }; },
+      )
+      .then(async () => {
+        const end = this.worktreeOp(st, { kind: 'endPrepare', promise: held });
+        if (!end.out.matched) return;
+        // Atomic handoff: `endPrepare` cleared `rt.preparing` and read `trashed`
+        // in one transition, so either this or `delete()` runs trash cleanup
+        // (never both, never neither).
+        if (end.out.runTrashCleanup && rec.worktree && !rec.worktree.removedAt) {
+          await this.cleanUpWorktree(st, true).catch((e: unknown) => this.log.error('worktree cleanup failed', { threadId: rec.id, error: String(e) }));
+          return;
+        }
+        if (end.out.checkArchive) this.archiveWhenGone(st);
+        if (this.draining) this.queueHandoverCheck();
+        // A restart waiting for it hears through thread.updated.
+        this.markDirty(st);
+      });
+    const begun = this.worktreeOp(st, { kind: 'beginPrepare', promise: held });
+    if (!begun.ok) return undefined;
+    start();
+    await held;
+    if (err) throw err.value;
+    return result;
+  },
+
+  // Runs a worktree cleanup or lost-cleanup settlement under `WorktreeOp`.
+  // Returns undefined when another worktree op is already active.
+  runCleaning(this: Runner, st: ThreadState, fn: () => Promise<void>): Promise<void> | undefined {
+    if (worktreeOpOf(st.rt).kind !== 'idle') return undefined;
+    let held!: Promise<void>;
+    held = Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        const end = this.worktreeOp(st, { kind: 'endCleanup', promise: held });
+        if (end.out.matched && end.out.checkArchive) this.archiveWhenGone(st);
+      });
+    if (!this.worktreeOp(st, { kind: 'beginCleanup', promise: held }).ok) return undefined;
+    return held;
+  },
+
+  // Moves the thread's in-memory worktree operation state (worktree-runtime.ts):
+  // the single writer of rt.preparing, rt.cleaning, rt.archivePending and rt.trashed.
+  worktreeOp(this: Runner, st: ThreadState, e: WorktreeOpEvent): WorktreeOpMove {
+    const res = worktreeRuntime(st.rt, e);
+    if (!res.ok) this.log.warn('unexpected worktree runtime move', { threadId: st.rec.id, event: e.kind, reason: res.reason });
+    return res;
   },
 
   async prepareWorktreeNow(this: Runner, st: ThreadState, turnId: string): Promise<void> {
@@ -127,10 +187,12 @@ export const worktreesPart = {
         return;
       }
     }
+    const rawEnv = { ...process.env, ...threadEnv(rec.id, this.cfg.home) };
+    const env = setup.run ? sanitizeExecutionEnv(rawEnv, { home: os.homedir(), top: repoTop(realpath(made.worktree.path)) }) : rawEnv;
     const outcome = await runCommand(setup.run ?? setup.command, {
       cwd: made.worktree.path,
-      env: { ...process.env, ...threadEnv(rec.id, this.cfg.home) },
-      shell: this.actionShell,
+      env,
+      shell: setup.run ? (this.actionShell ?? plainShell()) : this.actionShell,
       timeoutMs: this.actionTimeoutMs,
       background: this.backgroundJobs,
     });
@@ -266,10 +328,12 @@ export const worktreesPart = {
       this.log.warn("didn't run a worktree's teardown: its folder changed", { threadId: rec.id, path: w.path });
       return;
     }
+    const rawEnv = { ...process.env, ...threadEnv(rec.id, this.cfg.home) };
+    const env = found.run ? sanitizeExecutionEnv(rawEnv, { home: os.homedir(), top: repoTop(realpath(cwd)) }) : rawEnv;
     const outcome = await runCommand(found.run ?? found.command, {
       cwd,
-      env: { ...process.env, ...threadEnv(rec.id, this.cfg.home) },
-      shell: this.actionShell,
+      env,
+      shell: found.run ? (this.actionShell ?? plainShell()) : this.actionShell,
       timeoutMs: this.actionTimeoutMs,
       background: this.backgroundJobs,
       // The cleanup, and everything waiting on it, waits for this: nothing
@@ -341,16 +405,7 @@ export const worktreesPart = {
   },
 
   async leaveRemovedWorktree(this: Runner, st: ThreadState, turnId: string): Promise<string | undefined> {
-    const { rec, rt } = st;
-    try {
-      return await this.leaveRemovedWorktreeNow(st, turnId);
-    } finally {
-      // Deleted meanwhile: delete() left the fresh worktree to this (it's
-      // held under rt.preparing, as a new thread's is), so it goes now.
-      if (rt.trashed && rec.worktree && !rec.worktree.removedAt) {
-        await this.cleanUpWorktree(st, true).catch((e: unknown) => this.log.error('worktree cleanup failed', { threadId: rec.id, error: String(e) }));
-      }
-    }
+    return await this.leaveRemovedWorktreeNow(st, turnId);
   },
 
   async leaveRemovedWorktreeNow(this: Runner, st: ThreadState, turnId: string): Promise<string | undefined> {
@@ -439,21 +494,14 @@ export const worktreesPart = {
   // A thread whose folder is a slot that isn't its own any more (lentFolder)
   // leaves it, as one brought back to a removed worktree does.
   async leaveLentFolder(this: Runner, st: ThreadState, turnId: string, lent: LentFolder): Promise<string | undefined> {
-    const { rec, rt } = st;
-    try {
-      if (rec.worktree && !rec.worktree.removedAt) return undefined;
-      if (!isInside(realpath(rec.cwd), realpath(lent.slot))) return undefined;
-      return await this.carryOnElsewhere(st, turnId, sameSubfolder(rec.cwd, lent.slot, lent.main), {
-        main: (to) => `This thread's folder ${lent.slot} ${lent.went}, so it carries on in the main checkout, ${to}.`,
-        fresh: (nw) => `This thread's folder ${lent.slot} ${lent.went}, so it carries on in a fresh worktree at ${nw.path}, on the branch ${nw.branch}, made from main. tb land puts it on main.`,
-        told: `Your folder ${lent.slot} ${lent.went}, so it isn't yours to work in any more.`,
-      });
-    } finally {
-      // Deleted meanwhile, as leaveRemovedWorktree.
-      if (rt.trashed && rec.worktree && !rec.worktree.removedAt) {
-        await this.cleanUpWorktree(st, true).catch((e: unknown) => this.log.error('worktree cleanup failed', { threadId: rec.id, error: String(e) }));
-      }
-    }
+    const { rec } = st;
+    if (rec.worktree && !rec.worktree.removedAt) return undefined;
+    if (!isInside(realpath(rec.cwd), realpath(lent.slot))) return undefined;
+    return await this.carryOnElsewhere(st, turnId, sameSubfolder(rec.cwd, lent.slot, lent.main), {
+      main: (to) => `This thread's folder ${lent.slot} ${lent.went}, so it carries on in the main checkout, ${to}.`,
+      fresh: (nw) => `This thread's folder ${lent.slot} ${lent.went}, so it carries on in a fresh worktree at ${nw.path}, on the branch ${nw.branch}, made from main. tb land puts it on main.`,
+      told: `Your folder ${lent.slot} ${lent.went}, so it isn't yours to work in any more.`,
+    });
   },
 
   // Whether an open thread other than `except` works in a folder (a
@@ -612,18 +660,15 @@ export const worktreesPart = {
       // still owed gave up waiting for its git (letGo), which may still be
       // removing the folder, and a second one beside it could read that as
       // uncommitted changes. The next start does it.
-      const check = (retry && w.cleanupOwed ? this.cleanUpWorktree(st) : worktreeGone(w).then((gone) => {
+      const check = this.runCleaning(st, () =>
+        (retry && w.cleanupOwed ? this.cleanUpWorktree(st) : worktreeGone(w).then((gone) => {
           if (!gone || rt.deleted || w.removedAt) return;
           this.slot(st, { kind: 'foundGone', taken: gone === 'taken' }, w);
           this.markDirty(st);
           this.log.info("recorded a worktree's removal the record missed", { threadId: rec.id, path: w.path });
-        }))
-        .catch((e: unknown) => this.log.warn("couldn't check an archived thread's worktree", { threadId: rec.id, error: String(e) }))
-        .finally(() => {
-          if (rt.cleaning === check) rt.cleaning = undefined;
-        });
-      rt.cleaning = check;
-      checks.push(check);
+        })).catch((e: unknown) => this.log.warn("couldn't check an archived thread's worktree", { threadId: rec.id, error: String(e) })),
+      );
+      if (check) checks.push(check);
     }
     return Promise.all(checks).then(() => undefined);
   },
@@ -662,10 +707,112 @@ export const worktreesPart = {
     return res;
   },
 
+  // Archived threads whose worktree stayed get their cleanup again: what
+  // kept it (work not on main yet, uncommitted changes, a git that timed
+  // out) may have gone since, as their work landed through another thread
+  // or under other commit ids. Quietly: a worktree that still stays says
+  // nothing new in its thread. Ones that still stay after ASK_AFTER_MS
+  // look abandoned, so a thread asks about them (askAboutStayed).
+  // Returns how many went.
+  async sweepArchivedWorktrees(this: Runner): Promise<number> {
+    let removed = 0;
+    const stayed: Stayed[] = [];
+    for (const st of [...this.threads.values()]) {
+      const { rec, rt } = st;
+      const w = rec.worktree;
+      if (!rec.archivedAt || !w || w.removedAt || w.cleanupOwed || rt.cleaning || rt.deleted) continue;
+      const again: { reason?: string } = {};
+      const cleaning = this.runCleaning(st, () =>
+        this.cleanUpWorktree(st, false, again).catch((e: unknown) => this.log.warn('archived worktree sweep failed', { threadId: rec.id, error: String(e) })),
+      );
+      if (!cleaning) continue;
+      await cleaning;
+      if (w.removedAt) removed++;
+      else if (again.reason) stayed.push({ st, w, reason: again.reason });
+    }
+    if (removed) this.log.info('archived worktree sweep', { removed });
+    try {
+      await this.askAboutStayed(stayed);
+    } catch (e) {
+      this.log.warn("couldn't ask about archived threads' worktrees", { error: String(e) });
+    }
+    return removed;
+  },
+
+  // Worktrees the sweep can't prove are already on main by git alone, of
+  // threads archived at least ASK_AFTER_MS ago: a thread checks what each
+  // holds, removes safe leftovers (already on main in another form,
+  // superseded, obsolete or abandoned) and archives itself, asking the user
+  // only about genuine unlanded work in plain words. Each branch tip is
+  // checked once; nothing new runs while that thread is still open.
+  // Ville asked for the check on 20 Nov 2026; Mike asked on 28 Nov 2026
+  // for safe leftovers to go automatically instead of asking about slots.
+  async askAboutStayed(this: Runner, stayed: Stayed[]): Promise<string | undefined> {
+    const file = path.join(this.cfg.home, 'runner', 'worktree-question.json');
+    let state: { threadId?: string; asked?: string[] } = {};
+    try {
+      state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      // None yet.
+    }
+    const open = state.threadId && this.threads.has(state.threadId) && !this.threads.get(state.threadId)!.rec.archivedAt;
+    if (open) return undefined;
+    const now = Date.parse(this.isoNow());
+    const asked = new Set(state.asked ?? []);
+    const fresh: (Stayed & { key: string })[] = [];
+    for (const x of stayed) {
+      if (now - Date.parse(x.st.rec.archivedAt!) < ASK_AFTER_MS) continue;
+      // A repo that isn't on this machine (a thread archived under WSL
+      // before the runner moved to native Windows, say): no thread can look
+      // at it here, and as the asking thread's folder it'd fail them all.
+      if (!isDirectory(x.w.mainCheckout)) continue;
+      const tip = await git(x.w.mainCheckout, ['rev-parse', '--verify', '--quiet', x.w.branch]);
+      const key = `${x.w.path}@${tip.ok ? tip.stdout.trim() : 'gone'}`;
+      if (!asked.has(key)) fresh.push({ ...x, key });
+    }
+    if (!fresh.length) return undefined;
+    const list = fresh.map(({ st, w, reason }) =>
+      `- ${w.path} (branch ${w.branch}, in ${w.mainCheckout}), from the thread "${st.rec.title ?? st.rec.id}" (${st.rec.id}), archived ${st.rec.archivedAt!.slice(0, 10)}. It stays because ${reason}.`).join('\n');
+    const text =
+      "Threadbear's daily cleanup found worktrees of archived threads that git couldn't prove are already on main. " +
+      `Each thread was archived at least ${ASK_AFTER_MS / 86_400_000} days ago:\n\n${list}\n\n` +
+      'For each one, work out whether removing it would lose anything worth keeping. ' +
+      'Read git log --oneline main..<branch> and git cherry -v main <branch> in its repo, ' +
+      'and git status --short and git diff --stat in the worktree. ' +
+      'Check whether that work is already on main in another form (rewritten, squashed, superseded or obsolete), ' +
+      'and read its archived thread if it is unclear whether the work was abandoned on purpose.\n\n' +
+      'Remove every safe leftover right away without asking: anything whose work is already on main in another form, ' +
+      'superseded, obsolete, or intentionally abandoned, with no real uncommitted work. ' +
+      'Before removing one, verify its thread is still archived and the folder is still checked out on <branch> ' +
+      '(git -C <path> rev-parse --abbrev-ref HEAD), then run: ' +
+      'git -C <repo> worktree remove --force <path> && git -C <repo> branch -D <branch>.\n\n' +
+      'If every worktree was safe and removed, end the turn with needs "nothing", archive: true, ' +
+      'and a short byline of what went.\n\n' +
+      'Only if a worktree genuinely holds real unlanded work that was not abandoned (for example a fix whose landing timed out, ' +
+      'or meaningful uncommitted edits not on main), leave that worktree in place and end the turn with needs "you" ' +
+      'and one ask per such item. Describe the work itself in plain terms (what fix or change would be lost, ' +
+      'not slot numbers or branch names), with options to land it or drop it (or keep/drop if it is half-finished). ' +
+      'Act on the answers, then end the turn with needs "nothing" and archive: true.';
+    const n = fresh.length;
+    const threadId = this.create({
+      text,
+      title: n === 1 ? 'Clean up a leftover worktree' : `Clean up ${n} leftover worktrees`,
+      cwd: fresh[0].w.mainCheckout,
+      worktree: false,
+      startedBy: { kind: 'runner', label: 'Threadbear', why: "archived threads' worktrees that the daily cleanup can't remove by git alone" },
+    }).thread.id;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ threadId, asked: [...asked, ...fresh.map((x) => x.key)] }, null, 2) + '\n');
+    this.log.info("started a thread to clean up archived threads' worktrees", { threadId, worktrees: fresh.map((x) => x.w.path) });
+    return threadId;
+  },
+
   // When the thread is archived or deleted: its worktree and branch go if
   // everything on them is on main; otherwise they stay, and the thread (or,
   // once it's deleted, a notice) says so and how to land or drop them.
-  async cleanUpWorktree(this: Runner, st: ThreadState, deleted = false): Promise<void> {
+  // `again` (the daily sweep): staying says nothing, as it said so before,
+  // and why it stays goes in again.reason.
+  async cleanUpWorktree(this: Runner, st: ThreadState, deleted = false, again?: { reason?: string }): Promise<void> {
     const { rec } = st;
     const w = rec.worktree;
     if (!w || w.removedAt) return;
@@ -724,6 +871,10 @@ export const worktreesPart = {
       if (cleared.length) this.log.info("cleared a kept worktree's build caches", { threadId: rec.id, path: w.path, cleared });
     }
     const freed = cleared.length ? ` Its build caches (${cleared.join(', ')}) were cleared to save space, and get built again if it carries on.` : '';
+    if (again) {
+      again.reason = result.reason;
+      return;
+    }
     if (deleted) {
       this.notice('info', `"${rec.title}" was deleted, but its worktree at ${w.path} and branch ${w.branch} stay: ${result.reason}. ${how}${freed}`);
       return;
@@ -734,6 +885,37 @@ export const worktreesPart = {
 };
 
 export type WorktreesPart = RunnerPart<typeof worktreesPart>;
+
+// A worktree the daily sweep left, and why.
+type Stayed = { st: ThreadState; w: WorktreeRecord; reason: string };
+
+// How long a thread is archived before its worktree that stays is asked about.
+export const ASK_AFTER_MS = 2 * 86_400_000;
+
+// The daily cleanup: archived threads' worktrees that stayed get another
+// go (sweepArchivedWorktrees). Ten minutes after start, then every day.
+export function startArchivedWorktreeSweep(runner: Runner, log: Logger): () => void {
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runner.sweepArchivedWorktrees();
+    } catch (e) {
+      log.warn('archived worktree sweep failed', { error: String(e) });
+    } finally {
+      running = false;
+    }
+  };
+  const first = setTimeout(() => void run(), 10 * 60_000);
+  const timer = setInterval(() => void run(), 24 * 3_600_000);
+  first.unref();
+  timer.unref();
+  return () => {
+    clearTimeout(first);
+    clearInterval(timer);
+  };
+}
 
 // A slot a thread works in that isn't its own any more (lentFolder): the
 // slot, its repo's main checkout, and what became of it, for the notes.

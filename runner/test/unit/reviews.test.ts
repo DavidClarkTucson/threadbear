@@ -75,6 +75,10 @@ test('response queues after busy turn, includes metadata and duplicate retries n
   const result=h.runner.respondReview(thread.id,review.id,review.revision,draft);
   assert.equal(h.adapter.last.sent.length,1);
   assert.equal(h.store.load(thread.id)?.queue.length,1);
+  // What the app shows meanwhile (Mike, 1 Dec 2026: a second pick showed nowhere for 40 s).
+  assert.match(result.queued!.text,/Picked B/);
+  assert.equal(result.queued!.text,h.store.load(thread.id)!.queue[0].text);
+  assert.equal(result.queued!.afterSeq,h.runner.get(thread.id).lastSeq);
   assert.deepEqual(h.runner.respondReview(thread.id,review.id,review.revision,draft),result);
   assert.throws(()=>h.runner.respondReview(thread.id,review.id,1,{pickedId:'A',notes:{}}),/answered/i);
   h.adapter.last.result(); await tick();
@@ -82,6 +86,7 @@ test('response queues after busy turn, includes metadata and duplicate retries n
   const messages=h.runner.events(thread.id,{limit:1000}).events.filter(e=>e.type==='user.message');
   assert.equal(messages.length,2);
   const reply=messages[1];
+  assert.equal(reply.text,result.queued!.text,"the words the app's queued bubble lands on");
   assert.equal(reply.reviewId,review.id);
   assert.deepEqual(reply.reviewResponse,draft);
   assert.match(reply.text,/Account picker/);
@@ -93,13 +98,25 @@ test('response queues after busy turn, includes metadata and duplicate retries n
   assert.equal(h.runner.get(thread.id).pendingReviews,undefined);
 });
 
+test('an answer that starts a turn at once has no queued bubble to show', () => {
+  const {h,thread,input}=fixture();
+  const {review}=h.runner.createReview(thread.id,input);
+  h.adapter.last.result();
+  const result=h.runner.respondReview(thread.id,review.id,review.revision,{pickedId:'A',notes:{}});
+  assert.equal(result.queued,undefined);
+  assert.equal(h.adapter.last.sent.at(-1)!.text.includes('Picked A'),true);
+});
+
 test('accepted review reply survives restart before a busy turn finishes', async () => {
   const {h,thread,input}=fixture();
   const {review}=h.runner.createReview(thread.id,input);
   const draft={pickedId:'A',notes:{}};
   const sent=h.runner.respondReview(thread.id,review.id,review.revision,draft);
+  assert.ok(sent.queued,'behind the running turn');
   const again=h.restart(); await tick();
-  assert.deepEqual(again.runner.respondReview(thread.id,review.id,0,draft),sent);
+  // It went once the new runner was up, so nothing's left to show as queued.
+  const {queued:_,...rest}=sent;
+  assert.deepEqual(again.runner.respondReview(thread.id,review.id,0,draft),rest);
   assert.equal(again.adapter.last.sent.length,1);
   assert.match(again.adapter.last.sent[0].text,/Picked A/);
   assert.equal(again.runner.events(thread.id,{limit:1000}).events.filter(e=>e.type==='user.message'&&e.reviewId===review.id).length,1);
@@ -226,8 +243,11 @@ test('review reply survives a failed turn.started append after its user.message 
   const log=h.store.log(thread.id);
   const append=log.append.bind(log);
   log.append=(event)=>{if(event.type==='turn.started') throw new Error('disk full');append(event)};
-  h.runner.respondReview(thread.id,review.id,0,{pickedId:'B',notes:{}});
+  const result=h.runner.respondReview(thread.id,review.id,0,{pickedId:'B',notes:{}});
   assert.equal(h.adapter.last.sent.length,1,'no second message reached the CLI');
+  const live=(h.runner as unknown as {threads: Map<string, {rec: {queue: unknown[]}}>}).threads.get(thread.id)!;
+  assert.equal(live.rec.queue.length,1,'still to go');
+  assert.equal(result.queued,undefined,'its row is in the thread already: no bubble as well');
   log.append=append;
   const again=h.restart();await tick();
   assert.equal(again.adapter.last.sent.length,1);
@@ -416,6 +436,20 @@ test('a shot can be a video or an HTML page: copied with a still, and the page b
   assert.throws(()=>h.runner.createReview(thread.id,{title:'Bad',options:[{id:'X',title:'Text',path:notes}]}),/video \(MP4, MOV\), sound \(MP3, M4A, AAC, WAV\) or HTML page/);
 });
 
+// Two MPEG-1 layer III frames at 128 kbps, 44.1 kHz: 417 bytes each.
+function mp3Frames(): Buffer {
+  const frame = Buffer.alloc(417);
+  frame.set([0xff, 0xfb, 0x90, 0x64]);
+  return Buffer.concat([frame, frame]);
+}
+
+// Two ADTS (AAC) frames of 20 bytes, no CRC.
+function adtsFrames(): Buffer {
+  const frame = Buffer.alloc(20);
+  frame.set([0xff, 0xf1, 0x50, 0x80, 20 >> 3, (20 & 7) << 5 | 0x1f, 0xfc]);
+  return Buffer.concat([frame, frame]);
+}
+
 // Mike, 24 Nov: comparing music beds and sounds as options.
 function fakeSounds(): Record<string, Buffer> {
   const wav = Buffer.alloc(44);
@@ -426,11 +460,11 @@ function fakeSounds(): Record<string, Buffer> {
   m4a.writeUInt32BE(16, 0);
   m4a.write('ftypM4A ', 4, 'ascii');
   return {
-    'bed.mp3': Buffer.concat([Buffer.from('ID3\x04\0\0\0\0\0\0', 'latin1'), Buffer.alloc(16)]),
-    'frames.mp3': Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(16)]),
+    'bed.mp3': Buffer.concat([Buffer.from('ID3\x04\0\0\0\0\0\0', 'latin1'), mp3Frames()]),
+    'frames.mp3': mp3Frames(),
     'bed.m4a': m4a,
     'isom.m4a': fakeMp4(),
-    'raw.aac': Buffer.concat([Buffer.from([0xff, 0xf1, 0x50, 0x80]), Buffer.alloc(16)]),
+    'raw.aac': adtsFrames(),
     'ding.wav': wav,
   };
 }
@@ -943,4 +977,24 @@ test('canvas: a moved review keeps marks that fit and none of its cut-outs; reco
   const queued = st.rec.queue.find(q => q.turnId === 't-m') as Queued;
   assert.deepEqual(queued.images, []);
   assert.equal(queued.reviewResponse.marks![0].image, undefined);
+});
+
+
+test('HTML imports and moved reviews keep the full 10 MiB offline page limit', (t) => {
+  t.mock.method(stills, 'quickLook', () => undefined);
+  const { h, thread } = fixture();
+  const page = path.join(h.home, 'large.html');
+  const bytes = Buffer.alloc(10 * 1024 * 1024, ' ');
+  bytes.write('<!doctype html><meta charset="utf-8"><button>Try it</button>');
+  fs.writeFileSync(page, bytes);
+  const { review } = h.runner.createReview(thread.id, {title: 'Large offline page', options: [{id: 'A', title: 'Full page', path: page}]});
+  const media = review.options[0]!.shots![0]!.media!;
+  assert.equal(fs.statSync(media.path).size, bytes.length);
+  const root = h.store.mediaDir(thread.id);
+  const moved = fitReview(review, {threadId: thread.id, now: root, final: root})!;
+  assert.equal(moved.options[0]!.shots![0]!.media?.path, media.path);
+  fs.appendFileSync(page, 'x');
+  assert.throws(() => h.runner.createReview(thread.id, {title: 'Too large', options: [{id: 'A', title: 'Oversize', path: page}]}), /at most 10 MB/);
+  fs.appendFileSync(media.path, Buffer.alloc(1025));
+  assert.equal(fitReview(review, {threadId: thread.id, now: root, final: root})!.options[0]!.shots![0]!.media, undefined);
 });

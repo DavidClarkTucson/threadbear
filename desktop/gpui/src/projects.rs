@@ -23,7 +23,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use threadbear_core::inbox::{Project as Membership, ThreadSummary};
+use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::projects::{self as rules, Project, TextField, Update};
 
 /// The projects' state in the app (`Threadbear::projects`).
@@ -44,6 +44,10 @@ pub(crate) struct ProjectsState {
     pub(crate) busy: HashSet<String>,
     /// The sidebar's Archived projects, unfolded.
     pub(crate) archived_open: bool,
+    /// Projects whose threads are expanded in the sidebar. Projects start
+    /// collapsed so the list stays compact; clicking a project's count or
+    /// chevron unfolds its threads.
+    pub(crate) expanded: HashSet<String>,
     /// How many archived threads each project shows in the sidebar.
     pub(crate) archived_shown: HashMap<String, usize>,
     /// What's under the pointer in the project views (a heading, a card, a
@@ -91,8 +95,6 @@ pub(crate) enum ProjectAction {
     Open(String),
     Archive(String, bool),
     Notion(String),
-    /// Make it a part of the second, or its own project again with "".
-    Parent(String, String),
     Merge(String, String),
     CopyId(String),
     Delete(String),
@@ -118,6 +120,9 @@ impl Threadbear {
                 self.projects.open = None;
             }
         }
+        self.projects
+            .expanded
+            .retain(|id| id == rules::UNFILED_ID || self.projects.list.iter().any(|p| &p.id == id));
     }
 
     pub(crate) fn project(&self, id: &str) -> Option<&Project> {
@@ -225,9 +230,10 @@ impl Threadbear {
             self.replace_project(guess);
         }
         cx.notify();
-        let (client, params, id) = (self.client.clone(), update.params(id), id.to_owned());
+        let id = id.to_owned();
+        let going = crate::call_action(self.client.clone(), "projects.update", update.params(&id));
         cx.spawn(async move |this, cx| {
-            let res = call(client, "projects.update", params).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
                 match res {
                     Ok(v) => {
@@ -284,9 +290,14 @@ impl Threadbear {
             self.projects.open = None;
         }
         cx.notify();
-        let (client, id) = (self.client.clone(), id.to_owned());
+        let id = id.to_owned();
+        let going = crate::call_action(
+            self.client.clone(),
+            "projects.delete",
+            json!({ "projectId": id }),
+        );
         cx.spawn(async move |this, cx| {
-            let res = call(client, "projects.delete", json!({ "projectId": id })).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
                 if let Err(e) = res {
                     if this.project(&id).is_none() {
@@ -487,9 +498,9 @@ impl Threadbear {
             }
         }
         cx.notify();
-        let client = self.client.clone();
+        let going = crate::call_action(self.client.clone(), "projects.create", params);
         cx.spawn(async move |this, cx| {
-            let res = call(client, "projects.create", params).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
                 this.projects.busy.remove("new");
                 match res {
@@ -623,9 +634,9 @@ impl Threadbear {
         if let Some(path) = path {
             params["path"] = json!(path);
         }
-        let client = self.client.clone();
+        let going = crate::call_action(self.client.clone(), "projects.setIcon", params);
         cx.spawn(async move |this, cx| {
-            let res = call(client, "projects.setIcon", params).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
                 this.projects.busy.remove(&key);
                 match res {
@@ -657,10 +668,22 @@ impl Threadbear {
             self.projects.busy.insert(key.clone());
             cx.notify();
         }
-        let client = self.client.clone();
         let params = json!({ "projectId": id, "force": force });
+        let going = if force {
+            Some(crate::call_action(
+                self.client.clone(),
+                "projects.refreshTasks",
+                params.clone(),
+            ))
+        } else {
+            None
+        };
+        let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let res = call(client, "projects.refreshTasks", params).await;
+            let res = match going {
+                Some(going) => going.await,
+                None => call(client, "projects.refreshTasks", params).await,
+            };
             this.update(cx, |this, cx| {
                 this.projects.busy.remove(&key);
                 match res {
@@ -731,38 +754,103 @@ impl Threadbear {
         remove: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        let before = self.threads.get(thread).and_then(|t| t.projects.clone());
+        let before = self.threads.get(thread).cloned();
         let titles: HashMap<String, String> = self
             .projects
             .list
             .iter()
             .map(|p| (p.id.clone(), p.title.clone()))
             .collect();
-        let guess = rules::changing(before.as_deref().unwrap_or(&[]), &add, &remove, |id| {
-            titles.get(id).cloned()
-        });
+        let guess = rules::changing(
+            before
+                .as_ref()
+                .and_then(|t| t.projects.as_deref())
+                .unwrap_or(&[]),
+            &add,
+            &remove,
+            |id| titles.get(id).cloned(),
+        );
         if let Some(t) = self.threads.get_mut(thread).map(std::sync::Arc::make_mut) {
             t.projects = (!guess.is_empty()).then(|| guess.clone());
         }
+        let token = match (&before, self.threads.get(thread)) {
+            (Some(b), Some(a)) => self.pending_updates.begin(b, a, false),
+            _ => None,
+        };
+        if token.is_some() {
+            self.notify_panes_summary(thread, cx);
+        }
         cx.notify();
-        let client = self.client.clone();
         let thread = thread.to_owned();
         let params = json!({ "threadId": thread, "add": add, "remove": remove });
+        let going = crate::call_action(self.client.clone(), "threads.setProjects", params);
         cx.spawn(async move |this, cx| {
-            let res = call(client, "threads.setProjects", params).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
                 match res {
                     Ok(v) => {
-                        if let Ok(t) = serde_json::from_value::<ThreadSummary>(v["thread"].clone())
-                        {
-                            this.store_reply_summary(t);
+                        let reply = v
+                            .get("thread")
+                            .and_then(|t| serde_json::from_value::<ThreadSummary>(t.clone()).ok());
+                        match token {
+                            Some(tok) => {
+                                let current = this.threads.get(&thread).cloned();
+                                let outcome = this.pending_updates.confirm(
+                                    &thread,
+                                    tok,
+                                    current.as_deref(),
+                                    reply.as_ref(),
+                                    crate::now_ms(),
+                                );
+                                if outcome.was_current && !outcome.applied.is_empty() {
+                                    if let Some(t) =
+                                        this.threads.get_mut(&thread).map(std::sync::Arc::make_mut)
+                                    {
+                                        threadbear_core::pending_updates::apply_fields(
+                                            t,
+                                            &outcome.applied,
+                                        );
+                                    }
+                                    this.notify_panes_summary(&thread, cx);
+                                }
+                            }
+                            None => {
+                                if let Some(reply) = reply {
+                                    if let Some(current) = this.threads.get(&thread).cloned() {
+                                        if let Some(val) =
+                                            this.pending_updates.confirm_untracked_projects(
+                                                &current,
+                                                &reply,
+                                                crate::now_ms(),
+                                            )
+                                        {
+                                            if let Some(t) = this
+                                                .threads
+                                                .get_mut(&thread)
+                                                .map(std::sync::Arc::make_mut)
+                                            {
+                                                threadbear_core::pending_updates::apply_fields(
+                                                    t,
+                                                    &[val],
+                                                );
+                                            }
+                                            this.notify_panes_summary(&thread, cx);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     Err(e) => {
-                        if let Some(t) = this.threads.get_mut(&thread).map(std::sync::Arc::make_mut)
-                        {
-                            if same_memberships(t.projects.as_deref().unwrap_or(&[]), &guess) {
-                                t.projects = before;
+                        if let Some(tok) = token {
+                            let rollback = this.pending_updates.fail(&thread, tok, crate::now_ms());
+                            if !rollback.is_empty() {
+                                if let Some(t) =
+                                    this.threads.get_mut(&thread).map(std::sync::Arc::make_mut)
+                                {
+                                    threadbear_core::pending_updates::apply_fields(t, &rollback);
+                                }
+                                this.notify_panes_summary(&thread, cx);
                             }
                         }
                         this.show_error(e.message, cx);
@@ -790,10 +878,10 @@ impl Threadbear {
         }
         window.push_notification("Asking the librarian to look…", cx);
         cx.notify();
-        let client = self.client.clone();
         let params = json!({ "threadId": thread });
+        let going = crate::call_action(self.client.clone(), "librarian.run", params);
         cx.spawn(async move |this, cx| {
-            let res = call(client, "librarian.run", params).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
                 this.projects.busy.remove(&key);
                 match res {
@@ -921,30 +1009,6 @@ impl Threadbear {
             "checklist",
             act(ProjectAction::Notion(id.clone())),
         ));
-        // Parts, one level: only a project with no parts of its own can be
-        // one, and only of a project that isn't a part itself.
-        if project.parent_id.is_some() {
-            rows.push(MenuRow::item(
-                "Make Its Own Project",
-                "square.on.square",
-                act(ProjectAction::Parent(id.clone(), String::new())),
-            ));
-        } else {
-            let parents = rules::possible_parents(&self.projects.list, project);
-            if !parents.is_empty() {
-                let children = parents
-                    .into_iter()
-                    .map(|p| {
-                        MenuRow::item(
-                            p.title.clone(),
-                            "folder",
-                            act(ProjectAction::Parent(id.clone(), p.id.clone())),
-                        )
-                    })
-                    .collect();
-                rows.push(MenuRow::submenu("Make a Part of", "square.stack", children));
-            }
-        }
         let others: Vec<&Project> = self
             .projects
             .list
@@ -1020,14 +1084,6 @@ impl Threadbear {
                 cx,
             ),
             ProjectAction::Notion(id) => self.link_project_notion(&id, window, cx),
-            ProjectAction::Parent(id, parent) => self.update_project(
-                &id,
-                Update {
-                    parent_id: Some(parent),
-                    ..Default::default()
-                },
-                cx,
-            ),
             ProjectAction::Merge(id, into) => self.merge_project(&id, &into, window, cx),
             ProjectAction::CopyId(id) => cx.write_to_clipboard(ClipboardItem::new_string(id)),
             ProjectAction::Delete(id) => self.delete_project(&id, window, cx),
@@ -1242,9 +1298,10 @@ impl Threadbear {
             editing.saving = true;
         }
         let client = self.client.clone();
+        let going = crate::call_action(client.clone(), "projects.update", params);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = call(client.clone(), "projects.update", params).await;
+            let result = going.await;
             // The update notification can race the failed save. Read the
             // current version so the editor can show exactly what changed.
             let current = if result.is_err() {
@@ -1354,31 +1411,15 @@ impl Threadbear {
             return Value::Null;
         };
         let threads = rules::threads_in(&project.id, self.threads.values().map(|t| &**t));
-        let sections = rules::Sections::build(
-            &self.projects.list,
-            self.threads.values().map(|t| &**t),
-            now_ms(),
-        );
         json!({
             "id": project.id,
             "title": project.title,
-            "parent": project.parent_id.as_deref().and_then(|p| self.project(p)).map(|p| p.title.clone()),
-            "parts": sections.parts_of(&project.id).iter().map(|s| s.project.title.clone()).collect::<Vec<_>>(),
             "folders": project.folders,
             "threads": threads.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
             "patches": rules::patches_across(project, &threads).iter().map(|(p, _)| p.id.clone()).collect::<Vec<_>>(),
             "archived": project.archived,
         })
     }
-}
-
-/// Two thread memberships say the same thing (the guess is still what's
-/// there, so a refusal can put back what was).
-fn same_memberships(a: &[Membership], b: &[Membership]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(x, y)| x.id == y.id && x.pinned == y.pinned && x.by == y.by)
 }
 
 /// `ProjectIconView`: the project's picture, else its symbol, else the title's
@@ -1446,8 +1487,8 @@ pub(crate) fn project_icon(
 
 /// The projects' scripted commands, the Swift app's names and shapes
 /// (app/README.md): `project` opens (or with `close` shuts) a project's page,
-/// by `id` or `title`, `newThread` being its New Thread; `projectParent`
-/// makes one a part of another; `search` with `projects` types in the
+/// by `id` or `title`, `newThread` being its New Thread; `search` with
+/// `projects` types in the
 /// Projects page's search and says the cards it leaves.
 #[cfg(feature = "automation")]
 pub(crate) fn automation(
@@ -1509,34 +1550,6 @@ pub(crate) fn automation(
             }
             let _ = window;
             Ok(json!("ok"))
-        }
-        "projectParent" => {
-            let key = cmd["title"]
-                .as_str()
-                .ok_or("give a project's title or id as title")?;
-            let id = find(cx, key).ok_or("give a project's title or id as title")?;
-            let wanted = cmd["parent"].as_str().unwrap_or("");
-            let parent = if wanted.is_empty() {
-                String::new()
-            } else {
-                find(cx, wanted).ok_or_else(|| format!("no project {wanted}"))?
-            };
-            app.update(cx, |t, cx| {
-                t.update_project(
-                    &id,
-                    Update {
-                        parent_id: Some(parent),
-                        ..Default::default()
-                    },
-                    cx,
-                )
-            });
-            let now = app
-                .read(cx)
-                .project(&id)
-                .and_then(|p| p.parent_id.clone())
-                .unwrap_or_else(|| "its own".into());
-            Ok(json!(format!("ok {now}")))
         }
         "search" => {
             let words = cmd["text"].as_str().unwrap_or("").to_owned();

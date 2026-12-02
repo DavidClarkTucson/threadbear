@@ -17,13 +17,16 @@ import {
   findPool,
   limitWhy,
   loginOk,
+  isBackup,
   nextLogin,
+  parseResetIn,
   pickInPool,
   poolForFolder,
   poolLine,
   poolProviders,
   readPools,
   roomWait,
+  standInFor,
   validatePools,
 } from '../../src/pools.ts';
 
@@ -208,6 +211,26 @@ test('backAt and blockedUntil: when a login has room again', () => {
   assert.equal(backAt(acct('a', { five: 50, week: 3 }), NOW), undefined);
   assert.equal(blockedUntil(acct('a', { five: 0, resets: 30 }), NOW), NOW + 30 * 60_000);
   assert.equal(blockedUntil(acct('a'), NOW), NOW + UNKNOWN_WAIT_MS);
+  // Relative reset times in usage-limit error messages (e.g. Antigravity's
+  // "Your limit will reset in 2 days, 17 hours."), safely capped at 7 days.
+  assert.equal(parseResetIn('Your limit will reset in 2 days, 17 hours.'), (2 * 24 + 17) * 3600_000);
+  assert.equal(parseResetIn('Resets in 1h32m53s.'), (3600 + 32 * 60 + 53) * 1000);
+  assert.equal(parseResetIn('Your limit will reset in 5 minutes and 30 seconds.'), (5 * 60 + 30) * 1000);
+  assert.equal(parseResetIn('Your limit will reset in 999 days.'), 7 * 24 * 3600_000);
+  assert.equal(parseResetIn('Your limit will reset in 2 months.'), undefined);
+  assert.equal(parseResetIn('Your limit will reset in a few minutes or so.'), undefined);
+  assert.equal(
+    blockedUntil(acct('a'), NOW, 'antigravity-main is out of Gemini usage (Usage Limit Reached: Your limit will reset in 2 days, 17 hours).'),
+    NOW + (2 * 24 + 17) * 3600_000,
+  );
+  // Exhausted main window's exact reset beats message text; stale non-zero windows defer to message text.
+  assert.equal(blockedUntil(acct('a', { five: 0, resets: 30 }), NOW, 'Your limit will reset in 2 days, 17 hours.'), NOW + 30 * 60_000);
+  assert.equal(blockedUntil(acct('a', { five: 50, resets: 30 }), NOW, 'Your limit will reset in 2 days, 17 hours.'), NOW + (2 * 24 + 17) * 3600_000);
+  // standInFor works for signed-out Codex logins as well as Claude.
+  const codexOut = { ...acct('codex-main', { provider: 'codex', week: 80 }), signedOut: true };
+  const codexOk = acct('codex-2', { provider: 'codex', week: 40 });
+  const codexPool: Pool = { id: 'codex', title: 'Codex', accountIds: ['codex-main', 'codex-2'] };
+  assert.deepEqual(standInFor([codexPool], [codexOut, codexOk], 'codex-main', '/tmp'), { poolId: 'codex', accountId: 'codex-2' });
 });
 
 test('limitWhy and poolLine: the words in move notes and list_accounts', () => {
@@ -218,4 +241,41 @@ test('limitWhy and poolLine: the words in move notes and list_accounts', () => {
   const line = poolLine(CLAUDE, [acct('claude-main', { five: 61 }), acct('claude-1'), acct('claude-3', { five: 0, blocked: true, resets: 60 })], NOW);
   assert.match(line, /^claude-main 61%, claude-1 room unknown, claude-3 out until \S/);
   assert.match(poolLine({ id: 'x', title: 'X', accountIds: ['gone'] }, [], NOW), /gone \(not found\)/);
+});
+
+
+test('nextLogin keeps the provider, then tries main providers before backups in pool order', () => {
+  const accounts: Account[] = [
+    acct('c', { week: 0, blocked: true }),
+    { ...acct('g', { week: 87 }), provider: 'grok' },
+    acct('x', { provider: 'codex', week: 30 }),
+  ];
+  const pool: Pool = { id: 'main', title: 'Main', accountIds: ['c', 'g', 'x'] };
+  assert.deepEqual(nextLogin(pool, accounts, { accountId: 'c', provider: 'claude' }, NOW), { accountId: 'x', provider: 'codex' });
+});
+
+
+test('backup defaults, explicit true/false, and old configs parse without migration', () => {
+  const accounts: Account[] = [acct('c'), { ...acct('g'), provider: 'grok' }, { ...acct('o'), provider: 'opencode' }];
+  const old = readPools({ pools: [{ id: 'p', title: 'P', accountIds: ['c', 'g', 'o'] }] }, accounts)[0];
+  assert.deepEqual(accounts.map((a) => isBackup(old, a)), [false, true, true]);
+  const raw = { ...old, backup: { c: true, g: false, o: false } };
+  const parsed = validatePools([raw], accounts);
+  assert.ok('pools' in parsed);
+  assert.deepEqual(accounts.map((a) => isBackup(parsed.pools[0], a)), [true, false, false]);
+  assert.ok('error' in validatePools([{ ...raw, backup: { c: 'yes' } }], accounts));
+  assert.ok('error' in validatePools([{ ...raw, backup: { missing: true } }], accounts));
+});
+
+test('same provider wins even on backup; main and backup provider order is stable', () => {
+  const accounts: Account[] = [acct('c', { week: 0, blocked: true }), acct('b', { week: 40 }),
+    { ...acct('g', { week: 87 }), provider: 'grok' }, acct('x', { provider: 'codex', week: 50 })];
+  const pool: Pool = { id: 'p', title: 'P', accountIds: ['c', 'b', 'g', 'x'], backup: { b: true } };
+  assert.equal(nextLogin(pool, accounts, { accountId: 'c', provider: 'claude' }, NOW).accountId, 'b');
+  accounts[1].signedOut = true;
+  assert.equal(nextLogin(pool, accounts, { accountId: 'c', provider: 'claude' }, NOW).accountId, 'x');
+  pool.backup!.x = true;
+  assert.equal(nextLogin(pool, accounts, { accountId: 'c', provider: 'claude' }, NOW).accountId, 'g');
+  pool.backup!.g = false;
+  assert.equal(nextLogin(pool, accounts, { accountId: 'c', provider: 'claude' }, NOW).accountId, 'g');
 });

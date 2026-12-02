@@ -133,8 +133,7 @@ whole or for one of those names, `globalThis.process` as a value,
 plain harmless name or `Reflect` handed on, `getOwnPropertyDescriptors`,
 `process.binding`, `node:test`, `{ __proto__: f }`, `WebAssembly`, or
 `process`, `globalThis` and the like used as values, as in
-`Object.entries(process)`), in the patch file or a helper, one the runner
-can't parse, or one that reaches more than 100 local files. Loads are read
+`Object.entries(process)`), starts programs directly (`child_process`, `execa`, `shelljs`, `Bun`, `Deno`, `process.execve`), or computes `actions`/`hooks`/`worktree` commands at runtime or via getters (each command is statically bound by text and SHA-256), in the patch or a helper, can't parse, or reaches >100 local files. Loads are read
 from the parsed syntax (oxc), so comments and strings don't count either way. `patches.trust` can't trust it; changing it to plain
 imports can. An agent's Edit or Write to a helper carries on the trusted
 patches that import it, as it does for the patch file (only with the
@@ -940,3 +939,62 @@ by asking `panels.render` now and then while it's on screen, a `list`
 panel the same way (when it's shown and every 15 seconds while it is), an `html` panel
 the same way in a web view with scripts off and no navigation ("Patches"),
 and an unknown `kind` as a page if it has a `url`.
+
+### Git used for worktrees and deployment
+
+Worktree creation, landing and format replay use the same hostile-repository Git
+boundary as moves: no configured hooks, filters, signing or merge programs run.
+A configured merge driver is replaced by Git's text merge. Repository-scoped
+includes (`include.*` and conditional `includeIf.*`) are refused: they can add a driver only after a new
+worktree exists. Local settings must be passive or explicitly neutralized by this
+wrapper: a setting in a section whose settings run nothing here (`branch.*`,
+`core.*`, `lfs.*` and the like, as tools write them) passes unless its name
+says it names a program or moves a transfer (`*command`, `*helper`, `*proxy`,
+`*hook`, `*filter`, `*bundleuri`); any other setting fails closed with guidance to move it
+to global configuration. `core.protectNTFS` and `core.protectHFS` are always on,
+and a repository that switches either off is refused. Owner-global configuration remains the owner's choice. Network operations
+refuse repository-local URL rewrites and HTTP configuration; move those settings
+to the owner's global configuration when needed. Setup's upstream check uses
+that boundary too.
+
+A fetch, clone, ls-remote or push to a repository on the same machine starts
+git-upload-pack or git-receive-pack there, which read that repository's own
+config (command-line settings don't reach them) and, for a push, run its
+hooks. So the wrapper names that server itself, as a fixed command with its
+own settings (no hooks, no alternate-refs program, no transport of its own),
+and refuses one a caller names (`--upload-pack`, `--receive-pack`, `--exec`,
+clone's `-u`, in any spelling),
+and refuses a transfer that could reach repositories both on this machine and
+across the network. Before any transfer, as a second layer, the wrapper reads every repository the command could
+open: each word of the command and each option's value, and for a fetch, push
+or ls-remote every remote the repo has (including `.git/remotes` and
+`.git/branches` ones), found as Git finds them (`~/` under HOME, `file://`
+decoded, trailing slashes dropped, a relative one read from the repository's
+top folder and `.git` too, each `.git` suffix Git tries, `.git` files followed;
+a `file://` address with `?`, `#` or `%`, or one a URL parser would change, is
+refused). A fetch or push
+whose repository is a path or address uses no remote, so then only it is read.
+It refuses the
+transfer when one says it's a partial clone, has conditional includes or a
+setting it hasn't been checked for; a local push target must be a bare
+repository of its own with only plain settings (no `receive.*`, `lfs.*` or
+`core.worktree`) and no hooks. With no repository named, the ones the branch's
+settings name (`branch.*.remote`, `branch.*.pushRemote`, `remote.pushDefault`)
+are read too. Another user's `~name` path isn't followed, so it
+is refused.
+
+A prepared release merge verifies tip/history and recursive merge-base objects,
+recomputes its stored preview tree in a fresh bare repository without
+configuration or attributes, applies the settled conflict blobs there, and
+fast-forwards to a commit of exactly that tree. Deployment refuses replacement
+refs and grafts, reads the selected commit's original blobs with commit-graphs
+disabled, hashes every traversed commit/tree/blob against its object ID, and
+verifies the installed snapshot's SHA-256 before recording it in
+release.json. Archive export attributes cannot change which files are installed.
+
+Automatic updates verify both object identities and the materialized tracked files
+before executing deployment modules. Automatic launcher restaging starts a helper
+from the trusted running release, materializes committed main in
+`<home>/runner/reinstall/source`, and runs only that snapshot's installer with
+`--stage`. Uncommitted installer or launcher changes in the original checkout
+are not imported by this automatic path.

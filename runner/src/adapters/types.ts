@@ -125,9 +125,10 @@ export type AdapterOutput =
   // aside: titles of windows shown but never deciding the login's room or
   // its block (Gemini's Claude and GPT group: agy-usage.ts).
   | { kind: 'limits'; windows: UsageWindow[]; blocked?: boolean; email?: string; plan?: string; resets?: UsageResets; aside?: string[] }
-  // The version of the CLI process actually running this session (not the
-  // one that created it).
-  | { kind: 'cliVersion'; version: string }
+  // The CLI got going, and the version of the process actually running this
+  // session (not the one that created it) when it says one: Antigravity
+  // doesn't, and a start that never says it got going counts as failed.
+  | { kind: 'cliVersion'; version?: string }
   // The CLI started a turn of its own; `note` says why, when it's known.
   | { kind: 'cliTurn'; note?: string }
   // The Stop hook sent a turn back to call end_turn, as its message is the
@@ -216,6 +217,10 @@ export type ToolApprovalRequest = {
   // under a composer saying Full is the thing Ian hit (13 Nov). Never on
   // a card every mode shows (delete_thread, a raise, a plan).
   fullAllows?: boolean;
+  // Never Auto's card reviewer: what Allow does isn't shown whole here (a
+  // patch whose diff arrives separately, stdin whose bytes aren't sent) or
+  // hands out access lasting past the one call (Codex's turn permissions).
+  noReview?: true;
 };
 
 // mode: the permission mode to switch to as the call goes ahead (approving
@@ -262,6 +267,11 @@ export class SessionNotFoundError extends Error {
   }
 }
 
+// A CLI that exits before returning a TurnResult can still report a usage limit.
+export class SessionUsageLimitError extends Error {
+  override name = 'SessionUsageLimitError';
+}
+
 export interface AgentSession {
   // Starts a turn, or, sent while one runs, goes into it (steering): the
   // CLI then lists it in TurnResult.answered or counts it in queuedTurns.
@@ -278,9 +288,10 @@ export interface AgentSession {
   // For end_turn's handler: whether a message sent into the running turn is
   // one the CLI hasn't handed to the agent yet, so the call being handled was
   // written without it. Each call counts as a refusal for the messages still
-  // waiting, and a message is refused for twice at most: the refusal is what
-  // it is handed over with. Only on an adapter whose CLI says when it hands
-  // one over.
+  // waiting, and a message is refused for twice at most so a handover that
+  // never arrives cannot hold the turn open. A CLI that can attach the
+  // message hands it over with the refusal; where it cannot (ACP), the runner
+  // keeps the logical turn open and sends the message as the next prompt.
   unreadMessage?(): boolean;
   // Moves the session to another folder from its next turn, in the same
   // native session. Only on adapters with movesFolders.
@@ -379,6 +390,16 @@ export interface AgentAdapter {
   // Whether the CLI starts a turn of its own when background work ends
   // (default true). Codex doesn't, so the runner skips its wake grace.
   readonly wakesAfterTasks?: boolean;
+  // How long the runner waits for that turn after a job ends before taking
+  // it that none is coming (default WAKE_GRACE_MS in runner.ts). OpenCode
+  // opens its turn only once the model starts answering, which can be well
+  // past Claude's few seconds.
+  readonly wakeGraceMs?: number;
+  // When that grace passes with no turn and a shell the last turn ended
+  // waiting on (no end_turn) still unread, the runner sends the agent a
+  // message to read it and carry on (Runner.nudgeUnreadShells). OpenCode's
+  // wakes have been lost; Claude's haven't, so it isn't nudged.
+  readonly nudgesUnreadShells?: boolean;
   // Archives the native session in the CLI's own app when the thread is
   // archived or deleted here. Best effort.
   archive?(account: Account, nativeSessionId: string): Promise<void>;

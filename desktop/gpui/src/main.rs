@@ -82,7 +82,6 @@ mod hang_watch;
 mod header;
 mod hello;
 mod highlights;
-mod highlights_board;
 mod highlights_project;
 mod highlights_store;
 mod home_page;
@@ -95,6 +94,7 @@ mod live_pages;
 mod long_thread;
 mod mac_switch;
 mod media_view;
+mod memory_vault;
 mod milestones;
 mod move_sheet;
 mod native_text;
@@ -103,14 +103,17 @@ mod notify;
 mod open_anything;
 mod open_gate;
 mod open_motion;
+mod page_data;
 mod pane_cache;
 mod pane_store;
 mod patch_icons;
 mod patches;
 mod pinned_panels;
+mod popup_host;
 mod pr_view;
 mod prefs;
 mod project_page;
+mod project_tasks;
 mod projects;
 mod projects_list;
 mod projects_page;
@@ -251,6 +254,35 @@ pub async fn call(
         })
 }
 
+/// A user action (a button press, card answer, toggle, create, save or edit)
+/// that waits for the runner when a restart is under way instead of failing at
+/// once with "Not connected to the runner". Its place in restart order is taken
+/// synchronously where the click is handled, so call this before `cx.spawn`
+/// and await the returned future inside the task.
+pub fn call_action(
+    client: Arc<Client>,
+    method: impl Into<String>,
+    params: Value,
+) -> impl std::future::Future<Output = Result<Value, RpcError>> + 'static {
+    let method = method.into();
+    let place = client.place_for(&method, &params);
+    async move {
+        RT.spawn(async move {
+            client
+                .call_in_restart_order_at(place, &method, params, Arc::new(|_| {}))
+                .await
+        })
+        .await
+        .unwrap_or_else(|e| {
+            Err(RpcError {
+                code: -1,
+                message: e.to_string(),
+                data: None,
+            })
+        })
+    }
+}
+
 /// `threads.update` (a rename, a pick, an archive) for a thread: one of this
 /// runner's goes in restart order while it's connected (`inRestartOrder`),
 /// so a pick the restarting runner turns away goes again on the new one,
@@ -338,6 +370,9 @@ fn initial_bounds(settings: &Settings, cx: &App) -> Bounds<Pixels> {
 static ALLOCATOR: svg_worker::Capped = svg_worker::Capped;
 
 fn main() {
+    // make-bundle.sh asking for the web runtime in a bundle: does that and
+    // exits (web_runtime.rs).
+    web_runtime::put_in_bundle_if_asked();
     // Started again to draw one picture's SVG: does that and exits, before
     // anything else (svg_worker.rs).
     svg_worker::serve_if_asked();
@@ -383,6 +418,13 @@ fn main() {
                 .with_idle_timeout(std::time::Duration::from_secs(10));
         });
         native_text::init(cx);
+        // Up on a text box's first line goes to the start and Down on its
+        // last line to the end, as every Mac text view does; the kit leaves
+        // the caret where it is, as Windows edit boxes do (vendor/gpui-base,
+        // movement.rs).
+        cx.set_global(gpui_kit::base::input::ArrowsReachEnds(cfg!(
+            target_os = "macos"
+        )));
         // Every window's colours as sRGB, before the first opens (colour_space.rs).
         colour_space::install(cx);
         composer_media::install(cx);
@@ -397,6 +439,8 @@ fn main() {
         // Videos and PDFs in the system's views: their calls back (a PDF's
         // links, to the open gate) and the menus they hide under.
         media_view::init(cx);
+        // Reusable floating popup window for dropdown menus over native views.
+        popup_host::init(cx);
         let mut settings = Settings::load();
         // The Swift app's settings and drafts, brought across once, before
         // anything reads them (swift_import.rs).

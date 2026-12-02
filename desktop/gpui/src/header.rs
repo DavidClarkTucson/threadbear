@@ -13,8 +13,9 @@ use crate::tips::Tip as _;
 use crate::{call, icons};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
@@ -124,7 +125,8 @@ fn cli_failure_key(cli: &threadbear_core::updates::CliStatus) -> String {
 pub(crate) struct LimitAdvice {
     pub(crate) text: String,
     /// The logins it could carry on with now, best first, each with its
-    /// row in the Continue now on menu: "mike (78% left)".
+    /// title: "mike (78% left)". Continue now opens the picker on the
+    /// first's pool.
     pub(crate) targets: Vec<(String, String)>,
     /// A turn stopped at the limit (or the thread is waiting for room), so
     /// there's something to carry on: the box offers to do it by itself.
@@ -132,7 +134,7 @@ pub(crate) struct LimitAdvice {
     /// through the backend yet.
     pub(crate) stopped: bool,
     /// A turn stopped at the limit, or it's waiting for room, on any
-    /// runner: Continue now on asks it to carry on there at once
+    /// runner: a pick from Continue now asks it to carry on there at once
     /// (`carryOn`), which another runner's thread takes through the backend
     /// too (API 77). Without it, a thread whose Carry on by itself is off
     /// moved to the new login and sat there (Codex's review, 13 Nov).
@@ -508,6 +510,59 @@ impl Threadbear {
         cx.notify();
     }
 
+    /// A menu's Rename: a small box over the window that renames that thread
+    /// where it is. The bar's title only shows the open thread, and not at
+    /// all when its panel's title is hidden, so opening the thread to edit it
+    /// there switched away from what Mike was on (ryryo, 29 Nov).
+    pub(crate) fn rename_in_box(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self.threads.get(&id).map(|t| t.title.clone()) else {
+            return;
+        };
+        let field = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Thread title")
+                .default_value(title)
+        });
+        crate::unsent::watch_in(&field, "the rename box", Some(id.clone()), cx);
+        // Selected, so typing replaces it, as in the bar.
+        field.update(cx, |s, cx| s.select_all(window, cx));
+        let (entity, typed) = (cx.entity().downgrade(), field.clone());
+        // Return is the dialog's OK and Escape its Cancel: the field passes
+        // both on. The new name shows at once (`rename_thread`).
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (entity, field, id) = (entity.clone(), typed.clone(), id.clone());
+            dialog
+                .title("Rename thread")
+                .width(px(380.))
+                .child(
+                    div()
+                        .id("rename-box")
+                        .tip("Return saves, Escape cancels")
+                        .child(Input::new(&typed)),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Rename")
+                        .show_cancel(true),
+                )
+                .on_ok(move |_, _, cx| {
+                    let title = field.read(cx).value().to_string();
+                    entity
+                        .update(cx, |this, cx| this.rename_thread(&id, &title, cx))
+                        .ok();
+                    true
+                })
+        });
+        let handle = field.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        crate::web_panels::keyboard_to_app(window);
+    }
+
     /// Return or clicking away saves, Escape puts it back. A name given here
     /// is Mike's, so the runner won't let a model or an agent rename it after.
     pub(crate) fn finish_rename(&mut self, save: bool, cx: &mut Context<Self>) {
@@ -713,7 +768,7 @@ impl Threadbear {
         let on = share_is_on(thread);
         let link = self.share_link(thread);
         let id = thread.id.clone();
-        let busy = self.share_busy;
+        let busy = self.share_busy.contains(&id);
         let (secondary, bg, border) = (
             style::secondary_text(cx),
             cx.theme().popover,
@@ -747,7 +802,7 @@ impl Threadbear {
                 .when(selected, |s| s.bg(style::primary_opacity(cx, 0.08)))
                 .text_size(px(style::size::LABEL))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if !this.share_busy {
+                    if !this.share_busy.contains(&id) {
                         this.set_share(id.clone(), access, false, cx);
                     }
                 }))
@@ -793,7 +848,7 @@ impl Threadbear {
                     "arrow.triangle.2.circlepath",
                     "Make a new link. The old one stops working.",
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if !this.share_busy {
+                        if !this.share_busy.contains(&id_for_new) {
                             this.set_share(id_for_new.clone(), "link", true, cx)
                         }
                     }),
@@ -927,26 +982,40 @@ impl Threadbear {
         new_link: bool,
         cx: &mut Context<Self>,
     ) {
-        // One at a time: a second New link while the first is on its way
-        // made two, and the link shown first stopped working.
-        if self.share_busy {
+        // One at a time per thread: a second New link while the first is on its
+        // way made two, and the link shown first stopped working.
+        if !self.share_busy.insert(id.clone()) {
             return;
         }
-        let client = self.client.clone();
         let params = json!({ "threadId": id, "access": access, "newLink": new_link });
-        self.share_busy = true;
+        let going = crate::call_action(self.client.clone(), "threads.share", params);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = call(client, "threads.share", params).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
-                this.share_busy = false;
+                this.share_busy.remove(&id);
                 match res {
                     Ok(v) => {
-                        // Another runner's thread stays that runner's,
-                        // shared (the relay answers for it; 23 Nov review).
-                        if let Ok(t) = serde_json::from_value::<ThreadSummary>(v["thread"].clone())
+                        // Apply ONLY the share field (shielded in Settling on
+                        // remote threads) so a slow reply can't overwrite an
+                        // already-settled archive/star/title.
+                        if let Ok(reply) =
+                            serde_json::from_value::<ThreadSummary>(v["thread"].clone())
                         {
-                            this.store_reply_summary(t);
+                            if let Some(current) = this.threads.get(&id).cloned() {
+                                if let Some(val) = this.pending_updates.confirm_untracked_share(
+                                    &current,
+                                    &reply,
+                                    crate::now_ms(),
+                                ) {
+                                    if let Some(t) =
+                                        this.threads.get_mut(&id).map(std::sync::Arc::make_mut)
+                                    {
+                                        threadbear_core::pending_updates::apply_fields(t, &[val]);
+                                    }
+                                    this.notify_panes_summary(&id, cx);
+                                }
+                            }
                         }
                     }
                     Err(e) => this.show_error(e.message, cx),
@@ -1186,7 +1255,7 @@ impl Threadbear {
             };
             if update.state == "failed" {
                 let key = cli_failure_key(cli);
-                if self.dismissed_cli_failures.contains(&key) {
+                if self.new_thread.prefs.dismissed_cli_failures.contains(&key) {
                     continue;
                 }
                 return Some(Banner {
@@ -1285,7 +1354,14 @@ impl Threadbear {
                             "Hide this until it happens again"
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.dismissed_cli_failures.insert(key.clone());
+                            let dismissed = &mut this.new_thread.prefs.dismissed_cli_failures;
+                            if !dismissed.contains(&key) {
+                                // Keep one entry per provider so old failures don't pile up.
+                                let provider = key.split('|').next().unwrap_or_default();
+                                dismissed.retain(|k| k.split('|').next() != Some(provider));
+                                dismissed.push(key.clone());
+                                crate::prefs::save(&this.new_thread.prefs);
+                            }
                             cx.notify();
                         }))
                         .child("Dismiss"),
@@ -1630,20 +1706,29 @@ impl Threadbear {
                 "No"
             }
         });
-        // The button and the login its menu has picked, the first unless
-        // another was chosen; then every login the menu offers.
-        let picked = self
-            .limit_pick
-            .get(&thread.id)
-            .filter(|id| advice.targets.iter().any(|(t, _)| t == *id))
-            .cloned();
-        let button = picked
-            .as_deref()
-            .and_then(|id| advice.targets.iter().find(|(t, _)| t == id))
-            .or(advice.targets.first())
-            .map(|(_, title)| format!("Continue now on {title}"));
+        // Continue now, when there's a login with room, and the one with
+        // most room, whose pool the picker it opens shows first; then
+        // every login with room.
+        let button = advice.targets.first().map(|_| "Continue now");
+        let best = advice.targets.first().map(|(_, title)| title);
         let menu: Vec<&String> = advice.targets.iter().map(|(_, title)| title).collect();
-        json!({ "text": advice.text, "button": button, "logins": menu, "carryOn": carry_on, "reset": advice.reset.as_ref().map(|(id, tip)| json!({ "accountId": id, "tip": tip, "busy": self.resetting.contains(id) })) })
+        json!({ "text": advice.text, "button": button, "best": best, "logins": menu, "carryOn": carry_on, "reset": advice.reset.as_ref().map(|(id, tip)| json!({ "accountId": id, "tip": tip, "busy": self.resetting.contains(id) })) })
+    }
+
+    pub(crate) fn take_reset_offer(
+        &mut self,
+        action: threadbear_core::reset_hint::ResetAction,
+        runner: Option<String>,
+        account: String,
+        cx: &mut Context<Self>,
+    ) {
+        use threadbear_core::reset_hint::{ResetAction, CLAUDE_USAGE_URL};
+        match action {
+            ResetAction::RedeemCodex => self.use_reset_on(runner, account, cx),
+            ResetAction::OpenClaudeUsage => {
+                crate::open_gate::open_web(CLAUDE_USAGE_URL, cx);
+            }
+        }
     }
 
     /// The limit box's Use a reset (`accounts.useReset`): spends one of the
@@ -1675,8 +1760,9 @@ impl Threadbear {
         if let Some(runner) = &runner {
             params["runnerId"] = json!(runner);
         }
+        let going = crate::call_action(client, "accounts.useReset", params);
         cx.spawn(async move |this, cx| {
-            let res = call(client, "accounts.useReset", params).await;
+            let res = going.await;
             this.update(cx, |t, cx| {
                 t.resetting.remove(&key);
                 let logins = match runner.as_deref() {
@@ -1744,9 +1830,13 @@ impl Threadbear {
             return;
         }
         cx.notify();
-        let client = self.client.clone();
+        let going = crate::call_action(
+            self.client.clone(),
+            "accounts.findWork",
+            json!({ "accountId": account }),
+        );
         cx.spawn(async move |this, cx| {
-            let res = call(client, "accounts.findWork", json!({ "accountId": account })).await;
+            let res = going.await;
             this.update(cx, |t, cx| {
                 t.usage.finding_work.remove(&account);
                 match res {
@@ -1795,36 +1885,6 @@ impl Threadbear {
 
     pub(crate) fn switch_account(&mut self, thread: &str, account: String, cx: &mut Context<Self>) {
         self.update_thread(thread, |_| {}, json!({ "accountId": account }), cx);
-    }
-
-    /// The limit box's Continue now on: pins the thread to that login and,
-    /// when its turn stopped at the limit on this Mac, carries on there at
-    /// once (`threads.update` `carryOn`) rather than waiting for a message.
-    pub(crate) fn continue_now_on(
-        &mut self,
-        thread: &str,
-        account: String,
-        carry_on: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let mut change = json!({ "accountId": account });
-        if carry_on {
-            change["carryOn"] = json!(true);
-        }
-        self.limit_pick.remove(thread);
-        // At once, so the box goes and can't be pressed twice: pinned to
-        // that login, and no longer waiting. A refusal puts it back.
-        let to = account;
-        self.update_thread(
-            thread,
-            move |t| {
-                t.account_id = to;
-                t.pool_id = None;
-                t.waiting_for_room = None;
-            },
-            change,
-            cx,
-        );
     }
 
     /// Whether the open thread's last turn failed with its login refused
@@ -2272,10 +2332,11 @@ impl Threadbear {
         // The runner it's shown on, as every send says it (thread.rs, Daybreak 113).
         let runner_id = self.threads.get(&thread).and_then(|t| t.runner_id.clone());
         let params = json!({ "threadId": thread, "accountId": account, "model": REFUSAL_MODEL });
+        let going = crate::call_action(client.clone(), "threads.update", params);
         cx.spawn(async move |this, cx| {
-            let moved = call(client.clone(), "threads.update", params).await;
+            let moved = going.await;
             let sent = match &moved {
-                Ok(v) if v["thread"]["provider"] == "codex" => call(client, "threads.send", json!({ "threadId": thread, "text": REFUSAL_CONTINUATION, "runnerId": runner_id })).await.map(|_| ()),
+                Ok(v) if v["thread"]["provider"] == "codex" => crate::call_action(client, "threads.send", json!({ "threadId": thread, "text": REFUSAL_CONTINUATION, "runnerId": runner_id })).await.map(|_| ()),
                 Ok(_) => Err(threadbear_client::runner::RpcError { code: -1, message: "Codex Sol is no longer available. Choose a model to carry on.".into(), data: None }),
                 Err(e) => Err(e.clone()),
             };
@@ -2397,8 +2458,9 @@ impl Threadbear {
         };
         let params = json!({ "cwd": checkout, "text": threadbear_core::investigate::prompt(&report), "title": threadbear_core::investigate::title(&report), "permissionMode": "full" });
         let reported = report.message;
+        let going = crate::call_action(client, "threads.create", params);
         cx.spawn_in(window, async move |this, cx| {
-            let res = call(client, "threads.create", params).await;
+            let res = going.await;
             this.update_in(cx, |this, window, cx| {
                 this.creating_investigation = false;
                 match res {

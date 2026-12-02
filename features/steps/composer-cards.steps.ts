@@ -124,7 +124,7 @@ Then("the transcript's review line says {string}", async function (this: Threadb
   await this.until(`a review line saying "${words}"`, (d) => d.transcript.rows.some((r) => r.kind === 'labReview' && r.text.includes(words)));
 });
 
-// It folds like the line of work: its answered findings hidden till opened.
+// It folds like the line of work: its findings hidden till opened.
 Then("the transcript's review line is folded", async function (this: ThreadbearWorld) {
   await this.until('a folded review line', (d) => d.transcript.rows.some((r) => r.kind === 'labReview' && r.expanded === false));
 });
@@ -227,19 +227,6 @@ Then('the done card lists {string} as still open', async function (this: Threadb
 
 Then('the done card lists nothing as still open', async function (this: ThreadbearWorld) {
   await this.until('nothing still open on the done card', (d) => doneRow(d).includes('loose ends: none'));
-});
-
-// The done card's Archive menu (the inboxGuess experiment): "Didn't need
-// this", "Glad I saw this" or "Not sure", each of which archives with that answer.
-Then('the Archive menu offers {string}', async function (this: ThreadbearWorld, list: string) {
-  const result = String(await this.app.do({ cmd: 'menu-popover' }));
-  assert.match(result, /shown true/, `no menu showing: ${result}`);
-  const shown = JSON.parse(result.slice(result.indexOf('['))) as string[];
-  assert.deepEqual(shown, list.split(' | '));
-});
-
-When('I pick {string} from the Archive menu', async function (this: ThreadbearWorld, title: string) {
-  await this.app.do({ cmd: 'menu-popover', click: title });
 });
 
 // What the runner got with the archive: the verdict, or "" for none.

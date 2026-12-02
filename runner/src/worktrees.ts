@@ -6,15 +6,18 @@
 // the thread; tb (cli.ts) runs land.
 //
 // Everything here runs real git. Nothing ever pushes.
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { realPath } from './platform.ts';
+import { plainShell } from './system-tools.ts';
 import type { WorktreePatch } from './patches.ts';
 import { inBackground } from './background.ts';
 import { mainCheckoutOf as linkedMainCheckout } from './patch-trust.ts';
-import { untrustedGitArgs } from './safe-git.ts';
+import { untrustedGit } from './safe-git.ts';
+import { createWeaveLogBuffer, type MergeDriverOption, stripWeaveLog, type WeaveLogBuffer, weaveMergeArgs } from './weave-merge.ts';
 import { carryAcross, formatChanges, crossings, mergeAcross, remakeOwn, touchesFormatted, TreeFormatter, type FormatCommit } from './format-replay.ts';
 import { LAND_TIMES_FILE, isCarried, joinQueue, leaveQueue, queueDir, readEntry, readRunning, ridesFree, setRunning, typicalCheckSeconds, waiting, waitingLine, writeEntry, type QueueEntry } from './land-queue.ts';
 
@@ -75,17 +78,15 @@ export const gitLimits = { timeoutMs: 5 * 60_000 };
 // repo's own config can't start an fsmonitor program (safe-git.ts). Killed
 // past gitLimits, which makes it a failure (`ok: false`).
 export function git(cwd: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<GitResult> {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extraEnv };
-  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete env[k];
-  return new Promise((resolve) => {
-    execFile('git', untrustedGitArgs(cwd, args), { env, maxBuffer: 16 * 1024 * 1024, timeout: gitLimits.timeoutMs, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
-      // Killed (past the limit) is -1, never 1: callers read git's own 1 as
-      // an answer ("no such ref", "not an ancestor").
-      const e = err as { code?: unknown; signal?: unknown } | null;
-      const code = !e ? 0 : typeof e.code === 'number' ? e.code : e.signal ? -1 : 1;
-      resolve({ ok: !err, code, stdout: String(stdout), stderr: String(stderr) });
-    });
-  });
+  const env = Object.fromEntries(Object.entries(extraEnv).filter((v): v is [string, string] => v[1] !== undefined));
+  const network = ['fetch', 'push', 'clone'].includes(args[0] ?? '') ? 'remote' as const : undefined;
+  return untrustedGit(cwd, args, { env, network, timeoutMs: gitLimits.timeoutMs });
+}
+
+function mergeGit(cwd: string, args: string[], mergeDriver?: MergeDriverOption, extraEnv: NodeJS.ProcessEnv = {}): Promise<GitResult> {
+  if (!mergeDriver) return git(cwd, args, extraEnv);
+  const w = weaveMergeArgs(mergeDriver);
+  return git(cwd, [...w.args, ...args], { ...w.env, ...extraEnv });
 }
 
 async function gitOut(cwd: string, args: string[], extraEnv?: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -234,7 +235,8 @@ async function makeWorktreeNow(opts: MakeWorktreeOptions): Promise<MadeWorktree>
         return done(spare);
       }
       // Couldn't be put right: it stays unlocked, out of the pool, for
-      // someone to look at, and the thread gets a new slot.
+      // someone to look at (and keeps its claim file's fresh mtime for the
+      // 24-hour quiet window), and the thread gets a new slot.
     }
   }
 
@@ -370,7 +372,7 @@ export function worktreeInstructions(w: WorktreeRecord): string {
   return [
     `This thread has its own git worktree of ${w.repo} at ${w.path}, on the branch ${w.branch}, made from ${MAIN}.`,
     `Commit your work there, on that branch. Other threads work in worktrees of their own, and the main checkout at ${w.mainCheckout} isn't yours to edit.`,
-    `When the work is done and checked, run \`tb land\` in the worktree: it rebases the branch on ${MAIN}, runs the repo's check and fast-forwards ${MAIN} to it. It may first wait for another thread's landing, so run it in the background with the longest timeout allowed. After landing you can carry on, and the next \`tb land\` lands only what's new.`,
+    `When the work is done and checked, run \`tb land\` in the worktree: it rebases the branch on ${MAIN}, runs the repo's check and fast-forwards ${MAIN} to it. It may first wait for another thread's landing, so run it in the background with a 2-hour timeout (7200000 ms; 30 minutes isn't enough when it waits behind other landings). After landing you can carry on, and the next \`tb land\` lands only what's new.`,
   ].join(' ');
 }
 
@@ -428,6 +430,9 @@ export type LandOptions = {
   // for its follower then: land-detach.ts). False: the tb that was run has
   // gone meanwhile, so it stops before its check, out of the line.
   onLocked?: () => boolean;
+  // Absolute path to weave-driver (experiment: weaveMerge): passed via
+  // `-c merge.default=weave` on land's rebase, merge and merge-tree calls.
+  mergeDriver?: MergeDriverOption;
 };
 
 // The hosts a landing asked for, as check.sh would take them (an ssh host
@@ -515,7 +520,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
     // Refusals, and conflicts with main as it is now, come straight away
     // rather than after the wait. It's done again with the lock held, as
     // main will have moved.
-    const ready = await prepare(t, out, err, opts.despiteRed ? undefined : opts.hold, opts.allowFormat);
+    const ready = await prepare(t, out, err, opts.despiteRed ? undefined : opts.hold, opts.allowFormat, opts.mergeDriver);
     if (typeof ready === 'number') return ready;
 
     // A dry run, and a branch with a merge on it (it's merged with main,
@@ -593,7 +598,7 @@ export async function land(t: LandTarget, opts: LandOptions = {}): Promise<numbe
         ? `it had already landed with its group (${now.result.landed.slice(0, 9)} on ${MAIN}); its next tb land moves ${t.branch} there.`
         : inCheck
           ? `${t.branch} stays in the line, as it was in a group check: the landings after it carry it and land it once a check with it passes, unless ${t.branch} drops those commits first. Its next tb land says whether it landed, and lands it if not.`
-          : `${t.branch} is out of the line and nothing of it landed. Run tb land again to rejoin (in the background, with the longest timeout).`;
+          : `${t.branch} is out of the line and nothing of it landed. Run tb land again to rejoin (in the background, with a 2-hour timeout).`;
       if (entry && !now?.result && !inCheck) leaveQueue(common, entry.id);
       err(`tb land was stopped (${signal}) while it waited in the landing queue: ${said}`);
       process.exit(128 + (os.constants.signals[signal] ?? 15));
@@ -982,13 +987,51 @@ async function landedByAnother(t: LandTarget, e: QueueEntry, out: (line: string)
 // An OS lock on `file`, held by a small child until released or this
 // process exits; undefined if `wait` is false and someone else has it, or if
 // `stop` fired while it waited.
-async function holdLock(file: string, wait: boolean, stop?: AbortSignal): Promise<(() => Promise<void>) | undefined> {
-  const holder = "process.stdin.resume(); process.stdin.on('end', () => process.exit(0)); process.stdout.write('locked');";
-  const mac = process.platform === 'darwin';
+const UNIX_LOCK_HOLDER = "process.stdin.resume(); process.stdin.on('end', () => process.exit(0)); process.stdout.write('locked');";
+
+// Windows has neither flock nor lockf. Only one process can listen on a named
+// pipe (libuv sets FILE_FLAG_FIRST_PIPE_INSTANCE), and Windows frees the name
+// when that process ends, so listening holds the lock as flock would, with the
+// same 'locked' signal and exit 75 on contention.
+const WINDOWS_LOCK_HOLDER = `const [name, wait] = process.argv.slice(1);
+let server;
+process.stdin.resume();
+process.stdin.on('end', () => {
+  if (server && server.listening) server.close(() => process.exit(0));
+  else process.exit(0);
+});
+const take = () => {
+  server = require('node:net').createServer();
+  server.once('error', (e) => {
+    if (e.code !== 'EADDRINUSE') { process.stderr.write(e.message); process.exit(1); }
+    if (wait !== '1') process.exit(75);
+    setTimeout(take, 250);
+  });
+  server.listen(name, () => {
+    process.stdout.write('locked');
+  });
+};
+take();`;
+
+export function windowsLockPipe(file: string): string {
+  const key = crypto.createHash('sha256').update(path.win32.resolve(file).toLowerCase()).digest('hex').slice(0, 32);
+  return `\\\\.\\pipe\\threadbear-lock-${key}`;
+}
+
+export function lockHolderCommand(file: string, wait: boolean, platform: NodeJS.Platform = process.platform): { bin: string; args: string[] } {
+  if (platform === 'win32') {
+    return { bin: process.execPath, args: ['-e', WINDOWS_LOCK_HOLDER, windowsLockPipe(file), wait ? '1' : '0'] };
+  }
+  const mac = platform === 'darwin';
   // 75 is EX_TEMPFAIL for lockf, and explicitly chosen for flock. A
   // nonblocking try distinguishes contention from a slow Node startup.
   const args = mac ? ['-k', ...(wait ? [] : ['-t', '0'])] : ['-x', '-E', '75', ...(wait ? [] : ['-n'])];
-  const child = spawn(mac ? '/usr/bin/lockf' : 'flock', [...args, file, process.execPath, '-e', holder], {
+  return { bin: mac ? '/usr/bin/lockf' : 'flock', args: [...args, file, process.execPath, '-e', UNIX_LOCK_HOLDER] };
+}
+
+async function holdLock(file: string, wait: boolean, stop?: AbortSignal): Promise<(() => Promise<void>) | undefined> {
+  const cmd = lockHolderCommand(file, wait);
+  const child = spawn(cmd.bin, cmd.args, {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
@@ -1154,6 +1197,7 @@ async function prepare(
   err: (line: string) => void,
   hold?: LandOptions['hold'],
   allowFormat?: string,
+  mergeDriver?: MergeDriverOption,
 ): Promise<number | { hasMerge: boolean; base: string; commit: string; commits: string }> {
   const fail = (...lines: string[]): number => {
     err(lines.join('\n'));
@@ -1201,62 +1245,87 @@ async function prepare(
     : '';
   const crossMerge = hasMerge && cross.length > 0 && (await touchesFormatted(t.path, `${(await gitOut(t.path, ['merge-base', base, t.branch])) ?? base}..${t.branch}`, cross).catch(() => true));
   if (hasMerge && behind && crossMerge) {
-    const merged = await mergeAcross(t.path, base, { message: `Merge branch '${MAIN}' into ${t.branch}` });
-    for (const n of merged.notes) out(n);
-    if (!merged.ok) {
-      if ('conflict' in merged) {
-        return fail(
-          `Bringing ${MAIN} into ${t.branch} (it has a merge on it, so it isn't rebased) ran into conflicts ${merged.step}, in:`,
-          ...merged.conflict.map((f) => `  ${f}`),
-          `That was undone, so ${t.branch} is as it was and ${MAIN} wasn't touched.${crossHint} Sort out those files, commit, then run tb land again.`,
-        );
+    const mergeBuf = createWeaveLogBuffer(mergeDriver);
+    try {
+      const effDriver = mergeBuf?.driver ?? mergeDriver;
+      const mergeFlags = effDriver ? weaveMergeArgs(effDriver) : undefined;
+      const merged = await mergeAcross(t.path, base, { message: `Merge branch '${MAIN}' into ${t.branch}`, ...(mergeFlags ? { mergeDriver: mergeFlags } : {}) });
+      for (const n of merged.notes) out(n);
+      if (!merged.ok) {
+        if ('conflict' in merged) {
+          mergeBuf?.flush({ outcomes: ['conflict', 'fallback'] });
+          return fail(
+            `Bringing ${MAIN} into ${t.branch} (it has a merge on it, so it isn't rebased) ran into conflicts ${merged.step}, in:`,
+            ...merged.conflict.map((f) => `  ${f}`),
+            `That was undone, so ${t.branch} is as it was and ${MAIN} wasn't touched.${crossHint} Sort out those files, commit, then run tb land again.`,
+          );
+        }
+        return fail(`Couldn't bring ${MAIN} into ${t.branch}, so nothing landed: ${merged.error}`);
       }
-      return fail(`Couldn't bring ${MAIN} into ${t.branch}, so nothing landed: ${merged.error}`);
+      mergeBuf?.flush();
+    } finally {
+      mergeBuf?.discard();
     }
   } else if (hasMerge && behind) {
-    const merged = await git(t.path, ['merge', '--no-edit', MAIN]);
-    if (!merged.ok) {
-      const conflicted = (await gitOut(t.path, ['diff', '--name-only', '--diff-filter=U'])) ?? '';
-      await git(t.path, ['merge', '--abort']);
-      if (conflicted) {
-        return fail(
-          `Merging ${MAIN} into ${t.branch} (it has a merge on it, so it isn't rebased) ran into conflicts in:`,
-          ...conflicted.split('\n').map((f) => `  ${f}`),
-          `The merge was undone, so ${t.branch} is as it was and ${MAIN} wasn't touched. Run git merge ${MAIN} in ${t.path}, sort out those files, commit, then run tb land again.`,
-        );
+    const mergeBuf = createWeaveLogBuffer(mergeDriver);
+    try {
+      const merged = await mergeGit(t.path, ['merge', '--no-edit', MAIN], mergeBuf?.driver ?? mergeDriver);
+      if (!merged.ok) {
+        const conflicted = (await gitOut(t.path, ['diff', '--name-only', '--diff-filter=U'])) ?? '';
+        await git(t.path, ['merge', '--abort']);
+        mergeBuf?.flush({ outcomes: ['conflict', 'fallback'] });
+        if (conflicted) {
+          return fail(
+            `Merging ${MAIN} into ${t.branch} (it has a merge on it, so it isn't rebased) ran into conflicts in:`,
+            ...conflicted.split('\n').map((f) => `  ${f}`),
+            `The merge was undone, so ${t.branch} is as it was and ${MAIN} wasn't touched. Run git merge ${MAIN} in ${t.path}, sort out those files, commit, then run tb land again.`,
+          );
+        }
+        return fail(`git merge ${MAIN} failed in ${t.path}, so nothing landed: ${firstLine(merged.stderr || merged.stdout)}`);
       }
-      return fail(`git merge ${MAIN} failed in ${t.path}, so nothing landed: ${firstLine(merged.stderr || merged.stdout)}`);
+      mergeBuf?.flush();
+    } finally {
+      mergeBuf?.discard();
     }
   } else if (!hasMerge) {
     if (cross.length) {
-      const carried = await carryFormatted(t, base, cross, out);
+      const carried = await carryFormatted(t, base, cross, out, mergeDriver);
       if (carried) return fail(...carried);
     }
     // A tool's commit of its own (format-tool: the split of docs/protocol.md)
     // is always made again on main, even where a rebase would go through:
     // a section main added since has to go where the tool puts it.
-    const tool = await remadeOwn(t, base, out, true);
+    const tool = await remadeOwn(t, base, out, true, mergeDriver);
     if (Array.isArray(tool)) return fail(...tool);
-    const rebase = tool === 'done' ? { ok: true, stdout: '', stderr: '' } : await git(t.path, ['rebase', base]);
-    if (!rebase.ok) {
-      const conflicted = (await gitOut(t.path, ['diff', '--name-only', '--diff-filter=U'])) ?? '';
-      await git(t.path, ['rebase', '--abort']);
-      // A branch bringing in a format commit of its own (the split of
-      // docs/protocol.md, say) conflicts with whatever main changed since in
-      // the files it rewrote: that commit is made again on main instead, by
-      // its own tool (format-replay.ts, remakeOwn).
-      const remade = conflicted ? await remadeOwn(t, base, out) : undefined;
-      if (Array.isArray(remade)) return fail(...remade);
-      if (remade !== 'done') {
-        if (conflicted) {
-          return fail(
-            `Rebasing ${t.branch} on ${MAIN} ran into conflicts in:`,
-            ...conflicted.split('\n').map((f) => `  ${f}`),
-            `The rebase was undone, so ${t.branch} is as it was and ${MAIN} wasn't touched.${crossHint || ` Run git rebase ${MAIN} in ${t.path}, sort out those files and finish the rebase.`} Then run tb land again.`,
-          );
+    const rebaseBuf = tool === 'done' ? undefined : createWeaveLogBuffer(mergeDriver);
+    let rebase: { ok: boolean; stdout: string; stderr: string };
+    try {
+      rebase = tool === 'done' ? { ok: true, stdout: '', stderr: '' } : await mergeGit(t.path, ['rebase', base], rebaseBuf?.driver ?? mergeDriver);
+      if (rebase.ok) {
+        rebaseBuf?.flush();
+      } else {
+        const conflicted = (await gitOut(t.path, ['diff', '--name-only', '--diff-filter=U'])) ?? '';
+        await git(t.path, ['rebase', '--abort']);
+        // A branch bringing in a format commit of its own (the split of
+        // docs/protocol.md, say) conflicts with whatever main changed since in
+        // the files it rewrote: that commit is made again on main instead, by
+        // its own tool (format-replay.ts, remakeOwn).
+        const remade = conflicted ? await remadeOwn(t, base, out, false, mergeDriver) : undefined;
+        if (Array.isArray(remade)) return fail(...remade);
+        if (remade !== 'done') {
+          rebaseBuf?.flush({ outcomes: ['conflict', 'fallback'] });
+          if (conflicted) {
+            return fail(
+              `Rebasing ${t.branch} on ${MAIN} ran into conflicts in:`,
+              ...conflicted.split('\n').map((f) => `  ${f}`),
+              `The rebase was undone, so ${t.branch} is as it was and ${MAIN} wasn't touched.${crossHint || ` Run git rebase ${MAIN} in ${t.path}, sort out those files and finish the rebase.`} Then run tb land again.`,
+            );
+          }
+          return fail(`git rebase ${MAIN} failed in ${t.path}, so nothing landed: ${firstLine(rebase.stderr || rebase.stdout)}`);
         }
-        return fail(`git rebase ${MAIN} failed in ${t.path}, so nothing landed: ${firstLine(rebase.stderr || rebase.stdout)}`);
       }
+    } finally {
+      rebaseBuf?.discard();
     }
   }
 
@@ -1316,11 +1385,13 @@ async function prepare(
 // the branch is moved there, the lines to fail with on a real conflict in
 // its other commits, or undefined when it has no such commit (or it
 // couldn't be remade, which leaves the rebase's conflict to say).
-async function remadeOwn(t: LandTarget, main: string, out: (line: string) => void, toolsOnly = false): Promise<'done' | string[] | undefined> {
+async function remadeOwn(t: LandTarget, main: string, out: (line: string) => void, toolsOnly = false, mergeDriver?: MergeDriverOption): Promise<'done' | string[] | undefined> {
   const before = await gitOut(t.path, ['rev-parse', t.branch]);
   if (!before) return undefined;
+  const remadeBuf = createWeaveLogBuffer(mergeDriver);
   try {
-    const r = await remakeOwn(t.path, main, before, { toolsOnly });
+    const effDriver = remadeBuf?.driver ?? mergeDriver;
+    const r = await remakeOwn(t.path, main, before, { toolsOnly, ...(effDriver ? { mergeDriver: weaveMergeArgs(effDriver) } : {}) });
     if (!r) return undefined;
     if (!r.ok) {
       if ('error' in r) {
@@ -1336,6 +1407,7 @@ async function remadeOwn(t: LandTarget, main: string, out: (line: string) => voi
           `tb land only runs a format command main already lists, exactly, with config main has. In ${t.path}: git rebase ${MAIN}, keep ${MAIN}'s side of that commit's files, run the command yourself and commit it with the same subject, then run tb land again.`,
         ];
       }
+      remadeBuf?.flush({ outcomes: ['conflict', 'fallback'] });
       return [
         `${t.branch} brings in a format commit, made again on ${MAIN}, but ${r.at.slice(0, 10)} (${r.subject}) conflicts with ${MAIN} in:`,
         ...r.conflict.map((f) => `  ${f}`),
@@ -1344,12 +1416,15 @@ async function remadeOwn(t: LandTarget, main: string, out: (line: string) => voi
     }
     const moved = await git(t.path, ['reset', '--keep', r.tip]);
     if (!moved.ok) return [`Couldn't move ${t.branch} to its remade commits in ${t.path}, so nothing landed: ${firstLine(moved.stderr || moved.stdout)}`];
+    remadeBuf?.flush();
     for (const n of r.notes) out(n);
     out(`Made ${r.remade.map((c) => c.slice(0, 10)).join(', ')} again on ${MAIN} with the tool its .git-blame-ignore-revs entry names, so it's that tool's output on ${MAIN} as it is now (${t.branch} was at ${before.slice(0, 10)}).`);
     return 'done';
   } catch (e) {
     out(`Couldn't make its format commit again (${e instanceof Error ? e.message : String(e)}).`);
     return undefined;
+  } finally {
+    remadeBuf?.discard();
   }
 }
 
@@ -1359,23 +1434,27 @@ async function remadeOwn(t: LandTarget, main: string, out: (line: string) => voi
 // can't trip on them. Undefined when that's done (or not needed, or the
 // formatter can't run here, which a plain rebase then tries), or the lines
 // to fail with on a real conflict. Nothing moves unless it all went on.
-async function carryFormatted(t: LandTarget, main: string, cross: FormatCommit[], out: (line: string) => void): Promise<string[] | undefined> {
+async function carryFormatted(t: LandTarget, main: string, cross: FormatCommit[], out: (line: string) => void, mergeDriver?: MergeDriverOption): Promise<string[] | undefined> {
   const from = await gitOut(t.path, ['merge-base', main, t.branch]);
   const tip = await gitOut(t.path, ['rev-parse', t.branch]);
   if (!from || !tip) return undefined;
   const names = cross.map((f) => `${f.commit.slice(0, 10)} (${f.entry.subject})`).join(', ');
+  const carryBuf = createWeaveLogBuffer(mergeDriver);
   try {
     if (!(await touchesFormatted(t.path, `${from}..${tip}`, cross))) return undefined;
     out(`Carrying ${t.branch} across ${names}, each commit formatted as that was made...`);
-    const r = await carryAcross(t.path, { base: from, tip, onto: main, formatter: new TreeFormatter(t.path, cross) });
+    const effDriver = carryBuf?.driver ?? mergeDriver;
+    const r = await carryAcross(t.path, { base: from, tip, onto: main, formatter: new TreeFormatter(t.path, cross), ...(effDriver ? { mergeDriver: weaveMergeArgs(effDriver) } : {}) });
     for (const n of r.notes) out(n);
     if (r.ok) {
       const moved = await git(t.path, ['reset', '--keep', r.tip]);
       if (!moved.ok) return [`Couldn't move ${t.branch} to its carried commits in ${t.path}, so nothing landed: ${firstLine(moved.stderr || moved.stdout)}`];
+      carryBuf?.flush();
       out(`Carried ${r.count} commit${r.count === 1 ? '' : 's'} across it (${t.branch} was at ${tip.slice(0, 10)}).`);
       return undefined;
     }
     if ('conflict' in r) {
+      carryBuf?.flush({ outcomes: ['conflict', 'fallback'] });
       return [
         `Carrying ${t.branch} across ${names}, with each commit formatted as that was made, ran into real conflicts at ${r.at.slice(0, 10)} (${r.subject}), in:`,
         ...r.conflict.map((f) => `  ${f}`),
@@ -1385,6 +1464,8 @@ async function carryFormatted(t: LandTarget, main: string, cross: FormatCommit[]
     out(`Couldn't carry it across with formatting (${r.error}), so it's rebased as it is.`);
   } catch (e) {
     out(`Couldn't carry it across with formatting (${e instanceof Error ? e.message : String(e)}), so it's rebased as it is.`);
+  } finally {
+    carryBuf?.discard();
   }
   return undefined;
 }
@@ -1431,7 +1512,7 @@ async function groupHeld(
 // each one's change (git merge-tree), then a commit with its author and
 // message. A change that's already there is dropped, as rebase drops it.
 // Undefined on a conflict or if git can't say.
-async function replay(cwd: string, from: string, to: string, onto: string): Promise<string | undefined> {
+async function replay(cwd: string, from: string, to: string, onto: string, mergeDriver?: MergeDriverOption): Promise<string | undefined> {
   // As rebase picks them: `from` is on `onto`, so `onto...to`'s right side
   // is from..to, less any whose change is already on `onto` (a cherry-pick
   // of it, say), as rebase leaves those out.
@@ -1445,7 +1526,7 @@ async function replay(cwd: string, from: string, to: string, onto: string): Prom
     if (line[0] === '=' && (await gitOut(cwd, ['rev-parse', `${c}^{tree}`])) !== (await gitOut(cwd, ['rev-parse', `${c}^^{tree}`]))) continue;
     list.push(c);
   }
-  return pick(cwd, list, onto);
+  return pick(cwd, list, onto, mergeDriver);
 }
 
 // replay(), except that a branch crossing a format commit on the way (one
@@ -1454,45 +1535,62 @@ async function replay(cwd: string, from: string, to: string, onto: string): Prom
 // land would.
 // `trusted` is main: `onto` may have waiting branches stacked on it that
 // haven't landed, whose lists are theirs.
-async function replayFormatted(cwd: string, from: string, to: string, onto: string, trusted: string): Promise<string | undefined> {
+async function replayFormatted(cwd: string, from: string, to: string, onto: string, trusted: string, mergeDriver?: MergeDriverOption): Promise<string | undefined> {
   try {
     const cross = await crossings(cwd, to, onto, trusted);
     if (cross.length && (await touchesFormatted(cwd, `${from}..${to}`, cross))) {
       if (!(await git(cwd, ['merge-base', '--is-ancestor', from, onto])).ok) return undefined;
-      const r = await carryAcross(cwd, { base: from, tip: to, onto, formatter: new TreeFormatter(cwd, cross) });
-      return r.ok ? r.tip : undefined;
+      const carryBuf = createWeaveLogBuffer(mergeDriver);
+      try {
+        const effDriver = carryBuf?.driver ?? mergeDriver;
+        const r = await carryAcross(cwd, { base: from, tip: to, onto, formatter: new TreeFormatter(cwd, cross), ...(effDriver ? { mergeDriver: weaveMergeArgs(effDriver) } : {}) });
+        if (r.ok) {
+          carryBuf?.flush();
+          return r.tip;
+        }
+        return undefined;
+      } finally {
+        carryBuf?.discard();
+      }
     }
   } catch {
     // Couldn't tell: as before there were format commits.
   }
-  return replay(cwd, from, to, onto);
+  return replay(cwd, from, to, onto, mergeDriver);
 }
 
 // Commits `list`, oldest first, made again on `onto` without touching any
 // worktree, as rebase would; undefined if one doesn't go on cleanly.
-async function pick(cwd: string, list: string[], onto: string): Promise<string | undefined> {
+async function pick(cwd: string, list: string[], onto: string, mergeDriver?: MergeDriverOption): Promise<string | undefined> {
   let tip = onto;
-  for (const c of list) {
-    const merged = await git(cwd, ['merge-tree', '--write-tree', `--merge-base=${c}^`, tip, c]);
-    if (!merged.ok) return undefined;
-    const tree = merged.stdout.split('\n')[0].trim();
-    // A commit made empty is kept, as rebase keeps it; one that only
-    // becomes empty here is dropped, as rebase drops it.
-    const wasEmpty = (await gitOut(cwd, ['rev-parse', `${c}^{tree}`])) === (await gitOut(cwd, ['rev-parse', `${c}^^{tree}`]));
-    if (!wasEmpty && tree === (await gitOut(cwd, ['rev-parse', `${tip}^{tree}`]))) continue;
-    const meta = await gitOut(cwd, ['log', '-1', '--format=%an%x00%ae%x00%ad', '--date=raw', c]);
-    const message = await git(cwd, ['log', '-1', '--format=%B', c]);
-    if (!meta || !message.ok) return undefined;
-    const [name, email, date] = meta.split('\0');
-    const made = await gitOut(cwd, ['commit-tree', tree, '-p', tip, '-m', message.stdout.replace(/\n+$/, '')], {
-      GIT_AUTHOR_NAME: name,
-      GIT_AUTHOR_EMAIL: email,
-      GIT_AUTHOR_DATE: date,
-    });
-    if (!made) return undefined;
-    tip = made;
+  const pickBuf = createWeaveLogBuffer(mergeDriver);
+  try {
+    const effDriver = pickBuf?.driver ?? mergeDriver;
+    for (const c of list) {
+      const merged = await mergeGit(cwd, ['merge-tree', '--write-tree', `--merge-base=${c}^`, tip, c], effDriver);
+      if (!merged.ok) return undefined;
+      const tree = merged.stdout.split('\n')[0].trim();
+      // A commit made empty is kept, as rebase keeps it; one that only
+      // becomes empty here is dropped, as rebase drops it.
+      const wasEmpty = (await gitOut(cwd, ['rev-parse', `${c}^{tree}`])) === (await gitOut(cwd, ['rev-parse', `${c}^^{tree}`]));
+      if (!wasEmpty && tree === (await gitOut(cwd, ['rev-parse', `${tip}^{tree}`]))) continue;
+      const meta = await gitOut(cwd, ['log', '-1', '--format=%an%x00%ae%x00%ad', '--date=raw', c]);
+      const message = await git(cwd, ['log', '-1', '--format=%B', c]);
+      if (!meta || !message.ok) return undefined;
+      const [name, email, date] = meta.split('\0');
+      const made = await gitOut(cwd, ['commit-tree', tree, '-p', tip, '-m', message.stdout.replace(/\n+$/, '')], {
+        GIT_AUTHOR_NAME: name,
+        GIT_AUTHOR_EMAIL: email,
+        GIT_AUTHOR_DATE: date,
+      });
+      if (!made) return undefined;
+      tip = made;
+    }
+    pickBuf?.flush();
+    return tip;
+  } finally {
+    pickBuf?.discard();
   }
-  return tip;
 }
 
 // The others waiting, stacked on `main` first come first, as far as
@@ -1510,6 +1608,7 @@ async function stackWaiting(
   // After a failed group's landings were each run alone (findBroken): only
   // the ones that passed go into this landing's next check. Fixes still do.
   allowed?: Set<string>,
+  mergeDriver?: MergeDriverOption,
 ): Promise<{ tip: string; group: { entry: QueueEntry; tip: string; commits: string }[] }> {
   let tip = main;
   let cap = limit;
@@ -1562,24 +1661,30 @@ async function stackWaiting(
     }
     if (!(await git(t.path, ['merge-base', '--is-ancestor', e.base, main])).ok) continue;
     if ((await gitOut(t.path, ['rev-list', '--merges', `${e.base}..${e.commit}`])) !== '') continue;
-    const next = await replayFormatted(t.path, e.base, e.commit, tip, main);
-    if (!next || next === tip) {
-      // A carried one that won't go onto main itself (a conflict, or
-      // nothing left of it) never will: nobody's tb would hear, so out.
-      if (!asking && tip === main) leaveQueue(common, e.id);
-      continue;
-    }
-    // One that would change what format commands main runs lands alone,
-    // through its own tb land and its --allow-format, never as a rider.
-    const fmt = await formatChanges(t.path, tip, next).catch(() => undefined);
-    if (!fmt || fmt.entries.length || fmt.configs.length) continue;
-    const commits = await gitOut(t.path, ['log', '--oneline', '--first-parent', `${tip}..${next}`]);
-    if (commits === undefined) continue;
-    group.push({ entry: e, tip: next, commits });
-    tip = next;
-    if (!free(e)) {
-      counted++;
-      cap = c;
+    const entryBuf = createWeaveLogBuffer(mergeDriver);
+    try {
+      const next = await replayFormatted(t.path, e.base, e.commit, tip, main, entryBuf?.driver ?? mergeDriver);
+      if (!next || next === tip) {
+        // A carried one that won't go onto main itself (a conflict, or
+        // nothing left of it) never will: nobody's tb would hear, so out.
+        if (!asking && tip === main) leaveQueue(common, e.id);
+        continue;
+      }
+      // One that would change what format commands main runs lands alone,
+      // through its own tb land and its --allow-format, never as a rider.
+      const fmt = await formatChanges(t.path, tip, next).catch(() => undefined);
+      if (!fmt || fmt.entries.length || fmt.configs.length) continue;
+      const commits = await gitOut(t.path, ['log', '--oneline', '--first-parent', `${tip}..${next}`]);
+      if (commits === undefined) continue;
+      entryBuf?.flush();
+      group.push({ entry: e, tip: next, commits });
+      tip = next;
+      if (!free(e)) {
+        counted++;
+        cap = c;
+      }
+    } finally {
+      entryBuf?.discard();
     }
   }
   return { tip, group };
@@ -1668,6 +1773,7 @@ async function findBroken(a: {
   env: NodeJS.ProcessEnv;
   shell?: string[];
   timesFile: string;
+  mergeDriver?: MergeDriverOption;
 }): Promise<{ own: Alone; ownText: string; failed: Map<string, string>; passed: Set<string>; left: number; only: string; mainFailed: string[]; brokeOnMain: boolean } | 'main fails it' | undefined> {
   const dir = await aloneCheckout(a.common);
   if (!dir) return undefined;
@@ -1753,7 +1859,7 @@ async function findBroken(a: {
       left++;
       continue;
     }
-    const alone = await replayFormatted(a.t.path, g.entry.base, g.entry.commit, a.main, a.main);
+    const alone = await replayFormatted(a.t.path, g.entry.base, g.entry.commit, a.main, a.main, a.mergeDriver);
     const r = alone && alone !== a.main ? await run(g.entry.branch, alone, only) : { state: 'unknown' as const, text: '' };
     if (r.state === 'failed') failed.set(g.entry.id, r.text);
     else if (r.state === 'passed') passed.add(g.entry.id);
@@ -1879,9 +1985,11 @@ async function landLocked(
     return 1;
   };
 
-  // Steps 1 and 2 again: main has likely moved while this waited.
-  const ready = await prepare(t, out, err, opts.despiteRed ? undefined : opts.hold, opts.allowFormat);
-  if (typeof ready === 'number') return ready;
+  let groupLog: WeaveLogBuffer | undefined;
+  try {
+    // Steps 1 and 2 again: main has likely moved while this waited.
+    const ready = await prepare(t, out, err, opts.despiteRed ? undefined : opts.hold, opts.allowFormat, opts.mergeDriver);
+    if (typeof ready === 'number') return ready;
   const own = ready.commit;
   const main = ready.base;
   // A limit from a failed group check only holds while main is where it
@@ -1929,16 +2037,21 @@ async function landLocked(
     // other landing's change rides in under that yes (Gemini's third review).
     const ownFormat = await formatChanges(t.path, main, own).catch(() => undefined);
     const formatAlone = !ownFormat || ownFormat.entries.length > 0 || ownFormat.configs.length > 0;
+    groupLog?.discard();
+    groupLog = undefined;
     if (!opts.dryRun && !ready.hasMerge && !alone && !formatAlone) {
-      let stacked = await stackWaiting(t, common, main, limit, check ?? null, opts.checkFrom ?? '', withFixes, true, allowed);
-      let top = stacked.group.length ? await replayFormatted(t.path, main, own, stacked.tip, main) : undefined;
+      groupLog = createWeaveLogBuffer(opts.mergeDriver);
+      let stacked = await stackWaiting(t, common, main, limit, check ?? null, opts.checkFrom ?? '', withFixes, true, allowed, groupLog?.driver ?? opts.mergeDriver);
+      let top = stacked.group.length ? await replayFormatted(t.path, main, own, stacked.tip, main, groupLog?.driver ?? opts.mergeDriver) : undefined;
       // Held on GitHub for what the others change (not a fix's, which is
       // the repair): then only the fixes go with it, and the others go by
       // themselves later, each hearing why. Still held with only the fixes
       // (this one's own change, moved by one): it goes alone.
       if (opts.hold && top && (await groupHeld(t, main, stacked.group, top, opts))) {
-        stacked = await stackWaiting(t, common, main, limit, check ?? null, opts.checkFrom ?? '', withFixes, false, allowed);
-        top = stacked.group.length ? await replayFormatted(t.path, main, own, stacked.tip, main) : undefined;
+        groupLog?.discard();
+        groupLog = createWeaveLogBuffer(opts.mergeDriver);
+        stacked = await stackWaiting(t, common, main, limit, check ?? null, opts.checkFrom ?? '', withFixes, false, allowed, groupLog?.driver ?? opts.mergeDriver);
+        top = stacked.group.length ? await replayFormatted(t.path, main, own, stacked.tip, main, groupLog?.driver ?? opts.mergeDriver) : undefined;
         if (top && (await groupHeld(t, main, stacked.group, top, opts))) top = undefined;
       }
       if (stacked.group.length) {
@@ -1953,8 +2066,16 @@ async function landLocked(
             group = stacked.group;
           } else {
             fs.rmSync(detachedMarker(gitDir), { force: true });
+            groupLog?.discard();
+            groupLog = undefined;
           }
+        } else {
+          groupLog?.discard();
+          groupLog = undefined;
         }
+      } else {
+        groupLog?.discard();
+        groupLog = undefined;
       }
     }
     const together = group.map((g) => g.entry.branch);
@@ -2138,6 +2259,7 @@ async function landLocked(
           const result = await findBroken({
             t, common, main, own, group, check, only, env: groupEnv, shell: opts.shell, timesFile: times.file,
             ...(failedOn && CHECKED_ON.test(failedOn) ? { host: failedOn } : {}),
+            ...(opts.mergeDriver ? { mergeDriver: stripWeaveLog(opts.mergeDriver) } : {}),
           });
           const found = typeof result === 'object' ? result : undefined;
           // Main fails some of what failed by itself: a fix may be its
@@ -2304,7 +2426,10 @@ async function landLocked(
     }
 
     // 5. What landed. The others hear from their entries; this branch moves
-    // to its commits as they landed.
+    // to its commits as they landed. Flush only the accepted group merge log
+    // now that main actually moved to `checked`.
+    groupLog?.flush();
+    groupLog = undefined;
     let mine = ready.commits;
     if (group.length) {
       for (const g of group) {
@@ -2348,12 +2473,15 @@ async function landLocked(
     // Never a reason to fail the landing, which is done.
     if (opts.push) {
       try {
-        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile: times.file, out });
+        await pushMain({ mainCheckout: t.mainCheckout, common, check, shell: opts.shell, timesFile: times.file, out, ...(opts.mergeDriver ? { mergeDriver: opts.mergeDriver } : {}) });
       } catch (e) {
         out(`Landed, but ${MAIN} wasn't pushed to GitHub: ${(e as Error).message}`);
       }
     }
     return 0;
+  }
+  } finally {
+    groupLog?.discard();
   }
 }
 
@@ -2381,6 +2509,7 @@ async function pushMain(a: {
   shell?: string[];
   timesFile: string;
   out: (line: string) => void;
+  mergeDriver?: MergeDriverOption;
 }): Promise<void> {
   const { mainCheckout: mc, out } = a;
   // Nobody's there to answer a password or host key prompt.
@@ -2440,78 +2569,85 @@ async function pushMain(a: {
   };
   const theirs = (await gitOut(mc, ['log', '--oneline', '--no-decorate', `${here}..${there}`])) ?? '';
   out(`GitHub's ${MAIN} has ${theirs.split('\n').filter(Boolean).length} commits this one doesn't; merging them in and checking that before pushing.`);
-  const merged = await git(mc, ['merge-tree', '--write-tree', '--name-only', here, there]);
-  if (!merged.ok) {
-    const files = merged.stdout.split('\n\n')[0].split('\n').slice(1).filter(Boolean);
-    return gave(merged.code === 1 ? `they conflict with it in ${files.join(', ') || 'some files'}` : `git couldn't merge them (${firstLine(merged.stderr)})`,
-      ' Bring them together by hand (scripts/sync-main.sh says how).');
-  }
-  const tree = merged.stdout.split('\n')[0].trim();
-  const message = `Bring in GitHub's ${MAIN}\n\nCommits made on GitHub that this Mac's ${MAIN} didn't have:\n\n${theirs}`;
-  const fold = await gitOut(mc, ['commit-tree', tree, '-p', here, '-p', there, '-m', message]);
-  if (!fold) return gave(`git couldn't make the merge commit`);
-
-  if (a.check) {
-    const dir = await aloneCheckout(a.common);
-    // main is where check.sh looks for what changed: GitHub's commits.
-    if (!dir ||
-        !(await git(dir, ['checkout', '-q', '-f', '--detach', fold])).ok ||
-        !(await git(dir, ['update-ref', `refs/heads/${MAIN}`, here])).ok ||
-        !(await git(dir, ['clean', '-q', '-fdx'])).ok) {
-      return notPushed(`there was no checkout to check GitHub's commits in. The next landing tries again.`);
+  const foldLog = createWeaveLogBuffer(a.mergeDriver);
+  try {
+    const merged = await mergeGit(mc, ['merge-tree', '--write-tree', '--name-only', here, there], foldLog?.driver ?? a.mergeDriver);
+    if (!merged.ok) {
+      if (merged.code === 1) foldLog?.flush({ outcomes: ['conflict', 'fallback'] });
+      const files = merged.stdout.split('\n\n')[0].split('\n').slice(1).filter(Boolean);
+      return gave(merged.code === 1 ? `they conflict with it in ${files.join(', ') || 'some files'}` : `git couldn't merge them (${firstLine(merged.stderr)})`,
+        ' Bring them together by hand (scripts/sync-main.sh says how).');
     }
-    out(`Running the check on the merge: ${a.check}`);
-    setRunning(a.common, { startedAt: Date.now(), branches: [`GitHub's ${MAIN}`], pid: process.pid, entries: [] });
-    // To the check hosts as a group's goes, never this Mac for one person's
-    // THREADBEAR_CHECK_HOST.
-    // From the root, as a landing's own check runs (checkFrom is only where
-    // the patch was read from).
-    const r = await runCheck(a.check, dir, a.shell, { THREADBEAR_CHECK_GROUP: '1' });
-    // A check that changed files or moved HEAD didn't check `fold` itself,
-    // as for a landing (Codex, 17 Nov).
-    const intact = (await gitOut(dir, ['rev-parse', 'HEAD'])) === fold &&
-      (await gitOut(dir, ['status', '--porcelain', '--untracked-files=all'])) === '';
-    setRunning(a.common, undefined);
-    logCheckTimes(a.timesFile, {
-      at: new Date().toISOString(),
-      branch: `origin/${MAIN}`,
-      fold: true,
-      commit: fold,
-      ok: r.ok,
-      ...(r.ok ? {} : { exit: r.code }),
-      seconds: Math.round(r.durationMs / 1000),
-      ...parseCheckTimes(r.text),
-      check: a.check,
-      ...(r.ok && intact ? { intact: true } : {}),
-    });
-    if (r.ok && !intact) return gave(`the check changed files or HEAD in ${dir} as it ran, so it didn't check the merge itself`);
-    // The hosts' trouble, not the merge's: the next landing tries again,
-    // rather than the merge being put off for hours as a failed one is.
-    if (r.code === CHECK_HOSTS_UNAVAILABLE) return notPushed(`no check host could run the check on the merge. The next landing tries again.`);
-    if (!r.ok) {
-      const tail = r.text.trimEnd().split('\n').slice(-CHECK_TAIL_LINES).join('\n').slice(-8000);
-      return gave(`the check failed on the merge${r.code !== undefined ? ` (exit ${r.code})` : ''}`, ` The last lines of its output:\n\n${tail}`);
-    }
-    out(`The check passed on the merge (${Math.round(r.durationMs / 1000)} s).`);
-  }
+    const tree = merged.stdout.split('\n')[0].trim();
+    const message = `Bring in GitHub's ${MAIN}\n\nCommits made on GitHub that this Mac's ${MAIN} didn't have:\n\n${theirs}`;
+    const fold = await gitOut(mc, ['commit-tree', tree, '-p', here, '-p', there, '-m', message]);
+    if (!fold) return gave(`git couldn't make the merge commit`);
 
-  // As a landing moves main: only from where it was, and only main itself.
-  const unready = await mainNotReady(mc);
-  if (unready) return notPushed(unready);
-  if ((await gitOut(mc, ['rev-parse', `refs/heads/${MAIN}`])) !== here) return notPushed(`${MAIN} moved while GitHub's was being checked. The next landing tries again.`);
-  const ff = await git(mc, ['merge', '-q', '--ff-only', fold]);
-  if (!ff.ok) {
-    const files = overwrittenFiles(ff.stderr + ff.stdout);
-    return notPushed(files.length
-      ? `the main checkout at ${mc} has uncommitted changes in files GitHub's commits change (${files.join(', ')}). The next landing tries again.`
-      : `git merge --ff-only failed in ${mc}: ${firstLine(ff.stderr || ff.stdout)}`);
+    if (a.check) {
+      const dir = await aloneCheckout(a.common);
+      // main is where check.sh looks for what changed: GitHub's commits.
+      if (!dir ||
+          !(await git(dir, ['checkout', '-q', '-f', '--detach', fold])).ok ||
+          !(await git(dir, ['update-ref', `refs/heads/${MAIN}`, here])).ok ||
+          !(await git(dir, ['clean', '-q', '-fdx'])).ok) {
+        return notPushed(`there was no checkout to check GitHub's commits in. The next landing tries again.`);
+      }
+      out(`Running the check on the merge: ${a.check}`);
+      setRunning(a.common, { startedAt: Date.now(), branches: [`GitHub's ${MAIN}`], pid: process.pid, entries: [] });
+      // To the check hosts as a group's goes, never this Mac for one person's
+      // THREADBEAR_CHECK_HOST.
+      // From the root, as a landing's own check runs (checkFrom is only where
+      // the patch was read from).
+      const r = await runCheck(a.check, dir, a.shell, { THREADBEAR_CHECK_GROUP: '1' });
+      // A check that changed files or moved HEAD didn't check `fold` itself,
+      // as for a landing (Codex, 17 Nov).
+      const intact = (await gitOut(dir, ['rev-parse', 'HEAD'])) === fold &&
+        (await gitOut(dir, ['status', '--porcelain', '--untracked-files=all'])) === '';
+      setRunning(a.common, undefined);
+      logCheckTimes(a.timesFile, {
+        at: new Date().toISOString(),
+        branch: `origin/${MAIN}`,
+        fold: true,
+        commit: fold,
+        ok: r.ok,
+        ...(r.ok ? {} : { exit: r.code }),
+        seconds: Math.round(r.durationMs / 1000),
+        ...parseCheckTimes(r.text),
+        check: a.check,
+        ...(r.ok && intact ? { intact: true } : {}),
+      });
+      if (r.ok && !intact) return gave(`the check changed files or HEAD in ${dir} as it ran, so it didn't check the merge itself`);
+      // The hosts' trouble, not the merge's: the next landing tries again,
+      // rather than the merge being put off for hours as a failed one is.
+      if (r.code === CHECK_HOSTS_UNAVAILABLE) return notPushed(`no check host could run the check on the merge. The next landing tries again.`);
+      if (!r.ok) {
+        const tail = r.text.trimEnd().split('\n').slice(-CHECK_TAIL_LINES).join('\n').slice(-8000);
+        return gave(`the check failed on the merge${r.code !== undefined ? ` (exit ${r.code})` : ''}`, ` The last lines of its output:\n\n${tail}`);
+      }
+      out(`The check passed on the merge (${Math.round(r.durationMs / 1000)} s).`);
+    }
+
+    // As a landing moves main: only from where it was, and only main itself.
+    const unready = await mainNotReady(mc);
+    if (unready) return notPushed(unready);
+    if ((await gitOut(mc, ['rev-parse', `refs/heads/${MAIN}`])) !== here) return notPushed(`${MAIN} moved while GitHub's was being checked. The next landing tries again.`);
+    const ff = await git(mc, ['merge', '-q', '--ff-only', fold]);
+    if (!ff.ok) {
+      const files = overwrittenFiles(ff.stderr + ff.stdout);
+      return notPushed(files.length
+        ? `the main checkout at ${mc} has uncommitted changes in files GitHub's commits change (${files.join(', ')}). The next landing tries again.`
+        : `git merge --ff-only failed in ${mc}: ${firstLine(ff.stderr || ff.stdout)}`);
+    }
+    if ((await gitOut(mc, ['rev-parse', `refs/heads/${MAIN}`])) !== fold) return notPushed(`${MAIN} didn't end up at the merge; look at git reflog in ${mc}.`);
+    foldLog?.flush();
+    if (await push(fold)) {
+      fs.rmSync(memoFile, { force: true });
+      return out(`Brought GitHub's commits into ${MAIN}, checked, and pushed it to GitHub.`);
+    }
+    notPushed(`GitHub refused the push (it may have moved again). ${MAIN} here has GitHub's commits now; the next landing pushes it.`);
+  } finally {
+    foldLog?.discard();
   }
-  if ((await gitOut(mc, ['rev-parse', `refs/heads/${MAIN}`])) !== fold) return notPushed(`${MAIN} didn't end up at the merge; look at git reflog in ${mc}.`);
-  if (await push(fold)) {
-    fs.rmSync(memoFile, { force: true });
-    return out(`Brought GitHub's commits into ${MAIN}, checked, and pushed it to GitHub.`);
-  }
-  notPushed(`GitHub refused the push (it may have moved again). ${MAIN} here has GitHub's commits now; the next landing pushes it.`);
 }
 
 // Why tb land can't move main in the main checkout now, or undefined: HEAD
@@ -2570,7 +2706,7 @@ export function overwrittenFiles(text: string): string[] {
 // the runner's self-update has it (runner/scripts/deploy-steps.mjs).
 export const CHECK_HOSTS_UNAVAILABLE = 69;
 
-function runCheck(command: string, cwd: string, shell = ['/bin/sh', '-c'], extraEnv: NodeJS.ProcessEnv = {}, limitMs?: number): Promise<{ ok: boolean; code?: number; text: string; durationMs: number; stopped?: boolean }> {
+function runCheck(command: string, cwd: string, shell = plainShell(), extraEnv: NodeJS.ProcessEnv = {}, limitMs?: number): Promise<{ ok: boolean; code?: number; text: string; durationMs: number; stopped?: boolean }> {
   const started = Date.now();
   // At background priority: a land's check is the full quick suite.
   const [bin, args] = inBackground(shell[0], [...shell.slice(1), command]);
@@ -2786,6 +2922,27 @@ export async function stillCheckedOut(w: WorktreeRecord): Promise<boolean> {
   return Boolean(checkouts?.some((c) => realpath(c.path) === here && c.branch === w.branch));
 }
 
+// Everything on `branch` is on main: its tip is in main's history, every
+// commit on it has an equal patch on main (with no merge commits in between,
+// since git cherry skips merges), or merging it into main would change no
+// file. The last two are for branches whose commits landed under other ids:
+// tb land rebases and batches, and a thread can cherry-pick or squash
+// another's commit. `merge-tree` alone misses a rebased branch once main
+// later edits the same lines (28 Nov 2026: 7 of 12 stayed for that).
+export async function landedOnMain(mainCheckout: string, branch: string): Promise<boolean> {
+  if ((await git(mainCheckout, ['merge-base', '--is-ancestor', branch, MAIN])).ok) return true;
+  const merges = await git(mainCheckout, ['rev-list', '--merges', '--count', `${MAIN}..${branch}`]);
+  if (merges.ok && merges.stdout.trim() === '0') {
+    const cherry = await git(mainCheckout, ['cherry', MAIN, branch]);
+    const lines = cherry.ok ? cherry.stdout.split('\n').filter(Boolean) : [];
+    if (lines.length > 0 && lines.every((l) => l.startsWith('- '))) return true;
+  }
+  const merged = await git(mainCheckout, ['merge-tree', '--write-tree', MAIN, branch]);
+  if (!merged.ok) return false; // a conflict, or git couldn't tell
+  const main = await gitOut(mainCheckout, ['rev-parse', `${MAIN}^{tree}`]);
+  return Boolean(main) && merged.stdout.split('\n')[0].trim() === main;
+}
+
 // When its thread is archived or deleted: a worktree whose branch is all
 // on main is removed with its branch (`--force` only for untracked
 // files), or, with `keep` and room for another spare, set aside as one;
@@ -2801,9 +2958,8 @@ export async function cleanUpWorktree(w: WorktreeRecord, stillOurs: () => boolea
   const ref = await git(w.mainCheckout, ['rev-parse', '--verify', '--quiet', `refs/heads/${w.branch}`]);
   if (!ref.ok && ref.code !== 1) return { removed: false, reason: `git couldn't tell whether ${w.branch} is still there` };
   let branchThere = ref.ok;
-  if (branchThere) {
-    const merged = await git(w.mainCheckout, ['merge-base', '--is-ancestor', w.branch, MAIN]);
-    if (!merged.ok) return { removed: false, reason: `${w.branch} has commits that aren't on ${MAIN}` };
+  if (branchThere && !(await landedOnMain(w.mainCheckout, w.branch))) {
+    return { removed: false, reason: `${w.branch} has commits that aren't on ${MAIN}` };
   }
   // The branch goes only as it is now, and only if that's all on main: a
   // commit made since the look above stays on it (Codex's review, 21 Nov:
@@ -2811,7 +2967,7 @@ export async function cleanUpWorktree(w: WorktreeRecord, stillOurs: () => boolea
   const dropBranch = async (): Promise<string | undefined> => {
     const at = await gitOut(w.mainCheckout, ['rev-parse', '--verify', '--quiet', `refs/heads/${w.branch}`]);
     if (!at) return `git couldn't read it`;
-    if (!(await git(w.mainCheckout, ['merge-base', '--is-ancestor', at, MAIN])).ok) return `it has commits that aren't on ${MAIN}`;
+    if (!(await landedOnMain(w.mainCheckout, at))) return `it has commits that aren't on ${MAIN}`;
     // Not one some checkout is on (moved there with git worktree move, say):
     // update-ref, unlike branch -D, would delete it from under it.
     const using = await listCheckouts(w.mainCheckout);
@@ -2884,7 +3040,7 @@ export async function cleanUpWorktree(w: WorktreeRecord, stillOurs: () => boolea
       if (!tip) return { removed: false, reason: `git couldn't read ${w.path}` };
       // What it's set aside at must be on main too: a commit made since the
       // branch was looked at would be left on no branch (Codex's review).
-      if (!(await git(w.mainCheckout, ['merge-base', '--is-ancestor', tip, MAIN])).ok) return { removed: false, reason: `${w.branch} has commits that aren't on ${MAIN}` };
+      if (!(await landedOnMain(w.mainCheckout, tip))) return { removed: false, reason: `${w.branch} has commits that aren't on ${MAIN}` };
       if (!stillOurs()) return LET_GO;
       if (!(here = worktreeFolderNow(w, head))) return CHANGED;
       if ((await git(here, ['checkout', '-q', '--detach'])).ok) {
@@ -2915,7 +3071,7 @@ export async function cleanUpWorktree(w: WorktreeRecord, stillOurs: () => boolea
     // the first look stays, with its folder). Before the last status, so
     // nothing slow comes between that and the removal.
     const at = await gitOut(here, ['rev-parse', 'HEAD']);
-    if (!at || !(await git(w.mainCheckout, ['merge-base', '--is-ancestor', at, MAIN])).ok) return { removed: false, reason: `${w.branch} has commits that aren't on ${MAIN}` };
+    if (!at || !(await landedOnMain(w.mainCheckout, at))) return { removed: false, reason: `${w.branch} has commits that aren't on ${MAIN}` };
     if (!stillOurs()) return LET_GO;
     if (!(here = worktreeFolderNow(w, head))) return CHANGED;
     const edited = await editedSince(here);

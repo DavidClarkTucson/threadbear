@@ -67,7 +67,6 @@ pub enum RowKind {
     Group,
     Working,
     Background,
-    Changes,
     Gap,
     PlanCard,
     /// Another lab's review of the turn's change: a quiet line in the
@@ -97,7 +96,6 @@ impl RowKind {
             RowKind::Group => "group",
             RowKind::Working => "working",
             RowKind::Background => "background",
-            RowKind::Changes => "changes",
             RowKind::Gap => "gap",
             RowKind::PlanCard => "planCard",
             RowKind::LabReview => "labReview",
@@ -123,6 +121,8 @@ pub struct TextItem {
     pub is_narration: bool,
     /// One reply's reply: the turn's reply, whatever else the turn wrote.
     pub is_final: bool,
+    /// Queued CLI part index (0 for the initial part, 1+ after a queued rollover).
+    pub part: u32,
 }
 
 impl TextItem {
@@ -385,7 +385,20 @@ impl ToolItem {
     }
 
     pub fn failed(&self) -> bool {
-        self.result.as_ref().map(|r| !r.ok).unwrap_or(false)
+        self.result.as_ref().map(|r| !r.ok).unwrap_or(false) && !self.sent_back()
+    }
+
+    /// An end_turn the runner sent back with one of its once-a-turn notes
+    /// ("Not ended: read this card as the user will."). The runner returns an
+    /// error so the agent knows the turn didn't end, not because end_turn broke.
+    pub fn sent_back(&self) -> bool {
+        let Some(result) = self.result.as_ref().filter(|r| !r.ok) else {
+            return false;
+        };
+        let name = self.name();
+        name.starts_with("mcp__threadbear")
+            && name.ends_with("__end_turn")
+            && result.text.trim_start().starts_with("Not ended")
     }
 
     /// The diffs to show: the runner's `edit.diff`s if it sent any,
@@ -588,7 +601,6 @@ pub enum RowContent {
     Group(WorkGroup),
     Working(WorkingStatus),
     Background(BackgroundStatus),
-    Changes(ChangedFiles),
     /// "6 min later · Mine the repo finished" before a turn background work
     /// woke.
     Gap(TurnGap),
@@ -633,7 +645,6 @@ impl RowContent {
             RowContent::Group(_) => RowKind::Group,
             RowContent::Working(_) => RowKind::Working,
             RowContent::Background(_) => RowKind::Background,
-            RowContent::Changes(_) => RowKind::Changes,
             RowContent::Gap(_) => RowKind::Gap,
             RowContent::LabReview(_) => RowKind::LabReview,
         }
@@ -704,6 +715,13 @@ impl RowContent {
         matches!(self, RowContent::Note(text) if STARTS.iter().any(|s| text.starts_with(s)))
     }
 
+    /// The note a replacement cloud box leaves when its last machine stopped
+    /// before saving (`boxLost`, runner/src/runner/new-threads.ts): never folds
+    /// into a turn's work, so the warning stays visible in the transcript.
+    pub fn is_box_lost_note(&self) -> bool {
+        matches!(self, RowContent::Note(text) if text.starts_with("This thread's earlier messages are gone"))
+    }
+
     /// A note that never folds into a turn's work: Mike came to the thread
     /// to read it.
     pub fn is_standalone_note(&self) -> bool {
@@ -711,6 +729,27 @@ impl RowContent {
             || self.is_login_note()
             || self.is_saved_message_note()
             || self.is_place_note()
+            || self.is_box_lost_note()
+    }
+
+    /// The "Hibernating until \"Review: ...\"" note left while waiting on
+    /// another lab's review (hibernation.ts `waitOnReview`, lab-review.ts).
+    /// Stays visible while still hibernating, then folds into `Worked for …`
+    /// once the review wakes the thread.
+    pub fn is_review_hibernate_note(&self) -> bool {
+        matches!(self, RowContent::Note(text) if text.starts_with("Hibernating until \"Review: "))
+    }
+
+    /// The "Woke up...: <who> reviewed the change." / "the review panel
+    /// reviewed the change." note emitted when a code review comes back
+    /// (hibernation.ts `deliverReview`, `deliverPanel`). Folds into
+    /// `Worked for …` when the review round it woke folds too.
+    pub fn is_review_wake_note(&self) -> bool {
+        matches!(
+            self,
+            RowContent::Note(text)
+                if text.starts_with("Woke up") && text.ends_with(" reviewed the change.")
+        )
     }
 
     /// What hovering a note explains, when it names something Mike may not
@@ -732,13 +771,13 @@ impl RowContent {
     }
 }
 
-/// What the quiet inbox is (runner/src/experiments/quietInboxMine.md), for
-/// hovering the line it leaves in a thread it archived or that came back.
-/// Broken into lines by hand: the tooltip doesn't wrap, and one line ran
-/// off the window (Gemini's review, 25 Nov 2026).
-pub const QUIET_INBOX_TIP: &str = "Quiet inbox is an experiment: when one of your own threads\n\
-finishes with nothing for you, Opus guesses whether you needed\n\
-to read the reply, and if not, the thread goes straight to Archived.\n\
+/// What Quiet inbox is (Settings > General > Quiet inbox, `quietInbox` in
+/// runner.json), for hovering the line it leaves in a thread it archived or
+/// that came back. Broken into lines by hand: the tooltip doesn't wrap, and
+/// one line ran off the window (Gemini's review, 25 Nov 2026).
+pub const QUIET_INBOX_TIP: &str = "When one of your own threads finishes with nothing for you,\n\
+Quiet inbox asks a model whether you needed to read the reply,\n\
+and if not, archives the thread straight away (Settings > General > Quiet inbox).\n\
 If it hid one you wanted, right-click the thread and pick\n\
 Should Have Shown Me.";
 
@@ -762,6 +801,8 @@ impl AskNote {
 pub struct AsksCard {
     /// The seq of the turn.completed the asks came with.
     pub seq: i64,
+    /// The first turn that asked for this decision, also the draft's key.
+    pub source_seq: i64,
     pub asks: Vec<Ask>,
     pub ticked: BTreeSet<i64>,
     pub resolved: BTreeSet<i64>,
@@ -782,12 +823,18 @@ pub struct AsksCard {
     /// The done card's loose ends, as the runner checked them: None when
     /// it didn't, empty when nothing's left.
     pub loose_ends: Option<Vec<LooseEnd>>,
+    /// The thread's background work while a done card is up (sub-agents,
+    /// shell jobs, a result about to be read): the card holds Done and
+    /// Archive until it's all over, as the agent's "nothing needed" came
+    /// while a land or a build was still going (Ville, 12 Nov).
+    pub running: Vec<BackgroundTask>,
 }
 
 impl AsksCard {
     pub fn new(seq: i64, asks: Vec<Ask>) -> AsksCard {
         AsksCard {
             seq,
+            source_seq: seq,
             asks,
             ticked: BTreeSet::new(),
             resolved: BTreeSet::new(),
@@ -800,7 +847,14 @@ impl AsksCard {
             explain_next: BTreeSet::new(),
             notes: BTreeMap::new(),
             loose_ends: None,
+            running: Vec::new(),
         }
+    }
+
+    /// An open done card with background work still going: it says Still
+    /// running, with no Archive, and turns into Done once that's over.
+    pub fn still_running(&self) -> bool {
+        self.is_done() && self.is_open && !self.running.is_empty()
     }
 
     pub fn next_pick_one(&self) -> bool {
@@ -867,27 +921,4 @@ pub struct WorkingStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundStatus {
     pub tasks: Vec<BackgroundTask>,
-}
-
-/// The "Edited 3 files" card at the end of a turn that changed files
-/// (`ChangedFiles`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChangedFiles {
-    pub turn_id: String,
-    pub files: Vec<ChangedFile>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChangedFile {
-    pub path: String,
-    pub added: i64,
-    pub removed: i64,
-    /// Every successful edit to the file in the turn, in order.
-    pub diffs: Vec<EditDiff>,
-    /// Its diff is open under it in the card.
-    pub is_expanded: bool,
-    /// Its open diff shows every line, not just the first few.
-    pub shows_all: bool,
-    /// The thread's working folder.
-    pub root: Option<String>,
 }

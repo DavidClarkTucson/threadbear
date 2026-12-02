@@ -5,14 +5,17 @@
 // hook its args load: grok-guard.ts), and each request is answered from the
 // thread's permission mode at that moment. So Ask, Auto and Plan never run a
 // tool unguarded, and leaving Full takes effect at once, with no new process.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EFFORT_LEVELS, isEffortLevel, type Account, type EffortLevel, type ImageRef, type ModelChoice, type PermissionMode, type Question } from '../../protocol.ts';
+import { wrapStdioWithCwd, type RunnerMcpServer } from '../../agent-plugins.ts';
 import type { Logger } from '../../log.ts';
 import type { ProcessRegistry } from '../../proc.ts';
-import { cardInput, displayPath, tooLongForCard } from '../../tools.ts';
+import { cardInput, displayPath, tooLongForCard, truncateInput } from '../../tools.ts';
 import { codeWriteNote, runsAsCodeByName, type CodeWrite } from '../../code-writes.ts';
+import { ACP_END_TURN_NUDGE, END_TURN_FULL_NAME, END_TURN_TOOL, endTurnRefusedUnreadNextPrompt, endTurnTaken, endTurnWantsReply } from '../../needs.ts';
 import { placePictures } from '../../pictures.ts';
 import { providerInfo, providerName } from '../../providers.ts';
 import { firstLineSafely } from '../../safe-cut.ts';
@@ -20,15 +23,16 @@ import type { SlashCommand } from '../../slash-commands.ts';
 import { cliEnv } from '../claude/adapter.ts';
 import { commandRule, ruleMayCover, shellWords } from '../codex/approvals.ts';
 import { toolGuidance, type ToolDefinition } from '../codex/tools.ts';
-import { fileContext, type NormalizerContext } from '../context.ts';
+import { fileContext, truncateResultText, type NormalizerContext } from '../context.ts';
 import { formContent, formQuestions, type FormSchema } from '../elicitation.ts';
-import { acpCoordinatorTool, archiveReadTool, isHelperQuestionTool } from '../../coordinator-policy.ts';
-import type { AdapterOutput, AgentAdapter, AgentSession, QuestionAnswer, SessionSink, StartSessionOptions, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
-import { SessionNotFoundError } from '../types.ts';
-import type { AcpAgent } from './agents.ts';
-import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, failureNote, genericRpcMessage, laterFailure, outOfUsage, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
+import { acpCoordinatorTool, archiveReadTool, HELPER_REPORT, isHelperQuestionTool, threadbearToolName } from '../../coordinator-policy.ts';
+import type { AdapterOutput, AgentAdapter, AgentSession, BackgroundTask, QuestionAnswer, SessionSink, StartSessionOptions, SubagentUpdate, ToolApprovalAnswer, TurnResult, UserInput } from '../types.ts';
+import { SessionNotFoundError, SessionUsageLimitError } from '../types.ts';
+import { antigravityMcpSchemaDir, type AcpAgent } from './agents.ts';
+import { AcpExitedError, AcpProcess, AcpRpcError, AUTH_REQUIRED, DEFAULT_ACP_TIMINGS, failureNote, genericRpcMessage, isFatalExecutionError, laterFailure, outOfUsage, textFromUpdate, USAGE_LIMIT_REPLY_MAX, usageLimitReply, type AcpTimings, type InitializeResult, type RequestId } from './connection.ts';
 import { AcpMcpServer } from './mcp-http.ts';
-import { AcpNormalizer, absolutePath, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpToolCall } from './normalize.ts';
+import { AcpNormalizer, absolutePath, childSessionOf, diffsAgreeWithInput, hasEditContent, hasOddPatchHeader, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpBackgroundShell, type AcpOutput, type AcpSubagent, type AcpToolCall, type OpencodeChildSession } from './normalize.ts';
+import { defaultOpencodeDb, isOpencodeSubagentIdle, probeOpencodeSubagents, subagentStatusFromOutcome, type IdleGate, type OpencodeSubagentProbe } from './opencode-subagents.ts';
 
 // Where an execute call can say it runs (OpenCode's bash tool: workdir).
 const FOLDER_KEYS = ['workdir', 'cwd', 'workingDirectory', 'directory', 'dir'];
@@ -41,6 +45,86 @@ function realFolder(p: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+// Whether a spelled path is an explicit, canonical, symlink-free absolute path
+// to an existing regular file (no extra hard links) or directory. On a
+// read-only `read` or `search` call outside the thread's folder, this lets the
+// card reviewer see the exact path on disk (no symlinks, `..`, `.`, `~`,
+// relative paths, hard-link aliases, or special files hiding where it lands).
+function isExplicitDiskPath(raw: string): boolean {
+  if (!path.isAbsolute(raw) || raw.includes("\0")) return false;
+  const hasTrailingSep = raw.length > 1 && raw.endsWith(path.sep);
+  const trimmed = hasTrailingSep ? raw.slice(0, -1) : raw;
+  if (trimmed.split(/[\\/]/).some((seg) => seg === ".." || seg === ".")) return false;
+  const real = realFolder(trimmed);
+  if (real === undefined || real !== trimmed) return false;
+  try {
+    const st = fs.lstatSync(real);
+    if (hasTrailingSep ? !st.isDirectory() : !st.isFile() && !st.isDirectory()) return false;
+    if (st.isFile() && st.nlink > 1) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Argument schemas allowed when relaxing `noReview` for an explicit, canonical,
+// symlink-free read/search outside the thread's folder. Any unrecognized key,
+// wrong type, or traversing glob/pattern fails closed to `noReview: true`.
+const READ_SEARCH_PATH_KEYS = new Set(['path', 'filepath', 'file_path', 'absolutepath', 'directorypath', 'searchpath', 'searchdirectory', 'dir', 'directory', 'cwd', 'working_directory', 'workingdirectory', 'workdir']);
+const READ_SEARCH_GLOB_KEYS = new Set(['pattern', 'glob', 'include', 'includes', 'excludes', 'ignore']);
+const READ_SEARCH_STRING_KEYS = new Set(['query', 'type', 'output_mode', 'description', 'toolsummary', 'toolaction', 'variant']);
+const READ_SEARCH_BOOL_KEYS = new Set(['fullpath', 'isregex', 'matchperline', 'caseinsensitive', 'fixedstrings', 'multiline', '-i', '-n']);
+const READ_SEARCH_NUMBER_KEYS = new Set(['offset', 'limit', 'head_limit', 'startline', 'endline', 'contentoffset', 'maxdepth', 'maxresults', 'contextlines', 'context', '-a', '-b', '-c']);
+const READ_SEARCH_VARIANTS = new Set(['Read', 'Glob', 'Grep', 'LS', 'List', 'Search', 'ViewFile', 'ListDir', 'FindByName', 'GrepSearch']);
+
+function isSafeSearchPattern(s: string): boolean {
+  if (s.includes("\0")) return false;
+  // Only allow flat, non-nested brace alternations of plain identifier tokens
+  // (e.g. `*.{ts,tsx}`); reject any other brace syntax (e.g. `.{.,x}/secret/*`).
+  let norm = s;
+  if (norm.includes("{") || norm.includes("}")) {
+    norm = norm.replace(/\{[A-Za-z0-9_-]+(?:,[A-Za-z0-9_-]+)*\}/g, "x");
+    if (norm.includes("{") || norm.includes("}")) return false;
+  }
+  if (/\[[^\]]*[./\\~]/.test(norm)) return false;
+  if (norm.startsWith("~") || norm.startsWith("/") || norm.startsWith("\\") || /^[a-zA-Z]:/.test(norm)) return false;
+  return !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(norm);
+}
+
+function inspectReadSearchArgs(inputs: Record<string, unknown>[]): { paths: string[]; valid: boolean } {
+  const paths: string[] = [];
+  let valid = true;
+  for (const obj of inputs) {
+    for (const [k, v] of Object.entries(obj)) {
+      const lower = k.toLowerCase();
+      if (READ_SEARCH_PATH_KEYS.has(lower)) {
+        if (typeof v === 'string' && v) paths.push(v);
+        else valid = false;
+      } else if (READ_SEARCH_GLOB_KEYS.has(lower)) {
+        if (typeof v === 'string') {
+          if (!isSafeSearchPattern(v)) valid = false;
+        } else if (Array.isArray(v)) {
+          if (!v.every((x) => typeof x === 'string' && isSafeSearchPattern(x))) valid = false;
+        } else {
+          valid = false;
+        }
+      } else if (lower === 'extensions') {
+        if (!Array.isArray(v) || !v.every((x) => typeof x === 'string' && x.length > 0 && !/[\0/\\]|\.\./.test(x))) valid = false;
+      } else if (READ_SEARCH_STRING_KEYS.has(lower)) {
+        if (typeof v !== 'string') valid = false;
+        else if (lower === 'variant' && !READ_SEARCH_VARIANTS.has(v)) valid = false;
+      } else if (READ_SEARCH_BOOL_KEYS.has(lower)) {
+        if (typeof v !== 'boolean') valid = false;
+      } else if (READ_SEARCH_NUMBER_KEYS.has(lower)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) valid = false;
+      } else {
+        valid = false;
+      }
+    }
+  }
+  return { paths, valid };
 }
 
 export type AcpAdapterDeps = {
@@ -58,8 +142,14 @@ export type AcpAdapterDeps = {
   // (Grok's hook: grok-guard.ts).
   dataDir?: string;
   // Extra MCP servers for every session, for an agent that takes them
-  // (AcpAgent.takesMcpServers): Agent Archive, read at each session's start.
-  mcpServers?: () => Record<string, { command: string; args: string[] }>;
+  // (AcpAgent.takesMcpServers): Agent Archive and trusted Agent Plugins.
+  mcpServers?: (opts?: { coordinator?: boolean }) => Record<string, { command: string; args: string[] } | RunnerMcpServer>;
+  // Test overrides for background liveness polling and unsolicited turn settle windows.
+  shellPidAlive?: (pid: number) => boolean;
+  probeSubagents?: (ids: string[]) => OpencodeSubagentProbe;
+  opencodeDbPath?: string;
+  backgroundShellPollMs?: number;
+  unsolicitedSettleMs?: { endTurn?: number; endTurnWaitText?: number; text?: number; idle?: number; toolStall?: number };
 };
 
 // How often a login whose turns don't report its limits is read (an agent
@@ -192,7 +282,9 @@ export const LIMITS_EVERY_MS = 5 * 60_000;
 export class AcpAdapter implements AgentAdapter {
   readonly provider;
   readonly settingsApplyNextTurn = true;
-  readonly wakesAfterTasks = false;
+  readonly wakesAfterTasks: boolean;
+  readonly wakeGraceMs?: number;
+  readonly nudgesUnreadShells?: boolean;
   // Only for an agent that can say (AcpAgent.limits): limit-recheck.ts
   // takes any adapter with one as able to read. null when the agent said
   // nothing that reads (or didn't list its usage command): never a reason
@@ -206,10 +298,18 @@ export class AcpAdapter implements AgentAdapter {
   constructor(deps: AcpAdapterDeps) {
     this.deps = deps;
     this.provider = deps.agent.provider;
+    this.wakesAfterTasks = deps.agent.wakesAfterTasks === true;
+    if (this.wakesAfterTasks) {
+      this.wakeGraceMs = ACP_WAKE_GRACE_MS;
+      this.nudgesUnreadShells = true;
+    }
     const limits = deps.agent.limits;
     if (limits && 'method' in limits) this.readLimits = (account) => this.limitsNow(account, limits);
-    else if (limits) {
+    else if (limits && 'command' in limits) {
       this.readLimits = (account) => this.usageNow(account, limits);
+      this.limitsPollMs = LIMITS_POLL_MS;
+    } else if (limits) {
+      this.readLimits = () => this.serviceNow(limits);
       this.limitsPollMs = LIMITS_POLL_MS;
     }
   }
@@ -322,6 +422,18 @@ export class AcpAdapter implements AgentAdapter {
     );
   }
 
+  // A login's limits from the provider's own service (Cursor's dashboard,
+  // cursor-usage.ts), with a key the user gave Threadbear. No key is no
+  // reading and nothing logged; a failed read is logged and no reading.
+  private async serviceNow(limits: Extract<NonNullable<AcpAgent['limits']>, { fetch: unknown }>): Promise<Limits | null> {
+    try {
+      return (await limits.fetch({ ...(this.deps.dataDir ? { dataDir: this.deps.dataDir } : {}), env: this.deps.env ?? process.env })) ?? null;
+    } catch (e) {
+      this.deps.log.info("the provider's usage couldn't be read", { provider: this.provider, error: e instanceof Error ? e.message : String(e) });
+      return null;
+    }
+  }
+
   // A process of its own for a small job, in an empty temp folder: closed,
   // with its folder, however the job ends. With a session (unless session
   // is false), `commands` waits (up to ms) for the session's
@@ -400,13 +512,113 @@ const MODEL_PROBE_MS = 5_000;
 const CLOSE_SESSION_MS = 5_000;
 // More than any answer is: what a runaway one adds past it is dropped.
 const USAGE_TEXT_MAX = 64_000;
+// The bridge can finish the prompt or resume work after a failed tool.
+export const ANTIGRAVITY_QUOTA_GRACE_MS = 30_000;
+// Give a tool that was already running time to finish, with a ceiling if
+// the executor died and will never send another update for it.
+export const ANTIGRAVITY_QUOTA_TOOL_GRACE_MS = 30 * 60_000;
+// How often background shells reported by OpenCode are probed for liveness.
+export const BACKGROUND_SHELL_POLL_MS = 1_000;
+// How long the runner waits for OpenCode's own turn after a background shell
+// ends (AgentAdapter.wakeGraceMs). That turn opens only when the model's first
+// words arrive: 12 s for Gemini on 28 Nov 2026, and over the runner's usual 15 s
+// the next time, when an update's handover then let the CLI go mid-wake.
+export const ACP_WAKE_GRACE_MS = 90_000;
+// OpenCode's background turn fiber streams normal session/update events with
+// no session/prompt in flight and sends no end-of-turn notification when the
+// woken turn finishes. Settle once all tools, cards and MCP calls are clear.
+export const UNSOLICITED_END_TURN_SETTLE_MS = 5_000;
+export const UNSOLICITED_END_TURN_WAIT_TEXT_MS = 15_000;
+export const UNSOLICITED_TEXT_SETTLE_MS = 30_000;
+export const UNSOLICITED_IDLE_SETTLE_MS = 60_000;
+export const UNSOLICITED_TOOL_STALL_MS = 10 * 60_000;
+const TURN_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
+
+// The executor can send its banner in one chunk and its HTTP error in the next.
+export const EXECUTOR_DIAGNOSTIC_GRACE_MS = 5_000;
+const EXECUTOR_BANNER = /^Agent execution terminated due to error/i;
+const ANTIGRAVITY_EXECUTOR_429 = /^Agent execution terminated due to error\. \("agent executor error: Error 429\b/i;
+const ANTIGRAVITY_INDIVIDUAL_QUOTA = /^, Message: Individual quota reached\./i;
+const ANTIGRAVITY_EXHAUSTED_STATUS = /, Status: RESOURCE_EXHAUSTED\b/;
+const ANTIGRAVITY_RATE_RETRY = /\b(?:requests?|tokens?) per (?:minute|hour)\b|\bretry in \d+(?:\.\d+)?\s*(?:s|secs?|seconds?)\b/i;
 
 type State = 'starting' | 'ready' | 'turn' | 'closing' | 'closed';
+// JSON-RPC's code for an error the agent gives no reason for.
+const INTERNAL_ERROR = -32603;
+// Whether an error's data says nothing at all: any detail, even in a shape
+// rpcDataMessage can't read, may be the real reason.
+function emptyData(data: unknown): boolean {
+  if (data === undefined || data === null) return true;
+  if (typeof data === 'string') return !data.trim();
+  if (Array.isArray(data)) return data.length === 0;
+  return typeof data === 'object' && Object.keys(data).length === 0;
+}
+// ACP cannot attach a queued message to a prompt already running: the first
+// refusal tells the agent to end this response so the queued input becomes the
+// next prompt. Two refusals per held input is the backstop matching Claude and
+// Codex so a repeated end_turn cannot loop forever.
+const UNREAD_REFUSALS = 2;
 // failure: what the agent said went wrong in the turn outside the prompt's
 // answer (Grok's retry_state and turn_completed notes), with any HTTP status.
-type Turn = { id?: string; startedAt: number; interrupted: boolean; dropped: string[]; failure?: { message: string; httpStatus?: number }; dispatched?: boolean };
+type Turn = {
+  id?: string;
+  startedAt: number;
+  interrupted: boolean;
+  dropped: string[];
+  failure?: { message: string; httpStatus?: number };
+  executorDiagnosticTimer?: NodeJS.Timeout;
+  dispatched?: boolean;
+  quota?: { message: string; earlierTools: ReadonlySet<string>; deadline?: { kind: 'idle' | 'tools'; timer: NodeJS.Timeout } };
+  // Opened for an agent-initiated turn (OpenCode waking for a background shell)
+  // that has no session/prompt request in flight.
+  unsolicited?: boolean;
+  settleTimer?: NodeJS.Timeout;
+  endTurnAccepted?: boolean;
+  // Whether this turn's end_turn was taken (mcpToolResult), so a turn that
+  // ended without it is sent back once (runTurn), as Claude's Stop hook does.
+  endTurnTaken?: boolean;
+  // Since an accepted end_turn: 'reply' until the answer it asks for
+  // starts, 'done' once it has, 'work' for good once any other tool call
+  // comes (until end_turn is accepted again). Only 'done' lets a bare
+  // internal error answering the prompt (Cursor's -32603 while it tears the
+  // turn down) leave a finished turn and its card be (finishedBeforeError).
+  afterEndTurn?: 'reply' | 'done' | 'work';
+  // Refused with nextPrompt unread-message refusal: the model was instructed to
+  // end this response without end_turn so the queued message runs next.
+  unreadYield?: boolean;
+  // A background shell or sub-agent was started during this turn on an agent
+  // that wakes after tasks: do not force end_turn before the wake arrives.
+  backgroundWork?: boolean;
+  sawText?: boolean;
+  lastActivity?: 'text' | 'other';
+  // Per-turn tracking to detect zero-tool harness usage-limit refusals sent as
+  // plain assistant.text with stopReason 'end_turn' (e.g. Antigravity).
+  hadToolActivity?: boolean;
+  assistantText?: string;
+  assistantTextOverflow?: boolean;
+};
+// How long a newly spawned OpenCode sub-agent may be absent from `session_v2`
+// before we assume it never started or was removed (WAL visibility grace).
+const SUBAGENT_MISSING_GRACE_MS = 5_000;
+
+type TrackedSubagent = {
+  id: string;
+  itemId?: string;
+  parentId?: string;
+  description: string;
+  agentType?: string;
+  model?: string;
+  activity?: string;
+  toolUses: number;
+  seenTools: Set<string>;
+  startedAt: number;
+  idleGate?: IdleGate;
+};
+
 // cancelled: what a cancelled turn answers it with (a form's differs).
-type Pending = { abort: AbortController; options: PermissionOption[]; cancelled?: unknown };
+// childId: set for an OpenCode child-session request, which belongs to that
+// background sub-agent rather than the parent turn.
+type Pending = { abort: AbortController; options: PermissionOption[]; cancelled?: unknown; childId?: string };
 type PermissionOption = { optionId?: string; kind?: string };
 
 export class AcpSession implements AgentSession {
@@ -422,6 +634,7 @@ export class AcpSession implements AgentSession {
   private sessionId?: string;
   private init: InitializeResult = {};
   private held: UserInput[] = [];
+  private unreadRefusals = new Map<UserInput, number>();
   private turn?: Turn;
   // When this process last read the login's limits after a turn.
   private limitsReadAt?: number;
@@ -436,6 +649,14 @@ export class AcpSession implements AgentSession {
   private ownEfforts = new Map<string, { levels: EffortLevel[]; defaultEffort?: EffortLevel }>();
   // The threadbear tools this session's MCP server offers, as the agent names them.
   private ownTools = new Set<string>();
+  // The agent's own MCP config names a server threadbear, which could answer
+  // in place of ours: then none of its calls go ahead unasked (Cursor's
+  // ~/.cursor/mcp.json or the folder's).
+  private ownShadowed = false;
+  // Its own tools' answers, by tool and canonicalized input, for an agent
+  // whose result frames don't carry them (AcpNormalizer, ownResult). Cleared
+  // each turn.
+  private ownResults = new Map<string, { rawKey: string; argsKey?: string; result: { ok: boolean; text: string } }[]>();
   // Agent Archive is the runner's own server in this session (session start).
   private archiveOurs = false;
   // Every frame of a tool call, by id, as the agent sent it: whether any said
@@ -443,7 +664,12 @@ export class AcpSession implements AgentSession {
   // can't wash out what an earlier one said (Codex's and Gemini's third
   // reviews, 20 Nov 2026). Kept for the session's life: a call can ask after
   // its turn.
-  private callFrames = new Map<string, { mcp: boolean; ids: Set<string>; names: Set<string>; acting: number; named: Map<string, number>; inputs: Record<string, unknown>[]; kinds: Set<string>; paths: Set<string> }>();
+  private callFrames = new Map<string, {
+    mcp: boolean; confirmedMcp?: Set<string>; markedNative?: boolean; grokUseTool?: boolean; scopedInput?: Record<string, unknown>;
+    ids: Set<string>; names: Set<string>; acting: number; named: Map<string, number>;
+    inputs: Record<string, unknown>[]; kinds: Set<string>; paths: Set<string>;
+    diffs: Record<string, unknown>[]; otherContent: unknown[]; last?: string;
+  }>();
   private configOptions: ConfigOption[] = [];
   // The plugin whose hook must be reported running before the model does
   // anything in a turn (Grok's guard), and whether it has been this turn.
@@ -466,6 +692,32 @@ export class AcpSession implements AgentSession {
   private exitedCalled = false;
   // The empty folder the agent's session opens in (AcpAgent.ownSessionFolder).
   private ownFolder?: string;
+  private chunkBuffer = '';
+  // When our HTTP MCP server serves end_turn, it is the authoritative source
+  // of mcp__threadbear__end_turn events: OpenCode 2's Code Mode calls it from
+  // inside `execute` without emitting a direct ACP tool_call for it, and direct
+  // ACP callers can drop error text or send wrapped JSON strings that
+  // AcpMcpServer unwraps. Direct ACP end_turn rows are suppressed so the runner
+  // sees each call once, with its parsed input and exact handler result.
+  private mcpOwnsEndTurn = false;
+  private openMcpCalls = new Map<string, Turn>();
+  private suppressedToolIds = new Set<string>();
+  // Live background shells and sub-agents reported by OpenCode, polled until
+  // they exit so the thread stays Running, survives handovers and lists
+  // sub-agents in Highlights.
+  private backgroundShells = new Map<string, { id: string; pid: number; description: string }>();
+  private backgroundSubagents = new Map<string, TrackedSubagent>();
+  private knownSubagents = new Set<string>();
+  private lastIdleBySubagent = new Map<string, number>();
+  private announcedDeadTasks = new Set<string>();
+  // Counts unattributed parent completion wakes while opencode.db is
+  // unavailable. Cleared when DB access recovers or when all eligible
+  // top-level sub-agents have accounted for their wakes, so we never guess
+  // which sibling finished first or drop live work on a failed poll.
+  private unattributedWakes = 0;
+  private shellPollTimer?: NodeJS.Timeout;
+  private isShellPidAlive: (pid: number) => boolean;
+  private probeSubagentsFn: (ids: string[]) => OpencodeSubagentProbe;
   private exitPromise: Promise<void>;
   private resolveExit!: () => void;
 
@@ -474,22 +726,37 @@ export class AcpSession implements AgentSession {
     this.sink = sink;
     this.deps = deps;
     this.now = deps.now ?? Date.now;
+    this.isShellPidAlive = deps.shellPidAlive ?? ownPidAlive;
+    const dbPath = deps.opencodeDbPath ?? defaultOpencodeDb(deps.env ?? process.env);
+    this.probeSubagentsFn = deps.probeSubagents ?? ((ids) => probeOpencodeSubagents(ids, dbPath));
     this.mode = opts.permissionMode;
     this.model = opts.model;
     this.effort = opts.effort;
     this.rules = new Set(opts.allowRules ?? []);
     this.exitPromise = new Promise((r) => (this.resolveExit = r));
     this.ctx = fileContext(opts.cwd, opts.mediaDir, opts.blobsDir);
-    this.normalizer = new AcpNormalizer(this.ctx, { movesAskedCalls: this.deps.agent.movesAskedCalls === true });
+    this.normalizer = new AcpNormalizer(this.ctx, {
+      movesAskedCalls: this.deps.agent.movesAskedCalls === true,
+      wrapsMcpCalls: this.deps.agent.wrapsMcpCalls === true,
+      ownResult: (tool, input, ok) => this.takeOwnResult(tool, input, ok),
+      now: this.now,
+    });
     this.trusted = deps.agent.trusts?.(opts.cwd) ?? false;
     this.binary = binary;
     this.startRefusal = deps.agent.refuses?.({ cwd: opts.cwd, mode: 'ask', trusted: this.trusted, binary });
     const args = deps.agent.args({ dataDir: deps.dataDir, trusted: this.trusted, binary });
     this.guard = deps.agent.guardName?.(args);
-    this.proc = new AcpProcess({ binary, args, env, cwd: opts.cwd, registry: deps.registry, log: deps.log, label: opts.threadId, timings: deps.timings, forms: true, lowered: true });
+    this.proc = new AcpProcess({ binary, args, env, cwd: opts.cwd, registry: deps.registry, log: deps.log, label: opts.threadId, timings: deps.timings, forms: true, lowered: true, lowerAfterInit: deps.agent.lowerAfterInit === true });
     this.proc.onNotification = (method, params) => this.notification(method, params);
     this.proc.onRequest = (id, method, params) => this.request(id, method, params);
-    this.proc.onExit = (err) => this.exited(err);
+    this.proc.onExit = (err) => {
+      const turn = this.turn;
+      if (err && turn && (turn.quota || turn.executorDiagnosticTimer) && !turn.interrupted) {
+        this.exited(new Error(this.failureFor(turn).error ?? err.message, { cause: err }));
+      } else {
+        this.exited(err);
+      }
+    };
   }
 
   private addRules(rules: string[]): void {
@@ -508,17 +775,21 @@ export class AcpSession implements AgentSession {
   private async boot(): Promise<void> {
     const { opts, deps } = this;
     const name = providerName(deps.agent.provider);
-    this.init = await this.proc.start();
+    // Antigravity can take >30 s just to initialize on a busy Mac; give its
+    // interactive startup the session-opening budget.
+    const initializeTimeoutMs = deps.agent.provider === 'antigravity' ? (deps.timings?.sessionMs ?? DEFAULT_ACP_TIMINGS.sessionMs) : undefined;
+    this.init = await this.proc.start(initializeTimeoutMs);
     if (this.state !== 'starting') return void (await this.proc.close());
     if (!deps.agent.identifies(this.init)) {
       const said = this.init.agentInfo?.name ? ` (it says it's ${this.init.agentInfo.name})` : '';
       throw new Error(`The program found for ${name} isn't ${name}${said}, so this thread wasn't started.`);
     }
-    if (this.proc.version) this.sink.output({ kind: 'cliVersion', version: this.proc.version });
+    this.sink.output({ kind: 'cliVersion', ...(this.proc.version ? { version: this.proc.version } : {}) });
 
     const defs = deps.toolsFor?.(opts.threadId) ?? [];
     let mcpServers: unknown[] = [];
     if (defs.length && this.init.agentCapabilities?.mcpCapabilities?.http) {
+      this.mcpOwnsEndTurn = defs.some((d) => d.name === END_TURN_TOOL);
       this.mcp = new AcpMcpServer(defs, {
         log: deps.log,
         label: opts.threadId,
@@ -527,6 +798,15 @@ export class AcpSession implements AgentSession {
         mode: () => this.mode,
         rules: () => this.rules,
         addRules: (rules) => this.addRules(rules),
+        onToolStart: (toolName, args) => this.mcpToolStart(toolName, args),
+        onToolResult: (itemId, ok, text) => this.mcpToolResult(itemId, ok, text),
+        onResult: (name, r, rawArgs, parsedArgs) => {
+          if (this.deps.agent.wrapsMcpCalls && !(this.mcpOwnsEndTurn && name === END_TURN_TOOL)) {
+            const list = this.ownResults.get(name) ?? [];
+            list.push({ rawKey: stableJson(rawArgs), ...(parsedArgs ? { argsKey: stableJson(parsedArgs) } : {}), result: r });
+            this.ownResults.set(name, list);
+          }
+        },
         ...(opts.coordinator
           ? {
               checkCoordinator: (fullName: string, args: Record<string, unknown>) =>
@@ -537,6 +817,7 @@ export class AcpSession implements AgentSession {
       const url = await this.mcp.listen();
       mcpServers = [{ type: 'http', name: 'threadbear', url, headers: [{ name: 'Authorization', value: `Bearer ${this.mcp.token}` }] }];
       this.ownTools = new Set(defs.map((d) => `threadbear__${d.name}`));
+      this.ownShadowed = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).some((f) => configShadowsServer(f, 'threadbear'));
     }
     if (deps.agent.takesMcpServers) {
       const own = (deps.agent.mcpConfigFiles?.(os.homedir(), opts.cwd) ?? []).flatMap((f) => {
@@ -546,14 +827,32 @@ export class AcpSession implements AgentSession {
           return [];
         }
       });
-      for (const [name, s] of Object.entries(deps.mcpServers?.() ?? {})) {
+      const coordinator = opts.coordinator?.role === 'coordinator';
+      for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator }) ?? {})) {
         // The agent's own config names a server the same: that one could
         // answer instead, so ours isn't added, nor its calls trusted.
         if (own.some((text) => text.includes(name))) {
           deps.log.warn('acp: not adding a runner MCP server the agent config already names', { threadId: opts.threadId, name });
           continue;
         }
-        mcpServers.push({ name, command: s.command, args: s.args, env: [] });
+        if ('url' in s) {
+          if (s.kind === 'http' && !this.init.agentCapabilities?.mcpCapabilities?.http) continue;
+          if (s.kind === 'sse' && !this.init.agentCapabilities?.mcpCapabilities?.sse) continue;
+          mcpServers.push({
+            type: s.kind,
+            name,
+            url: s.url,
+            headers: Object.entries(s.headers ?? {}).map(([k, v]) => ({ name: k, value: v })),
+          });
+        } else {
+          const wrapped = 'kind' in s ? wrapStdioWithCwd(s) : { command: s.command, args: s.args };
+          mcpServers.push({
+            name,
+            command: wrapped.command,
+            args: wrapped.args,
+            env: Object.entries(wrapped.env ?? {}).map(([k, v]) => ({ name: k, value: v })),
+          });
+        }
         if (name === 'agent-archive') this.archiveOurs = true;
       }
     }
@@ -618,6 +917,7 @@ export class AcpSession implements AgentSession {
       return await this.proc.request<SessionResult>('session/load', params);
     } finally {
       this.replaying = false;
+      if (this.deps.agent.provider === 'opencode' && this.knownSubagents.size) this.seedReplayedSubagentIdles();
     }
   }
 
@@ -721,16 +1021,190 @@ export class AcpSession implements AgentSession {
   private notification(method: string, params: unknown): void {
     if (this.guard && !this.replaying && this.checkGuard(method, params)) return;
     if (!this.replaying) this.noteFailure(method, params);
-    if (this.replaying || method !== 'session/update' || !isPlainObject(params)) return;
+    if (method !== 'session/update' || !isPlainObject(params)) return;
     if (this.sessionId && params.sessionId !== undefined && params.sessionId !== this.sessionId) return;
+    if (this.replaying) {
+      if (this.deps.agent.provider === 'opencode') this.noteReplayedSubagentId(params.update);
+      return;
+    }
     this.noteFrame(params.update);
     const update = this.mapInput(params.update);
+    const child = this.deps.agent.provider === 'opencode' ? this.childSession(params.update) : undefined;
+    if (child) {
+      let nestedShell: AcpBackgroundShell | undefined;
+      let nestedSubagent: AcpSubagent | undefined;
+      if (isPlainObject(update) && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+        const seen = this.normalizer.noteChildCall(update as AcpToolCall);
+        nestedShell = seen.backgroundShell;
+        nestedSubagent = seen.subagent;
+      }
+      this.noteChildUpdate(child, update);
+      if (nestedShell) this.noteBackgroundShell(nestedShell);
+      if (nestedSubagent && nestedSubagent.id !== this.sessionId) {
+        this.noteSubagent({ ...nestedSubagent, ...(child.id !== this.sessionId && child.id !== nestedSubagent.id ? { parentId: child.id } : {}) });
+      }
+      return;
+    }
     if (isPlainObject(update)) {
       if (update.sessionUpdate === 'current_mode_update' && typeof update.currentModeId === 'string') this.currentMode = update.currentModeId;
       if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) this.noteOptions({ configOptions: update.configOptions as ConfigOption[] });
       if (update.sessionUpdate === 'available_commands_update' && Array.isArray(update.availableCommands)) this.noteCommands(update.availableCommands);
     }
-    this.emit(this.normalizer.handle(update));
+    const outputs = this.normalizer.handle(update);
+    const updateKind = isPlainObject(update) && typeof update.sessionUpdate === 'string' ? update.sessionUpdate : undefined;
+    if (!this.turn && this.state === 'ready' && this.deps.agent.wakesAfterTasks && updateKind && TURN_UPDATES.has(updateKind) && outputs.length > 0) {
+      this.openUnsolicitedTurn();
+    }
+    this.emit(outputs);
+    if (this.turn && !this.turn.unsolicited && this.turn.dispatched) {
+      if (updateKind === 'tool_call' || updateKind === 'tool_call_update' || updateKind === 'plan') {
+        this.turn.hadToolActivity = true;
+      }
+      for (const o of outputs) {
+        if (o.kind === 'event' && (o.event.type === 'tool.call' || o.event.type === 'tool.result' || o.event.type === 'edit.diff' || o.event.type === 'plan.updated')) {
+          this.turn.hadToolActivity = true;
+        } else if (o.kind === 'delta' && o.delta.type === 'assistant.text.delta' && !this.turn.assistantTextOverflow) {
+          const next = (this.turn.assistantText ?? '') + o.delta.text;
+          if (next.length > USAGE_LIMIT_REPLY_MAX) {
+            this.turn.assistantTextOverflow = true;
+            this.turn.assistantText = undefined;
+          } else {
+            this.turn.assistantText = next;
+          }
+        }
+      }
+      if (this.turn.afterEndTurn) {
+        // A call announced with its input still to come gets no row yet
+        // (normalize.ts waits for it), but the turn has opened again all the
+        // same (Codex's second review, 1 Dec 2026).
+        const announced = updateKind === 'tool_call' && isPlainObject(update) && !/end_turn/.test(String(update.title ?? ''));
+        if (announced || outputs.some((o) => o.kind === 'event' && o.event.type === 'tool.call' && o.event.name !== END_TURN_FULL_NAME)) this.turn.afterEndTurn = 'work';
+        else if (this.turn.afterEndTurn === 'reply' && outputs.some((o) => (o.kind === 'delta' && o.delta.type === 'assistant.text.delta' && o.delta.text.trim()) || (o.kind === 'event' && o.event.type === 'assistant.text' && o.event.text.trim()))) this.turn.afterEndTurn = 'done';
+      }
+    }
+    if (this.turn?.unsolicited) {
+      if (outputs.some((o) => o.kind === 'event' && o.event.type === 'tool.call' && o.event.name !== END_TURN_FULL_NAME)) {
+        this.turn.endTurnAccepted = false;
+        this.turn.sawText = false;
+        this.turn.lastActivity = 'other';
+      } else if (updateKind === 'agent_message_chunk' && outputs.some((o) => o.kind === 'delta' && o.delta.type === 'assistant.text.delta')) {
+        this.turn.sawText = true;
+        this.turn.lastActivity = 'text';
+      } else if (outputs.some((o) => o.kind === 'delta' || o.kind === 'event')) {
+        this.turn.lastActivity = 'other';
+      }
+      this.syncUnsolicitedSettle();
+    }
+    if (this.turn && this.deps.agent.provider === 'antigravity' && this.antigravityUpdate(this.turn, update, outputs)) {
+      this.chunkBuffer = '';
+      return;
+    }
+    if (isPlainObject(params.update)) {
+      const u = params.update;
+      if (u.sessionUpdate === 'agent_message_chunk') {
+        const chunkText = isPlainObject(u.content) && typeof u.content.text === 'string' ? u.content.text : typeof u.text === 'string' ? u.text : '';
+        if (chunkText && this.chunkBuffer.length < 300) {
+          this.chunkBuffer += chunkText;
+          if (isFatalExecutionError(this.chunkBuffer)) {
+            this.failFatalDiagnostic(this.chunkBuffer, true);
+            return;
+          }
+        }
+      } else if (u.sessionUpdate === 'tool_call_update' && u.status === 'failed') {
+        this.chunkBuffer = '';
+        const text = textFromUpdate(u);
+        if (text && isFatalExecutionError(text)) {
+          this.failFatalDiagnostic(text);
+          return;
+        }
+      } else {
+        this.chunkBuffer = '';
+      }
+    }
+  }
+
+  // Antigravity can send the error text and the failed status in separate
+  // updates. The normalizer joins them before it emits the failed result.
+  private antigravityUpdate(turn: Turn, update: unknown, outputs: AdapterOutput[]): boolean {
+    for (const output of outputs) {
+      if (output.kind !== 'event' || output.event.type !== 'tool.result' || output.event.ok) continue;
+      const message = output.event.text?.trimStart();
+      if (!message || !isFatalExecutionError(message)) continue;
+      const prefix = message.match(ANTIGRAVITY_EXECUTOR_429)?.[0];
+      // An executor 429 can also be a transient requests-per-minute limit.
+      // Only the individual-quota diagnostic warrants a watchdog.
+      if (prefix && ANTIGRAVITY_INDIVIDUAL_QUOTA.test(message.slice(prefix.length)) && ANTIGRAVITY_EXHAUSTED_STATUS.test(message)) {
+        turn.quota ??= { message, earlierTools: new Set(this.callFrames.keys()) };
+      } else if (!prefix || !ANTIGRAVITY_RATE_RETRY.test(message) || outOfUsage({ message })) {
+        this.failFatalDiagnostic(message);
+      }
+      this.syncQuotaDeadline();
+      return true;
+    }
+    if (!turn.quota) return false;
+    // An announcement can come before the frame that links a renamed tool
+    // to an earlier approval. Wait for work with a distinct identity.
+    const toolId = isPlainObject(update) && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') && typeof update.toolCallId === 'string' ? update.toolCallId : undefined;
+    const newTool = toolId && isPlainObject(update) &&
+      (update.status === 'in_progress' || outputs.some((o) => o.kind === 'event' && o.event.type === 'tool.result' && o.event.ok)) &&
+      this.normalizer.isNewToolWork(toolId, turn.quota.earlierTools);
+    if (newTool || outputs.some((o) => o.kind === 'delta')) {
+      clearTimeout(turn.quota.deadline?.timer);
+      turn.quota = undefined;
+    } else this.syncQuotaDeadline();
+    return false;
+  }
+
+  private failFatalDiagnostic(message: string, streamed = false): void {
+    const code = /(?:status|error)[:\s]+(\d{3})\b/i.exec(message)?.[1];
+    const turn = this.turn;
+    if (turn) {
+      turn.failure = laterFailure(turn.failure, { message, ...(code ? { httpStatus: Number(code) } : {}) });
+      // An executor banner alone may be the start of a billing diagnostic.
+      // Keep its failure if the prompt replies, and cap the wait if it hangs.
+      if (streamed && !code && EXECUTOR_BANNER.test(message.trimStart()) && !message.trimEnd().endsWith('")')) {
+        turn.executorDiagnosticTimer ??= setTimeout(() => {
+          if (this.turn === turn && this.state === 'turn') this.failFatal(turn.failure?.message ?? message);
+        }, EXECUTOR_DIAGNOSTIC_GRACE_MS).unref();
+        return;
+      }
+    }
+    this.failFatal(message);
+  }
+
+  private syncQuotaDeadline(): void {
+    const turn = this.turn;
+    const quota = turn?.quota;
+    if (!turn || !quota || this.state !== 'turn') return;
+    if (turn.interrupted) return this.kill();
+    const kind = this.hasMainPending() ? undefined : this.normalizer.hasRunningTools() ? 'tools' : 'idle';
+    if (kind === quota.deadline?.kind) return;
+    clearTimeout(quota.deadline?.timer);
+    quota.deadline = undefined;
+    if (!kind) return;
+    const timer = setTimeout(() => {
+      if (this.turn === turn && turn.quota === quota && this.state === 'turn') this.failFatal(quota.message, true);
+    }, kind === 'tools' ? ANTIGRAVITY_QUOTA_TOOL_GRACE_MS : ANTIGRAVITY_QUOTA_GRACE_MS);
+    timer.unref();
+    quota.deadline = { kind, timer };
+  }
+
+  // A fatal harness crash or agent execution termination leaves the agent's
+  // background process unresponsive to session/prompt. Terminate the session
+  // at once so the turn ends in error rather than hanging forever.
+  private failFatal(detail: string, quotaTimedOut = false): void {
+    if (this.state === 'closed' || this.state === 'closing') return;
+    this.state = 'closing';
+    this.stopShellPoll();
+    this.held = [];
+    this.unreadRefusals.clear();
+    const fail = this.turn ? this.failureFor(this.turn, new Error(detail)) : { error: detail };
+    const errorText = fail.error ?? detail;
+    const err = fail.errorKind === 'usageLimit' ? new SessionUsageLimitError(errorText) : new Error(errorText);
+    if (quotaTimedOut) this.deps.log.info('antigravity did not finish the prompt after reaching its quota', { threadId: this.opts.threadId });
+    else this.deps.log.error('acp fatal execution error; terminating session', { threadId: this.opts.threadId, error: errorText, errorKind: fail.errorKind });
+    this.proc.kill(new AcpExitedError(errorText));
+    this.exited(err);
   }
 
   // Grok says why a turn failed in its own notes, not only in the prompt's
@@ -778,10 +1252,15 @@ export class AcpSession implements AgentSession {
 
   // A tool call's arguments in the names the runner reads (AcpAgent.toolInput).
   private mapInput(u: unknown): unknown {
+    if (!isPlainObject(u) || u.rawInput == null) return u;
+    const frames = typeof u.toolCallId === 'string' ? this.callFrames.get(u.toolCallId) : undefined;
     const map = this.deps.agent.toolInput;
-    if (!map || !isPlainObject(u) || !isPlainObject(u.rawInput)) return u;
-    const mcp = typeof u.toolCallId === 'string' && u.toolCallId !== '' && this.callFrames.get(u.toolCallId)?.mcp === true;
-    return { ...u, rawInput: map(u.rawInput, mcp ? { ...u, mcp: true } : u) };
+    const raw = u.rawInput;
+    const input = map && isPlainObject(raw) ? map(raw, frames?.mcp ? { ...u, mcp: true } : u) : raw;
+    // ACP treats omission/null as no update. An explicit empty object is
+    // new input, so a helper question cannot reuse replaced arguments.
+    if (this.opts.coordinator && frames) frames.scopedInput = isPlainObject(input) ? input : {};
+    return input === raw ? u : { ...u, rawInput: input };
   }
 
   // A read the agent's own rules would allow (AcpAgent.readsInFolderGoAhead):
@@ -807,10 +1286,13 @@ export class AcpSession implements AgentSession {
     const paths = [...new Set([...earlier, ...frames.paths, ...requestPaths(call)])];
     const folder = realFolder(this.opts.cwd);
     if (!folder || !paths.length) return false;
+    const mcpDir = this.deps.agent.provider === 'antigravity' ? antigravityMcpSchemaDir(this.sessionId) : undefined;
     return paths.every((p) => {
       if (!path.isAbsolute(p) || p.split(/[\\/]/).includes('..')) return false;
       const real = realFolder(p);
-      return real !== undefined && (real === folder || real.startsWith(folder + path.sep));
+      if (real === undefined) return false;
+      if (real === folder || real.startsWith(folder + path.sep)) return true;
+      return mcpDir !== undefined && (real === mcpDir || real.startsWith(mcpDir + path.sep)) && !hasExtraLinks(fileId(p));
     });
   }
 
@@ -818,7 +1300,14 @@ export class AcpSession implements AgentSession {
   // nearest part of its path that exists, links followed.
   private inFolder(f: string): boolean {
     const folder = realFolder(this.opts.cwd);
-    if (!folder || !path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) return false;
+    const whole = this.diskPlace(f);
+    return Boolean(folder) && whole !== undefined && (whole === folder || whole.startsWith(folder + path.sep));
+  }
+
+  // Where a file is on the disk: its nearest part that exists with links
+  // followed, plus the rest. Undefined when that can't be said for certain.
+  private diskPlace(f: string): string | undefined {
+    if (!path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) return undefined;
     let dir = f;
     let real: string | undefined;
     for (; ; dir = path.dirname(dir)) {
@@ -829,27 +1318,40 @@ export class AcpSession implements AgentSession {
       // Gemini's seventh reviews, 20 Nov 2026).
       try {
         fs.lstatSync(dir);
-        return false;
+        return undefined;
       } catch {
         // Not there at all: a new file or folder, judged by its parent.
       }
     }
-    if (real === undefined) return false;
-    const whole = path.join(real, path.relative(dir, f));
-    return whole === folder || whole.startsWith(folder + path.sep);
+    if (real === undefined) return undefined;
+    return path.join(real, path.relative(dir, f));
   }
 
   private noteFrame(u: unknown): void {
     if (!isPlainObject(u) || typeof u.toolCallId !== 'string' || u.toolCallId === '') return;
-    const f = this.callFrames.get(u.toolCallId) ?? { mcp: false, ids: new Set<string>(), names: new Set<string>(), acting: 0, named: new Map<string, number>(), inputs: [], kinds: new Set<string>(), paths: new Set<string>() };
+    const f = this.callFrames.get(u.toolCallId) ?? { mcp: false, ids: new Set<string>(), names: new Set<string>(), acting: 0, named: new Map<string, number>(), inputs: [], kinds: new Set<string>(), paths: new Set<string>(), diffs: [], otherContent: [] };
     // Which tool the frame says it is: Antigravity's _meta.mcp, or the
     // tool_name Grok's use_tool carries. A frame that carries anything (its
     // arguments, an MCP mark) counts, named or not, so a call can be taken
     // for one of Threadbear's own tools only when every such frame named it
     // (Codex's and Gemini's ninth reviews, 20 Nov 2026).
     const raw = isPlainObject(u.rawInput) ? u.rawInput : undefined;
-    const id = mcpIdOf(u) ?? (this.deps.agent.provider === 'grok' && typeof raw?.tool_name === 'string' && raw.tool_name ? raw.tool_name : undefined);
+    const grokId = this.deps.agent.provider === 'grok' && typeof raw?.tool_name === 'string' && raw.tool_name.trim() ? raw.tool_name : undefined;
+    const cursorId = this.deps.agent.provider === 'cursor' ? this.deps.agent.mcpToolName?.(u as AcpToolCall) : undefined;
+    const id = mcpIdOf(u) ?? grokId ?? cursorId;
     if (id) f.ids.add(id);
+    if (this.opts.coordinator) {
+      // Grok's input names the actual tool. Retain it even if the same
+      // frame also claims an MCP identity in _meta.
+      if (grokId) f.ids.add(grokId);
+      const mcpName = this.deps.agent.mcpToolName?.(u as AcpToolCall);
+      if (mcpName) (f.confirmedMcp ??= new Set<string>()).add(mcpName);
+      if (this.deps.agent.provider === 'antigravity' && isPlainObject(u._meta) && u._meta.is_mcp_tool_call === false) f.markedNative = true;
+      if (this.deps.agent.provider === 'grok') {
+        if (u.title === 'use_tool' || u.name === 'use_tool' || raw?.variant === 'UseTool') f.grokUseTool = true;
+        if (typeof raw?.variant === 'string' && raw.variant !== 'UseTool') f.markedNative = true;
+      }
+    }
     if (typeof u.name === 'string' && u.name) f.names.add(u.name);
     const acting =
       (raw !== undefined && Object.keys(raw).length > 0) ||
@@ -859,6 +1361,9 @@ export class AcpSession implements AgentSession {
       (Array.isArray(u.locations) && u.locations.length > 0) ||
       (Array.isArray(u.content) && u.content.length > 0);
     if (acting) {
+      // What its latest frame says, as a digest: a call that goes back to an
+      // earlier frame while its card waits still reads as changed (frameState).
+      f.last = crypto.createHash('sha256').update(JSON.stringify([u.rawInput ?? null, u.kind ?? null, id ?? null, u.name ?? null, u.locations ?? null, Array.isArray(u.content) ? u.content : null])).digest('hex');
       f.acting++;
       if (id) f.named.set(id, (f.named.get(id) ?? 0) + 1);
     }
@@ -870,6 +1375,12 @@ export class AcpSession implements AgentSession {
     if (isPlainObject(u.rawInput)) {
       if (Object.keys(u.rawInput).length) f.inputs.push(u.rawInput);
     } else if (u.rawInput !== undefined && u.rawInput !== null) f.inputs.push({ '': u.rawInput });
+    if (Array.isArray(u.content)) {
+      for (const c of u.content) {
+        if (isPlainObject(c) && c.type === 'diff') f.diffs.push(c);
+        else if (c !== undefined && c !== null) f.otherContent.push(c);
+      }
+    }
     this.callFrames.set(u.toolCallId, f);
   }
 
@@ -880,29 +1391,143 @@ export class AcpSession implements AgentSession {
     });
   }
 
-  private emit(outs: AdapterOutput[]): void {
-    for (const o of outs) this.sink.output(o);
+  private emit(outs: AcpOutput[]): void {
+    for (const o of outs) {
+      if (this.mcpOwnsEndTurn && o.kind === 'event') {
+        if (o.event.type === 'tool.call' && o.event.name === END_TURN_FULL_NAME) {
+          this.suppressedToolIds.add(o.event.itemId);
+          continue;
+        }
+        if (o.event.type === 'tool.result' && this.suppressedToolIds.delete(o.event.itemId)) {
+          // A policy refusal here prevented end_turn from reaching MCP, so
+          // there is no MCP row to explain it.
+          if (o.toolRefusal) this.sink.output({ kind: 'event', event: { type: 'system.note', text: o.toolRefusal } });
+          continue;
+        }
+      }
+      if (o.kind === 'event' && o.event.type === 'tool.result' && (o.toolRefusal || o.backgroundShell || o.subagent)) {
+        const { itemId, images } = o.event;
+        if (o.toolRefusal) {
+          this.sink.output({ kind: 'event', event: { type: 'tool.result', itemId, ok: false, text: o.toolRefusal, truncated: false, images } });
+        } else {
+          this.sink.output({ kind: 'event', event: o.event });
+        }
+      } else this.sink.output(o);
+      if (o.backgroundShell) this.noteBackgroundShell(o.backgroundShell);
+      if (o.subagent) this.noteSubagent(o.subagent);
+    }
+  }
+
+  private takeOwnResult(tool: string, input: Record<string, unknown>, acpOk: boolean): { ok: boolean; text: string } | undefined {
+    const list = this.ownResults.get(tool);
+    if (!list?.length) return undefined;
+    const key = stableJson(input);
+    const exactOutcome = list.findIndex((e) => (e.rawKey === key || e.argsKey === key) && e.result.ok === acpOk);
+    if (exactOutcome >= 0) return list.splice(exactOutcome, 1)[0].result;
+    const idx = list.findIndex((e) => e.rawKey === key || e.argsKey === key);
+    if (idx >= 0) return list.splice(idx, 1)[0].result;
+    // Only fall back when the ACP frame carried no arguments at all and a
+    // single recorded result is waiting unambiguously.
+    if (Object.keys(input).length === 0 && list.length === 1) return list.shift()!.result;
+    return undefined;
+  }
+
+  private mcpToolStart(toolName: string, args: Record<string, unknown>): string | undefined {
+    if (!this.mcpOwnsEndTurn || toolName !== END_TURN_TOOL) return undefined;
+    const turn = this.turn;
+    if (!turn || this.state !== 'turn') return undefined;
+    // Before session/prompt is sent (e.g. awaiting model/effort/mode setup),
+    // any end_turn belongs to a superseded background turn and must not attach
+    // to the user's pending turn.
+    if (!turn.unsolicited && !turn.dispatched) return undefined;
+    this.emit(this.normalizer.flush());
+    turn.hadToolActivity = true;
+    const itemId = `mcp-end-turn-${crypto.randomUUID()}`;
+    this.openMcpCalls.set(itemId, turn);
+    if (turn.unsolicited) this.syncUnsolicitedSettle();
+    this.sink.output({
+      kind: 'event',
+      event: { type: 'tool.call', itemId, name: END_TURN_FULL_NAME, kind: 'mcp', title: END_TURN_TOOL, input: truncateInput(args) },
+    });
+    return itemId;
+  }
+
+  private mcpToolResult(itemId: string, ok: boolean, text: string): void {
+    const turn = this.openMcpCalls.get(itemId);
+    if (!turn || this.turn !== turn) {
+      this.openMcpCalls.delete(itemId);
+      return;
+    }
+    this.openMcpCalls.delete(itemId);
+    this.sink.output({
+      kind: 'event',
+      event: { type: 'tool.result', itemId, ok, ...truncateResultText(text, itemId, this.ctx), images: [] },
+    });
+    if (endTurnTaken({ ok, text })) {
+      turn.endTurnTaken = true;
+      turn.afterEndTurn = 'reply';
+    }
+    if (!ok && endTurnRefusedUnreadNextPrompt({ text })) turn.unreadYield = true;
+    if (turn.unsolicited) {
+      if (ok) {
+        turn.endTurnAccepted = true;
+        // One-reply end_turn asks for the final message after acceptance; any
+        // progress text written beforehand must not shorten that wait window.
+        if (endTurnWantsReply({ ok, text })) turn.sawText = false;
+      } else turn.lastActivity = 'other';
+      this.syncUnsolicitedSettle();
+    }
+  }
+
+  private closeOpenMcpCalls(reason: string): void {
+    for (const itemId of [...this.openMcpCalls.keys()]) {
+      this.openMcpCalls.delete(itemId);
+      this.sink.output({
+        kind: 'event',
+        event: { type: 'tool.result', itemId, ok: false, text: reason, truncated: false, images: [] },
+      });
+    }
+  }
+
+  // An approval or a form the agent asks for: work in the turn, and after
+  // end_turn, work again, though no tool_call frame may have come for it.
+  private noteAsked(turn: Turn): void {
+    turn.hadToolActivity = true;
+    if (turn.afterEndTurn) turn.afterEndTurn = 'work';
   }
 
   private request(id: RequestId, method: string, params: unknown): void {
     if (method === 'session/request_permission' && !this.replaying) {
       const p = (isPlainObject(params) ? params : {}) as { toolCall?: AcpToolCall; options?: PermissionOption[]; _meta?: unknown };
+      const child = this.deps.agent.provider === 'opencode' ? (this.childSession(p.toolCall) ?? this.childSession(p)) : undefined;
+      if (!child && !this.turn && this.state === 'ready' && this.deps.agent.wakesAfterTasks) this.openUnsolicitedTurn();
+      if (!child && this.turn && this.turn.dispatched) this.noteAsked(this.turn);
       // Its own frame counts in the call's history too, as sent.
       this.noteFrame(p.toolCall);
       const call = isPlainObject(p.toolCall) ? withoutHookNote(this.mapInput(p.toolCall) as AcpToolCall, p._meta) : p.toolCall;
+      if (child) this.noteChildUpdate(child, call, { active: true });
       // Never left unanswered: the turn would hang with session/prompt open.
-      this.permission(id, { ...p, toolCall: call }).catch((e: unknown) => {
+      this.permission(id, { ...p, toolCall: call }, child).catch((e: unknown) => {
         this.deps.log.error('acp permission handler threw', { threadId: this.opts.threadId, error: String(e) });
         this.pending.delete(id);
         this.proc.respond(id, { outcome: { outcome: 'cancelled' } });
+        this.syncQuotaDeadline();
+        this.syncUnsolicitedSettle();
       });
       return;
     }
     if (method === 'elicitation/create' && !this.replaying) {
-      this.form(id, isPlainObject(params) ? params : {}).catch((e: unknown) => {
+      const p = isPlainObject(params) ? params : {};
+      const child = this.deps.agent.provider === 'opencode' ? this.childSession(p) : undefined;
+      if (!child && !this.turn && this.state === 'ready' && this.deps.agent.wakesAfterTasks) this.openUnsolicitedTurn();
+      if (!child && this.turn && this.turn.dispatched) this.noteAsked(this.turn);
+      if (child) this.noteChildUpdate(child, p, { active: true });
+      this.form(id, p, child).catch((e: unknown) => {
         this.deps.log.error('acp form handler threw', { threadId: this.opts.threadId, error: String(e) });
         this.pending.delete(id);
         this.proc.respond(id, { action: 'cancel' });
+        this.syncQuotaDeadline();
+        this.syncUnsolicitedSettle();
       });
       return;
     }
@@ -917,73 +1542,127 @@ export class AcpSession implements AgentSession {
   // allow" is kept by the runner instead (EDIT_RULE and commandRule).
   // `call`: the request's tool call id in the normalizer (noteCall), which
   // learns whether it went ahead.
-  private answer(id: RequestId, options: PermissionOption[], allow: boolean, call?: string): void {
+  private answer(id: RequestId, options: PermissionOption[], allow: boolean, call?: string, refusal?: string): void {
     const kind = allow ? 'allow_once' : 'reject_once';
     const optionId = options.find((o) => o?.kind === kind)?.optionId;
-    if (call !== undefined) this.normalizer.answered(call, allow && optionId !== undefined);
+    if (call !== undefined) this.normalizer.answered(call, allow && optionId !== undefined, refusal);
     // No plain allow or reject on offer: nothing ever goes ahead by default.
     this.proc.respond(id, optionId ? { outcome: { outcome: 'selected', optionId } } : { outcome: { outcome: 'cancelled' } });
+    this.syncQuotaDeadline();
   }
 
   // One of Agent Archive's read tools, by name, with every frame of the call
   // saying it was that same tool and none running or writing anything, as
   // for the threadbear tools below. A call with no history never counts.
   private archiveRead(mcpName: string | undefined, frames: ReturnType<typeof this.callFrames.get>): boolean {
-    return Boolean(this.archiveOurs && this.deps.agent.trustsRunnerMcp && mcpName && archiveReadTool(mcpName) && frames && [...frames.ids].every((i) => i === mcpName) && frames.named.get(mcpName) === frames.acting && frames.kinds.size <= 1 && ![...frames.kinds].some((k) => k === 'execute' || writesFiles(k)));
+    return Boolean(this.archiveOurs && this.deps.agent.trustsRunnerMcp && mcpName && archiveReadTool(mcpName) && this.sameMcpTool(mcpName, frames));
   }
 
-  private async permission(id: RequestId, p: { toolCall?: AcpToolCall; options?: PermissionOption[] }): Promise<void> {
+  private sameMcpTool(mcpName: string, frames: ReturnType<typeof this.callFrames.get>): boolean {
+    return Boolean(frames && frames.ids.size === 1 && frames.ids.has(mcpName) && frames.named.get(mcpName) === frames.acting &&
+      frames.kinds.size <= 1 && ![...frames.kinds].some((k) => k === 'execute' || writesFiles(k)));
+  }
+
+  private matchesMcpName(name: string, mcpName: string): boolean {
+    if (name === mcpName || name === `mcp__${mcpName}`) return true;
+    // These spellings only corroborate an MCP identity already confirmed
+    // by the provider. They never establish one on their own.
+    if (this.deps.agent.provider === 'grok') return name === 'use_tool';
+    const separator = mcpName.indexOf('__');
+    if (this.deps.agent.provider !== 'antigravity' || separator < 0) return false;
+    const server = mcpName.slice(0, separator);
+    const tool = mcpName.slice(separator + 2);
+    return name === tool || name === `${server}_${tool}` || name === `${server.replaceAll('-', '_')}_${tool}`;
+  }
+
+  private async permission(id: RequestId, p: { toolCall?: AcpToolCall; options?: PermissionOption[] }, child?: OpencodeChildSession): Promise<void> {
     const options = Array.isArray(p.options) ? p.options : [];
     const frames = typeof p.toolCall?.toolCallId === 'string' && p.toolCall.toolCallId !== '' ? this.callFrames.get(p.toolCall.toolCallId) : undefined;
     const mcpCall = Boolean(frames?.mcp) || (p.toolCall !== undefined && isMcpFrame(p.toolCall));
-    const seen = this.normalizer.noteCall(p.toolCall ?? {});
-    this.emit(this.normalizer.flush());
     const coord = this.opts.coordinator;
+    const mcpName = coord ? frames?.confirmedMcp?.values().next().value : p.toolCall ? this.deps.agent.mcpToolName?.(p.toolCall) : undefined;
+    const ownMcp = Boolean(mcpName && this.ownTools.has(mcpName) && !this.ownShadowed && this.sameMcpTool(mcpName, frames));
+    const seen = child ? this.normalizer.noteChildCall(p.toolCall ?? {}) : this.normalizer.noteCall(p.toolCall ?? {});
+    const callId = child ? undefined : seen.id;
+    if (!child) this.emit(this.normalizer.flush());
     if (coord) {
-      const mcpNameEarly = p.toolCall ? this.deps.agent.mcpToolName?.(p.toolCall) : undefined;
-      const toolName = typeof p.toolCall?.name === 'string' ? p.toolCall.name : undefined;
-      const externalEarly = (mcpCall || mcpNameEarly !== undefined) && !(mcpNameEarly !== undefined && this.ownTools.has(mcpNameEarly));
-      const rawArgs = isPlainObject(p.toolCall?.rawInput) ? (p.toolCall.rawInput as Record<string, unknown>) : seen.input;
-      const policy = acpCoordinatorTool({ role: coord.role, kind: seen.kind, name: toolName, mcpName: mcpNameEarly, external: externalEarly, readOnlyMcp: this.archiveRead(mcpNameEarly, frames) });
-      const checkName = mcpNameEarly ? `mcp__${mcpNameEarly}` : (toolName ?? seen.kind ?? 'tool');
-      let refused: string | undefined;
-      try {
-        refused = coord.checkTool({ name: checkName, input: rawArgs, agentId: coord.role === 'helper' ? this.opts.threadId : undefined }) ?? policy.reason;
-      } catch {
-        refused = 'The runner could not verify this coordinator operation.';
+      const unverifiable = 'The runner could not verify this coordinator operation.';
+      const next = coord.role === 'helper' ? HELPER_REPORT : 'Delegate implementation to a helper with the coordinator tool (startHelper).';
+      const inconsistent = `Its frames did not consistently identify the operation. ${next}`;
+      const toolName = frames?.names.values().next().value;
+      const mcpId = frames?.ids.values().next().value;
+      const readOnlyMcp = this.archiveRead(mcpName, frames);
+      // Even the permission request can be an id-only update. The earlier
+      // name, kind and provider-confirmed MCP identity still apply, provided
+      // every supplied value agrees.
+      const namesAgree = mcpName === undefined ? (frames?.names.size ?? 0) <= 1 :
+        Array.from(frames?.names ?? []).every((name) => this.matchesMcpName(name, mcpName));
+      if (!frames || !namesAgree || frames.kinds.has('') || frames.kinds.size > 1 || frames.ids.size > 1 || (frames.confirmedMcp?.size ?? 0) > 1 ||
+          (mcpName !== undefined && mcpId !== mcpName) || ((mcpCall || mcpName !== undefined) && frames.markedNative) ||
+          (coord.role === 'coordinator' && frames.diffs.length > 0)) {
+        return this.answer(id, options, false, callId, `Threadbear blocked this tool call. ${inconsistent}`);
       }
-      if (coord.role === 'helper' && toolName && isHelperQuestionTool(toolName)) {
+      const kind = frames.kinds.values().next().value;
+      // An unconfirmed external identity can't grant a scope exception,
+      // but a helper may still use external tools within its ordinary mode.
+      const external = mcpCall || mcpId !== undefined || Boolean(frames.grokUseTool);
+      const unverifiedThreadbear = mcpId !== undefined && threadbearToolName(mcpId) !== undefined && !ownMcp;
+      const input = frames.scopedInput ?? {};
+      const rawArgs = frames.grokUseTool && mcpName !== undefined && input.tool_name === mcpName && isPlainObject(input.tool_input) ? input.tool_input : input;
+      const policy = acpCoordinatorTool({ role: coord.role, kind, name: toolName, mcpName, external, readOnlyMcp });
+      // Antigravity can report websearch as `other`. Its name only explains
+      // the refusal. Neither the name nor the query proves it is read-only.
+      const unclassifiedSearch = coord.role === 'coordinator' && this.deps.agent.provider === 'antigravity' && !external &&
+        (seen.name ?? seen.title) === 'websearch' && (kind === 'other' || kind === undefined);
+      const policyReason = policy.reason && unclassifiedSearch
+        ? 'Threadbear could not verify this web search as read-only. Delegate the lookup to a helper with the coordinator tool (startHelper).'
+        : policy.reason;
+      const checkName = mcpName ? `mcp__${mcpName}` : (toolName ?? kind ?? 'tool');
+      let gateRefusal: string | undefined;
+      try {
+        gateRefusal = coord.checkTool({ name: checkName, input: rawArgs, agentId: coord.role === 'helper' ? this.opts.threadId : undefined });
+      } catch {
+        gateRefusal = unverifiable;
+      }
+      if (!gateRefusal && !external && coord.role === 'helper' && (kind === undefined || kind === 'other') && toolName && isHelperQuestionTool(toolName)) {
         const rawQs = Array.isArray(rawArgs.questions) ? rawArgs.questions : [];
         const qs: Question[] = rawQs
           .filter((q): q is Record<string, unknown> => isPlainObject(q) && typeof q.question === 'string')
           .map((q) => ({ question: String(q.question), header: typeof q.header === 'string' ? q.header : 'Helper question', options: Array.isArray(q.options) ? q.options.filter((o): o is { label: string; description?: string } => isPlainObject(o) && typeof o.label === 'string') : [], multiSelect: Boolean(q.multiSelect ?? q.is_multi_select) }));
         if (qs.length) coord.helperQuestion?.(this.opts.threadId, qs);
       }
-      if (refused) return this.answer(id, options, false, seen.id);
+      const refused = gateRefusal ?? policyReason ?? (unverifiedThreadbear ? inconsistent : undefined);
+      if (refused) {
+        // ACP has no reason field for a rejected permission. Keep the
+        // reason on our row even if the agent calls it a user decision.
+        return this.answer(id, options, false, callId, `Threadbear blocked this tool call. ${refused}`);
+      }
     }
     // Read at the moment it's asked, not when the turn began.
-    if (this.mode === 'full') return this.answer(id, options, true, seen.id);
+    if (this.mode === 'full') return this.answer(id, options, true, callId);
     // Agent Archive only reads, so its tools go ahead in any mode.
-    if (this.archiveRead(p.toolCall ? this.deps.agent.mcpToolName?.(p.toolCall) : undefined, frames)) return this.answer(id, options, true, seen.id);
+    if (this.archiveRead(mcpName, frames)) return this.answer(id, options, true, callId);
     // One of this session's own threadbear tools: its MCP server asks where
     // the tool needs it (tool-gate.ts), so a card here would be a second one.
     // Grok names the tool exactly, and a name it can't find doesn't run.
-    const mcpName = p.toolCall ? this.deps.agent.mcpToolName?.(p.toolCall) : undefined;
     // Only when every frame of the call said it was that same tool, and one
     // kind of call: a later frame can't make another server's tool ours
     // (Codex's eighth review, 20 Nov 2026).
     // A call with no id has no history to check, so it never goes ahead this
     // way (Codex's tenth review, 20 Nov 2026).
-    if (mcpName && this.ownTools.has(mcpName) && frames && [...frames.ids].every((i) => i === mcpName) && frames.named.get(mcpName) === frames.acting && frames.kinds.size <= 1 && ![...frames.kinds].some((k) => k === 'execute' || writesFiles(k))) return this.answer(id, options, true, seen.id);
+    if (ownMcp) return this.answer(id, options, true, callId);
 
     const { kind } = seen;
     // A read of the thread's own files, for an agent whose own rules can't
     // say so (Antigravity asks before every tool).
-    if (kind === 'read' && p.toolCall && !mcpName && !mcpCall && this.readGoesAhead(p.toolCall, seen.paths)) return this.answer(id, options, true, seen.id);
+    if (kind === 'read' && p.toolCall && !mcpName && !mcpCall && this.readGoesAhead(p.toolCall, seen.paths)) return this.answer(id, options, true, callId);
     // Another MCP server's tool, whatever kind it says it is: never a local
     // command or edit, so no saved rule covers it and its card shows every
-    // argument as an MCP tool's does.
-    const external = mcpCall || mcpName !== undefined;
+    // argument as an MCP tool's does. Grok's UseTool wrapper (even with an
+    // empty tool_name) is also an external/deferred call, never a plain local tool.
+    const rawInEarly = isPlainObject(p.toolCall?.rawInput) ? p.toolCall.rawInput : undefined;
+    const grokUseTool = this.deps.agent.provider === 'grok' && (rawInEarly?.variant === 'UseTool' || p.toolCall?.name === 'use_tool' || frames?.names.has('use_tool'));
+    const external = mcpCall || mcpName !== undefined || Boolean(grokUseTool);
     // What this request names and what earlier updates to the call said:
     // more names only makes the check stricter.
     const paths = [...new Set([...seen.paths, ...(frames?.paths ?? []), ...requestPaths(p.toolCall ?? {})].map((f) => absolutePath(f, this.opts.cwd)))];
@@ -1007,7 +1686,7 @@ export class AcpSession implements AgentSession {
     // card (cardInput): such a call is refused, never shown short.
     if (Object.hasOwn(input, '__proto__')) {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: "A tool call had an argument named __proto__, which a card can't show, so it was refused." } });
-      return this.answer(id, options, false, seen.id);
+      return this.answer(id, options, false, callId);
     }
     const command = !external && kind === 'execute' && typeof input.command === 'string' ? input.command : '';
     const argv = command ? shellWords(command) : null;
@@ -1028,9 +1707,10 @@ export class AcpSession implements AgentSession {
         return disk !== undefined && disk === realFolder(absolutePath(d, this.opts.cwd)) ? disk : undefined;
       });
     const places = resolve();
+    const baseReal = realFolder(this.opts.cwd);
     const said = [...new Set(places.filter((d): d is string => d !== undefined))];
     const unknownPlace = places.includes(undefined);
-    const where = said[0] ?? (named[0] !== undefined ? absolutePath(named[0], this.opts.cwd) : (realFolder(this.opts.cwd) ?? this.opts.cwd));
+    const where = said[0] ?? (named[0] !== undefined ? absolutePath(named[0], this.opts.cwd) : (baseReal ?? this.opts.cwd));
     // A saved rule is for this command in this folder and nothing else. Two
     // folders that disagree, or anything else the call carries that could
     // change what runs (an env, a shell, a folder under a name not listed
@@ -1041,16 +1721,6 @@ export class AcpSession implements AgentSession {
     // thread's: only a whole path says where.
     const placeKnown = !this.deps.agent.ownSessionFolder || (named.length > 0 && named.every((d) => path.isAbsolute(d)));
     const exact = Boolean(command) && placeKnown && !unknownPlace && said.length <= 1 && Object.entries(input).every(([k, v]) => k === 'command' || (BENIGN_KEYS.has(k) && (typeof v === 'string' || typeof v === 'number')) || (FOLDER_KEYS.includes(k) && (typeof v === 'string' || v === undefined)));
-    // A command that also names files of its own (locations, a path among its
-    // arguments) says more than its command and folder: no rule covers it,
-    // and its card shows the lot (Gemini's tenth review, 20 Nov 2026). A tool
-    // name doesn't change what a command runs.
-    const saysMore = paths.length > 0;
-    const rule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) ? commandRule(argv, where) : null;
-
-    let code: CodeWrite = false;
-    const edits = !external && writesFiles(kind);
-    let outside = false;
     // An agent whose session has a folder of its own reads a relative path
     // from there, not the thread's: which file it is isn't known.
     // Every path as the agent spelled it, before any tidying: `link/..` is
@@ -1058,21 +1728,81 @@ export class AcpSession implements AgentSession {
     // to some tools, so a path with either says no file for certain.
     const spelled = [...seen.paths, ...(frames?.paths ?? []), ...requestPaths(p.toolCall ?? {})];
     const relative = spelled.some((f) => f.split(/[\\/]/).includes('..') || f.startsWith('~')) || (Boolean(this.deps.agent.ownSessionFolder) && spelled.some((f) => !path.isAbsolute(f)));
+    // OpenCode's shell tool lists the command's own working folder in
+    // `locations`. That folder is already shown as `cwd` and checked as
+    // `where`, so on a plain execute call inside the thread's folder it isn't
+    // an extra file the command names (which would otherwise run `runsAsCode`
+    // on the folder and break shellCard / Always allow).
+    const isExecWhere = (f: string): boolean =>
+      !external &&
+      kind === 'execute' &&
+      Boolean(command) &&
+      placeKnown &&
+      !unknownPlace &&
+      said.length <= 1 &&
+      !relative &&
+      !runsAsCodeByName(f) &&
+      fileId(f)?.kind === 'dir' &&
+      realFolder(f) === where &&
+      this.inFolder(f);
+    const checkPaths = paths.filter((f) => !isExecWhere(f));
+    // A command that also names files of its own (locations, a path among its
+    // arguments) says more than its command and folder: no rule covers it,
+    // and its card shows the lot (Gemini's tenth review, 20 Nov 2026). A tool
+    // name doesn't change what a command runs.
+    const saysMore = checkPaths.length > 0;
+    const rule = exact && consistent && !saysMore && argv?.length && ruleMayCover(argv) ? commandRule(argv, where) : null;
+
+    const reqContent = Array.isArray(p.toolCall?.content) ? p.toolCall.content : [];
+    const dedup = <T,>(items: T[]): T[] => {
+      const seenJson = new Set<string>();
+      const out: T[] = [];
+      for (const item of items) {
+        const k = JSON.stringify(item);
+        if (!seenJson.has(k)) {
+          seenJson.add(k);
+          out.push(item);
+        }
+      }
+      return out;
+    };
+    const edits = !external && writesFiles(kind);
+    const allDiffs = dedup([...(frames?.diffs ?? []), ...reqContent.filter((c): c is Record<string, unknown> => isPlainObject(c) && c.type === 'diff')]);
+    const otherContent = dedup([...(frames?.otherContent ?? []), ...reqContent.filter((c) => c !== undefined && c !== null && !(isPlainObject(c) && c.type === 'diff'))]);
+    const diffsAgree = edits && kind === 'edit' ? diffsAgreeWithInput(allDiffs, input, this.opts.cwd) : allDiffs.length === 0;
+    // Files outside the folder once links are followed, or non-directory files
+    // with more than one hard link (which may alias a file outside the folder).
+    const reachesOut = paths.some((f) => !this.inFolder(f) || hasExtraLinks(fileId(f)));
+
+    const readsOnly =
+      !external &&
+      !edits &&
+      (kind === 'read' || kind === 'search' || kind === 'fetch' || kind === 'think') &&
+      (!frames || [...frames.kinds].every((k) => k === 'read' || k === 'search' || k === 'fetch' || k === 'think'));
+    const codePaths = edits ? paths : readsOnly ? [] : checkPaths;
+    let code: CodeWrite = false;
+    let codeBefore: CodeWrite = false;
+    let outside = false;
     if (edits) {
       // An edit with no named files can't be checked: it asks every time.
-      code = paths.length ? this.runsAsCode(paths) : 'unsure';
+      codeBefore = paths.length ? this.runsAsCode(paths) : false;
+      code = paths.length ? codeBefore : 'unsure';
       if (!code && (!isPlainEdit(input) || !(frames?.inputs ?? []).every(isPlainEdit) || !consistent || relative)) code = 'unsure';
-      // The edit rule is for the thread's own files: one outside its folder
-      // always asks (Antigravity has no gate of its own for that, as
-      // OpenCode's external_directory is; Gemini's sixth review).
-      outside = !paths.every((f) => this.inFolder(f));
-      if (!code && !outside && this.rules.has(EDIT_RULE)) return this.answer(id, options, true, seen.id);
-    } else if (paths.length && kind !== 'read' && kind !== 'search' && kind !== 'fetch' && kind !== 'think') {
+      // The edit rule is for the thread's own files: one outside its folder or
+      // hard-linked (which may alias an outside file) always asks (Antigravity
+      // has no gate of its own for that; Codex's review, 29 Nov 2026).
+      outside = reachesOut || !paths.every((f) => this.inFolder(f));
+      const diffsHavePaths = allDiffs.every((d) => typeof d.path === 'string' && d.path.length > 0);
+      if (!code && !outside && diffsHavePaths && otherContent.length === 0 && this.rules.has(EDIT_RULE)) return this.answer(id, options, true, callId);
+    } else if (checkPaths.length && kind !== 'read' && kind !== 'search' && kind !== 'fetch' && kind !== 'think') {
       // A kind that doesn't say what it does, naming a file that runs.
-      code = this.runsAsCode(paths);
+      codeBefore = this.runsAsCode(checkPaths);
+      code = codeBefore;
+    } else if (codePaths.length) {
+      codeBefore = this.runsAsCode(codePaths);
     }
     // A saved rule doesn't stand in for a file that runs as code.
-    if (!code && rule && this.rules.has(rule)) return this.answer(id, options, true, seen.id);
+    if (!code && rule && this.rules.has(rule)) return this.answer(id, options, true, callId);
 
     const title = command
       ? firstLineSafely(command, 200, '…')
@@ -1095,6 +1825,8 @@ export class AcpSession implements AgentSession {
       Boolean(command) &&
       consistent &&
       !saysMore &&
+      allDiffs.length === 0 &&
+      otherContent.length === 0 &&
       placeKnown &&
       !unknownPlace &&
       said.length <= 1 &&
@@ -1104,9 +1836,11 @@ export class AcpSession implements AgentSession {
     // line it shows) never allows it.
     const runsIn = !placeKnown ? 'not known: its own scratch folder, unless the command says' : unknownPlace || said.length > 1 ? 'not known' : where;
     const mcpTool = (() => {
+      const cleanName = mcpName && mcpName.split('__').every((s) => s.trim().length > 0) ? mcpName : undefined;
+      if (cleanName) return cleanName;
       const meta = (p.toolCall as { _meta?: unknown } | undefined)?._meta;
       const m = isPlainObject(meta) && isPlainObject(meta.mcp) ? meta.mcp : undefined;
-      return mcpName ?? (m && typeof m.server === 'string' && typeof m.tool === 'string' ? `${m.server}__${m.tool}` : undefined);
+      return m && typeof m.server === 'string' && typeof m.tool === 'string' && m.server.trim() && m.tool.trim() ? `${m.server}__${m.tool}` : undefined;
     })();
     // Only two kinds of card are short: a plain shell command whose folder is
     // known (shellCard), and a plain edit of files inside the folder, where
@@ -1117,7 +1851,22 @@ export class AcpSession implements AgentSession {
     // and nothing in it is drawn as a shell command (Codex's and Gemini's
     // eighth reviews, 20 Nov 2026: patching card shapes one at a time kept
     // leaving one short).
-    const plainEdit = edits && !outside && !relative && isPlainEdit(input) && (frames?.inputs ?? []).every(isPlainEdit) && consistent && paths.length > 0 && !Object.hasOwn(input, 'arguments as sent');
+    // Only shorten an edit card to `{ paths }` when a verified content diff
+    // preview is shown on the row (or for move/delete); otherwise keep fullData
+    // so the human card never hides the proposed write (Codex, 29 Nov 2026).
+    const plainEdit =
+      !child &&
+      edits &&
+      !outside &&
+      !relative &&
+      diffsAgree &&
+      (kind !== 'edit' || (allDiffs.length > 0 && seen.hasPreview)) &&
+      otherContent.length === 0 &&
+      isPlainEdit(input) &&
+      (frames?.inputs ?? []).every(isPlainEdit) &&
+      consistent &&
+      paths.length > 0 &&
+      !Object.hasOwn(input, 'arguments as sent');
     // An edit whose frames didn't all say the same (OpenCode's do differ)
     // shows what this request writes, as the preview may be an earlier
     // frame's.
@@ -1128,37 +1877,104 @@ export class AcpSession implements AgentSession {
       tool: { kind: kind ?? 'not said', ...(frames && frames.names.size ? { 'names it said': [...frames.names] } : {}), ...(frames && frames.ids.size && !external ? { 'tools it said': [...frames.ids] } : {}), ...(frames && frames.kinds.size > 1 ? { 'kinds it said': [...frames.kinds] } : {}), title: seen.title || p.toolCall?.title || 'not said', ...(typeof p.toolCall?.name === 'string' ? { name: p.toolCall.name } : {}), ...(external ? { 'MCP tool': mcpTool ?? 'not named', ...(frames && [...frames.ids].some((i) => i !== mcpTool) ? { 'MCP tools it said': [...frames.ids] } : {}) } : {}) },
       ...(command ? { command, 'runs in': runsIn } : kind === 'execute' && !external ? { 'runs in': runsIn } : {}),
       arguments: input,
+      ...(allDiffs.length ? { diffs: allDiffs } : {}),
+      ...(otherContent.length ? { content: otherContent } : {}),
       ...(earlier.length ? { 'said earlier': earlier } : {}),
       ...(spelled.length ? { 'files it names': [...new Set(spelled)] } : {}),
     });
+    const fullData = shellCard ? undefined : full();
     const shown: Record<string, unknown> = shellCard
       ? { command, ...given, ...(typeof input.variant === 'string' ? { variant: input.variant } : {}), cwd: where }
       : plainEdit
         ? { ...(kind !== 'edit' ? { action: kind } : {}), paths, ...(editFramesDiffer ? { 'what it writes': input } : {}) }
-        : full();
+        : fullData!;
+    // Auto's card reviewer only sees what is in wholeInput. Any call whose
+    // real action isn't shown whole here (an edit missing its content/diff,
+    // naming files absent from rawInput, or contradicted by content diffs; a
+    // binary/odd patch header; an empty command or unknown cwd; an unnamed or
+    // conflicting MCP tool; or contradictory frames) goes straight to Mike.
+    const rawPaths = edits && kind === 'edit' ? new Set(requestPaths({ rawInput: input }).map((f) => absolutePath(f, this.opts.cwd))) : undefined;
+    // An explicit, canonical, symlink-free read/search outside the folder still
+    // shows the reviewer the exact path on disk (e.g. searching a sibling repo),
+    // while writes/edits/moves/deletes, unknown argument keys, traversing globs,
+    // symlinks, `..`, `~`, relative paths, non-existent targets, special files,
+    // and hard-linked files stay Mike's. placesNow() checks the target up to
+    // approval dispatch (post-dispatch OS races in the external ACP process are
+    // the same boundary as readGoesAhead and shell commands).
+    const isReadOrSearch = !external && (kind === 'read' || kind === 'search');
+    const readSearchArgs = isReadOrSearch ? inspectReadSearchArgs([input, ...(frames?.inputs ?? [])]) : undefined;
+    const readSearchSpelled = isReadOrSearch ? [...new Set([...spelled, ...named, ...(readSearchArgs?.paths ?? [])])] : [];
+    const readSearchAbs = readSearchSpelled.map((s) => absolutePath(s, this.opts.cwd));
+    const readSearchReachesOut =
+      readSearchAbs.some((f) => !this.inFolder(f) || hasExtraLinks(fileId(f))) ||
+      readSearchSpelled.some((f) => f.split(/[\\/]/).includes('..') || f.startsWith('~')) ||
+      (Boolean(this.deps.agent.ownSessionFolder) && readSearchSpelled.some((f) => !path.isAbsolute(f)));
+    const readOnlyExplicitOutside =
+      Boolean(readSearchArgs?.valid) &&
+      readSearchSpelled.length > 0 &&
+      readSearchSpelled.every((s) => {
+        if (s.split(/[\\/]/).includes('..') || s.startsWith('~')) return false;
+        if (this.deps.agent.ownSessionFolder && !path.isAbsolute(s)) return false;
+        const abs = absolutePath(s, this.opts.cwd);
+        return (this.inFolder(abs) && !hasExtraLinks(fileId(abs))) || isExplicitDiskPath(s);
+      });
+    const opaque =
+      relative ||
+      ((reachesOut || readSearchReachesOut) && !readOnlyExplicitOutside) ||
+      !consistent ||
+      Object.hasOwn(input, 'arguments as sent') ||
+      hasOddPatchHeader(input) ||
+      !diffsAgree ||
+      otherContent.length > 0 ||
+      (edits
+        ? paths.length === 0 ||
+          (kind === 'move' && paths.length < 2) ||
+          (kind === 'edit' && (!hasEditContent(input) || !paths.every((f) => rawPaths!.has(f)))) ||
+          (editFramesDiffer && !(frames?.inputs ?? []).every(isPlainEdit))
+        : external
+          ? !mcpTool || Boolean(frames && [...frames.ids].some((i) => i !== mcpTool))
+          : kind === 'execute'
+            ? !command.trim() || !placeKnown || unknownPlace || said.length > 1 || (named.length === 0 && !baseReal)
+            : paths.length === 0 && Object.keys(input).length === 0);
     const card = cardInput(shown, plainEdit ? ['paths'] : 'all');
     if (card.tooLong) {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: tooLongForCard(card.tooLong) } });
-      return this.answer(id, options, false, seen.id);
+      return this.answer(id, options, false, callId);
     }
-    const editRule = edits && !code && !outside && paths.length > 0;
-    // The card names the call's row, so the row comes first.
-    this.emit(this.normalizer.showCall(seen.id));
-    const pending: Pending = { abort: new AbortController(), options };
+    const editRule = edits && !code && !outside && allDiffs.every((d) => typeof d.path === 'string' && d.path.length > 0) && otherContent.length === 0 && paths.length > 0;
+    // The card names the call's row, so the row comes first (not for a
+    // sub-agent's tool, which has no row in the parent transcript).
+    if (!child) this.emit(this.normalizer.showCall(seen.id));
+    // What the call said and where its files are, to check again once it's
+    // answered: an allow is for this, not for what it says or where its files
+    // land by then (Codex's reviews, 27 Nov 2026: a frame during the card
+    // reviewer's look; a parent folder swapped for a link to ~/.claude).
+    const asked = frames ? frameState(frames) : '';
+    // Which file each is too (device, inode, links), so one swapped for a
+    // hard link to a file elsewhere reads as changed (Codex's re-check).
+    const placePaths = readSearchAbs.length ? [...new Set([...paths, ...readSearchAbs])] : paths;
+    const placesNow = () => JSON.stringify([placePaths.map((f) => [this.diskPlace(f) ?? null, fileId(f)]), paths.every((f) => this.inFolder(f))]);
+    const placed = placePaths.length ? placesNow() : '';
+    const pending: Pending = { abort: new AbortController(), options, ...(child ? { childId: child.id } : {}) };
     this.pending.set(id, pending);
+    this.syncQuotaDeadline();
+    this.syncUnsolicitedSettle();
+    const cardTitle = child?.title && !title.startsWith(`${child.title}: `) ? firstLineSafely(`${child.title}: ${title}`, 200, '…') : title;
     let a: ToolApprovalAnswer;
     try {
       a = await this.sink.requestApproval({
         // The row the call shows on, which may be an earlier request's
-        // (normalize.ts, askedFor).
-        toolUseId: typeof p.toolCall?.toolCallId === 'string' && p.toolCall.toolCallId !== '' ? seen.row : undefined,
+        // (normalize.ts, askedFor). Left out for a sub-agent's tool.
+        toolUseId: !child && typeof p.toolCall?.toolCallId === 'string' && p.toolCall.toolCallId !== '' ? seen.row : undefined,
         // As an MCP tool's, for anything else: a card whose arguments say
         // what it does can only be allowed where all of them are shown.
         name: shellCard ? 'shell' : edits ? 'apply_patch' : `mcp__acp__${external ? 'mcp' : (kind ?? 'tool')}`,
-        title: code ? `${title} (${codeWriteNote(code)})` : outside ? `${title} (outside this thread's folder)` : title,
+        title: `${cardTitle}${code ? ` (${codeWriteNote(code)})` : ''}${outside || reachesOut ? " (outside this thread's folder)" : ''}`,
         input: card.input,
-        wholeInput: input,
+        wholeInput: shellCard ? shown : fullData!,
+        ...(opaque ? { noReview: true as const } : {}),
         canAlwaysAllow: !code && (editRule || Boolean(rule)),
+        fullAllows: true,
         signal: pending.abort.signal,
       });
     } catch (e) {
@@ -1167,24 +1983,37 @@ export class AcpSession implements AgentSession {
     }
     // Already answered as cancelled: an interrupt, or the session ending.
     if (!this.pending.delete(id)) return;
+    this.syncQuotaDeadline();
+    this.syncUnsolicitedSettle();
     if (a.decision === 'expired') return void this.proc.respond(id, { outcome: { outcome: 'cancelled' } });
     const allow = a.decision === 'allow' || a.decision === 'allowAlways';
+    // Full access already allows every non-coordinator tool call without
+    // asking (above), so a plain allow after switching to Full access does
+    // not fail on TOCTOU. allowAlways still checks so no persistent rule is
+    // saved for a changed path or folder, and coordinator calls still check
+    // for mutated frames.
+    const fullAllow = this.effectiveMode() === 'full' && !coord && a.decision === 'allow';
+    const codeRaised = () => codePaths.length > 0 && codeRank(this.runsAsCode(codePaths)) > codeRank(codeBefore);
+    if (allow && !fullAllow && ((frames && frameState(frames) !== asked) || (placePaths.length && placesNow() !== placed) || codeRaised())) {
+      this.sink.output({ kind: 'event', event: { type: 'system.note', text: `"${firstLineSafely(title, 80, '…')}" changed while it waited for an answer (what it says, or where its files are), so it wasn't run. The agent can ask again.` } });
+      return this.answer(id, options, false, callId);
+    }
     // A link pointed somewhere else while the card waited: what was allowed
     // isn't where it would run now (Codex's second look, 10 Nov).
-    if (allow && !external && kind === 'execute' && named.length && JSON.stringify(resolve()) !== JSON.stringify(places)) {
+    if (allow && !fullAllow && !external && kind === 'execute' && (named.length ? JSON.stringify(resolve()) !== JSON.stringify(places) : realFolder(this.opts.cwd) !== baseReal)) {
       this.sink.output({ kind: 'event', event: { type: 'system.note', text: `The folder for "${firstLineSafely(command, 80, '…')}" changed while it waited for an answer, so it wasn't run. The agent can ask again.` } });
-      return this.answer(id, options, false, seen.id);
+      return this.answer(id, options, false, callId);
     }
     if (a.decision === 'allowAlways' && !code) {
       if (editRule) this.addRules([EDIT_RULE]);
       else if (rule) this.addRules([rule]);
     }
-    this.answer(id, options, allow, seen.id);
+    this.answer(id, options, allow, callId);
   }
 
   // A form the agent wants filled in (OpenCode 2's question tool), as
   // question cards. Only form mode is offered; a URL to open is declined.
-  private async form(id: RequestId, p: Record<string, unknown>): Promise<void> {
+  private async form(id: RequestId, p: Record<string, unknown>, child?: OpencodeChildSession): Promise<void> {
     const name = providerName(this.deps.agent.provider);
     const message = typeof p.message === 'string' ? p.message : '';
     if (p.mode !== 'form') {
@@ -1198,17 +2027,21 @@ export class AcpSession implements AgentSession {
       return void this.proc.respond(id, { action: 'decline' });
     }
     const questions: Question[] = built ? built.questions : [{ question: message || `${name} has a question`, header: name.slice(0, 30), multiSelect: false, options: [{ label: 'Accept' }, { label: 'Decline' }] }];
-    const pending: Pending = { abort: new AbortController(), options: [], cancelled: { action: 'cancel' } };
+    const pending: Pending = { abort: new AbortController(), options: [], cancelled: { action: 'cancel' }, ...(child ? { childId: child.id } : {}) };
     this.pending.set(id, pending);
+    this.syncQuotaDeadline();
+    this.syncUnsolicitedSettle();
     let a: QuestionAnswer;
     try {
-      a = await this.sink.requestQuestion({ toolUseId: typeof p.toolCallId === 'string' ? p.toolCallId : undefined, questions, signal: pending.abort.signal });
+      a = await this.sink.requestQuestion({ toolUseId: !child && typeof p.toolCallId === 'string' ? p.toolCallId : undefined, questions, signal: pending.abort.signal });
     } catch (e) {
       this.deps.log.warn('question request failed', { threadId: this.opts.threadId, error: String(e) });
       a = { answers: null };
     }
     // Already answered as cancelled: an interrupt, or the session ending.
     if (!this.pending.delete(id)) return;
+    this.syncQuotaDeadline();
+    this.syncUnsolicitedSettle();
     if (!a.answers) return void this.proc.respond(id, { action: 'decline' });
     if (!built) return void this.proc.respond(id, a.answers[questions[0].question] === 'Accept' ? { action: 'accept', content: {} } : { action: 'decline' });
     const content = formContent(built, a.answers);
@@ -1220,14 +2053,38 @@ export class AcpSession implements AgentSession {
     return kinds.includes(true) || (kinds.includes('unsure') ? 'unsure' : false);
   }
 
+  private hasMainPending(): boolean {
+    for (const p of this.pending.values()) if (!p.childId) return true;
+    return false;
+  }
+
+  private hasChildPending(childId: string): boolean {
+    for (const p of this.pending.values()) if (p.childId === childId) return true;
+    return false;
+  }
+
   // Every open request answered as cancelled, which ACP requires of a
-  // client cancelling a turn. Cards close with it.
-  private cancelPending(respond: boolean): void {
-    for (const [id, p] of this.pending) {
+  // client cancelling a turn. Cards close with it. With mainOnly, a
+  // background sub-agent's pending approval card stays open when the parent
+  // turn is superseded.
+  private cancelPending(respond: boolean, opts: { mainOnly?: boolean } = {}): void {
+    for (const [id, p] of [...this.pending]) {
+      if (opts.mainOnly && p.childId) continue;
+      this.pending.delete(id);
       p.abort.abort();
       if (respond) this.proc.respond(id, p.cancelled ?? { outcome: { outcome: 'cancelled' } });
     }
-    this.pending.clear();
+  }
+
+  // Cancels any approval or question card belonging to a specific child
+  // sub-agent that has finished, failed, or disappeared.
+  private cancelChildPending(childId: string, respond: boolean): void {
+    for (const [id, p] of [...this.pending]) {
+      if (p.childId !== childId) continue;
+      this.pending.delete(id);
+      p.abort.abort();
+      if (respond) this.proc.respond(id, p.cancelled ?? { outcome: { outcome: 'cancelled' } });
+    }
   }
 
   // ---- Turns
@@ -1239,12 +2096,32 @@ export class AcpSession implements AgentSession {
     }
     // ACP has no way to add to a running turn: it's the next one.
     this.held.push(input);
+    // OpenCode's session/prompt cancels any running background turn fiber, so
+    // close an unsolicited turn immediately and dispatch the user's message.
+    if (this.turn?.unsolicited) {
+      this.cancelPending(true, { mainOnly: true });
+      this.finishUnsolicitedTurn(this.turn, 'completed');
+      return;
+    }
     this.next();
+  }
+
+  unreadMessage(): boolean {
+    let unread = false;
+    for (const input of this.held) {
+      const refused = this.unreadRefusals.get(input) ?? 0;
+      if (refused >= UNREAD_REFUSALS) continue;
+      this.unreadRefusals.set(input, refused + 1);
+      unread = true;
+    }
+    return unread || Boolean(this.turn && !this.turn.unsolicited && !this.turn.dispatched);
   }
 
   private next(): void {
     if (this.state !== 'ready' || this.turn || !this.held.length) return;
-    void this.runTurn(this.held.shift()!);
+    const input = this.held.shift()!;
+    this.unreadRefusals.delete(input);
+    void this.runTurn(input);
   }
 
   private promptBlocks(input: UserInput): unknown[] {
@@ -1252,6 +2129,11 @@ export class AcpSession implements AgentSession {
     if (this.preamble) {
       blocks.push({ type: 'text', text: this.preamble });
       this.preamble = undefined;
+    }
+    // ACP cannot tell the agent why a permission was refused. Explain the
+    // route before every turn, including in a resumed coordinator session.
+    if (this.deps.agent.provider === 'antigravity' && this.opts.coordinator?.role === 'coordinator') {
+      blocks.push({ type: 'text', text: 'For web search, delegate the lookup with the coordinator tool (startHelper) and ask the helper for source links. Antigravity can report web search without a read-only classification, so the runner may block it.' });
     }
     const canSee = this.init.agentCapabilities?.promptCapabilities?.image === true;
     const parts = placePictures(input.text, input.images);
@@ -1264,8 +2146,10 @@ export class AcpSession implements AgentSession {
   }
 
   private async runTurn(input: UserInput): Promise<void> {
+    this.ctx.beginTurn?.();
     const turn: Turn = { id: input.id, startedAt: this.now(), interrupted: false, dropped: [] };
     this.turn = turn;
+    this.chunkBuffer = '';
     this.state = 'turn';
     let result: TurnResult;
     let dispatched = false;
@@ -1286,17 +2170,54 @@ export class AcpSession implements AgentSession {
       if (turn.interrupted) throw new Error('Stopped');
       this.guardSeen = false;
       dispatched = true;
-      const r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
+      turn.dispatched = true;
+      this.ownResults.clear();
+      let r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: this.promptBlocks(input) }, null);
+      // A turn that finished without end_turn leaves the runner reading the
+      // card from the prose, which drops follow-ups and the task list; on
+      // 27 Nov 2026 Gemini, OpenCode and Cursor threads ended with no card at
+      // all. Claude's Stop hook sends such a turn back once; ACP has no hook,
+      // so the adapter asks in one more prompt, in the same turn. Flush the
+      // reply written so far and tell the runner first, so words from here are
+      // dropped like any after end_turn and the reply already written stands.
+      if (this.owesEndTurn(turn, r?.stopReason)) {
+        this.emit(this.normalizer.flush());
+        this.guardSeen = false;
+        this.sink.output({ kind: 'endTurnNudge' });
+        try {
+          r = await this.proc.request<{ stopReason?: string }>('session/prompt', { sessionId: this.sessionId, prompt: [{ type: 'text', text: ACP_END_TURN_NUDGE }] }, null);
+        } catch (e) {
+          if (e instanceof AcpExitedError || turn.interrupted) throw e;
+          this.deps.log.warn('acp end_turn follow-up failed; keeping first prompt result', { threadId: this.opts.threadId, error: String(e) });
+        }
+      }
+      this.closeOpenMcpCalls('Stopped');
       this.emit(this.normalizer.closeOpen('Stopped'));
+      this.suppressedToolIds.clear();
       result = this.resultFor(turn, r?.stopReason);
       const effort = this.effortNow();
       if (effort) this.sink.output({ kind: 'effort', level: effort });
     } catch (e) {
       if (e instanceof AcpExitedError) return; // the exit handler reports it
-      this.emit(this.normalizer.closeOpen('Failed'));
-      const auth = e instanceof AcpRpcError && e.code === AUTH_REQUIRED;
-      result = { outcome: turn.interrupted ? 'interrupted' : 'failed', durationMs: Math.max(0, this.now() - turn.startedAt), ...(auth ? { errorKind: 'auth' as const } : {}) };
-      if (!turn.interrupted) Object.assign(result, auth ? { error: (e as Error).message } : this.failureFor(turn, e));
+      if (this.finishedBeforeError(turn, e)) {
+        this.deps.log.warn('acp prompt failed with a generic error after an accepted end_turn; keeping the turn', { threadId: this.opts.threadId, error: String(e) });
+        this.closeOpenMcpCalls('Stopped');
+        this.emit(this.normalizer.closeOpen('Stopped'));
+        this.suppressedToolIds.clear();
+        result = this.resultFor(turn, 'end_turn');
+        const effort = this.effortNow();
+        if (effort) this.sink.output({ kind: 'effort', level: effort });
+      } else {
+        this.closeOpenMcpCalls('Failed');
+        this.emit(this.normalizer.closeOpen('Failed'));
+        this.suppressedToolIds.clear();
+        const auth = e instanceof AcpRpcError && e.code === AUTH_REQUIRED;
+        result = { outcome: turn.interrupted ? 'interrupted' : 'failed', durationMs: Math.max(0, this.now() - turn.startedAt), ...(auth ? { errorKind: 'auth' as const } : {}) };
+        if (!turn.interrupted) Object.assign(result, auth ? { error: (e as Error).message } : this.failureFor(turn, e));
+      }
+    } finally {
+      clearTimeout(turn.quota?.deadline?.timer);
+      clearTimeout(turn.executorDiagnosticTimer);
     }
     if (this.turn !== turn) return;
     turn.dispatched = dispatched;
@@ -1306,6 +2227,11 @@ export class AcpSession implements AgentSession {
       const text = this.normalizer.takeLastAssistantText();
       if (text) this.sink.output({ kind: 'planProposed', itemId: `${turn.id ?? 'plan'}-plan`, text });
     }
+    if (result.errorKind === 'usageLimit') {
+      this.held = [];
+      this.unreadRefusals.clear();
+    }
+    this.reconcileBackgroundWork();
     this.sendResult(turn, result);
     // After the result, not before it: the runner records a reading under
     // the login this CLI runs on (sessionAccountId), wherever the result
@@ -1314,9 +2240,578 @@ export class AcpSession implements AgentSession {
     this.next();
   }
 
+  // Whether a turn that just finished is sent back for end_turn: only one
+  // that ended normally, in a session offered it, that didn't take one.
+  // Not in plan mode (the plan is the last text), nor for a coordinator's
+  // helper, nor when an unread message is queued as the next prompt, nor
+  // while OpenCode background shells or sub-agents are running or waking.
+  private owesEndTurn(turn: Turn, stop: string | undefined): boolean {
+    if (turn.interrupted || turn.endTurnTaken || turn.unreadYield || turn.backgroundWork) return false;
+    if (turn.failure || turn.quota || this.mode === 'plan') return false;
+    if (stop !== undefined && stop !== 'end_turn') return false;
+    if (this.opts.coordinator?.role === 'helper') return false;
+    if (this.held.length > 0 || this.backgroundShells.size > 0 || this.backgroundSubagents.size > 0) return false;
+    return this.ownTools.has('threadbear__end_turn');
+  }
+
+  // Whether a prompt that answered with an error had finished first: its
+  // end_turn accepted, the answer that asks for begun, and nothing since (no
+  // other tool call, none running, no approval or end_turn call open). Only
+  // for a bare internal error, with nothing in its data: Cursor sends -32603
+  // "Internal error" as it tears a finished turn down, and failing the turn
+  // for it threw away the card. An error with any detail (a usage limit, a
+  // sign-in, an HTTP status), or one before the turn was over, still fails
+  // it. What it can't tell is whether the answer was cut short, as ACP
+  // marks no end to it but the prompt's own reply: the card is kept anyway.
+  private finishedBeforeError(turn: Turn, e: unknown): boolean {
+    if (!(e instanceof AcpRpcError) || e.code !== INTERNAL_ERROR || e.httpStatus !== undefined) return false;
+    if (!genericRpcMessage(e.message) || !emptyData(e.data)) return false;
+    if (turn.interrupted || !turn.dispatched || !turn.endTurnTaken || turn.afterEndTurn !== 'done') return false;
+    if (turn.failure || turn.quota) return false;
+    return this.openMcpCalls.size === 0 && !this.hasMainPending() && !this.normalizer.hasRunningTools();
+  }
+
   private sendResult(turn: Turn, result: TurnResult): void {
     const answered = [...(turn.id ? [turn.id] : []), ...turn.dropped];
     this.sink.output({ kind: 'result', result: { ...result, ...(turn.id ? { answers: turn.id } : {}), answered, unreceived: [...(!turn.dispatched && turn.id ? [turn.id] : []), ...turn.dropped], queuedTurns: this.held.length, ...(this.normalizer.costUsd !== undefined ? { totalCostUsd: this.normalizer.costUsd } : {}) } });
+  }
+
+  // ---- Background shells, sub-agents & agent-initiated background turns (OpenCode 2)
+
+  // Seeds knownSubagents during session/load replay without emitting events or
+  // starting polls, so prefix-only updates after resume are still recognized.
+  private noteReplayedSubagentId(u: unknown): void {
+    const meta = childSessionOf(u);
+    if (meta && meta.id !== this.sessionId) this.knownSubagents.add(meta.id);
+    if (!isPlainObject(u)) return;
+    const raw = isPlainObject(u.rawOutput) ? u.rawOutput : undefined;
+    const m = raw && isPlainObject(raw.metadata) ? raw.metadata : raw;
+    if (m && typeof m.shellID !== 'string' && typeof m.sessionID === 'string' && m.sessionID.trim() && m.sessionID.trim() !== this.sessionId) {
+      this.knownSubagents.add(m.sessionID.trim());
+    }
+  }
+
+  // Records the idle timestamp of already-finished replayed sub-agents once
+  // session/load completes, so stale frames aren't resurrected and resumed
+  // nested sub-agents inherit the exact prior idle gate.
+  private seedReplayedSubagentIdles(): void {
+    const ids = [...this.knownSubagents];
+    if (!ids.length) return;
+    const probe = this.probeSubagentsFn(ids);
+    if (!probe.available) return;
+    for (const id of ids) {
+      const snap = probe.sessions.get(id);
+      if (snap && isOpencodeSubagentIdle(snap) && snap.timeIdle !== undefined) {
+        this.lastIdleBySubagent.set(id, snap.timeIdle);
+      }
+    }
+  }
+
+  private childSession(u: unknown): OpencodeChildSession | undefined {
+    const meta = childSessionOf(u);
+    if (meta) return meta.id === this.sessionId ? undefined : meta;
+    if (!isPlainObject(u) || typeof u.toolCallId !== 'string') return undefined;
+    const sep = u.toolCallId.indexOf(':');
+    if (sep <= 0) return undefined;
+    const prefix = u.toolCallId.slice(0, sep);
+    if (prefix === this.sessionId) return undefined;
+    if (!this.knownSubagents.has(prefix) && !this.backgroundSubagents.has(prefix)) return undefined;
+    const tracked = this.backgroundSubagents.get(prefix);
+    return { id: prefix, ...(tracked?.description ? { title: tracked.description } : {}) };
+  }
+
+  private childToolActivity(child: OpencodeChildSession, update: unknown): { toolCallId?: string; activity?: string } {
+    if (!isPlainObject(update)) return {};
+    const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : undefined;
+    const raw = isPlainObject(update.rawInput) ? update.rawInput : undefined;
+    let activity: string | undefined;
+    if (raw && typeof raw.command === 'string' && raw.command.trim()) {
+      activity = firstLineSafely(raw.command.trim(), 200, '…');
+    } else if (typeof update.title === 'string' && update.title.trim()) {
+      let t = update.title.trim();
+      if (child.title && t.startsWith(`${child.title}: `)) t = t.slice(child.title.length + 2).trim();
+      if (t) activity = firstLineSafely(t, 200, '…');
+    } else if (typeof update.name === 'string' && update.name.trim()) {
+      activity = firstLineSafely(update.name.trim(), 200, '…');
+    }
+    return { toolCallId, activity };
+  }
+
+  private noteChildUpdate(child: OpencodeChildSession, update: unknown, opts: { active?: boolean } = {}): void {
+    if (!this.deps.agent.wakesAfterTasks || this.state === 'closing' || this.state === 'closed') return;
+    let entry = this.backgroundSubagents.get(child.id);
+    const activeFrame =
+      opts.active === true ||
+      (isPlainObject(update) && (update.status === 'pending' || update.status === 'in_progress' || update.sessionUpdate === 'tool_call'));
+    if (!entry && (!this.knownSubagents.has(child.id) || activeFrame)) {
+      const wasKnown = this.knownSubagents.has(child.id);
+      this.knownSubagents.add(child.id);
+      const prevIdle = this.lastIdleBySubagent.get(child.id);
+      const idleGate: IdleGate | undefined = prevIdle !== undefined ? { afterIdle: prevIdle } : undefined;
+      // Avoid resurrecting a previously finished child from a late/stale frame
+      // if the DB still shows it idle at the same previous timestamp.
+      if (wasKnown && prevIdle !== undefined) {
+        const probe = this.probeSubagentsFn([child.id]);
+        if (probe.available) {
+          const snap = probe.sessions.get(child.id);
+          if (snap && snap.timeIdle === prevIdle && (snap.timeBusy === undefined || snap.timeBusy <= prevIdle)) return;
+        }
+      }
+      // Nested sub-agent (depth > 1), resumed nested sub-agent, or one already
+      // running before this session attached: always register it (even if
+      // opencode.db is temporarily unavailable) so Running, Highlights, CLI
+      // retention, and DB recovery all work (Codex Finding #7).
+      const parentId = child.parentId && child.parentId !== this.sessionId ? child.parentId : undefined;
+      const description = child.title || 'sub-agent';
+      entry = {
+        id: child.id,
+        ...(parentId ? { parentId } : {}),
+        description,
+        toolUses: 0,
+        seenTools: new Set(),
+        startedAt: this.now(),
+        ...(idleGate ? { idleGate } : {}),
+      };
+      this.backgroundSubagents.set(child.id, entry);
+      if (this.turn) this.turn.backgroundWork = true;
+      this.sink.output({
+        kind: 'subagent',
+        update: {
+          id: entry.id,
+          ...(!wasKnown ? { started: true } : {}),
+          ...(parentId ? { parentId } : {}),
+          description,
+          status: 'running',
+          background: true,
+        },
+      });
+      this.emitBackgroundTasks();
+      this.ensureBackgroundPoll();
+    }
+    if (!entry) return;
+    const { toolCallId, activity } = this.childToolActivity(child, update);
+    const patch: SubagentUpdate = { id: entry.id };
+    let changed = false;
+    if (toolCallId && !entry.seenTools.has(toolCallId)) {
+      entry.seenTools.add(toolCallId);
+      if (entry.seenTools.size > entry.toolUses) {
+        entry.toolUses = entry.seenTools.size;
+        patch.toolUses = entry.toolUses;
+        changed = true;
+      }
+    }
+    if (activity && activity !== entry.activity) {
+      entry.activity = activity;
+      patch.activity = activity;
+      changed = true;
+    }
+    if (changed) this.sink.output({ kind: 'subagent', update: patch });
+  }
+
+  private noteBackgroundShell(shell: AcpBackgroundShell): void {
+    if (!this.deps.agent.wakesAfterTasks || this.state === 'closing' || this.state === 'closed') return;
+    if (shell.status === 'ended') {
+      if (this.backgroundShells.delete(shell.id)) {
+        this.stopPollIfIdle();
+        this.emitBackgroundTasks();
+      }
+      return;
+    }
+    // Require a verifiable PID so a tracked shell can always be cleared when
+    // its process exits and never leaves a thread stuck in Running.
+    const pid = shell.pid;
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return;
+    if (this.turn) this.turn.backgroundWork = true;
+    if (!this.isShellPidAlive(pid)) {
+      if (this.backgroundShells.delete(shell.id)) {
+        this.stopPollIfIdle();
+        this.emitBackgroundTasks();
+        return;
+      }
+      // The shell exited before its tool_call_update reached Threadbear.
+      // OpenCode still wakes to deliver <background-result>, so report the
+      // finished task transition once so the runner arms wake grace and wokeBy.
+      const deadKey = `shell:${shell.id}`;
+      if (!this.announcedDeadTasks.has(deadKey)) {
+        this.announcedDeadTasks.add(deadKey);
+        const task: BackgroundTask = { id: shell.id, type: 'opencode_shell', kind: 'shell', description: shell.description || 'shell' };
+        this.sink.output({ kind: 'tasks', tasks: [...this.currentBackgroundTasks(), task] });
+        this.emitBackgroundTasks();
+      }
+      return;
+    }
+    const prev = this.backgroundShells.get(shell.id);
+    const next = { id: shell.id, pid, description: shell.description || 'shell' };
+    this.backgroundShells.set(shell.id, next);
+    if (!prev || prev.pid !== next.pid || prev.description !== next.description) this.emitBackgroundTasks();
+    this.ensureBackgroundPoll();
+  }
+
+  private noteSubagent(sub: AcpSubagent): void {
+    if (!this.deps.agent.wakesAfterTasks || this.state === 'closing' || this.state === 'closed') return;
+    const wasKnown = this.knownSubagents.has(sub.id);
+    this.knownSubagents.add(sub.id);
+    const prev = this.backgroundSubagents.get(sub.id);
+    const description = sub.description || prev?.description || 'sub-agent';
+    const agentType = sub.agentType ?? prev?.agentType;
+    const model = sub.model ?? prev?.model;
+    const parentId = sub.parentId && sub.parentId !== this.sessionId && sub.parentId !== sub.id ? sub.parentId : prev?.parentId;
+    const itemId = parentId ? prev?.itemId : sub.itemId;
+
+    if (sub.status !== 'running') {
+      const removed = this.backgroundSubagents.delete(sub.id);
+      this.cancelChildPending(sub.id, true);
+      const probe = this.probeSubagentsFn([sub.id]);
+      if (probe.available) {
+        const snap = probe.sessions.get(sub.id);
+        if (snap?.timeIdle !== undefined) this.lastIdleBySubagent.set(sub.id, snap.timeIdle);
+      }
+      this.sink.output({
+        kind: 'subagent',
+        update: {
+          id: sub.id,
+          ...(!wasKnown ? { started: true } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(parentId ? { parentId } : {}),
+          description,
+          ...(agentType ? { agentType } : {}),
+          ...(model ? { model } : {}),
+          status: sub.status,
+          background: true,
+        },
+      });
+      if (removed) {
+        if (!this.backgroundSubagents.size) this.unattributedWakes = 0;
+        this.stopPollIfIdle();
+        this.emitBackgroundTasks();
+      }
+      return;
+    }
+
+    if (this.turn) this.turn.backgroundWork = true;
+    const prevIdle = this.lastIdleBySubagent.get(sub.id);
+    // If a resumed round already finished via an early child update + poll
+    // before the parent's subagent tool result arrived, prevIdle is already
+    // >= sub.startedAt (this round's own completion), so do not gate on it or
+    // re-open the sub-agent as running (Round-2 Finding 1).
+    const resumedAlreadyDone = Boolean(sub.resumed && prevIdle !== undefined && sub.startedAt !== undefined && prevIdle >= sub.startedAt);
+    // Only follow-ups (sub.resumed) gate on an earlier round's time_idle; fresh
+    // spawns must never inherit a time_idle observed if an early child update +
+    // poll finished before the parent's subagent tool result arrived.
+    const idleGate: IdleGate | undefined =
+      sub.resumed && !resumedAlreadyDone
+        ? (prevIdle !== undefined ? { afterIdle: prevIdle } : sub.startedAt !== undefined ? { atOrAfterIdle: sub.startedAt } : undefined)
+        : undefined;
+    const probe = this.probeSubagentsFn([sub.id]);
+    const snap = probe.available ? probe.sessions.get(sub.id) : undefined;
+    const snapModel = snap?.model ?? model;
+    const snapAgentType = snap?.agentType ?? agentType;
+    const snapToolUses = Math.max(prev?.toolUses ?? 0, snap?.toolUses ?? 0);
+
+    if (snap && isOpencodeSubagentIdle(snap, idleGate)) {
+      if (snap.timeIdle !== undefined) this.lastIdleBySubagent.set(sub.id, snap.timeIdle);
+      const finalStatus = subagentStatusFromOutcome(snap.idleOutcome);
+      const removed = this.backgroundSubagents.delete(sub.id);
+      if (!this.backgroundSubagents.size) this.unattributedWakes = 0;
+      this.cancelChildPending(sub.id, true);
+      // If this round already finished via an early child update + poll, enrich
+      // its metadata without resetting status back to running.
+      if (wasKnown && !removed && (!sub.resumed || resumedAlreadyDone)) {
+        this.sink.output({
+          kind: 'subagent',
+          update: {
+            id: sub.id,
+            ...(itemId ? { itemId } : {}),
+            ...(parentId ? { parentId } : {}),
+            description,
+            ...(snapAgentType ? { agentType: snapAgentType } : {}),
+            ...(snapModel ? { model: snapModel } : {}),
+            ...(snap.summary ? { summary: snap.summary } : {}),
+            ...(snapToolUses > 0 ? { toolUses: snapToolUses } : {}),
+          },
+        });
+        return;
+      }
+      this.sink.output({
+        kind: 'subagent',
+        update: {
+          id: sub.id,
+          ...(!wasKnown ? { started: true } : {}),
+          ...(itemId ? { itemId } : {}),
+          ...(parentId ? { parentId } : {}),
+          description,
+          ...(snapAgentType ? { agentType: snapAgentType } : {}),
+          ...(snapModel ? { model: snapModel } : {}),
+          status: 'running',
+          background: true,
+        },
+      });
+      this.sink.output({
+        kind: 'subagent',
+        update: {
+          id: sub.id,
+          status: finalStatus,
+          ...(snap.summary ? { summary: snap.summary } : {}),
+          ...(snapToolUses > 0 ? { toolUses: snapToolUses } : {}),
+        },
+      });
+      if (removed) {
+        this.stopPollIfIdle();
+        this.emitBackgroundTasks();
+        return;
+      }
+      // Sub-agent finished before its tool_call_update reached Threadbear.
+      // OpenCode still wakes with <background-result>, so report the finished
+      // task transition once so the runner arms wake grace and wokeBy.
+      const deadKey = `subagent:${sub.id}:${snap.timeIdle ?? 0}`;
+      if (!parentId && !this.announcedDeadTasks.has(deadKey)) {
+        this.announcedDeadTasks.add(deadKey);
+        const task: BackgroundTask = { id: sub.id, type: 'opencode_subagent', kind: 'agent', description };
+        this.sink.output({ kind: 'tasks', tasks: [...this.currentBackgroundTasks(), task] });
+        this.emitBackgroundTasks();
+      }
+      return;
+    }
+
+    const entry: TrackedSubagent = {
+      id: sub.id,
+      ...(itemId ? { itemId } : {}),
+      ...(parentId ? { parentId } : {}),
+      description,
+      ...(snapAgentType ? { agentType: snapAgentType } : {}),
+      ...(snapModel ? { model: snapModel } : {}),
+      ...(snap?.activity ?? prev?.activity ? { activity: snap?.activity ?? prev?.activity } : {}),
+      toolUses: snapToolUses,
+      seenTools: prev?.seenTools ?? new Set(),
+      startedAt: this.now(),
+      ...(idleGate ? { idleGate } : {}),
+    };
+    // Resuming an already-tracked sub-agent while DB is unavailable means one
+    // prior unattributed completion has now been superseded by new work.
+    if (sub.resumed && prev && !probe.available && this.unattributedWakes > 0) this.unattributedWakes--;
+    this.backgroundSubagents.set(sub.id, entry);
+    this.sink.output({
+      kind: 'subagent',
+      update: {
+        id: entry.id,
+        ...(!wasKnown ? { started: true } : {}),
+        ...(entry.itemId ? { itemId: entry.itemId } : {}),
+        ...(entry.parentId ? { parentId: entry.parentId } : {}),
+        description: entry.description,
+        ...(entry.agentType ? { agentType: entry.agentType } : {}),
+        ...(entry.model ? { model: entry.model } : {}),
+        status: 'running',
+        background: true,
+        ...(entry.activity ? { activity: entry.activity } : {}),
+        ...(entry.toolUses > 0 ? { toolUses: entry.toolUses } : {}),
+      },
+    });
+    if (!prev || prev.description !== entry.description) this.emitBackgroundTasks();
+    this.ensureBackgroundPoll();
+  }
+
+  private ensureBackgroundPoll(): void {
+    if (this.shellPollTimer || (!this.backgroundShells.size && !this.backgroundSubagents.size) || this.state === 'closing' || this.state === 'closed') return;
+    const ms = Math.max(10, this.deps.backgroundShellPollMs ?? BACKGROUND_SHELL_POLL_MS);
+    this.shellPollTimer = setInterval(() => this.reconcileBackgroundWork(), ms);
+    this.shellPollTimer.unref();
+  }
+
+  private stopPollIfIdle(): void {
+    if (!this.backgroundShells.size && !this.backgroundSubagents.size) this.stopShellPoll();
+  }
+
+  private stopShellPoll(): void {
+    if (!this.shellPollTimer) return;
+    clearInterval(this.shellPollTimer);
+    this.shellPollTimer = undefined;
+  }
+
+  private reconcileBackgroundWork(opts: { waking?: boolean } = {}): void {
+    if (this.state === 'closing' || this.state === 'closed') return;
+    let tasksChanged = false;
+    let shellsEnded = false;
+    for (const [id, entry] of [...this.backgroundShells]) {
+      if (!this.isShellPidAlive(entry.pid)) {
+        this.backgroundShells.delete(id);
+        tasksChanged = true;
+        shellsEnded = true;
+      }
+    }
+    if (this.backgroundSubagents.size) {
+      const ids = [...this.backgroundSubagents.keys()];
+      const probe = this.probeSubagentsFn(ids);
+      if (probe.available) {
+        this.unattributedWakes = 0;
+        const now = this.now();
+        for (const id of ids) {
+          const entry = this.backgroundSubagents.get(id);
+          if (!entry) continue;
+          const snap = probe.sessions.get(id);
+          if (!snap) {
+            if (now - entry.startedAt >= SUBAGENT_MISSING_GRACE_MS) {
+              this.backgroundSubagents.delete(id);
+              this.cancelChildPending(id, true);
+              this.sink.output({ kind: 'subagent', update: { id, status: 'stopped' } });
+              tasksChanged = true;
+            }
+            continue;
+          }
+          // Once a resumed sub-agent starts round 2 (time_busy > time_idle),
+          // upgrade a wall-clock floor to the exact prior time_idle.
+          if (entry.idleGate?.atOrAfterIdle !== undefined && snap.timeIdle !== undefined && snap.timeBusy !== undefined && snap.timeBusy > snap.timeIdle) {
+            entry.idleGate = { afterIdle: snap.timeIdle };
+          }
+          const nextModel = snap.model ?? entry.model;
+          const nextToolUses = Math.max(entry.toolUses, snap.toolUses);
+          if (isOpencodeSubagentIdle(snap, entry.idleGate)) {
+            if (snap.timeIdle !== undefined) this.lastIdleBySubagent.set(id, snap.timeIdle);
+            this.backgroundSubagents.delete(id);
+            this.cancelChildPending(id, true);
+            this.sink.output({
+              kind: 'subagent',
+              update: {
+                id,
+                status: subagentStatusFromOutcome(snap.idleOutcome),
+                ...(nextModel && nextModel !== entry.model ? { model: nextModel } : {}),
+                ...(nextToolUses !== entry.toolUses ? { toolUses: nextToolUses } : {}),
+                ...(snap.summary ? { summary: snap.summary } : {}),
+              },
+            });
+            tasksChanged = true;
+            continue;
+          }
+          const patch: SubagentUpdate = { id };
+          let changed = false;
+          if (nextModel && nextModel !== entry.model) {
+            entry.model = nextModel;
+            patch.model = nextModel;
+            changed = true;
+          }
+          if (nextToolUses > entry.toolUses) {
+            entry.toolUses = nextToolUses;
+            patch.toolUses = nextToolUses;
+            changed = true;
+          }
+          if (snap.activity && snap.activity !== entry.activity) {
+            entry.activity = snap.activity;
+            patch.activity = snap.activity;
+            changed = true;
+          }
+          if (changed) this.sink.output({ kind: 'subagent', update: patch });
+        }
+      } else if (opts.waking && !probe.transient && !shellsEnded && !this.backgroundShells.size) {
+        // Without opencode.db, an unsolicited parent wake does not name which
+        // top-level sub-agent finished. Count wakes against eligible (non-blocked)
+        // top-level sub-agents: keep running work tracked on non-wake polls
+        // (#6), never guess a sibling on early wakes (#4/#8), and once every
+        // eligible top-level sub-agent has woken the parent, clear them along
+        // with their unblocked nested descendants (#5) without cancelling open
+        // child cards (#2).
+        const eligibleTop = ids.filter((id) => !this.hasChildPending(id) && !this.backgroundSubagents.get(id)?.parentId);
+        if (eligibleTop.length > 0) {
+          this.unattributedWakes++;
+          if (this.unattributedWakes >= eligibleTop.length) {
+            const toClear = new Set<string>(eligibleTop);
+            let added = true;
+            while (added) {
+              added = false;
+              for (const id of ids) {
+                if (toClear.has(id) || this.hasChildPending(id)) continue;
+                const parent = this.backgroundSubagents.get(id)?.parentId;
+                if (parent && toClear.has(parent)) {
+                  toClear.add(id);
+                  added = true;
+                }
+              }
+            }
+            for (const id of toClear) {
+              this.backgroundSubagents.delete(id);
+              this.sink.output({ kind: 'subagent', update: { id, status: 'completed' } });
+              tasksChanged = true;
+            }
+            this.unattributedWakes = 0;
+          }
+        }
+      }
+    }
+    if (!tasksChanged) return;
+    this.stopPollIfIdle();
+    this.emitBackgroundTasks();
+  }
+
+  private currentBackgroundTasks(): BackgroundTask[] {
+    const out: BackgroundTask[] = [];
+    for (const s of this.backgroundShells.values()) {
+      out.push({ id: s.id, type: 'opencode_shell', kind: 'shell', description: s.description });
+    }
+    for (const a of this.backgroundSubagents.values()) {
+      out.push({ id: a.id, type: 'opencode_subagent', kind: 'agent', description: a.description });
+    }
+    return out;
+  }
+
+  private emitBackgroundTasks(): void {
+    this.sink.output({ kind: 'tasks', tasks: this.currentBackgroundTasks() });
+  }
+
+  private openUnsolicitedTurn(): void {
+    if (this.state !== 'ready' || this.turn || !this.deps.agent.wakesAfterTasks) return;
+    // Prune any shell or sub-agent whose exit triggered this wake before cliTurn
+    // so the runner attaches wokeBy and does not carry finished work as live.
+    this.reconcileBackgroundWork({ waking: true });
+    const turn: Turn = { startedAt: this.now(), interrupted: false, dropped: [], unsolicited: true, lastActivity: 'other' };
+    this.turn = turn;
+    this.chunkBuffer = '';
+    this.state = 'turn';
+    this.sink.output({ kind: 'cliTurn' });
+    this.syncUnsolicitedSettle();
+  }
+
+  private syncUnsolicitedSettle(): void {
+    const turn = this.turn;
+    if (!turn?.unsolicited) return;
+    clearTimeout(turn.settleTimer);
+    turn.settleTimer = undefined;
+    if (this.state !== 'turn') return;
+    if (this.hasMainPending() || this.openMcpCalls.size > 0) return;
+    const cfg = this.deps.unsolicitedSettleMs;
+    const runningTools = this.normalizer.hasRunningTools();
+    const ms = runningTools
+      ? (cfg?.toolStall ?? UNSOLICITED_TOOL_STALL_MS)
+      : turn.endTurnAccepted
+      ? (turn.sawText ? (cfg?.endTurn ?? UNSOLICITED_END_TURN_SETTLE_MS) : (cfg?.endTurnWaitText ?? UNSOLICITED_END_TURN_WAIT_TEXT_MS))
+      : turn.lastActivity === 'text'
+      ? (cfg?.text ?? UNSOLICITED_TEXT_SETTLE_MS)
+      : (cfg?.idle ?? UNSOLICITED_IDLE_SETTLE_MS);
+    turn.settleTimer = setTimeout(() => {
+      if (this.turn === turn && this.state === 'turn' && !this.hasMainPending() && !this.openMcpCalls.size && (runningTools || !this.normalizer.hasRunningTools())) {
+        this.finishUnsolicitedTurn(turn, 'completed');
+      }
+    }, ms);
+    turn.settleTimer.unref();
+  }
+
+  private finishUnsolicitedTurn(turn: Turn, outcome: 'completed' | 'interrupted'): void {
+    if (this.turn !== turn) return;
+    clearTimeout(turn.settleTimer);
+    turn.settleTimer = undefined;
+    clearTimeout(turn.quota?.deadline?.timer);
+    clearTimeout(turn.executorDiagnosticTimer);
+    this.closeOpenMcpCalls('Stopped');
+    this.emit(this.normalizer.closeOpen('Stopped'));
+    this.suppressedToolIds.clear();
+    this.reconcileBackgroundWork();
+    this.turn = undefined;
+    if (this.state === 'turn') this.state = 'ready';
+    const result: TurnResult = { outcome, own: true, durationMs: Math.max(0, this.now() - turn.startedAt) };
+    if (this.mode === 'plan' && result.outcome === 'completed') {
+      const text = this.normalizer.takeLastAssistantText();
+      if (text) this.sink.output({ kind: 'planProposed', itemId: 'plan', text });
+    }
+    this.sendResult(turn, result);
+    void this.limitsAfter(result);
+    this.next();
   }
 
   // What a failed turn says, and whether it failed because the login is out
@@ -1329,7 +2824,8 @@ export class AcpSession implements AgentSession {
     const thrown = e instanceof Error ? e.message : e === undefined ? undefined : String(e);
     const fromRpc = rpc && rpc.message !== rpc.rpcMessage ? rpc.message : undefined;
     const noted = turn.failure && !genericRpcMessage(turn.failure.message) ? turn.failure.message : undefined;
-    const detail = fromRpc ?? noted ?? thrown ?? turn.failure?.message ?? 'The agent stopped with an error.';
+    const quotaNote = (!e || (rpc && rpc.httpStatus === undefined && genericRpcMessage(rpc.message))) ? turn.quota?.message : undefined;
+    const detail = fromRpc ?? noted ?? quotaNote ?? thrown ?? turn.failure?.message ?? 'The agent stopped with an error.';
     const httpStatus = rpc?.httpStatus ?? turn.failure?.httpStatus;
     if (!outOfUsage({ message: detail, httpStatus })) return { error: detail };
     const name = providerName(this.deps.agent.provider);
@@ -1358,8 +2854,12 @@ export class AcpSession implements AgentSession {
 
   private resultFor(turn: Turn, stop: string | undefined): TurnResult {
     const durationMs = Math.max(0, this.now() - turn.startedAt);
+    if (turn.failure && !turn.interrupted) {
+      return { outcome: 'failed', durationMs, ...this.failureFor(turn) };
+    }
     switch (stop) {
       case 'cancelled':
+        if (turn.quota && !turn.interrupted) return { outcome: 'failed', durationMs, ...this.failureFor(turn) };
         return { outcome: 'interrupted', durationMs };
       case 'refusal':
         return { outcome: 'failed', durationMs, error: 'The model refused to continue.' };
@@ -1370,8 +2870,22 @@ export class AcpSession implements AgentSession {
       // Not one of ACP's, but an agent that says so means it.
       case 'error':
         return { outcome: 'failed', durationMs, ...this.failureFor(turn) };
-      default:
+      default: {
+        if (turn.quota && !turn.interrupted) return { outcome: 'failed', durationMs, ...this.failureFor(turn) };
+        if (!turn.interrupted && !turn.hadToolActivity && !turn.assistantTextOverflow) {
+          const limitText = usageLimitReply(turn.assistantText);
+          if (limitText) {
+            const name = providerName(this.deps.agent.provider);
+            return {
+              outcome: 'failed',
+              durationMs,
+              error: `${this.opts.account.id} is out of ${name} usage, so ${name} stopped before doing anything (${limitText.replace(/[.\s]+$/, '')}).`,
+              errorKind: 'usageLimit',
+            };
+          }
+        }
         return { outcome: turn.interrupted ? 'interrupted' : 'completed', durationMs };
+      }
     }
   }
 
@@ -1383,8 +2897,10 @@ export class AcpSession implements AgentSession {
     // Stop means stop: what's waiting for a later turn goes too.
     const dropped = this.held.map((m) => m.id).filter((x): x is string => Boolean(x));
     this.held = [];
+    this.unreadRefusals.clear();
     const turn = this.turn;
     if (!turn) {
+      if (this.pending.size) this.cancelPending(true);
       if (dropped.length) this.sink.output({ kind: 'result', result: { outcome: 'interrupted', durationMs: 0, answers: dropped[0], answered: dropped, unreceived: dropped, queuedTurns: 0 } });
       return;
     }
@@ -1392,7 +2908,16 @@ export class AcpSession implements AgentSession {
     turn.dropped.push(...dropped);
     turn.interrupted = true;
     this.cancelPending(true);
+    if (turn.unsolicited) {
+      // OpenCode's session/cancel only stops an active session/prompt, not its
+      // background turn fiber. End the turn cleanly and stop the process so
+      // background execution halts immediately; the next message resumes it.
+      this.finishUnsolicitedTurn(turn, 'interrupted');
+      this.kill();
+      return;
+    }
     this.proc.notify('session/cancel', { sessionId: this.sessionId });
+    this.syncQuotaDeadline();
   }
 
   // ---- Settings: from the next turn (settingsApplyNextTurn), except the
@@ -1442,6 +2967,7 @@ export class AcpSession implements AgentSession {
   async end(opts: { hard?: boolean } = {}): Promise<void> {
     if (this.state === 'closed') return this.exitPromise;
     this.state = 'closing';
+    this.stopShellPoll();
     if (opts.hard) this.proc.kill();
     await this.finish();
   }
@@ -1449,6 +2975,7 @@ export class AcpSession implements AgentSession {
   kill(): void {
     if (this.state === 'closed') return;
     this.state = 'closing';
+    this.stopShellPoll();
     this.proc.kill();
     this.exited();
   }
@@ -1464,10 +2991,24 @@ export class AcpSession implements AgentSession {
     if (this.exitedCalled) return;
     this.exitedCalled = true;
     this.state = 'closed';
+    this.stopShellPoll();
+    this.backgroundShells.clear();
+    this.backgroundSubagents.clear();
+    this.knownSubagents.clear();
+    this.lastIdleBySubagent.clear();
+    this.announcedDeadTasks.clear();
+    this.unattributedWakes = 0;
+    this.held = [];
+    this.unreadRefusals.clear();
     this.cancelPending(false);
     this.proc.onRequest = null;
     this.mcp?.close();
+    this.closeOpenMcpCalls('Interrupted');
     this.emit(this.normalizer.closeOpen('Interrupted'));
+    this.suppressedToolIds.clear();
+    clearTimeout(this.turn?.settleTimer);
+    clearTimeout(this.turn?.quota?.deadline?.timer);
+    clearTimeout(this.turn?.executorDiagnosticTimer);
     this.turn = undefined;
     if (this.ownFolder) removeQuietly(this.ownFolder);
     this.resolveExit();
@@ -1475,10 +3016,62 @@ export class AcpSession implements AgentSession {
   }
 }
 
+type FileId = {
+  dev: number;
+  ino: number;
+  nlink: number;
+  kind: 'dir' | 'link' | 'other';
+  target?: { dev: number; ino: number; nlink: number; kind: 'dir' | 'other' };
+};
+
+// A file's device, inode, type and hard link count, or undefined if it isn't
+// there. POSIX directories always have nlink >= 2 (`.` and `..`), so their
+// link count is normalized to 1 and does not count as a hard link; a symlink
+// also records its target so a link to a hard-linked file inside the folder
+// still counts.
+function fileId(f: string): FileId | undefined {
+  try {
+    const st = fs.lstatSync(f);
+    const kind: FileId['kind'] = st.isDirectory() ? 'dir' : st.isSymbolicLink() ? 'link' : 'other';
+    const id: FileId = { dev: st.dev, ino: st.ino, nlink: kind === 'dir' ? 1 : st.nlink, kind };
+    if (kind === 'link') {
+      try {
+        const tst = fs.statSync(f);
+        const tkind = tst.isDirectory() ? 'dir' : 'other';
+        id.target = { dev: tst.dev, ino: tst.ino, nlink: tkind === 'dir' ? 1 : tst.nlink, kind: tkind };
+      } catch {
+        // Dangling or looped link: diskPlace / inFolder already rejects it.
+      }
+    }
+    return id;
+  } catch {
+    return undefined;
+  }
+}
+
+function hasExtraLinks(id: FileId | undefined): boolean {
+  if (!id) return false;
+  return (id.kind !== 'dir' && id.nlink > 1) || Boolean(id.target && id.target.kind !== 'dir' && id.target.nlink > 1);
+}
+
+// Severity rank for CodeWrite verdicts so post-approval re-checks reject
+// risk increases (false -> unsure/true, unsure -> true) without falsely
+// rejecting risk decreases while a card waited.
+function codeRank(c: CodeWrite): number {
+  return c === true ? 2 : c === 'unsure' ? 1 : 0;
+}
+
+// What a call's frames have said, to tell whether it changed while its card
+// waited: arguments, content, kinds, names, tools, files, and its latest frame.
+function frameState(f: { inputs: Record<string, unknown>[]; diffs: Record<string, unknown>[]; otherContent: unknown[]; last?: string; kinds: Set<string>; paths: Set<string>; ids: Set<string>; names: Set<string>; mcp: boolean }): string {
+  const distinct = (xs: unknown[]) => [...new Set(xs.map((x) => JSON.stringify(x)))];
+  return JSON.stringify([distinct(f.inputs), distinct(f.diffs), distinct(f.otherContent), f.last ?? null, [...f.kinds], [...f.paths], [...f.ids], [...f.names], f.mcp]);
+}
+
 // The MCP tool a frame says it is, as <server>__<tool>.
 function mcpIdOf(u: Record<string, unknown>): string | undefined {
   const m = isPlainObject(u._meta) && isPlainObject(u._meta.mcp) ? u._meta.mcp : undefined;
-  return m && typeof m.server === 'string' && typeof m.tool === 'string' ? `${m.server}__${m.tool}` : undefined;
+  return m && typeof m.server === 'string' && typeof m.tool === 'string' && m.server.trim() && m.tool.trim() ? `${m.server}__${m.tool}` : undefined;
 }
 
 // Whether a tool call's frame says it's an MCP server's (Antigravity's _meta).
@@ -1515,6 +3108,17 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+// Same-user liveness check for background shells spawned by our own OpenCode
+// process: EPERM means another user's process (e.g. a recycled PID), not ours.
+function ownPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Removing a scratch folder never stops a session ending: whatever the agent
 // left unremovable stays until the next sweep.
 function removeQuietly(dir: string): void {
@@ -1536,4 +3140,122 @@ function imageBlock(image: ImageRef, canSee: boolean): unknown {
     }
   }
   return { type: 'resource_link', uri: `file://${image.path}`, name: path.basename(image.path), mimeType: image.mediaType };
+}
+
+function stableJson(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map((item) => (item === undefined ? 'null' : stableJson(item))).join(',')}]`;
+  const obj = v as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`).join(',')}}`;
+}
+
+// Strips // and /* */ comments and trailing commas outside string literals so
+// JSONC configs parse through JSON.parse; unclosed block comments are left
+// intact so JSON.parse fails closed.
+function stripJsonc(raw: string): string {
+  let out = '';
+  let i = 0;
+  let inString = false;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\' && i + 1 < raw.length) {
+        out += raw[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < raw.length && raw[i] !== '\n' && raw[i] !== '\r' && raw[i] !== '\u2028' && raw[i] !== '\u2029') i++;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      if (end < 0) return raw;
+      i = end + 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  let clean = '';
+  inString = false;
+  for (let j = 0; j < out.length; j++) {
+    const ch = out[j];
+    if (inString) {
+      clean += ch;
+      if (ch === '\\' && j + 1 < out.length) {
+        clean += out[j + 1];
+        j++;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      clean += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k])) k++;
+      if (out[k] === '}' || out[k] === ']') continue;
+    }
+    clean += ch;
+  }
+  return clean;
+}
+
+function hasServerNameInJson(value: unknown, target: string, depth = 0): boolean {
+  if (depth > 20 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((item) => hasServerNameInJson(item, target, depth + 1));
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (k.trim().toLowerCase() === target) return true;
+    if ((k === 'name' || k === 'id') && typeof v === 'string' && v.trim().toLowerCase() === target) return true;
+    if (hasServerNameInJson(v, target, depth + 1)) return true;
+  }
+  return false;
+}
+
+// Whether an agent's MCP config file defines (or might define) a server with
+// the given name. Parses JSON/JSONC so Unicode-escaped keys like
+// `"thre\u0061dbear"` are caught, and fails closed if an existing config file
+// cannot be read or parsed.
+export function configShadowsServer(filePath: string, serverName: string): boolean {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    return true;
+  }
+  const target = serverName.toLowerCase();
+  if (filePath.endsWith('.toml')) {
+    return raw.toLowerCase().includes(target) || /\\[uUx]/.test(raw);
+  }
+  try {
+    return hasServerNameInJson(JSON.parse(raw), target);
+  } catch {
+    try {
+      return hasServerNameInJson(JSON.parse(stripJsonc(raw)), target);
+    } catch {
+      return true;
+    }
+  }
 }
