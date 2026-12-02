@@ -12,8 +12,11 @@ const root = path.resolve(import.meta.dirname, '../../..');
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // By the clock, with the suite's patience, not 500 polls (about 20 s): at a
 // load of 100 the worker wasn't ready in time (a fork, 15 Nov).
+// Twice the usual patience: each wait is a fixture script starting a fake app
+// and mock, which took over a minute on a Mac at load 80 (a runner update's
+// check, 2 Dec 2026). A real hang still fails, just later.
 async function until(check: () => boolean, message: string) {
-  const end = Date.now() + PATIENCE_MS;
+  const end = Date.now() + 2 * PATIENCE_MS;
   while (Date.now() < end) { if (check()) return; await pause(40); }
   if (!check()) assert.fail(message);
 }
