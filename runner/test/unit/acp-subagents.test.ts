@@ -179,6 +179,17 @@ function makeRig(o: {
   };
 }
 
+test('opening an OpenCode DB prints no SQLite ExperimentalWarning, so the runner log and tb stay clean', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const helper = path.join(import.meta.dirname, '..', '..', 'src', 'sqlite.ts');
+  const code = `const { openSqlite } = await import(${JSON.stringify(helper)}); const db = openSqlite(':memory:'); db.prepare('SELECT 1').get(); db.close(); process.emitWarning('other', 'ExperimentalWarning');`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /SQLite/);
+  // Only SQLite's own warning is dropped; others still print.
+  assert.match(r.stderr, /ExperimentalWarning: other/);
+});
+
 test('OpenCode sub-agent keeps thread in Running, populates Highlights subagents, survives idleMs, and transitions cleanly on wake', async () => {
   const clock = new FakeClock();
   const state = new Map<string, OpencodeSubagentSnapshot>([
