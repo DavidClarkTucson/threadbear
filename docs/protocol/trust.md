@@ -778,10 +778,9 @@ patch trust's store and rules.
   comments, flow mappings or quoted keys), other frontmatter that can't be
   read key by key, more than 300 files, or more than 20,000 folders to
   look through for agents, skills and commands (nested skills, outside
-  git, or through a link to a folder; a repo of its own met on such a
-  walk, as in a workspace folder of checkouts, is listed by its git
-  rather than walked, so what it ignores doesn't count, up to 500 of
-  them). Nor can an allow rule (or `allowed-tools`) that covers
+  git, or through a link to a folder; a repo met on such a walk, as in a folder
+  of checkouts, is listed by its git rather than walked, up to 500 of them, so
+  what it ignores doesn't count). Nor can an allow rule (or `allowed-tools`) that covers
   Threadbear's own tools (`mcp__threadbear...`, `mcp__*`, `*`, or
   bypassing permissions: `defaultMode` or an agent's `permissionMode`), in
   a thread that asks first. JavaScript a hook reaches that runs commands
@@ -935,10 +934,9 @@ access none of this changes anything.
 | `worktree` | a thread with a worktree of its own (see Worktrees) | no panel: the action `worktree.land`, "Land", which runs `tb land` |
 
 A client shows what it can: a `url` panel in a web view, an `image` panel
-by asking `panels.render` now and then while it's on screen, a `list`
-panel the same way (when it's shown and every 15 seconds while it is), an `html` panel
-the same way in a web view with scripts off and no navigation ("Patches"),
-and an unknown `kind` as a page if it has a `url`.
+by asking `panels.render` now and then while it's on screen, a `list` or `html` panel
+the same way (when it's shown and every 15 seconds while it is; `html` in a web view
+with scripts off and no navigation, "Patches"), and an unknown `kind` as a page if it has a `url`.
 
 ### Git used for worktrees and deployment
 
