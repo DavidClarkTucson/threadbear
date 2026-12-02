@@ -230,7 +230,9 @@ export const approvalsPart = {
     // Switched out of Auto meanwhile, it's an ordinary card.
     const why = verdict.allow || entry.stale || !reviewsCards(this, st) ? undefined : verdict.why;
     // Ask me later: refused now, and the question waits in Permission requests.
-    if (later && !verdict.allow && !entry.stale && this.asksLaterOn(st)) return this.blockForLater(st, card, why);
+    // Not a card the reviewer never judges (NEVER_REVIEWED: steering a thread
+    // with more access, lasting permissions): that one is the user's, now.
+    if (later && !verdict.allow && !entry.stale && !NEVER_REVIEWED.has(card.name) && this.asksLaterOn(st)) return this.blockForLater(st, card, why);
     if (!why) return show();
     this.emit(st, { type: 'system.note', text: `The reviewer left this one for you: ${why}` }, rt.turn?.turnId);
     // The agent sees only the answer, so without this it guessed why it was

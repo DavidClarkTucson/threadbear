@@ -14,10 +14,12 @@
 //
 // Rules are exact, Claude Code style (`Bash(npm test)`, `Bash(npm test:*)`,
 // `Edit(/repo/src/**)`, `WebFetch(domain:x.com)`), never words for the
-// reviewer, which a page the agent read could argue around. Cards that
-// hand out lasting access (NEVER_REVIEWED) or edit a file Threadbear runs
-// as code (no Always allow on their card) can't become rules: they're
-// offered Allow once and Keep blocking only, and only on a Mac.
+// reviewer, which a page the agent read could argue around. Cards the
+// reviewer never judges (NEVER_REVIEWED: lasting access, steering a thread
+// with more access) don't come here at all: they're a card for the user at
+// once. One that edits a file Threadbear runs as code (no Always allow on
+// its card) can't become a rule: it's offered Allow once and Keep blocking
+// only, and only on a Mac.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

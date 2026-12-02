@@ -644,8 +644,9 @@ shown on the composer (the box you type in) and changed by clicking it.
   A prefix rule never covers a command that chains, pipes or redirects.
   Allow once tells the thread to try again and lets that one call through.
   Keep blocking changes nothing. A card of the kind that always comes to
-  you, or an edit to a file Threadbear runs as code, can only be allowed
-  once, and only on a Mac. The rules are kept in `asks-later.json` in the
+  you (steering a thread with more access, lasting permissions) still
+  comes to you at once, as a card; an edit to a file Threadbear runs as
+  code can only be allowed once, and only on a Mac. The rules are kept in `asks-later.json` in the
   data folder.
 - **Plan first**: the agent looks around and writes a plan, but changes
   nothing yet. The plan shows as a card with Go ahead and Send back. Go
