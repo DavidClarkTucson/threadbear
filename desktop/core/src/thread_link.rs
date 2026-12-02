@@ -1,15 +1,9 @@
 // `threadbear://thread/<id>`: a link that brings a thread up in the app, a port
 // of ThreadbearCore's ThreadLink.swift. BrowserBear's Open thread pill on an
 // agent's Chrome tab opens one (`open threadbear://thread/<id>`), so the thread
-// shows in the app rather than on the website.
-//
-// `threadbear://new?text=…&context=…&folder=…&project=…`: the new-thread box
-// with those words in it, in that folder or project (another app's "Start in
-// Threadbear" button, say). It only fills the box: Mike reads it and sends.
-//
-// Both come from outside the app (any web page can open one), so all they can
-// ever do is name a thread to show or words to put in the box: anything else
-// under the scheme (the phone's `threadbear://pair`, `quickask`) is left alone.
+// shows in the app rather than on the website. It comes from outside the app,
+// so all it can ever do is name a thread to show: anything else under the
+// scheme (the phone's `threadbear://pair`, `quickask`) is no thread link here.
 
 pub const SCHEME: &str = "threadbear";
 
@@ -18,30 +12,22 @@ pub fn url(thread_id: &str) -> String {
     format!("{SCHEME}://thread/{thread_id}")
 }
 
-/// A `threadbear:` link's host (lowercased), path and query, or None for
-/// any other link.
-fn parts(url: &str) -> Option<(String, &str, &str)> {
+/// The thread a link points at, or None for any other link
+/// (`ThreadLink.threadId(from:)`). The scheme and the host are matched
+/// whatever their case; the id is the path's first part.
+pub fn thread_id(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once(':')?;
     if !scheme.eq_ignore_ascii_case(SCHEME) {
         return None;
     }
     let rest = rest.strip_prefix("//")?;
-    // The fragment goes first, then the query, as a URL parser does.
-    let rest = &rest[..rest.find('#').unwrap_or(rest.len())];
-    let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
+    // Cut the query and fragment off first, as a URL parser does.
+    let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
     let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     // A user before the host, or a port after it, are still that host.
     let host = authority.rsplit('@').next().unwrap_or("");
     let host = host.split(':').next().unwrap_or("");
-    Some((host.to_ascii_lowercase(), path, query))
-}
-
-/// The thread a link points at, or None for any other link
-/// (`ThreadLink.threadId(from:)`). The scheme and the host are matched
-/// whatever their case; the id is the path's first part.
-pub fn thread_id(url: &str) -> Option<String> {
-    let (host, path, _) = parts(url)?;
-    if host != "thread" {
+    if !host.eq_ignore_ascii_case("thread") {
         return None;
     }
     let id = crate::open_policy::percent_decode(
@@ -69,70 +55,57 @@ pub fn is_thread_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
-/// The most a `threadbear://new` link puts in the box, in characters: a
-/// task and its notes, not a document.
-pub const MAX_NEW_TEXT: usize = 20_000;
-
-/// What a `threadbear://new` link asks for: words for the new-thread box,
-/// and where the thread starts. Nothing here is sent anywhere by itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A `threadbear://new?text=…&project=…&folder=…` link: another app (Earshot's
+/// Ask Claude, say) asking for a new thread with words already in its message
+/// box. It only fills the box: nothing is sent until Mike presses Send, so a
+/// link from anywhere can't start work. `project` is a project's id and
+/// `folder` one of its folders; the app checks both against what it has.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NewThreadLink {
-    /// `text`, then a blank line and `context` when both are there.
     pub text: String,
-    /// `folder`: an absolute path, `~/` already made the home folder. The
-    /// app still checks it's a folder before using it.
-    pub folder: Option<String>,
-    /// `project`: a project's id, shaped like a thread id. The app uses it
-    /// only if it's one of its projects.
     pub project: Option<String>,
+    pub folder: Option<String>,
 }
 
-/// A link from outside the app, as far as the app acts on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Link {
-    Thread(String),
-    NewThread(NewThreadLink),
-}
+/// The longest message a link may put in the box.
+pub const NEW_THREAD_TEXT_MAX: usize = 20_000;
 
-/// What a link asks the app to do, or None for any other link.
-pub fn link(url: &str, home: &str) -> Option<Link> {
-    if let Some(id) = thread_id(url) {
-        return Some(Link::Thread(id));
-    }
-    new_thread(url, home).map(Link::NewThread)
-}
-
-/// A `threadbear://new` link's words and place, or None for any other link.
-/// Unknown keys are left alone; of a key given twice the last one counts.
-pub fn new_thread(url: &str, home: &str) -> Option<NewThreadLink> {
-    let (host, path, query) = parts(url)?;
-    if host != "new" || !path.trim_matches('/').is_empty() {
+/// The new thread a link asks for, or None for any other link.
+pub fn new_thread(url: &str) -> Option<NewThreadLink> {
+    let (scheme, rest) = url.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case(SCHEME) {
         return None;
     }
-    let (mut text, mut context, mut folder, mut project) = (None, None, None, None);
-    for pair in query.split('&').filter(|p| !p.is_empty()) {
+    let rest = rest.strip_prefix("//")?;
+    let rest = &rest[..rest.find('#').unwrap_or(rest.len())];
+    let (authority, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if !authority.trim_end_matches('/').eq_ignore_ascii_case("new") {
+        return None;
+    }
+    let mut link = NewThreadLink::default();
+    let (mut text, mut context) = (String::new(), String::new());
+    for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        // A form's `+` is a space (URLSearchParams writes one for each).
         let value = crate::open_policy::percent_decode(&value.replace('+', " "));
         match key {
-            "text" => text = Some(value),
-            "context" => context = Some(value),
-            "folder" => folder = Some(value),
-            "project" => project = Some(value),
+            "text" => text = clean_words(&value),
+            // More words for the box, after a blank line (a ticket, notes).
+            "context" => context = clean_words(&value),
+            "project" if is_thread_id(&value) => link.project = Some(value),
+            "folder" if link_folder_ok(&value) => link.folder = Some(value),
             _ => {}
         }
     }
     let words: Vec<String> = [text, context]
         .into_iter()
-        .flatten()
-        .map(|w| clean_words(&w))
         .filter(|w| !w.is_empty())
         .collect();
-    Some(NewThreadLink {
-        text: words.join("\n\n").chars().take(MAX_NEW_TEXT).collect(),
-        folder: folder.and_then(|f| link_folder(&f, home)),
-        project: project.filter(|p| is_thread_id(p)),
-    })
+    link.text = words
+        .join("\n\n")
+        .chars()
+        .take(NEW_THREAD_TEXT_MAX)
+        .collect();
+    Some(link)
 }
 
 /// Words from a link as plain lines: `\r\n` made `\n`, and control and
@@ -153,39 +126,19 @@ fn clean_words(text: &str) -> String {
         .to_owned()
 }
 
-/// A link's folder as an absolute path (`~` and `~/x` under `home`), or
-/// None for a relative one or one with `..` in it.
-fn link_folder(folder: &str, home: &str) -> Option<String> {
-    let folder = folder.trim();
-    let path = if folder == "~" {
-        home.to_owned()
-    } else if let Some(rest) = folder.strip_prefix("~/") {
-        format!("{}/{rest}", home.trim_end_matches('/'))
-    } else {
-        folder.to_owned()
-    };
-    let ok = path.starts_with('/')
-        && !path.split('/').any(|part| part == "..")
-        && !path.chars().any(char::is_control);
-    ok.then(|| {
-        let trimmed = path.trim_end_matches('/');
-        if trimmed.is_empty() {
-            "/".to_owned()
-        } else {
-            trimmed.to_owned()
-        }
-    })
+/// A link's folder is kept only when it's absolute or under `~`, with no
+/// `..` and no control characters; the app then checks it's one of the
+/// project's folders.
+fn link_folder_ok(folder: &str) -> bool {
+    (folder.starts_with('/') || folder == "~" || folder.starts_with("~/"))
+        && !folder.split('/').any(|part| part == "..")
+        && !folder.chars().any(char::is_control)
 }
 
 /// The last thread among links the system handed over at once, as the Swift
 /// app's `application(_:open:)` takes the last of them.
 pub fn last_thread<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<String> {
     urls.into_iter().filter_map(thread_id).last()
-}
-
-/// The last link the app acts on among several handed over at once.
-pub fn last_link<'a>(urls: impl IntoIterator<Item = &'a str>, home: &str) -> Option<Link> {
-    urls.into_iter().filter_map(|u| link(u, home)).last()
 }
 
 /// Why a reply's `thread:` link opened nothing, matching `matches` of the
@@ -202,6 +155,56 @@ pub fn unopened_link_message(matches: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_thread_link_fills_the_box() {
+        let link = new_thread("threadbear://new?project=p_d7b98e86&folder=~%2Fdev%2Fme%2Fearshot&text=Who%20was%20this%3F%0Aa+b%2Bc%20%E2%9C%B3").unwrap();
+        assert_eq!(link.text, "Who was this?\na b+c \u{2733}");
+        assert_eq!(link.project.as_deref(), Some("p_d7b98e86"));
+        assert_eq!(link.folder.as_deref(), Some("~/dev/me/earshot"));
+        assert_eq!(new_thread("THREADBEAR://New/?text=hi").unwrap().text, "hi");
+        // A project id that isn't one is dropped, not passed on.
+        assert_eq!(
+            new_thread("threadbear://new?project=..%2Fx&text=hi")
+                .unwrap()
+                .project,
+            None
+        );
+        assert_eq!(new_thread("threadbear://thread/abc"), None);
+        assert_eq!(new_thread("https://new?text=hi"), None);
+        // Not a thread link either.
+        assert_eq!(thread_id("threadbear://new?text=hi"), None);
+        let long = format!(
+            "threadbear://new?text={}",
+            "a".repeat(NEW_THREAD_TEXT_MAX + 5)
+        );
+        assert_eq!(new_thread(&long).unwrap().text.len(), NEW_THREAD_TEXT_MAX);
+    }
+
+    #[test]
+    fn a_new_thread_link_adds_context_and_hides_nothing() {
+        let link = new_thread(
+            "threadbear://new?text=Review%20the%20PR%E2%80%AE%0D%0A&context=MACG-1234%E2%80%8B%07",
+        )
+        .unwrap();
+        assert_eq!(link.text, "Review the PR\n\nMACG-1234");
+        assert_eq!(
+            new_thread("threadbear://new?context=only").unwrap().text,
+            "only"
+        );
+        // A folder that climbs out, or isn't absolute, is dropped.
+        for bad in ["..%2Fx", "%2Fa%2F..%2Fb", "dev%2Fme", "%2Fa%07"] {
+            let url = format!("threadbear://new?text=hi&folder={bad}");
+            assert_eq!(new_thread(&url).unwrap().folder, None, "{bad}");
+        }
+        assert_eq!(
+            new_thread("threadbear://new?folder=%2FUsers%2Fme%2Fx")
+                .unwrap()
+                .folder
+                .as_deref(),
+            Some("/Users/me/x")
+        );
+    }
 
     #[test]
     fn a_link_that_opens_nothing_says_why() {
@@ -276,112 +279,5 @@ mod tests {
         ];
         assert_eq!(last_thread(links).as_deref(), Some("two"));
         assert_eq!(last_thread(["https://example.com"]), None);
-    }
-
-    #[test]
-    fn a_new_thread_link_carries_its_words_and_place() {
-        let got = new_thread(
-            "threadbear://new?text=Review+the%20PR&context=MACG-1234%0Ahttps%3A%2F%2Fexample.com&folder=~%2Fgaggle%2Fdevbox&project=p_1",
-            "/Users/me",
-        )
-        .expect("a new-thread link");
-        assert_eq!(got.text, "Review the PR\n\nMACG-1234\nhttps://example.com");
-        assert_eq!(got.folder.as_deref(), Some("/Users/me/gaggle/devbox"));
-        assert_eq!(got.project.as_deref(), Some("p_1"));
-        assert_eq!(
-            link("THREADBEAR://New/?text=hi", "/h"),
-            Some(Link::NewThread(NewThreadLink {
-                text: "hi".into(),
-                ..Default::default()
-            }))
-        );
-        assert_eq!(
-            new_thread("threadbear://new", "/h"),
-            Some(NewThreadLink::default()),
-            "no words opens an empty box"
-        );
-        assert_eq!(
-            new_thread("threadbear://new?context=only+this&text=", "/h")
-                .unwrap()
-                .text,
-            "only this"
-        );
-        assert_eq!(
-            new_thread("threadbear://new?text=a&text=b&colour=red#x", "/h")
-                .unwrap()
-                .text,
-            "b",
-            "the last of a key twice, unknown keys left alone"
-        );
-    }
-
-    #[test]
-    fn a_new_thread_link_hides_nothing_and_goes_nowhere_odd() {
-        let got = new_thread(
-            "threadbear://new?text=ok%E2%80%AEevil%00%1B[31m%0D%0Anext&folder=..%2Fx&project=a%20b",
-            "/h",
-        )
-        .unwrap();
-        assert_eq!(got.text, "okevil[31m\nnext");
-        assert_eq!(got.folder, None, "relative");
-        assert_eq!(got.project, None, "not id-shaped");
-        for folder in ["/a/../b", "relative", "", "%2Fa%0Ab"] {
-            let url = format!("threadbear://new?folder={folder}");
-            assert_eq!(new_thread(&url, "/h").unwrap().folder, None, "{folder}");
-        }
-        assert_eq!(
-            new_thread("threadbear://new?folder=%2Ftmp%2F", "/h")
-                .unwrap()
-                .folder
-                .as_deref(),
-            Some("/tmp")
-        );
-        assert_eq!(
-            new_thread("threadbear://new?folder=~", "/h/")
-                .unwrap()
-                .folder
-                .as_deref(),
-            Some("/h")
-        );
-        let long = "x".repeat(MAX_NEW_TEXT + 50);
-        assert_eq!(
-            new_thread(&format!("threadbear://new?text={long}"), "/h")
-                .unwrap()
-                .text
-                .len(),
-            MAX_NEW_TEXT
-        );
-    }
-
-    #[test]
-    fn only_new_itself_is_a_new_thread_link() {
-        for other in [
-            "threadbear://new/more?text=x",
-            "threadbear://newer?text=x",
-            "threadbear:new?text=x",
-            "https://new?text=x",
-            "threadbear://thread/abc",
-        ] {
-            assert_eq!(new_thread(other, "/h"), None, "{other}");
-        }
-        assert_eq!(
-            link("threadbear://thread/abc?x=1", "/h"),
-            Some(Link::Thread("abc".into()))
-        );
-        assert_eq!(link("threadbear://pair?x", "/h"), None);
-        assert_eq!(
-            last_link(
-                [
-                    "threadbear://thread/one",
-                    "threadbear://new?text=two",
-                    "https://x"
-                ],
-                "/h"
-            ),
-            Some(Link::NewThread(NewThreadLink {
-                text: "two".into(),
-                ..Default::default()
-            }))
-        );
     }
 }
