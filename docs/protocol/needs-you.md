@@ -184,7 +184,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   reaches the app. It's a note, not a description line: in replays of cards Mike
   couldn't follow, the line changed nothing and the note rewrote them.
 - **Done in a project still going.** A Done card (`needs: "nothing"`) in a
-  thread Mike started (no `startedBy`) that's in a project not archived, with asks or follow-ups from earlier cards nobody answered that no earlier note listed (`notYetNoted`), is
+  thread Mike started (no `startedBy`) that's in a project not archived is
   refused once a turn, with an error result that starts `Not ended: this
   card says Done, and this thread is part of a project that isn't finished`
   (`projectStepNudge`). It quotes the project's state (first 400

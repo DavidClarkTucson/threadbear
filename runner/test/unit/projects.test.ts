@@ -825,7 +825,7 @@ test('update_project editNotes: changes one line in place, refuses what doesn\'t
 
 // 20 Nov 2026: the calendar site's thread said Done with its project's state
 // naming a next step for Mike and earlier follow-ups never answered.
-test("end_turn: a Done card in a project still going, with earlier items nobody answered, is told once of them and the project's state", async () => {
+test("end_turn: a Done card in a project still going is told once of the project's state and earlier items nobody answered", async () => {
   const { h, repo, projects, create } = setup();
   const app = repo('dev/cal');
   const { thread } = create();
@@ -845,11 +845,12 @@ test("end_turn: a Done card in a project still going, with earlier items nobody 
     s.out({ kind: 'event', event: { type: 'tool.result', itemId, ok: !r.isError, text, truncated: false, images: [] } });
     return { text, error: Boolean(r.isError) };
   };
-  // An earlier turn's card: three follow-ups, then a question. With nothing
-  // left open from before, the project going on alone holds up no Done: a
-  // thread doing one job in a big project has finished its part (22 Nov).
+  // An earlier turn's card: three follow-ups, then a question, each refused once first.
   s.text('m1', 'Google sign-in works.');
   let r = await endTurn({ needs: 'nothing', next: ['Draft an email telling Peter the site is ready', 'Load the rest of Peter\'s photos once he sends them', 'Make Google\'s sign-in screen name the calendar site'] });
+  assert.ok(r.text.startsWith(PROJECT_STEP_NUDGE), r.text);
+  assert.match(r.text, /"Calendar" \(its state: "Live\. Next is Peter's review of the live site\."\)/);
+  r = await endTurn({ needs: 'nothing', next: ['Draft an email telling Peter the site is ready', 'Load the rest of Peter\'s photos once he sends them', 'Make Google\'s sign-in screen name the calendar site'] });
   assert.equal(r.error, false, r.text);
   s.text('m2', 'Done.');
   s.result('completed');
@@ -870,7 +871,6 @@ test("end_turn: a Done card in a project still going, with earlier items nobody 
   // Snoozing, archiving or waiting on threads isn't Done: no note. A blank snooze is no snooze.
   r = await endTurn({ needs: 'nothing', snooze: ' ' });
   assert.ok(r.text.startsWith(PROJECT_STEP_NUDGE), r.text);
-  assert.match(r.text, /"Calendar" \(its state: "Live\. Next is Peter's review of the live site\."\)/);
   s.result('completed');
   h.runner.send(thread.id, 'keep going');
   s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
@@ -884,8 +884,6 @@ test("end_turn: a Done card in a project still going, with earlier items nobody 
   s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
   s.init();
   s.text('m5c', 'Noted.');
-  r = await endTurn({ needs: 'you', asks: [{ question: 'Which photo should go on the front page?' }] });
-  assert.equal(r.error, false, r.text);
   s.result('completed');
   // His card answer, a turn later than the card, is.
   h.runner.send(thread.id, "Send the site to Peter's list now?\nWait", [], { answers: [{ action: "Send the site to Peter's list now?", answer: 'Wait' }] });
@@ -894,32 +892,15 @@ test("end_turn: a Done card in a project still going, with earlier items nobody 
   s.text('m6', 'Fixed the review findings.');
   r = await endTurn({ needs: 'nothing', next: ["Load the rest of Peter's photos once he sends them"] });
   assert.ok(r.text.startsWith(PROJECT_STEP_NUDGE), r.text);
-  assert.match(r.text, /"Draft an email telling Peter the site is ready"; "Neon suggested three bigger changes\. Which should I build\?"; "Which photo should go on the front page\?"\./);
+  assert.match(r.text, /"Draft an email telling Peter the site is ready"; "Neon suggested three bigger changes\. Which should I build\?"\./);
   // The ticked one, and one this card already carries, aren't listed.
   assert.doesNotMatch(r.text, /sign-in screen|rest of Peter's photos|Peter's list/);
   // Once a turn: sent again as it was, it's taken.
   r = await endTurn({ needs: 'nothing', next: ["Load the rest of Peter's photos once he sends them"] });
   assert.equal(r.error, false, r.text);
 
-  // The next Done, with only items a note has listed already, is taken:
-  // the agent saw them and judged them settled (b0309cf2, 23 Nov).
-  s.result('completed');
-  h.runner.send(thread.id, 'Microwave');
-  s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
-  s.init();
-  s.text('m7', 'Named it.');
-  r = await endTurn({ needs: 'nothing' });
-  assert.equal(r.error, false, r.text);
-
   // A Codex sub-agent's call runs through the same handler and never reaches
   // the thread's events, so the note is capped at once a turn in memory too.
-  s.result('completed');
-  h.runner.send(thread.id, 'One more idea');
-  s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
-  s.init();
-  s.text('m7b', 'Asked.');
-  r = await endTurn({ needs: 'you', asks: [{ question: 'Should the site have a guestbook?' }] });
-  assert.equal(r.error, false, r.text);
   s.result('completed');
   h.runner.send(thread.id, 'next bit');
   s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
@@ -981,11 +962,8 @@ function projectStepThread(schedules?: Parameters<typeof buildThreadbearTools>[3
       await tool('create_project').handler({ title: 'Calendar', folders: [app], goals: 'Voting site', state: 'Landing the fix.' } as never, {} as never);
       s = h.adapter.sessions.filter((x) => x.opts.threadId === thread.id).at(-1)!;
       s.init();
-      // An earlier card's ask nobody answered: with none, a Done in a
-      // project still going isn't refused at all (this fork, 22 Nov).
       s.text('m0', 'Started the landing.');
-      await endTurn({ needs: 'you', asks: [{ question: 'Should the landing go out tonight?' }] });
-      return nextTurn('go on');
+      return s;
     },
     nextTurn,
   };
