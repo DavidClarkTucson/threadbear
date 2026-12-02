@@ -70,7 +70,7 @@ refused the same),
 agent and others', as in list_threads; `tb` refuses the
 same rename), `join_project` putting such a thread in a project,
 `update_project` changing the title, goals, state, notes or folders of a
-project such a thread is in (by the project's list or the thread's own; not from an Auto thread outside a sandbox, whose classifier is left to judge it), `move_thread` of a thread a schedule's check runs for
+project such a thread is in (by the project's list or the thread's own), `move_thread` of a thread a schedule's check runs for
 (the check runs in its folder), `update_schedule` changing the text, title, time,
 folder or paused state of a schedule whose runs are above the caller or that
 has a check, and any `check`. A project-update approval names the current

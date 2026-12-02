@@ -1737,13 +1737,7 @@ export function buildThreadbearTools(
         // in it, so a thread still on a draining runner counts too.
         // The Notion board too: its cards are listed to those threads, and
         // the brief tells them to keep it moving.
-        // Except from Auto (David, 9 Nov 2026): keeping a
-        // project current shouldn't stop for a card each time, and Auto's
-        // safety check still sees the call. Ask and Plan first
-        // still ask. Putting a thread into a project (join_project)
-        // still asks from Auto too.
-        const restrictedCaller = await restricted();
-        const caller = restrictedCaller?.mode === 'auto' ? undefined : restrictedCaller;
+        const caller = await restricted();
         const added = addFolders?.length ? await Promise.all(addFolders.map(folder)) : undefined;
         let judged = false;
         // The brief's ceiling after this (projects.ts, Brief ceilings): what
