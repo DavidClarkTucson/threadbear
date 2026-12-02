@@ -1367,6 +1367,7 @@ impl Threadbear {
         let Some(thread) = self.threads.get(&id) else {
             return;
         };
+        let on_box = self.on_box(thread);
         let title = format!("Delete \u{201C}{}\u{201D}?", thread.title);
         let entity = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
