@@ -34,28 +34,21 @@ Feature: Links into the app from outside
   # Another app's "Start in Threadbear" button: the words go in the new
   # thread's box and wait there. The link could come from any page, so it
   # never sends by itself.
-  @nav.deeplink @new-thread-links
+  @nav.deeplink
   Scenario: A new-thread link fills the new thread's box and waits
     When I open the thread "Morning brief"
     And the link "threadbear://new?text=Review+the+PR&context=MACG-1234%0Ahttps%3A%2F%2Fexample.com" comes from outside the app
     Then the new-thread page is open
     And the new thread's box holds the lines "Review the PR |  | MACG-1234 | https://example.com"
 
-  @nav.deeplink @new-thread-links
+  @nav.deeplink
   Scenario: A new-thread link keeps what was already typed in the box
     Given I start a new thread
     And I type "my own words" in the composer
     When the link "threadbear://new?text=From+the+link" comes from outside the app
     Then the new thread's box holds the lines "From the link |  | my own words"
 
-  @nav.deeplink @new-thread-links
+  @nav.deeplink
   Scenario: A new-thread link starts in its project
     When the link "threadbear://new?text=Plan+it&project=p_3b1d9e20" comes from outside the app
     Then the new-thread page names the project "In Threadbear"
-
-  # An experiment for now: with it off the link is left alone.
-  @nav.deeplink
-  Scenario: A new-thread link does nothing with its experiment off
-    When I open the thread "Morning brief"
-    And the link "threadbear://new?text=Review+the+PR" comes from outside the app
-    Then the open thread is "Morning brief"

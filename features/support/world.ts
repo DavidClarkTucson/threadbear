@@ -191,9 +191,6 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   // The mock's PR as a draft, until Ready for review opens it.
   if (pickle.tags.some((t) => t.name === '@draft-pr')) process.env.TB_MOCK_PR_DRAFT = '1';
   else delete process.env.TB_MOCK_PR_DRAFT;
-  // threadbear://new links: the newThreadLinks experiment on in the hello.
-  if (pickle.tags.some((t) => t.name === '@new-thread-links')) process.env.TB_MOCK_NEW_THREAD_LINKS = '1';
-  else delete process.env.TB_MOCK_NEW_THREAD_LINKS;
   // Parts of a project: Photo sync as a part of Threadbear.
   if (pickle.tags.some((t) => t.name === '@project-parts')) process.env.TB_MOCK_PARTS = '1';
   else delete process.env.TB_MOCK_PARTS;

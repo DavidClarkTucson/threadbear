@@ -135,8 +135,13 @@ impl Threadbear {
                 self.new_thread.picks.cwd = Some(f.clone());
             }
         }
-        let composer = self.ensure_new_composer(window, cx);
-        composer.update(cx, |c, cx| c.replace_text(link.text, cx));
+        // Ahead of anything already typed there, which stays.
+        if !link.text.is_empty() {
+            let composer = self.ensure_new_composer(window, cx);
+            composer.update(cx, |c, cx| {
+                c.restore_draft(crate::composer::RestoreDraft::plain(link.text, vec![]), cx)
+            });
+        }
         cx.notify();
     }
 }
