@@ -25,7 +25,7 @@ import { codeWriteNote, codeWriteReason, runsAsCodeByName, type CodeWrite } from
 import path from 'node:path';
 import { RUNNER_VERSION } from '../../config.ts';
 import { stripModelSuffix } from '../../accounts.ts';
-import { END_TURN_FULL_NAME, END_TURN_NUDGE, endTurnMessageStands, endTurnWantsReply, needsFromTool, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, missingLinksNudge, owedReplyAfterCompact, replyAsks, replyAsksNudge, WakeRead } from '../../needs.ts';
+import { END_TURN_FULL_NAME, END_TURN_NUDGE, endTurnMessageStands, endTurnWantsReply, needsFromTool, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, AFTER_END_TURN, missingLinksNudge, owedReplyAfterCompact, replyAsks, replyAsksNudge, WakeRead } from '../../needs.ts';
 import { missingFileLinks } from '../../highlights.ts';
 import { CLAUDE_COORDINATOR_BUILTINS, HELPER_REPORT, coordinatorTool, isHelperQuestionTool } from './coordinator.ts';
 import { shareClaudeHome } from '../../claude-home-share.ts';
@@ -542,6 +542,9 @@ class ClaudeSession implements AgentSession {
   // the turn now ending called it (a taken call, from the PostToolUse hook).
   private hasEndTurn = false;
   private endTurnTaken = false;
+  // Something for the agent to act on came after the taken end_turn (a
+  // message handed over, a wake note), so its tools are its own again.
+  private freedAfterEnd = false;
   // askBeforeEveryTool was called.
   private askEvery = false;
   // One reply: whether this session's end_turn is that kind, and whether
@@ -679,6 +682,10 @@ class ClaudeSession implements AgentSession {
     const servers = deps.mcpServersFor?.(opts.threadId, { coordinator: opts.coordinator?.role === 'coordinator' });
     if (servers && Object.keys(servers).length) options.mcpServers = servers;
     this.hasEndTurn = opts.coordinator?.role === 'helper' ? false : Object.keys(servers ?? {}).some((k) => END_TURN_FULL_NAME.startsWith(`mcp__${k}__`));
+    // Any tool after a taken end_turn (onAfterEndTurn): only on a session
+    // with end_turn, so the rest make no round trip per call. Last, so the
+    // other hooks keep their places.
+    if (this.hasEndTurn) options.hooks?.PreToolUse?.push({ hooks: [async (input: HookInput) => this.onAfterEndTurn(input)] });
     if (opts.model) options.model = opts.model;
     const effort = claudeEffort(opts.effort);
     if (effort) options.effort = effort;
@@ -782,6 +789,7 @@ class ClaudeSession implements AgentSession {
 
   private forgetEndTurn(): void {
     this.endTurnTaken = false;
+    this.freedAfterEnd = false;
     this.wroteAfterEnd = false;
     this.messageStands = false;
     this.pastEndTurn = false;
@@ -789,6 +797,20 @@ class ClaudeSession implements AgentSession {
     this.doneCard = false;
     this.replyAfterEnd = '';
     this.replyBlocks.clear();
+  }
+
+  // A tool call after the turn's end_turn was taken: the card and reply are
+  // set, and work done now lands out of sight or buries the reply. On 1 Dec
+  // 2026, in David Clark's fork, an agent called ShareOnboardingGuide after
+  // its end_turn and wrote a second reply, which took the place of its
+  // "edits done" report. end_turn itself still goes through (adding archive
+  // or snooze, or a card the Stop hook reopened: forgetEndTurn), as does a
+  // sub-agent's call, and anything once a message or wake note has come in.
+  private onAfterEndTurn(input: HookInput): { hookSpecificOutput?: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } {
+    if (input.hook_event_name !== 'PreToolUse' || !this.hasEndTurn || !this.endTurnTaken || this.freedAfterEnd) return {};
+    const call = input as { tool_name?: string; agent_id?: string };
+    if (call.agent_id || call.tool_name === END_TURN_FULL_NAME) return {};
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: AFTER_END_TURN } };
   }
 
   private onEndTurn(input: HookInput): Record<string, never> {
@@ -1035,6 +1057,7 @@ class ClaudeSession implements AgentSession {
           // ahead of the call comes through.
           if (out.kind === 'event') {
             const ev = out.event;
+            if (ev.type === 'system.note' && ev.wake && this.endTurnTaken) this.freedAfterEnd = true;
             if (this.wake.see(ev)) this.forgetEndTurn();
             if (ev.type === 'tool.call' && ev.name === END_TURN_FULL_NAME) {
               this.endTurnCall = ev.itemId;
@@ -1102,6 +1125,7 @@ class ClaudeSession implements AgentSession {
   }
 
   private handedOver(uuid: string): void {
+    if (this.notStarted.has(uuid) && this.endTurnTaken) this.freedAfterEnd = true;
     this.notStarted.delete(uuid);
   }
 

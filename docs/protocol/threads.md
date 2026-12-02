@@ -400,7 +400,9 @@ to offer a fresh thread in `next` or an ask, and to write a handoff and
 cards (`HANDOFF_EVERY`), once a turn in memory for a Codex sub-agent. A card
 that already offers one (a fresh or new thread, or a handoff), archives,
 snoozes or waits on threads is taken at once, as is one in a thread another
-thread started or already `continuedIn`. Called again, it's taken as it is.
+thread started or already `continuedIn`. The same card sent again (needs,
+asks and next unchanged) is refused again (`SAME_CARD_HANDOFF`) until it
+changes.
 Since 1 Dec 2026, in David Clark's fork: a thread chained seven jobs, saved
 its project's state eight times and reached ~485K tokens without the offer
 his CLAUDE.md asks for.

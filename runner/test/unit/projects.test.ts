@@ -9,7 +9,7 @@ import { projectRouter, type PrimaryLink } from '../../src/handover.ts';
 import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_RETRIES, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM, QUESTIONS_SYSTEM, type LibrarianTasks } from '../../src/librarian.ts';
 import { ProjectTaskStore } from '../../src/project-tasks-store.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
-import { PROJECT_STEP_NUDGE, HANDOFF_NUDGE, HANDOFF_CONTEXT_TOKENS, EMPTY_STOP_NOTE, oneReplyAlreadyWritten, endTurnMessageStands } from '../../src/needs.ts';
+import { PROJECT_STEP_NUDGE, HANDOFF_NUDGE, SAME_CARD_PROJECT, SAME_CARD_HANDOFF, HANDOFF_CONTEXT_TOKENS, EMPTY_STOP_NOTE, oneReplyAlreadyWritten, endTurnMessageStands } from '../../src/needs.ts';
 import { AGENT_MESSAGE_PREFIX, type Schedule } from '../../src/protocol.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger, type Logger } from '../../src/log.ts';
@@ -850,6 +850,13 @@ test("end_turn: a Done card in a project still going is told once of the project
   let r = await endTurn({ needs: 'nothing', next: ['Draft an email telling Peter the site is ready', 'Load the rest of Peter\'s photos once he sends them', 'Make Google\'s sign-in screen name the calendar site'] });
   assert.ok(r.text.startsWith(PROJECT_STEP_NUDGE), r.text);
   assert.match(r.text, /"Calendar" \(its state: "Live\. Next is Peter's review of the live site\."\)/);
+  // The same card again is refused again (the 2 Dec 2026 retro) until the
+  // project's state is saved; then it's taken.
+  r = await endTurn({ needs: 'nothing', next: ['Draft an email telling Peter the site is ready', 'Load the rest of Peter\'s photos once he sends them', 'Make Google\'s sign-in screen name the calendar site'] });
+  assert.ok(r.text.startsWith(SAME_CARD_PROJECT), r.text);
+  const saved = `u${++n}`;
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: saved, name: 'mcp__threadbear__update_project', kind: 'mcp', title: 'update_project', input: { project: 'Calendar', state: 'Sign-in fixed; Peter reviews next.' } } });
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: saved, ok: true, text: 'Updated', truncated: false, images: [] } });
   r = await endTurn({ needs: 'nothing', next: ['Draft an email telling Peter the site is ready', 'Load the rest of Peter\'s photos once he sends them', 'Make Google\'s sign-in screen name the calendar site'] });
   assert.equal(r.error, false, r.text);
   s.text('m2', 'Done.');
@@ -895,7 +902,16 @@ test("end_turn: a Done card in a project still going is told once of the project
   assert.match(r.text, /"Draft an email telling Peter the site is ready"; "Neon suggested three bigger changes\. Which should I build\?"\./);
   // The ticked one, and one this card already carries, aren't listed.
   assert.doesNotMatch(r.text, /sign-in screen|rest of Peter's photos|Peter's list/);
-  // Once a turn: sent again as it was, it's taken.
+  // Sent again as it was, it's refused again (the 2 Dec 2026 retro: two
+  // threads got past the note by re-sending the very card)...
+  r = await endTurn({ needs: 'nothing', next: ["Load the rest of Peter's photos once he sends them"] });
+  assert.ok(r.text.startsWith(SAME_CARD_PROJECT), r.text);
+  r = await endTurn({ needs: 'nothing', next: ["Load the rest of Peter's photos once he sends them"] });
+  assert.ok(r.text.startsWith(SAME_CARD_PROJECT), r.text);
+  // ...until the project's state is saved, when the same card is taken.
+  const save = `u${++n}`;
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: save, name: 'mcp__threadbear__update_project', kind: 'mcp', title: 'update_project', input: { project: 'Calendar', state: 'Review fixed; Peter has the site.' } } });
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: save, ok: true, text: 'Updated', truncated: false, images: [] } });
   r = await endTurn({ needs: 'nothing', next: ["Load the rest of Peter's photos once he sends them"] });
   assert.equal(r.error, false, r.text);
 
@@ -1059,8 +1075,10 @@ test('end_turn: a long thread that saved its project state is asked to offer a f
   r = await endTurn({ needs: 'nothing' });
   assert.ok(r.text.startsWith(HANDOFF_NUDGE), r.text);
   assert.match(r.text, /about 310K tokens/);
-  // Once a turn: sent again as it was, it's taken.
+  // Sent again as it was, it's refused again; a card that changed is taken.
   r = await endTurn({ needs: 'nothing' });
+  assert.ok(r.text.startsWith(SAME_CARD_HANDOFF), r.text);
+  r = await endTurn({ needs: 'nothing', next: ['Carry on in this thread rather than a fresh one, as you asked'] });
   assert.equal(r.error, false, r.text);
   // Once a job: the next save, a card later, gets no note again yet...
   nextTurn('and another');
