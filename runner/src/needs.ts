@@ -878,7 +878,8 @@ export function plainCardNudged(events: PersistedEvent[]): boolean {
     if (cuts.some((c) => e.seq >= c.from && e.seq <= c.to)) continue;
     if (e.type === 'system.note' && typeof e.text === 'string' && e.text.startsWith('Compacted the conversation')) return false;
     if (e.type === 'turn.completed' && e.needs && ++cards >= PLAIN_CARD_EVERY) return false;
-    if (e.type === 'tool.result' && typeof e.text === 'string' && e.text.startsWith(PLAIN_CARD_NUDGE)) return true;
+    // Antigravity ACP prefixes thrown MCP tool errors, as in nudgedSince.
+    if (e.type === 'tool.result' && typeof e.text === 'string' && (e.text.startsWith(PLAIN_CARD_NUDGE) || e.text.startsWith(`Encountered error in step execution: ${PLAIN_CARD_NUDGE}`))) return true;
   }
   return false;
 }
