@@ -29,7 +29,9 @@ use threadbear_core::reducer::{
 use threadbear_core::thread_load::{Event as LoadEvent, Then as LoadThen, ThreadLoad, View};
 
 /// Streamed text arrives faster than it's worth drawing: flushed at most this
-/// often, as ThreadSession does (30 Hz).
+/// often, as ThreadSession does (30 Hz). Leading and trailing: news after a
+/// quiet interval is drawn at once (a reply's first word isn't held back),
+/// and what comes inside the interval waits for its end (`schedule_flush`).
 const FLUSH_EVERY: Duration = Duration::from_millis(33);
 /// How long a thread sits idle with a message still queued before it's taken
 /// for lost (`AppModel.queuedGrace`).
@@ -269,6 +271,34 @@ fn clock_came(cx: &mut App) {
     }
 }
 
+/// `reviews.respond`'s `queued`, with the id of the turn it goes as.
+pub(crate) struct QueuedAnswer {
+    pub turn_id: String,
+    pub text: String,
+    pub images: Vec<ImageRef>,
+    pub after_seq: i64,
+}
+
+/// A review's answer the runner queued behind the running turn
+/// (`reviews.respond`'s `queued`, review_window.rs): its bubble at the end of
+/// the thread, marked queued, until its turn starts and its row comes, as a
+/// typed message that queued has. Until 1 Dec 2026 it showed nowhere: the
+/// card said Picked and the thread nothing for 40 s.
+pub(crate) fn review_answer_queued(thread_id: &str, queued: QueuedAnswer, cx: &mut App) {
+    let event = OutboxEvent::Queued {
+        thread: thread_id.to_owned(),
+        turn_id: queued.turn_id,
+        text: queued.text,
+        images: queued.images,
+        after_seq: queued.after_seq,
+    };
+    move_outbox(event, None, cx);
+    let app = cx.try_global::<Shared>().and_then(|s| s.app.clone());
+    if let Some(app) = app {
+        show_outbox_in(&app, thread_id, cx);
+    }
+}
+
 /// What's on its way to a thread, for its transcript.
 pub(crate) fn outbox(thread_id: &str, cx: &App) -> Vec<PendingMessage> {
     read_outbox(cx, |o| o.pending(thread_id))
@@ -358,6 +388,8 @@ pub struct ThreadPane {
     pub(crate) open_rows: HashSet<String>,
     pub(crate) chosen: HashMap<String, HashMap<usize, Vec<String>>>,
     flush_queued: bool,
+    /// When `feed.flush` last ran, for `schedule_flush`'s leading edge.
+    flushed_at: Option<std::time::Instant>,
     /// Paging older history in above its rows (older_pages.rs).
     older: OlderPages,
     /// In a panel of its own whose tab is behind another: not in front of
@@ -407,6 +439,7 @@ impl ThreadPane {
             open_rows: HashSet::new(),
             chosen: HashMap::new(),
             flush_queued: false,
+            flushed_at: None,
             older: OlderPages::default(),
             behind: false,
             timing: LoadTiming::default(),
@@ -455,6 +488,7 @@ impl ThreadPane {
             open_rows: HashSet::new(),
             chosen: HashMap::new(),
             flush_queued: false,
+            flushed_at: None,
             older: OlderPages::default(),
             behind: false,
             timing: LoadTiming::default(),
@@ -1286,16 +1320,34 @@ impl ThreadPane {
             return;
         }
         self.flush_queued = true;
+        let wait = self.flushed_at.map_or(Duration::ZERO, |at| {
+            FLUSH_EVERY.saturating_sub(at.elapsed())
+        });
+        if wait.is_zero() {
+            // Quiet for an interval: drawn now, once this update is done, so
+            // a batch of events handled together is still one flush.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.flush(cx)).ok();
+            });
+            return;
+        }
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(FLUSH_EVERY).await;
-            this.update(cx, |this, cx| {
-                this.flush_queued = false;
-                let change = this.feed.flush();
-                this.apply(change, cx);
-            })
-            .ok();
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| this.flush(cx)).ok();
         })
         .detach();
+    }
+
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        self.flush_queued = false;
+        // Only a flush that had news counts: one left over from before a
+        // reload mustn't hold back the subscribe's first page.
+        if self.feed.has_pending() {
+            self.flushed_at = Some(std::time::Instant::now());
+        }
+        let change = self.feed.flush();
+        self.apply(change, cx);
     }
 
     fn catch_up(&mut self, after_seq: i64, cx: &mut Context<Self>) {
@@ -1728,9 +1780,9 @@ impl ThreadPane {
     }
 
     pub(crate) fn request(&mut self, method: &'static str, params: Value, cx: &mut Context<Self>) {
-        let client = self.client.clone();
+        let going = crate::call_action(self.client.clone(), method, params);
         cx.spawn(async move |this, cx| {
-            let res = call(client, method, params).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
                 this.error = res.err().map(|e| e.message);
                 this.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
@@ -1750,9 +1802,9 @@ impl ThreadPane {
         done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let client = self.client.clone();
+        let going = crate::call_action(self.client.clone(), method, params);
         cx.spawn(async move |this, cx| {
-            let res = call(client, method, params).await;
+            let res = going.await;
             this.update(cx, |this, cx| {
                 let failed = res.is_err();
                 this.error = res.err().map(|e| e.message);
@@ -1799,21 +1851,6 @@ impl ThreadPane {
                 s.remeasure_items(i..i + 1, cx);
             });
         }
-        cx.notify();
-    }
-
-    /// A file's line in the changes card: its diff opens and closes in the model.
-    pub(crate) fn toggle_changed_file(&mut self, key: &str, cx: &mut Context<Self>) {
-        let open = !self.feed.model().is_expanded(key);
-        let change = self.feed.set_expanded(key, open);
-        self.apply(change, cx);
-        cx.notify();
-    }
-
-    /// "Show all" on a changes card's diff: the model's to open.
-    pub(crate) fn show_all_changed(&mut self, key: &str, cx: &mut Context<Self>) {
-        let change = self.feed.set_expanded(key, true);
-        self.apply(change, cx);
         cx.notify();
     }
 
@@ -2302,7 +2339,7 @@ impl ThreadPane {
                 if matches!(row.content, RowContent::Group(_) | RowContent::Tool(_) | RowContent::Reasoning(_)) || row.kind() == threadbear_core::reducer::RowKind::Diff {
                     out["expanded"] = json!(self.row_open(row));
                 }
-                // A review folds only with answered findings to tuck away.
+                // A review folds only with findings to tuck away.
                 if let RowContent::LabReview(review) = &row.content {
                     if review.folds() {
                         out["expanded"] = json!(self.row_open(row));
@@ -2468,11 +2505,10 @@ impl ThreadPane {
         Ok(())
     }
 
-    /// `expand`/`collapse` with `file` on a changes card, or `all` for a diff.
+    /// `expand`/`collapse` with `all` for a diff.
     pub fn expand_detail(
         &mut self,
         row: &str,
-        file: Option<&Value>,
         all: bool,
         open: bool,
         cx: &mut Context<Self>,
@@ -2487,25 +2523,6 @@ impl ThreadPane {
         let Some(found) = found else {
             return Err(format!("no row starting {row:?}"));
         };
-        if let (RowContent::Changes(changes), Some(file)) = (&found.content, file) {
-            let index = file.as_u64().map(|n| n as usize).or_else(|| {
-                changes
-                    .files
-                    .iter()
-                    .position(|f| Some(f.path.as_str()) == file.as_str())
-            });
-            let Some(changed) = index.and_then(|i| changes.files.get(i)) else {
-                return Err("no such file on that card".into());
-            };
-            let key = threadbear_core::reducer::ChangedFiles::expansion_key(
-                &changes.turn_id,
-                &changed.path,
-            );
-            let change = self.feed.set_expanded(&key, open);
-            self.apply(change, cx);
-            cx.notify();
-            return Ok(());
-        }
         if all {
             let key = threadbear_core::reducer::DiffPreview::all_key(&found.id);
             if open {

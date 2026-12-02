@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { untrustedGitRunSync } from './safe-git.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Clock } from './clock.ts';
@@ -6,6 +6,7 @@ import type { Logger } from './log.ts';
 import type { Runner } from './runner.ts';
 import type { PermissionMode } from './protocol.ts';
 import { ceilingMode } from './access.ts';
+import { atomicWriteFileSync } from './fsutil.ts';
 
 // Telling a thread when the Mac app has restarted onto a new build
 // (docs/protocol/updates.md, "App restarts"). An agent that changed the app asks
@@ -82,32 +83,25 @@ export type RestartGit = {
 const APP_DIRS: Record<AppKind, string[]> = { mac: ['app', 'dock'], desktop: ['desktop'] };
 
 export const realGit: RestartGit = {
+  // Through safe-git.ts: the checkout's own .git runs nothing (Gemini's
+  // break-it review of 187/188).
   resolve(repo, rev) {
-    try {
-      return execFileSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${rev}^{commit}`], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
-    } catch {
-      return undefined;
-    }
+    const r = untrustedGitRunSync(repo, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], { timeoutMs: 5000 });
+    return r.ok ? r.stdout.trim() || undefined : undefined;
   },
   contains(repo, ancestor, commit) {
-    try {
-      execFileSync('git', ['-C', repo, 'merge-base', '--is-ancestor', ancestor, commit], { timeout: 5000, stdio: 'ignore' });
-      return true;
-    } catch (e) {
-      const err = e as { status?: number | null; signal?: string | null; code?: string };
-      if (err.status === 1) return false;
-      return err.signal || err.code === 'ETIMEDOUT' ? 'busy' : undefined;
-    }
+    const r = untrustedGitRunSync(repo, ['merge-base', '--is-ancestor', ancestor, commit], { timeoutMs: 5000 });
+    if (r.ok) return true;
+    if (r.code === 1) return false;
+    // Killed at its time limit (no exit status).
+    return r.code === -1 ? 'busy' : undefined;
   },
   tree(repo, commit, dirs) {
-    try {
-      // Not --verify: it takes one revision, and the Swift app's is two.
-      const out = execFileSync('git', ['-C', repo, 'rev-parse', ...dirs.map((d) => `${commit}:${d}`)], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
-      const lines = out.split('\n').filter(Boolean);
-      return lines.length === dirs.length ? lines.join('+') : undefined;
-    } catch {
-      return undefined;
-    }
+    // Not --verify: it takes one revision, and the Swift app's is two.
+    const r = untrustedGitRunSync(repo, ['rev-parse', ...dirs.map((d) => `${commit}:${d}`)], { timeoutMs: 5000 });
+    if (!r.ok) return undefined;
+    const lines = r.stdout.split('\n').filter(Boolean);
+    return lines.length === dirs.length ? lines.join('+') : undefined;
   },
 };
 
@@ -354,8 +348,8 @@ export class AppRestarts {
   }
 
   private write(state: SavedState): void {
-    const file = appRestartsPath(this.deps.home);
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 2));
-    fs.renameSync(`${file}.tmp`, file);
+    // fsync'd, and a temp name of its own (a draining runner and the new
+    // one write this file): a panic or a shared .tmp lost waiters' wakes.
+    atomicWriteFileSync(appRestartsPath(this.deps.home), JSON.stringify(state, null, 2));
   }
 }

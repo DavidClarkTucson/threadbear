@@ -509,4 +509,66 @@
 //    the Runners panel's Use this Mac's Claude logins (docs/protocol/settings.md,
 //    "This Mac's logins on another runner"): owner key only, and a share
 //    carries each login sealed to that runner's key, never in the clear.
-export const API_VERSION = 105;
+// 106: design reviews send the agent's marks and the shots' video/sound to
+//    the phone; phone:respondReview takes the phone's own marks.
+// 107: mobile model picker parity with the Mac. Heartbeats can carry
+//    `defaults` ({ poolId?, accountId?, models?, efforts? }), phone:runners
+//    returns `usagePools` and `defaults`, accounts carry `planEnded` and
+//    each model's `model` and `description`, threads carry `poolId`,
+//    `modelInUse`, `effort` and `effortInUse`, phone:create takes `poolId`
+//    and `provider`, and phone:update takes `{ accountId?, poolId?,
+//    provider?, model?, effort? }`. A runner sends the new fields only to
+//    a backend of 107 or later; older phones ignore them.
+// 108: a runner request's claim requires a completed requests.confirmStart
+//    command from the runner that still held its approval card.
+// 109: the owner runner can publish, look up and remove hosted HTML artifacts.
+// 110: hosted HTML artifacts use file storage up to 10 MiB, allow inline
+//    scripts in an opaque offline sandbox, and support private/public visibility.
+// 111: optional per-pool backup choices on shared members and usage pools.
+// 112: an `update` command from the main Mac can also change a thread's
+//    `effort` (a known effort level, or null for the model's own level),
+//    and `sync:finishCommand` keeps the command's `result` for effort-only
+//    updates too. The Mac's runner sends `effort` on remote `threads.update`
+//    only from 112; an older backend refuses it.
+// 113: an approval card on a thread's row can carry `reason`, what made it
+//    ask (Auto's safety check, a rule, a hook), which the phones, the website
+//    and another Mac's relay show under its title. A runner sends it only to
+//    a backend of 113 or later; an older phone ignores it.
+// 114: videos from the phone (docs/protocol/threads.md, "Videos from the
+//    phone"). phone:send and phone:create take optional `videos`
+//    ({ chunks: Id<'_storage'>[], name? }[]), each chunk uploaded through
+//    phone:imageUploadUrl and /phone/upload (1 chunk for compressed clips up
+//    to 10 MB, up to 12 chunks for larger ones). phone:waiting adds optional
+//    `videos` when non-zero. Older phones never send `videos`; a newer phone
+//    offers videos only from 114.
+// 115: owned schedules may treat their selected model as a preference and
+//    fall back to another login in the same pool.
+// 116: synced starred models across Mac and phones (`starredModels` table,
+//    phone:starredModels, phone:setStarredModels, sync:starredModels,
+//    sync:setStarredModels). Queries return null when unset (so a client with
+//    local stars can seed once with onlyIfUnset) and `{ models, rev }` once set.
+// 117: shared memory accepts `vault/...` paths for the unified git-backed
+//    Memory Vault (memoryVault experiment). Older backends reject them, so
+//    runners upload `vault/...` paths only from 117.
+// 118: synced cross-device user preferences (`userPrefs` table,
+//    phone:userPrefs, phone:setUserPrefs, sync:userPrefs, sync:setUserPrefs)
+//    carrying `recentSlash`, `lastPicker`, `accent` and `dictationWords` with
+//    per-field monotonic `revs` and per-field `onlyIfUnset` seeding.
+// 119: boxes:deleteThread (owner only) deletes an archived virtual runner's
+//    thread, its save, any kept box, its rows and its runner immediately
+//    rather than waiting out deleteAfterDays twice over. A runner calls it
+//    only on a backend of 119 or later.
+// 120: schedule execution inputs are compared transactionally; remote run
+//    requests carry their caller ceiling and require an authority-aware claim.
+// 121: hosted HTML artifacts can declare isolated server-side tables stored in
+//    the `artifactData` Convex component, served through `/a/<slug>/data` with
+//    per-table access rules and slug-scoped owner capability tokens.
+// 122: project tasks and open questions (`projectTasks` table, sync:projectTasks,
+//    sync:putProjectTasks; docs/protocol/projects.md, "Tasks"). A runner keeps
+//    them in its own tasks.json before 122.
+// 123: a hosted page's rows read in pages (`cursor`), and its owner's table
+//    list carries each table's row count, for the app's Data view.
+// Note: Pocket and Quick Ask were removed without bumping API_VERSION;
+// `phone:pocket`, `phone:removePocketCard`, and `phone:quickAsk` remain as
+// legacy stubs for older mobile clients.
+export const API_VERSION = 123;

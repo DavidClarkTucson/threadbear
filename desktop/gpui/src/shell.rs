@@ -44,14 +44,14 @@ const UNDER_THREADS: [&str; 5] = [USAGE, UPDATES, SETUP, CONNECTORS, RUNNERS];
 const SAVE_THROTTLE_MS: i64 = 300;
 
 /// `SidebarMode`: which view the sidebar shows, from the activity bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum SidebarMode {
     #[default]
     Inbox,
     Scheduled,
     Projects,
     Librarian,
-    /// The `recipes` experiment's view (recipes.rs).
+    /// The Recipes view (recipes.rs).
     Recipes,
 }
 
@@ -185,12 +185,24 @@ impl DockContent for Panels {
     fn title(&self, panel: &str, cx: &App) -> SharedString {
         self.app
             .upgrade()
-            .map(|a| SharedString::from(a.read(cx).panel_title(panel)))
+            .map(|a| SharedString::from(a.read(cx).panel_title(panel, cx)))
             .unwrap_or_default()
     }
 
     fn icon(&self, panel: &str, _window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let color = cx.theme().muted_foreground;
+        if let Some(app) = self.app.upgrade() {
+            let t = app.read(cx);
+            if let Some(pr_icon) = t.pr_panel_icon(panel, cx) {
+                return Some(pr_icon);
+            }
+            if let Some(file_icon) = t.file_panel_icon(panel, cx) {
+                return Some(file_icon);
+            }
+            if let Some(folder_icon) = t.folder_panel_icon(panel, cx) {
+                return Some(folder_icon);
+            }
+        }
         if let Some(symbol) = panel_symbol(panel) {
             return Some(
                 icons::symbol(symbol)
@@ -263,6 +275,18 @@ impl DockContent for Panels {
         if crate::thread_panels::pinned_thread(panel).is_some() {
             return app.update(cx, |t, cx| t.thread_panel_buttons(panel, cx));
         }
+        // A GitHub PR panel: Refresh and Open on GitHub (pr_view.rs).
+        if let Some(url) = threadbear_core::pull_requests::panel_url(panel) {
+            return app.update(cx, |t, cx| t.pr_panel_buttons(url, cx));
+        }
+        // A file panel: Markdown view or Edit/Done, Reveal, Open (files.rs).
+        if threadbear_core::highlights::file_panel_path(panel).is_some() {
+            return app.update(cx, |t, cx| t.file_panel_buttons(panel, cx));
+        }
+        // A folder panel: Back (when drilled in), List/Icons, Open in Finder (folders.rs).
+        if threadbear_core::highlights::folder_panel_path(panel).is_some() {
+            return app.update(cx, |t, cx| t.folder_panel_buttons(panel, cx));
+        }
         if panel != MAIN {
             // A web panel's Back, Reload and Open in browser (web_panels.rs).
             return app.update(cx, |t, cx| crate::web_panels::bar_buttons(t, panel, cx));
@@ -304,12 +328,15 @@ impl DockContent for Panels {
         }]
     }
 
-    /// A pinned panel's tab says whose it is.
+    /// A pinned panel's tab says whose it is; a PR, file or folder panel's
+    /// names what it points at.
     fn tip(&self, panel: &str, cx: &App) -> Option<SharedString> {
-        self.app
-            .upgrade()?
-            .read(cx)
-            .pinned_tip(panel)
+        let app = self.app.upgrade()?;
+        let t = app.read(cx);
+        t.pinned_tip(panel)
+            .or_else(|| t.pr_panel_tip(panel, cx))
+            .or_else(|| t.file_panel_tip(panel, cx))
+            .or_else(|| t.folder_panel_tip(panel, cx))
             .map(SharedString::from)
     }
 }
@@ -633,10 +660,13 @@ fn standard_keys() -> Vec<(&'static str, Command)> {
 }
 
 impl Threadbear {
-    pub(crate) fn panel_title(&self, panel: &str) -> String {
+    pub(crate) fn panel_title(&self, panel: &str, cx: &App) -> String {
         if let Some(title) = self
             .thread_panel_title(panel)
             .or_else(|| self.pinned_title(panel))
+            .or_else(|| self.pr_panel_title(panel))
+            .or_else(|| self.file_panel_title(panel, cx))
+            .or_else(|| self.folder_panel_title(panel, cx))
         {
             return title;
         }
@@ -693,14 +723,16 @@ impl Threadbear {
     }
 
     /// `WindowDock.section(_:)` != nil: a pane section's panel, not the
-    /// sidebar, the main panel, one of the activity bar's panels or a thread
-    /// in a panel of its own.
+    /// sidebar, the main panel, one of the activity bar's panels, a thread
+    /// in a panel of its own or a PR panel.
     pub(crate) fn is_pane_section(panel: &str) -> bool {
         !matches!(
             panel,
             THREADS | MAIN | USAGE | UPDATES | CONNECTORS | RUNNERS | SETUP | TERMINAL
         ) && crate::thread_panels::pinned_thread(panel).is_none()
             && crate::pinned_panels::pinned(panel).is_none()
+            && threadbear_core::pull_requests::panel_url(panel).is_none()
+            && !threadbear_core::highlights::is_preview_panel(panel)
     }
 
     /// `available` in `RootView.content`: Highlights, Files and a thread's own
@@ -720,6 +752,12 @@ impl Threadbear {
         // (pinned_panels.rs).
         if crate::pinned_panels::pinned(panel).is_some() {
             return self.pinned_owner(panel).is_some();
+        }
+        // GitHub PR, file and folder panels are always available while open in the dock.
+        if threadbear_core::pull_requests::panel_url(panel).is_some()
+            || threadbear_core::highlights::is_preview_panel(panel)
+        {
+            return true;
         }
         if !Self::is_pane_section(panel) {
             return true;
@@ -752,14 +790,19 @@ impl Threadbear {
     }
 
     /// The pane sections open in the dock, in layout order (`openPanes`),
-    /// and pinned panels, which sit among them.
-    fn open_panes(&self, cx: &App) -> Vec<String> {
+    /// along with pinned panels and per-thread PR/file/folder panels that sit
+    /// among them.
+    pub(crate) fn open_panes(&self, cx: &App) -> Vec<String> {
         self.dock
             .read(cx)
             .layout()
             .panels()
             .into_iter()
-            .filter(|p| Self::is_pane_section(p) || crate::pinned_panels::pinned(p).is_some())
+            .filter(|p| {
+                Self::is_pane_section(p)
+                    || crate::pinned_panels::pinned(p).is_some()
+                    || self.thread_panels.thread_tabs.contains_key(p)
+            })
             .collect()
     }
 
@@ -890,15 +933,37 @@ impl Threadbear {
             } else {
                 std::mem::take(&mut self.hidden_panes)
             };
+            let hidden_tabs = std::mem::take(&mut self.thread_panels.hidden_thread_tabs);
             for panel in &panes {
+                if hidden_tabs.contains(panel) {
+                    if let Some(url) = threadbear_core::pull_requests::panel_url(panel) {
+                        self.open_pr_panel(url, None, cx);
+                        continue;
+                    }
+                    if threadbear_core::highlights::file_panel_path(panel).is_some() {
+                        self.reopen_file_panel(panel, cx);
+                        continue;
+                    }
+                    if threadbear_core::highlights::folder_panel_path(panel).is_some() {
+                        self.reopen_folder_panel(panel, cx);
+                        continue;
+                    }
+                }
                 self.show_pane(panel, cx);
             }
         } else {
+            self.thread_panels.hidden_thread_tabs = open
+                .iter()
+                .filter(|p| self.thread_panels.thread_tabs.contains_key(*p))
+                .cloned()
+                .collect();
+            self.thread_panels.switching_context = true;
             self.dock.update(cx, |m, cx| {
                 for panel in &open {
                     m.close(panel, cx);
                 }
             });
+            self.thread_panels.switching_context = false;
             self.hidden_panes = open;
         }
     }
@@ -908,14 +973,30 @@ impl Threadbear {
             .update(cx, |m, cx| m.set_layout(default_layout(), cx));
     }
 
+    /// The layout as persisted to disk: transient per-thread panels (PRs,
+    /// files, folders) are omitted so they don't pile up across launches,
+    /// while panels Mike dragged out stay saved where he put them.
+    pub(crate) fn layout_for_save(&self, layout: &DockLayout) -> DockLayout {
+        if self.thread_panels.thread_tabs.is_empty() {
+            return layout.clone();
+        }
+        let mut saved = layout.clone();
+        for panel in self.thread_panels.thread_tabs.keys() {
+            saved.close(panel);
+        }
+        saved
+    }
+
     /// Saves the panel layout (`dock.onChange`), a moment after it last moved:
     /// a divider drag changes it every frame.
     pub(crate) fn dock_layout_changed(&mut self, layout: DockLayout, cx: &mut Context<Self>) {
         crate::activity::panels(crate::activity::showing(&layout));
-        self.settings.saved.dock_layout = serde_json::to_value(&layout).ok();
-        self.save_settings_soon(cx);
-        // Threads' own panels and the main panel's tabs (thread_panels.rs).
+        // Threads' own panels, per-thread PR/file/folder panels and the main
+        // panel's tabs update before saving so dragged-out panels are kept.
         self.thread_panels_layout_changed(&layout, cx);
+        self.thread_tabs_layout_changed(&layout, cx);
+        self.settings.saved.dock_layout = serde_json::to_value(self.layout_for_save(&layout)).ok();
+        self.save_settings_soon(cx);
         // A patch panel come into sight goes in ⌘K's Recent.
         self.note_panels_shown(&layout, cx);
         self.pinned_panels_layout_changed(&layout);
@@ -1052,10 +1133,17 @@ impl Threadbear {
                     self.open_wake_when(id, window, cx);
                 }
             }
-            Command::Stop => match self.focused_panel_pane(window, cx) {
-                Some(pane) => pane.update(cx, |p, cx| p.stop(cx)),
-                None => self.stop_open(cx),
-            },
+            // Through the box's own Stop, so the key shows "Stopping…" as a
+            // click does (it showed nothing until the turn ended).
+            Command::Stop => {
+                let pane = self.focused_panel_pane(window, cx).or(self.pane.clone());
+                if let Some(composer) = pane
+                    .filter(|p| p.read(cx).summary.busy())
+                    .map(|p| p.read(cx).composer.clone())
+                {
+                    composer.update(cx, |c, cx| c.stop(cx));
+                }
+            }
             Command::CopyTranscript => {
                 if let Some(pane) = self.focused_panel_pane(window, cx).or(self.pane.clone()) {
                     pane.update(cx, |p, cx| p.copy_transcript(cx));
@@ -1109,9 +1197,15 @@ impl Threadbear {
             Command::ResetPanelLayout => self.reset_panel_layout(cx),
             Command::CollapseThreads => self.toggle_threads_collapsed(cx),
             Command::ToggleSidebarPanels => self.toggle_sidebar_panels(cx),
-            // The open thread's box, or the new-thread page's, as "+" does.
+            // The box of the thread panel being typed in, as the other thread
+            // commands go (it went to the main panel's), else the open
+            // thread's or the new-thread page's, as "+" does.
             Command::AttachFiles => {
-                if let Some(composer) = self.composer(cx) {
+                let composer = self
+                    .focused_panel_pane(window, cx)
+                    .map(|pane| pane.read(cx).composer.clone())
+                    .or_else(|| self.composer(cx));
+                if let Some(composer) = composer {
                     composer.update(cx, |c, cx| c.attach_images(window, cx));
                 }
             }
@@ -1197,6 +1291,12 @@ impl Threadbear {
         if let Some(t) = self.threads.get(id) {
             let section = if t.is_archived() {
                 Some("archived")
+            } else if t.is_coordinator() {
+                let asleep = match t.wait_state() {
+                    Some(state) => threadbear_core::inbox::wait_section(state) == "hibernating",
+                    None => t.snoozed(crate::now_ms()) && !t.waiting_on_work(),
+                };
+                asleep.then_some("hibernating")
             } else if t.is_starred() {
                 None
             } else if t.snoozed(crate::now_ms()) && t.waiting_on_work() {
@@ -1684,6 +1784,7 @@ impl Threadbear {
     /// keymap and the menus' keys follow it. One that won't parse leaves the
     /// keys in use alone: an agent may be halfway through editing it (`load`).
     fn reload_shortcuts(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        self.shortcuts_text = text.clone();
         match text {
             None => self.shortcuts = ShortcutBindings::default(),
             Some(text) => {
@@ -1699,8 +1800,10 @@ impl Threadbear {
     }
 
     /// Watches shortcuts.json: a change to the file shows straight away, as
-    /// the Swift app's DispatchSource watch does. A poll rather than a file
-    /// watcher crate: the file is tiny and this needs no dependency.
+    /// the Swift app's DispatchSource watch does. Heard through its folder
+    /// (file_watch.rs), which also hears a new file renamed over it; a poll
+    /// only where the folder can't be watched, as a 600 ms poll woke an idle
+    /// app for nothing.
     pub(crate) fn watch_shortcuts(&mut self, cx: &mut Context<Self>) {
         let path = self
             .settings
@@ -1710,22 +1813,44 @@ impl Threadbear {
             .unwrap_or_else(|| "shortcuts.json".into());
         self.reload_shortcuts(std::fs::read_to_string(&path).ok(), cx);
         self.shortcuts_path = Some(path.clone());
-        self.shortcuts_watch = Some(cx.spawn(async move |this, cx| {
-            let mut last = std::fs::read_to_string(&path).ok();
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(600))
-                    .await;
-                let now = std::fs::read_to_string(&path).ok();
-                if now != last {
-                    last = now.clone();
-                    if this
-                        .update(cx, |this, cx| this.reload_shortcuts(now, cx))
-                        .is_err()
-                    {
-                        break;
-                    }
+        let name = path.file_name().map(std::ffi::OsStr::to_os_string);
+        let mut watch =
+            crate::file_watch::FolderWatch::new(cx, move |this: &mut Threadbear, _, paths, cx| {
+                if !paths.iter().any(|p| p.file_name() == name.as_deref()) {
+                    return;
                 }
+                let Some(path) = this.shortcuts_path.clone() else {
+                    return;
+                };
+                let now = std::fs::read_to_string(&path).ok();
+                if now != this.shortcuts_text {
+                    this.reload_shortcuts(now, cx);
+                }
+            });
+        if let (Some(w), Some(folder)) = (watch.as_mut(), path.parent()) {
+            w.set(&std::iter::once(folder.to_string_lossy().into_owned()).collect());
+        }
+        // A link (to a dotfiles folder, say) is changed where it points, which
+        // its folder here never hears: that one is still polled.
+        let linked = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+        if !linked && watch.as_ref().is_some_and(|w| !w.watching().is_empty()) {
+            self.shortcuts_files = watch;
+            return;
+        }
+        self.shortcuts_watch = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(600))
+                .await;
+            let now = std::fs::read_to_string(&path).ok();
+            let Ok(changed) = this.update(cx, |this, _| now != this.shortcuts_text) else {
+                break;
+            };
+            if changed
+                && this
+                    .update(cx, |this, cx| this.reload_shortcuts(now, cx))
+                    .is_err()
+            {
+                break;
             }
         }));
     }
@@ -2289,6 +2414,18 @@ impl Threadbear {
             _ if crate::pinned_panels::pinned(panel).is_some() => {
                 self.pinned_panel_view(panel, ghost, window, cx)
             }
+            // A GitHub PR open in its own panel (pr_view.rs).
+            _ if threadbear_core::pull_requests::panel_url(panel).is_some() => {
+                self.pr_panel_view(panel, ghost, window, cx)
+            }
+            // A file open in its own panel (files.rs).
+            _ if threadbear_core::highlights::file_panel_path(panel).is_some() => {
+                self.file_panel_view(panel, ghost, window, cx)
+            }
+            // A folder open in its own panel (folders.rs).
+            _ if threadbear_core::highlights::folder_panel_path(panel).is_some() => {
+                self.folder_panel_view(panel, ghost, window, cx)
+            }
             // Highlights, Files, Patches and a patch's own panels are sections of
             // the one pane beside the thread (highlights.rs), each its own panel
             // in the dock, as in the Swift app.
@@ -2398,7 +2535,7 @@ impl Threadbear {
 
     fn render_pane_placeholder(&mut self, panel: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let name = self.panel_title(panel);
+        let name = self.panel_title(panel, cx);
         let text = if self.open_thread().is_some() {
             format!("{name} isn't in this app yet.")
         } else {
@@ -2481,13 +2618,6 @@ impl Threadbear {
                 {
                     return page;
                 }
-            }
-            // A video or a PDF in the system's view is placed where the pane
-            // draws it every frame (media_view.rs), which a cached pane
-            // wouldn't do, so it's drawn afresh while one's showing. It's
-            // then only a bar and the view.
-            if previewing && crate::files::shows_media(self.side.read(cx), &thread.id) {
-                return AnyView::from(view).into_any_element();
             }
         }
         // Cached, like the Threads panel, so scrolling the transcript doesn't

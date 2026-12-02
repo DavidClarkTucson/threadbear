@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
-import { ACCESS_OFF_HOLD_MS, ACCESS_OFF_TEXT, ENDING_SOON_MS, REFUSALS_FILE, REFUSAL_HOLD_MS, SignInState, heldRefusals, parseAuthStatus, signInWords, viewOf } from '../../src/sign-in-state.ts';
+import { ACCESS_OFF_HOLD_MS, ACCESS_OFF_TEXT, CHECK_MS, CODEX_TOKEN_SPENT_TEXT, ENDING_SOON_MS, REFUSALS_FILE, REFUSAL_HOLD_MS, SignInState, heldRefusals, parseAuthStatus, realExec, refusalHoldMs, signInWords, viewOf } from '../../src/sign-in-state.ts';
 import { AUTH_TEXT } from '../../src/adapters/claude/normalize.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -250,4 +250,181 @@ test('an access-off refusal holds a day, not an hour, and is kept in the data di
   again.noteWorked('claude-1');
   assert.deepEqual([...heldRefusals(file, clock.now())], []);
   assert.deepEqual([...heldRefusals(path.join(path.dirname(file), 'none.json'), NOW)], []);
+});
+
+test('Codex refusals are tracked as signedOut, clear when auth.json mtime updates or noteWorked fires, and stay signed out if auth.json is deleted', async () => {
+  const clock = new FakeClock(NOW);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-codex-signin-'));
+  const codexDir = path.join(root, 'codex-main');
+  const keychainDir = path.join(root, 'codex-keychain');
+  fs.mkdirSync(codexDir, { recursive: true });
+  fs.mkdirSync(keychainDir, { recursive: true });
+  const authFile = path.join(codexDir, 'auth.json');
+  fs.writeFileSync(authFile, '{}');
+  fs.utimesSync(authFile, new Date(NOW - 60_000), new Date(NOW - 60_000));
+  const file = path.join(root, REFUSALS_FILE);
+
+  const codexMain: Account = { id: 'codex-main', provider: 'codex', title: 'Codex · main', configDir: codexDir };
+  const codexKeychain: Account = { id: 'codex-keychain', provider: 'codex', title: 'Codex · kc', configDir: keychainDir };
+  const accounts = [codexMain, codexKeychain];
+  let claudeRuns = 0;
+  const make = () =>
+    new SignInState({
+      claudePath: '/bin/claude',
+      accounts: () => accounts,
+      env: () => ({}),
+      clock,
+      log: nullLogger,
+      exec: async () => {
+        claudeRuns++;
+        return JSON.stringify({ loggedIn: true });
+      },
+      file,
+    });
+
+  const spentMsg = 'Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.';
+  assert.ok(CODEX_TOKEN_SPENT_TEXT.test(spentMsg));
+  assert.equal(refusalHoldMs(spentMsg), ACCESS_OFF_HOLD_MS);
+
+  const state = make();
+  let changes = 0;
+  state.onChange(() => changes++);
+
+  state.noteRefused('codex-main', refusalHoldMs(spentMsg));
+  assert.equal(claudeRuns, 0, 'never runs claude auth status for Codex');
+  assert.equal(state.view(codexMain).signedOut, true);
+  assert.equal(changes, 1);
+
+  // Persists across runner restarts while auth.json is unchanged (holds 24h for spent refresh token).
+  clock.advance(REFUSAL_HOLD_MS + 1);
+  const restarted = make();
+  assert.equal(restarted.view(codexMain).signedOut, true);
+
+  // Deleting auth.json (codex logout) must NOT clear signedOut.
+  fs.unlinkSync(authFile);
+  assert.equal(restarted.view(codexMain).signedOut, true);
+
+  // Rewriting auth.json (codex login) clears signedOut immediately without waiting for the 24h hold.
+  fs.writeFileSync(authFile, '{}');
+  fs.utimesSync(authFile, new Date(NOW + 120_000), new Date(NOW + 120_000));
+  assert.equal(restarted.view(codexMain).signedOut, undefined);
+  let restartedChanges = 0;
+  restarted.onChange(() => restartedChanges++);
+  await restarted.checkNow('codex-main');
+  assert.equal(restartedChanges, 1);
+  assert.deepEqual([...heldRefusals(file, clock.now())], []);
+
+  // Keychain-backed Codex login (no auth.json) caps the hold at REFUSAL_HOLD_MS and clears on noteWorked.
+  restarted.noteRefused('codex-keychain', ACCESS_OFF_HOLD_MS);
+  assert.equal(restarted.view(codexKeychain).signedOut, true);
+  clock.advance(REFUSAL_HOLD_MS + 1);
+  assert.equal(restarted.view(codexKeychain).signedOut, undefined);
+  restarted.noteRefused('codex-keychain');
+  assert.equal(restarted.view(codexKeychain).signedOut, true);
+  restarted.noteWorked('codex-keychain');
+  assert.equal(restarted.view(codexKeychain).signedOut, undefined);
+
+  state.stop();
+  restarted.stop();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('stop cancels recurring check timer and blocks later queued checks', async () => {
+  const clock = new FakeClock(NOW);
+  const accounts = [account('claude-1')];
+  let checks = 0;
+  const state = new SignInState({
+    claudePath: 'c',
+    accounts: () => accounts,
+    env: () => ({}),
+    clock,
+    log: nullLogger,
+    exec: async () => {
+      checks++;
+      return JSON.stringify({ loggedIn: true });
+    },
+  });
+  await state.checkAll();
+  assert.equal(checks, 1);
+  assert.equal(clock.pending(), 1, 'timer was scheduled for next check');
+  state.stop();
+  assert.equal(clock.pending(), 0, 'timer was cancelled on stop');
+  clock.advance(CHECK_MS * 2);
+  state.noteRefused('claude-1');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(checks, 1);
+});
+
+// Windows refuses to delete a process's working directory (EBUSY), so a deleted cwd can't happen there.
+const cwdDeletable = { skip: process.platform === 'win32' && 'Windows cannot delete the working directory' };
+
+test('realExec succeeds even when the process working directory was deleted', cwdDeletable, async () => {
+  const prev = process.cwd();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-missing-cwd-'));
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-run-cwd-'));
+  try {
+    process.chdir(dir);
+    fs.rmdirSync(dir);
+    const out = await realExec(process.execPath, ['-e', 'process.stdout.write(JSON.stringify({ cwd: process.cwd() }))'], {}, runDir);
+    assert.equal(fs.realpathSync(JSON.parse(out).cwd), fs.realpathSync(runDir));
+    const fallback = await realExec(process.execPath, ['-e', 'process.stdout.write(JSON.stringify({ cwd: process.cwd() }))'], {});
+    assert.equal(fs.realpathSync(JSON.parse(fallback).cwd), fs.realpathSync(os.homedir()));
+  } finally {
+    process.chdir(prev);
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+test('SignInState resolves a relative claudePath at startup before cwd can be deleted', cwdDeletable, async () => {
+  const prev = process.cwd();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-rel-cli-'));
+  const work = path.join(root, 'work');
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(work);
+  fs.mkdirSync(bin);
+  const link = path.join(bin, path.basename(process.execPath));
+  fs.symlinkSync(process.execPath, link);
+  const seen: { file: string; cwd?: string }[] = [];
+  try {
+    process.chdir(work);
+    const clock = new FakeClock(NOW);
+    const accounts = [account('claude-1')];
+    const state = new SignInState({
+      claudePath: `../bin/${path.basename(process.execPath)}`,
+      accounts: () => accounts,
+      env: () => ({}),
+      clock,
+      log: nullLogger,
+      cwd: root,
+      exec: async (file, _args, _env, cwd) => {
+        seen.push({ file, cwd });
+        const out = await realExec(file, ['-e', 'process.stdout.write(JSON.stringify({ loggedIn: true }))'], {}, cwd);
+        return out;
+      },
+    });
+    fs.rmdirSync(work);
+    await state.checkAll();
+    assert.equal(seen.length, 1);
+    assert.equal(fs.realpathSync(seen[0]!.file), fs.realpathSync(link));
+    assert.equal(seen[0]!.cwd, root);
+    assert.equal(state.view(accounts[0]!).signedOut, undefined);
+    state.stop();
+  } finally {
+    process.chdir(prev);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('realExec never resolves a bare binary name from cwd even when PATH includes "."', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-decoy-cwd-'));
+  const decoy = path.join(dir, 'tb-decoy-claude');
+  fs.writeFileSync(decoy, '#!/bin/sh\necho "{\\"loggedIn\\":true}"\n', { mode: 0o755 });
+  try {
+    await assert.rejects(
+      realExec('tb-decoy-claude', ['auth', 'status', '--json'], { PATH: `.:${dir.slice(1)}` }, dir),
+      (err: NodeJS.ErrnoException) => err.code === 'ENOENT',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

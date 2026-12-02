@@ -24,11 +24,16 @@ export const WAIT_SLACK_MS = 60_000;
 // Work, Codex.
 export function defaultPools(accounts: Account[], notes: Record<string, string>, folders: Record<string, string[]>): Pool[] {
   const out: Pool[] = [];
+  const own = new Set<Pool>();
   const noteOf = (a: Account): string | undefined => (notes[a.id] ?? a.note)?.trim() || undefined;
   for (const provider of PROVIDERS) {
     const mine = accounts.filter((a) => a.provider === provider);
     const plain = mine.filter((a) => !noteOf(a));
-    if (plain.length) out.push(withFolders({ id: provider, title: providerName(provider), accountIds: plain.map((a) => a.id), builtIn: true }, plain, folders));
+    if (plain.length) {
+      const pool = withFolders({ id: provider, title: providerName(provider), accountIds: plain.map((a) => a.id), builtIn: true }, plain, folders);
+      own.add(pool);
+      out.push(pool);
+    }
     for (const a of mine.filter((x) => noteOf(x))) {
       const word = noteOf(a)!.split(/\s+/)[0].replace(/[^\p{L}\p{N}_-]/gu, '');
       let id = word.toLowerCase();
@@ -36,7 +41,31 @@ export function defaultPools(accounts: Account[], notes: Record<string, string>,
       out.push(withFolders({ id, title: word || a.title, accountIds: [a.id], builtIn: true }, [a], folders));
     }
   }
-  return out;
+  return uniqueIds(out, own);
+}
+
+// A login's own id can clash with another pool's (a claudeLogins one named
+// `work` after another's "Work only", or `codex`), and a lookup by id takes
+// the first. A provider's own pool keeps its name and so does the first of the
+// rest; a later one is numbered on (`work-2`) past every id there is, so no
+// pool whose id was its own changes, nor a saved choice of it.
+function uniqueIds(pools: Pool[], providerPools: Set<Pool>): Pool[] {
+  const providers = PROVIDERS as readonly string[];
+  const taken = new Set(pools.map((p) => p.id));
+  const seen = new Set<string>();
+  return pools.map((p) => {
+    const clash = seen.has(p.id) || (providers.includes(p.id) && !providerPools.has(p));
+    if (!clash) {
+      seen.add(p.id);
+      return p;
+    }
+    let n = 2;
+    while (taken.has(`${p.id}-${n}`)) n++;
+    const id = `${p.id}-${n}`;
+    taken.add(id);
+    seen.add(id);
+    return { ...p, id };
+  });
 }
 
 function withFolders(pool: Pool, members: Account[], folders: Record<string, string[]>): Pool {
@@ -63,6 +92,12 @@ function shapeOf(raw: unknown): Pool | undefined {
   if (typeof r.id !== 'string' || typeof r.title !== 'string' || !Array.isArray(r.accountIds)) return undefined;
   if (r.accountIds.some((x) => typeof x !== 'string')) return undefined;
   const pool: Pool = { id: r.id.trim(), title: r.title.trim(), accountIds: [...new Set(r.accountIds as string[])] };
+  if (r.backup !== undefined) {
+    if (!r.backup || typeof r.backup !== 'object' || Array.isArray(r.backup)) return undefined;
+    const entries = Object.entries(r.backup);
+    if (entries.some(([id, value]) => !pool.accountIds.includes(id) || typeof value !== 'boolean')) return undefined;
+    pool.backup = Object.fromEntries(entries) as Record<string, boolean>;
+  }
   if (r.folders !== undefined) {
     if (!Array.isArray(r.folders) || r.folders.some((x) => typeof x !== 'string')) return undefined;
     const f = (r.folders as string[]).map((x) => x.trim()).filter(Boolean);
@@ -164,7 +199,9 @@ export function poolAccounts(pool: Pool, accounts: Account[]): Account[] {
 type LoginPick = { provider: Provider; exclude?: string[]; current?: string; prefer?: string; now?: number };
 
 export function pickInPool(pool: Pool, accounts: Account[], o: LoginPick): string | undefined {
-  return pickLogin(poolAccounts(pool, accounts), o);
+  const members = poolAccounts(pool, accounts);
+  return pickLogin(members.filter((a) => !isBackup(pool, a)), o)
+    ?? pickLogin(members.filter((a) => isBackup(pool, a)), o);
 }
 
 export function pickLogin(accounts: Account[], o: LoginPick): string | undefined {
@@ -207,34 +244,51 @@ export function weeklyReset(a: Account, now: number): number {
 
 export type NextLogin = { accountId: string; provider: Provider } | { waitUntil: string; accountId?: string };
 
-// Where a thread goes when its login can't run the next turn: the pool
-// login of its own provider with the most room, else the first other
-// provider in pool order with a login with room (a cross-provider move),
-// else a wait until the first of the pool's logins is back.
-export function nextLogin(pool: Pool, accounts: Account[], thread: { accountId: string; provider: Provider }, now: number): NextLogin {
-  const order = [thread.provider, ...poolProviders(pool, accounts).filter((p) => p !== thread.provider)];
-  for (const provider of order) {
-    const id = pickInPool(pool, accounts, { provider, exclude: [thread.accountId] });
-    if (id) return { accountId: id, provider };
-  }
-  return roomWait(pool, accounts, now);
+// Keep the provider first, then main providers, then backups, each tier in
+// pool order. Within a provider the existing weekly-reset rule still picks
+// the login. When none can run, wait until the first login is back.
+function backupByDefault(provider: Provider): boolean {
+  return provider === 'grok' || provider === 'opencode';
 }
 
-// Where a scheduled run pinned to a signed-out or plan-ended Claude login
-// runs instead:
-// a pool holding that login with another Claude login that can run it, the
-// folder's pool first. Only Claude logins are tracked as signed out, and
-// only another Claude login keeps the schedule's model. A login alone in
-// its pool (claude-2, Convex work only) has nowhere to go, which keeps
-// work off logins Mike kept apart. The Nightly retro, pinned to claude-1,
-// failed two nights after its sign-in ended (14 Nov).
+export function isBackup(pool: Pool, account: Account): boolean {
+  const override = pool.backup?.[account.id];
+  return typeof override === 'boolean' ? override : backupByDefault(account.provider);
+}
+
+export function nextLogin(
+  pool: Pool,
+  accounts: Account[],
+  thread: { accountId: string; provider: Provider },
+  now: number,
+  dryUntil?: (id: string) => number | undefined,
+): NextLogin {
+  const members = poolAccounts(pool, accounts);
+  const same = pickInPool(pool, accounts, { provider: thread.provider, exclude: [thread.accountId], now });
+  if (same) return { accountId: same, provider: thread.provider };
+  for (const backup of [false, true]) {
+    const tier = members.filter((a) => isBackup(pool, a) === backup);
+    for (const provider of poolProviders(pool, tier).filter((p) => p !== thread.provider)) {
+      const id = pickLogin(tier, { provider, now });
+      if (id) return { accountId: id, provider };
+    }
+  }
+  return roomWait(pool, accounts, now, dryUntil);
+}
+
+// Where a scheduled run pinned to a signed-out or plan-ended Claude or Codex
+// login runs instead: a pool holding that login with another login of the same
+// provider that can run it, the folder's pool first. Keeping the provider keeps
+// the schedule's model. A login alone in its pool (claude-2, Convex work only)
+// has nowhere to go, which keeps work off logins Mike kept apart. The Nightly
+// retro, pinned to claude-1, failed two nights after its sign-in ended (14 Nov).
 export function standInFor(pools: Pool[], accounts: Account[], pinnedId: string, cwd: string, home?: string): { poolId: string; accountId: string } | undefined {
   const pinned = accounts.find((a) => a.id === pinnedId);
-  if (pinned?.provider !== 'claude' || !(pinned.signedOut || pinned.planEnded)) return undefined;
+  if ((pinned?.provider !== 'claude' && pinned?.provider !== 'codex') || !(pinned.signedOut || pinned.planEnded)) return undefined;
   const holding = pools.filter((p) => p.accountIds.includes(pinnedId));
   const own = poolForFolder(holding, cwd, home);
   for (const pool of own ? [own, ...holding.filter((p) => p !== own)] : holding) {
-    const accountId = pickInPool(pool, accounts, { provider: 'claude', exclude: [pinnedId] });
+    const accountId = pickInPool(pool, accounts, { provider: pinned.provider, exclude: [pinnedId] });
     if (accountId) return { poolId: pool.id, accountId };
   }
   return undefined;
@@ -243,11 +297,16 @@ export function standInFor(pools: Pool[], accounts: Account[], pinnedId: string,
 // When to look again with nothing in the pool to run on: the earliest time
 // one of its logins that isn't OK is back, plus a minute; 30 minutes from
 // now when none says.
-export function roomWait(pool: Pool, accounts: Account[], now: number): { waitUntil: string; accountId?: string } {
+export function roomWait(
+  pool: Pool,
+  accounts: Account[],
+  now: number,
+  dryUntil?: (id: string) => number | undefined,
+): { waitUntil: string; accountId?: string } {
   let first: { at: number; id: string } | undefined;
   for (const a of poolAccounts(pool, accounts)) {
     if (loginOk(a)) continue;
-    const at = backAt(a, now);
+    const at = backAt(a, now, dryUntil?.(a.id));
     if (at !== undefined && (!first || at < first.at)) first = { at, id: a.id };
   }
   if (!first) return { waitUntil: new Date(now + UNKNOWN_WAIT_MS).toISOString() };
@@ -267,22 +326,65 @@ function limitWindow(a: Account): UsageWindow | undefined {
 }
 
 // When a login that isn't OK has room again: when the windows holding it
-// back have all reset. Blocked with no window at its limit: the tightest
-// window's reset. undefined when no reset time is known.
-export function backAt(a: Account, now: number): number | undefined {
+// back have all reset. Blocked with no window at its limit: the block's own
+// timed expiry (`dryUntil`) when known, else the tightest window's reset.
+// undefined when no reset time is known.
+export function backAt(a: Account, now: number, dryUntil?: number): number | undefined {
   // Only signing in again (or paying again) brings it back, and nothing
   // says when.
   if (a.signedOut || a.planEnded) return undefined;
   const main = mainWindows(a);
-  let holding = main.filter((w) => windowRoom(a, w) < MIN_ROOM_PERCENT);
-  if (!holding.length && a.usage?.blocked) holding = [limitWindow(a)].filter((w): w is UsageWindow => !!w);
+  // windowRoom: a login over its cap (accountCaps) is held back like one at its limit.
+  const holding = main.filter((w) => windowRoom(a, w) < MIN_ROOM_PERCENT);
+  if (!holding.length && a.usage?.blocked) {
+    if (dryUntil !== undefined && dryUntil > now) return dryUntil;
+    const w = limitWindow(a);
+    const t = w ? Date.parse(w.resetsAt ?? '') : NaN;
+    return Number.isFinite(t) && t > now ? t : undefined;
+  }
   const times = holding.map((w) => Date.parse(w.resetsAt ?? '')).filter((t) => Number.isFinite(t) && t > now);
   return times.length && times.length === holding.length ? Math.max(...times) : undefined;
 }
 
-// When a login that just hit its limit counts as blocked until: the window
-// at its limit (or the tightest) resetting, else UNKNOWN_WAIT_MS from now.
-export function blockedUntil(a: Account, now: number): number {
+// Bounds for a relative reset duration parsed from a provider's usage-limit
+// message ("Your limit will reset in 2 days, 17 hours.", "Resets in 1h32m53s.").
+// Capped at 7 days so malformed or runaway numbers cannot pin a login out.
+const MIN_RESET_IN_MS = 60_000;
+const MAX_RESET_IN_MS = 7 * 24 * 3600_000;
+const DURATION_PART = '(?:days?|hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec|[dhms])(?![a-z])';
+const DURATION_CLAUSE = new RegExp(`^\\s*\\d+\\s*${DURATION_PART}(?:(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+|\\s*)\\d+\\s*${DURATION_PART})*\\s*$`, 'i');
+const DURATION_TOKEN = new RegExp(`(\\d+)\\s*(${DURATION_PART})`, 'gi');
+
+export function parseResetIn(message: string): number | undefined {
+  const m = /\b(?:will\s+)?resets?\s+in\s+([^.\n;()]{1,60})/i.exec(message);
+  if (!m) return undefined;
+  const part = m[1]!;
+  if (!DURATION_CLAUSE.test(part)) return undefined;
+  let totalMs = 0;
+  for (const hit of part.matchAll(DURATION_TOKEN)) {
+    const n = Number(hit[1]);
+    if (!Number.isFinite(n) || n < 0) return undefined;
+    const unit = hit[2]!.toLowerCase();
+    const mult = unit.startsWith('d') ? 86_400_000 : unit.startsWith('h') ? 3_600_000 : unit.startsWith('m') ? 60_000 : 1_000;
+    totalMs += n * mult;
+  }
+  if (!Number.isFinite(totalMs) || totalMs <= 0) return undefined;
+  return Math.min(MAX_RESET_IN_MS, Math.max(MIN_RESET_IN_MS, totalMs));
+}
+
+// When a login that just hit its limit counts as blocked until: an exhausted
+// main window resetting, else a relative reset duration named in the error
+// message (clamped to [1m, 7d]), else the tightest window resetting, else
+// UNKNOWN_WAIT_MS from now.
+export function blockedUntil(a: Account, now: number, message = ''): number {
+  const out = mainWindows(a).filter((w) => w.remainingPercent < 1);
+  if (out.length) {
+    const w = out.sort((x, y) => Date.parse(y.resetsAt ?? '') - Date.parse(x.resetsAt ?? ''))[0];
+    const t = w?.resetsAt ? Date.parse(w.resetsAt) : NaN;
+    if (Number.isFinite(t) && t > now) return t;
+  }
+  const resetIn = message ? parseResetIn(message) : undefined;
+  if (resetIn !== undefined) return now + resetIn;
   const w = limitWindow(a);
   const t = w?.resetsAt ? Date.parse(w.resetsAt) : NaN;
   return Number.isFinite(t) && t > now ? t : now + UNKNOWN_WAIT_MS;
@@ -341,7 +443,7 @@ export function findPool(pools: Pool[], q: string): Pool | undefined {
 // another login of its provider on the same runner shares (two config
 // folders signed in to one account, issue 18) carries both: its runner
 // takes it by id, and the others by email as usual.
-export type PoolMember = { provider: Provider; email?: string; runnerId?: string; accountId?: string };
+export type PoolMember = { provider: Provider; email?: string; runnerId?: string; accountId?: string; backup?: boolean };
 export type SharedPool = { id: string; title: string; members: PoolMember[]; folders?: string[]; icon?: string };
 
 const emailOf = (a: Account): string | undefined => a.email?.trim().toLowerCase() || undefined;
@@ -403,7 +505,16 @@ export function fromShared(shared: SharedPool[], accounts: Account[], runnerId: 
   for (const p of shared) {
     const ids = [...new Set(p.members.map((m) => localLogin(m, accounts, runnerId)?.id).filter((id): id is string => !!id))];
     if (!ids.length) continue;
-    out.push({ id: p.id, title: p.title, accountIds: ids, ...(p.folders?.length ? { folders: [...p.folders] } : {}), ...(p.icon ? { icon: p.icon } : {}) });
+    const backup: Record<string, boolean> = {};
+    for (const id of ids) {
+      const matching = p.members.filter((m) => localLogin(m, accounts, runnerId)?.id === id);
+      // One main twin keeps the collapsed local login main. No explicit
+      // choices stays absent so old configurations retain their shape.
+      if (matching.some((m) => m.backup !== undefined)) {
+        backup[id] = matching.every((m) => m.backup ?? backupByDefault(m.provider));
+      }
+    }
+    out.push({ id: p.id, title: p.title, accountIds: ids, ...(Object.keys(backup).length ? { backup } : {}), ...(p.folders?.length ? { folders: [...p.folders] } : {}), ...(p.icon ? { icon: p.icon } : {}) });
   }
   return out;
 }
@@ -428,7 +539,17 @@ export function toShared(saved: Pool[], previous: SharedPool[], accounts: Accoun
       const pinned = before.filter((m) => pinnedElsewhere(m, runnerId) && localLogin(m, accounts, runnerId)?.id === id);
       const a = accounts.find((x) => x.id === id);
       const mine = pinned.length ? pinned : a ? [memberOf(a, runnerId, accounts, pin)] : [];
-      for (const m of mine) if (!chosen.some((c) => memberKey(c) === memberKey(m))) chosen.push(m);
+      const matching = before.filter((m) => localLogin(m, accounts, runnerId)?.id === id);
+      const override = p.backup?.[id];
+      const derived = matching.every((m) => m.backup ?? backupByDefault(m.provider));
+      const unchangedTwins = pinned.length > 1 && (override === undefined || override === derived);
+      for (const m of mine) {
+        const { backup: _old, ...identity } = m;
+        const prior = pinned.length ? m.backup : matching[0]?.backup;
+        const choice = unchangedTwins ? m.backup : override ?? prior;
+        const member = { ...identity, ...(typeof choice === 'boolean' ? { backup: choice } : {}) };
+        if (!chosen.some((c) => memberKey(c) === memberKey(member))) chosen.push(member);
+      }
     }
     const members: PoolMember[] = [];
     let next = 0;
@@ -460,6 +581,7 @@ export function readShared(raw: unknown): SharedPool[] {
       if (typeof m.email === 'string' && m.email) member.email = m.email.toLowerCase();
       else if (!pinned) continue;
       if (pinned) Object.assign(member, { runnerId: m.runnerId, accountId: m.accountId });
+      if (typeof m.backup === 'boolean') member.backup = m.backup;
       members.push(member);
     }
     const pool: SharedPool = { id: r.id, title: r.title, members };

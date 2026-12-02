@@ -14,11 +14,12 @@
 // steady as a unit test.
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeHarness } from './fakes.ts';
+import { makeHarness, tmpDir } from './fakes.ts';
 import { call, load, memoryBackend } from './convex-memory.ts';
 import { ConvexSync } from '../../src/sync.ts';
 import { Relay } from '../../src/relay.ts';
 import { nullLogger } from '../../src/log.ts';
+import { isPlaceNote } from '../../src/place-notes.ts';
 import type { Ask, ImageRef, LabReviewLedger } from '../../src/protocol.ts';
 import type { Post, Upload } from '../../src/sync.ts';
 
@@ -62,8 +63,11 @@ export type Play = {
   read(): void;
   /** The agent writes text. */
   say(text: string): void;
+  /** The agent proposes a standing rule (propose_rule), which the runner
+   * puts on the card the turn ends with as an Add or Skip ask (rule-cards.ts). */
+  proposeRule(line: string): void;
   /** The agent calls end_turn with these args, and the turn ends. */
-  endTurn(input: Record<string, unknown>, answerAll?: true): void;
+  endTurn(input: Record<string, unknown>, answerAll?: true, carriesPreviousAsk?: true): void;
   /** Alex sends a message, with pictures (paths of real files) if any. */
   send(text: string, images?: ImageRef[]): void;
   /** Alex sends from his phone, so every surface can mark where it came from. */
@@ -83,9 +87,13 @@ export type Play = {
   fail(error: string): void;
   /** Stop before the model received any tokens. */
   earlyStop(): void;
+  /** The runner stops this turn while handing a coordinator to a new release. */
+  stopForHandover(): Promise<void>;
   /** The thread's login ran out and the runner moved it to another (runner/pools.ts moveLogin). */
   loginMoved(): void;
-  /** The quiet inbox archives the finished thread, as Opus guessed it a skip (runner/inbox-guess.ts quietArchive, experiment quietInboxMine). */
+  /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
+  folderDeleted(): void;
+  /** The quiet inbox archives the finished thread, as Opus guessed it a skip (runner/inbox-guess.ts quietArchive, Settings.quietInbox). */
   quietlyArchived(why: string): void;
   /** Alex brings it back with "Should have shown me" (threads.update's unarchive verdict). */
   shouldHaveShown(): void;
@@ -198,6 +206,8 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
   const h = makeHarness();
   const sync = new ConvexSync({ config: { enabled: true, url: 'https://x.convex.cloud', name: runner.name, runnerId: runner.runnerId }, key: runner.key, home: h.cfg.home, runner: h.runner, version: '0.1.0+test', release: 'rel1', startedAt: '2026-10-27T00:00:00.000Z', clock: h.clock, log: nullLogger, post, upload, subscriber: NO_SUBSCRIBER } as never);
   const ids: string[] = [];
+  // Proposals in global/RULES.md, as the vault would list them (proposeRule).
+  const rules = new Map<string, string>();
   // Running before the threads play, as on a real runner: a message's
   // pasted pictures go up only as it's sent, never from the log afterwards
   // (share-images.ts pastedImagesInEvent), and only once the backend has
@@ -220,6 +230,16 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         };
       },
       read: () => { h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq); },
+      proposeRule: (line) => {
+        const id = `${String(rules.size + 1).padStart(12, '0')}-global__RULES.md.append`;
+        rules.set(id, line);
+        h.runner.ruleProposals ??= {
+          change: (pid) => (rules.has(pid) ? { id: pid, targetPath: 'global/RULES.md', lines: [rules.get(pid)!], waiting: [rules.get(pid)!] } : undefined),
+          settle: () => ({ ok: true }),
+          read: () => undefined,
+        };
+        h.runner.noteRuleProposal(thread.id, { id });
+      },
       say: (text) => s.text(`m${++n}`, text),
       proposePlan: (text) => {
         lastPlan = `p${++n}`;
@@ -229,21 +249,36 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         h.runner.approvePlan({ threadId: thread.id, itemId: lastPlan });
         h.adapter.last.init();
       },
-      endTurn: (input, answerAll) => {
+      endTurn: (input, answerAll, carriesPreviousAsk) => {
         const id = `e${++n}`;
         s.out({ kind: 'event', event: { type: 'tool.call', itemId: id, name: END_TURN, kind: 'mcp', title: 'threadbear: end_turn', input } });
         s.out({ kind: 'event', event: { type: 'tool.result', itemId: id, ok: true, text: 'ok', truncated: false, images: [] } });
         const answered = [...(h.runner.mustGet(thread.id).rt.turn?.messages ?? [])];
-        s.result('completed', undefined, undefined, answerAll ? { answered } : {});
+        // Coordinator lifecycle is covered in coordinators.test.ts. Let the
+        // route test replay what the real coordinator adds to this event.
+        const emit = h.runner.emit.bind(h.runner);
+        const seq = carriesPreviousAsk ? h.runner.get(thread.id).asksSeq : undefined;
+        if (seq) h.runner.emit = (st, body, turnId) => {
+          if (st.rec.id === thread.id && body.type === 'turn.completed') body.carriedAsks = { seq };
+          return emit(st, body, turnId);
+        };
+        try { s.result('completed', undefined, undefined, answerAll ? { answered } : {}); }
+        finally { if (seq) h.runner.emit = emit; }
       },
       fail: (error) => s.result('failed', undefined, error),
       earlyStop: () => {
         h.runner.interrupt(thread.id, { byMike: true });
         s.result('interrupted', 0, undefined, { usage: { inputTokens: 0, outputTokens: 0 }, queuedTurns: 0 });
       },
+      stopForHandover: () => h.runner.stopThreadForHandover(h.runner.mustGet(thread.id)),
       loginMoved: () => {
         const st = h.runner.threads.get(thread.id)!;
         h.runner.moveLogin(st, { id: 'claude-1', title: 'alex@example.org', provider: 'claude' } as never, 'alex@example.net hit its 5-hour limit, back at 11:30 am');
+      },
+      folderDeleted: () => {
+        const st = h.runner.threads.get(thread.id)!;
+        st.rec.cwd = path.join(tmpDir('tb-folder-deleted-'), 'gone');
+        h.runner.leaveMissingFolder(st);
       },
       send: (text, images = []) => {
         h.runner.send(thread.id, text, images, {});
@@ -254,7 +289,7 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         h.adapter.last.init();
       },
       quietlyArchived: (why) => {
-        fs.writeFileSync(path.join(h.cfg.home, 'runner.json'), JSON.stringify({ experiments: { quietInboxMine: true } }));
+        fs.writeFileSync(path.join(h.cfg.home, 'runner.json'), JSON.stringify({ quietInbox: true }));
         const st = h.runner.threads.get(thread.id)!;
         const seq = h.runner.looseEndsCard(st);
         if (seq === undefined) throw new Error('quietlyArchived: the thread has no done card');
@@ -304,9 +339,10 @@ function plansOf(events: Record<string, any>[]): string[] {
     });
 }
 
-// A login's notes (system.note with `login`), as their words.
+// The notes that go up to the backend (a login's, a saved message's, and a
+// move to or from Hibernating or the archive), as their words.
 function loginNotes(events: Record<string, any>[]): string[] {
-  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.savedMessage === true)).map((e) => String(e.text));
+  return events.filter((e) => e.type === 'system.note' && (e.login === true || e.folder === true || e.savedMessage === true || e.boxLost === true || isPlaceNote(String(e.text)))).map((e) => String(e.text));
 }
 
 function lastFailed(events: Record<string, any>[]): boolean {

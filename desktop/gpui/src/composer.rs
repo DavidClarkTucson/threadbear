@@ -90,6 +90,12 @@ pub struct Composer {
     restore: Option<RestoreDraft>,
     /// The model picker's search and column, kept while it's open.
     pub(crate) model_picker: Option<Entity<ModelPickerView>>,
+    /// The same picker as the limit box's Continue now opens it, whose
+    /// picks carry on at once (`carry_on_pick`).
+    pub(crate) limit_picker: Option<Entity<ModelPickerView>>,
+    /// Set while a pick from `limit_picker` goes out: `change_thread` adds
+    /// `carryOn` to a login or pool move.
+    pub(crate) carry_on_pick: bool,
     /// What's picked on the open card, and how the card's showing.
     pub(crate) card: CardState,
     /// Which card was last seen arriving, for it to settle in (composer_card.rs).
@@ -136,8 +142,6 @@ pub struct Composer {
     /// The box's spelling marks and the text they were found in
     /// (composer_spelling.rs).
     pub(crate) spell: crate::composer_spelling::SpellState,
-    /// Board clicks wait for the box's own window and any saved draft restore.
-    pending_mentions: Vec<threadbear_core::board::PendingMention>,
     /// The token card's paste field, for that login (token_card.rs): its
     /// words go out with Set and are never kept.
     pub(crate) token_field: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
@@ -227,7 +231,7 @@ impl RestoreDraft {
 
 #[derive(Clone)]
 pub struct SavedPicks {
-    pub(crate) seq: i64,
+    pub(crate) source_seq: i64,
     pub(crate) picks: std::collections::BTreeMap<i64, i64>,
     pub(crate) notes: std::collections::BTreeMap<i64, threadbear_core::reducer::AskNote>,
     pub(crate) next_picks: std::collections::BTreeSet<i64>,
@@ -303,6 +307,8 @@ impl Composer {
             sent_hop: None,
             restore: None,
             model_picker: None,
+            limit_picker: None,
+            carry_on_pick: false,
             card: CardState::default(),
             card_arrival: Default::default(),
             strip_opening: None,
@@ -313,7 +319,6 @@ impl Composer {
             pending_box: None,
             pending_saved: None,
             held_extras: Vec::new(),
-            pending_mentions: vec![],
             token_field: None,
             token_sub: None,
             palette: PaletteState::default(),
@@ -394,15 +399,20 @@ impl Composer {
     /// `LimitBox`: the thread's login is at its limit (a pool thread's whole
     /// pool, as the runner moves it between the pool's logins by itself),
     /// or its last turn stopped on it. At the top of the box, over a line
-    /// like the card of asks: what happened, Continue now on with a menu of
-    /// the logins with room (12 Nov, in place of a single Switch to / Pin
-    /// to), and whether it carries on by itself once the limit resets. Mike
+    /// like the card of asks: what happened, Continue now, which opens the
+    /// model picker on the logins with room (24 Nov, in place of a login
+    /// menu of its own; 12 Nov, in place of a single Switch to / Pin to),
+    /// and whether it carries on by itself once the limit resets. Mike
     /// asked for it here on 10 Nov, in place of a bar across the top of the
     /// thread that read as an error and offered only the switch.
-    fn render_limit_box(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_limit_box(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         use gpui_kit::base::TestSupportExt as _;
         use gpui_kit::component::button::{Button, ButtonVariants as _};
-        use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
         use gpui_kit::component::Disableable as _;
         let thread_id = self.thread_id.clone()?;
         let app = self.app.upgrade()?;
@@ -461,21 +471,16 @@ impl Composer {
         if !advice.targets.is_empty() || advice.stopped || advice.reset.is_some() {
             // Wraps in a narrow window rather than running past the box's edge.
             let mut row = h_flex().flex_wrap().gap(px(10.)).items_center();
-            if let Some(first) = advice.targets.first() {
-                // Continue now on, and a menu of the logins with room to pick
-                // which (Mike, 12 Nov). It pins the thread there and carries
-                // on at once; the first is the one with the most room.
-                let picked = app
-                    .read(cx)
-                    .limit_pick
-                    .get(&thread.id)
-                    .and_then(|id| advice.targets.iter().find(|(t, _)| t == id))
-                    .unwrap_or(first)
-                    .clone();
-                let tip =
-                    "Pin this thread to that login and carry on there now, from where it stopped";
-                let (account, title) = picked.clone();
-                let (app_c, id) = (self.app.clone(), thread.id.clone());
+            if let Some((best, _)) = advice.targets.first() {
+                // Continue now: the composer's own model picker, opened by
+                // this button on the logins with room (Mike, 24 Nov: in place
+                // of a smaller login menu of its own beside the button). A
+                // pick there carries on at once, even with Carry on by
+                // itself on No, as this button always has.
+                let target = self.limit_picker_target(best, cx);
+                let picker = self.limit_picker_state(window, cx);
+                let tip = "Pick a login or model to carry on with now, from where it stopped";
+                let on_open = picker.downgrade();
                 let carry_on = advice.carry_on;
                 row = row.child(
                     div()
@@ -484,47 +489,36 @@ impl Composer {
                         .a11y_role(Role::GenericContainer)
                         .aria_label(tip)
                         .child(
-                            Button::new("limit-switch-button")
-                                .label("Continue now on")
-                                .small()
-                                .secondary()
-                                .tooltip(tip)
-                                .on_click(move |_, _, cx| {
-                                    app_c
-                                        .update(cx, |a, cx| {
-                                            a.continue_now_on(&id, account.clone(), carry_on, cx)
+                            gpui_kit::component::popover::Popover::new("limit-picker")
+                                .anchor(Anchor::BottomLeft)
+                                .trigger(
+                                    Button::new("limit-switch-button")
+                                        .label("Continue now")
+                                        .small()
+                                        .secondary()
+                                        .dropdown_caret(true)
+                                        .tooltip(tip),
+                                )
+                                .on_open_change(move |open, _, cx| {
+                                    if !*open {
+                                        return;
+                                    }
+                                    // Each time it opens: on the pool with
+                                    // the login with most room, its logins
+                                    // listed.
+                                    let target = target.clone();
+                                    on_open
+                                        .update(cx, |p, cx| {
+                                            p.open_for_limit(target, carry_on, cx);
                                         })
                                         .ok();
+                                })
+                                // To the popover's edges, as the chip's picker.
+                                .content(move |_, _, _| {
+                                    div().m(gpui_kit::px(-12.)).child(picker.clone())
                                 }),
                         ),
                 );
-                let targets = advice.targets.clone();
-                let (app_m, id) = (self.app.clone(), thread.id.clone());
-                let menu = Button::new("limit-login-button")
-                    .label(title)
-                    .small()
-                    .secondary()
-                    .dropdown_caret(true)
-                    .tooltip("Which login to carry on with")
-                    .dropdown_menu(move |menu: PopupMenu, _, _| {
-                        let mut menu = menu;
-                        for (account, title) in &targets {
-                            let (app, id, account) = (app_m.clone(), id.clone(), account.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(title.clone())
-                                    .checked(account == picked.0)
-                                    .on_click(move |_, _, cx| {
-                                        app.update(cx, |a, cx| {
-                                            a.limit_pick.insert(id.clone(), account.clone());
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                    }),
-                            );
-                        }
-                        menu
-                    });
-                row = row.child(div().id("limit-login").test_support().child(menu));
             }
             if let Some((account, tip)) = advice.reset.clone() {
                 // A Codex login out of room with a usage reset left (16 Nov).
@@ -554,49 +548,12 @@ impl Composer {
                 );
             }
             if advice.stopped {
-                let on = thread.carry_on_at_reset;
-                let tip: String = if on {
-                    format!("It carries on from where it stopped {}. No to leave it until you send a message", when.unwrap_or_else(|| "once its limit resets".into()))
-                } else {
-                    "It waits for you to send a message. Yes to carry on from where it stopped once there's room".into()
-                };
-                let (app, id) = (self.app.clone(), thread.id.clone());
-                let menu = Button::new("limit-carry-on-button")
-                    .label(if on { "Yes" } else { "No" })
-                    .small()
-                    .secondary()
-                    .dropdown_caret(true)
-                    .tooltip(tip.clone())
-                    .dropdown_menu(move |menu: PopupMenu, _, _| {
-                        let mut menu = menu;
-                        for (label, value) in [("Yes", true), ("No", false)] {
-                            let (app, id) = (app.clone(), id.clone());
-                            menu =
-                                menu.item(PopupMenuItem::new(label).checked(on == value).on_click(
-                                    move |_, _, cx| {
-                                        app.update(cx, |a, cx| {
-                                            a.set_carry_on_at_reset(&id, value, cx)
-                                        })
-                                        .ok();
-                                    },
-                                ));
-                        }
-                        menu
-                    });
-                row = row.child(
-                    h_flex()
-                        .gap(px(6.))
-                        .items_center()
-                        .child(div().text_color(secondary).child("Carry on by itself"))
-                        .child(
-                            div()
-                                .id("limit-carry-on")
-                                .test_support()
-                                .a11y_role(Role::GenericContainer)
-                                .aria_label(tip)
-                                .child(menu),
-                        ),
-                );
+                row = row.child(self.render_limit_carry_on(
+                    &thread.id,
+                    thread.carry_on_at_reset,
+                    when.as_deref(),
+                    secondary,
+                ));
             }
             column = column.child(row);
         }
@@ -607,6 +564,62 @@ impl Composer {
                 .child(div().w_full().h(gpui_kit::px(1.)).bg(style::hairline(cx)))
                 .into_any_element(),
         )
+    }
+
+    fn render_limit_carry_on(
+        &self,
+        thread_id: &str,
+        on: bool,
+        when: Option<&str>,
+        secondary: Hsla,
+    ) -> AnyElement {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        let tip: String = if on {
+            format!(
+                "It carries on from where it stopped {}. No to leave it until you send a message",
+                when.unwrap_or("once its limit resets")
+            )
+        } else {
+            "It waits for you to send a message. Yes to carry on from where it stopped once there's room".into()
+        };
+        let (app, id) = (self.app.clone(), thread_id.to_owned());
+        let menu = crate::popup_host::dropdown_button(
+            "limit-carry-on",
+            Button::new("limit-carry-on-button")
+                .label(if on { "Yes" } else { "No" })
+                .small()
+                .secondary()
+                .dropdown_caret(true)
+                .tooltip(tip.clone()),
+            px(120.),
+            move |menu: PopupMenu, _, _, _| {
+                let mut menu = menu;
+                for (label, value) in [("Yes", true), ("No", false)] {
+                    let (app, id) = (app.clone(), id.clone());
+                    menu = menu.item(PopupMenuItem::new(label).checked(on == value).on_click(
+                        move |_, _, cx| {
+                            app.update(cx, |a, cx| a.set_carry_on_at_reset(&id, value, cx))
+                                .ok();
+                        },
+                    ));
+                }
+                menu
+            },
+        );
+        h_flex()
+            .gap(px(6.))
+            .items_center()
+            .child(div().text_color(secondary).child("Carry on by itself"))
+            .child(
+                div()
+                    .id("limit-carry-on")
+                    .test_support()
+                    .a11y_role(Role::GenericContainer)
+                    .aria_label(tip)
+                    .child(menu),
+            )
+            .into_any_element()
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -632,11 +645,7 @@ impl Composer {
         if let Some(restore) = &self.restore {
             all = RestoreDraft::joined(restore.clone(), all);
         }
-        let (mut text, images) = all.for_saving();
-        for mention in &self.pending_mentions {
-            text = threadbear_core::board::adding(&mention.reference, &text);
-        }
-        (text, images)
+        all.for_saving()
     }
 
     /// Whether the box holds anything a restart would lose: words, or a
@@ -697,10 +706,9 @@ impl Composer {
     /// pictures, or the card's answers.
     pub(crate) fn has_draft(&self, cx: &App) -> bool {
         // Only the card still open: an answered one's state stays behind.
-        let open = self.card.seq.is_some()
-            && self
-                .open_card(cx)
-                .is_some_and(|c| !c.is_done() && Some(c.seq) == self.card.seq);
+        let open = self
+            .open_card(cx)
+            .is_some_and(|c| !c.is_done() && Some(c.source_seq) == self.card.source_seq);
         self.holds_anything(cx)
             || (open
                 && (!self.card.picks.is_empty()
@@ -809,7 +817,84 @@ impl Composer {
 
     /// Whether there's anything to send (ComposerView.canSend).
     fn can_send(&self, cx: &App) -> bool {
-        !self.loading_pictures(cx) && self.has_send_content(cx)
+        !self.loading_pictures(cx)
+            && self.has_send_content(cx)
+            && self.paused_coordinator(cx).is_none()
+    }
+
+    /// Paused project coordinator for this thread, plus whether Pause/Resume
+    /// is currently in flight.
+    fn paused_coordinator(
+        &self,
+        cx: &App,
+    ) -> Option<(threadbear_core::coordinators::Coordinator, bool)> {
+        let id = self.thread_id.as_deref()?;
+        let app = self.app.upgrade()?;
+        let t = app.read(cx);
+        let coordinator = t.coordinator_for_thread(id)?;
+        if coordinator.state != threadbear_core::coordinators::State::Paused {
+            return None;
+        }
+        let busy = t
+            .coordinators
+            .busy
+            .contains(&format!("pause:{}", coordinator.project_id));
+        Some((coordinator.clone(), busy))
+    }
+
+    /// Quiet banner at the top of the composer when this thread's project
+    /// coordinator is paused, with a one-click Resume button.
+    fn render_paused_coordinator_box(&self, cx: &App) -> Option<AnyElement> {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::Disableable as _;
+        let (coordinator, busy) = self.paused_coordinator(cx)?;
+        let app = self.app.clone();
+        let secondary = style::secondary_text(cx);
+        let text = "This coordinator is paused. Resume it to send work, or hibernate or archive it from the sidebar.";
+        let row = h_flex()
+            .w_full()
+            .px(px(style::COMPOSER_PADDING))
+            .py(px(10.))
+            .gap(px(8.))
+            .items_center()
+            .text_size(px(style::size::LABEL))
+            .line_height(px(16.))
+            .child(
+                div().flex_none().child(
+                    crate::icons::symbol("pause.circle")
+                        .with_size(px(13.))
+                        .text_color(secondary),
+                ),
+            )
+            .child(
+                div()
+                    .id("composer-coordinator-paused-text")
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(secondary)
+                    .child(text),
+            )
+            .child(
+                Button::new("composer-coordinator-resume")
+                    .label("Resume")
+                    .small()
+                    .secondary()
+                    .loading(busy)
+                    .disabled(busy)
+                    .tooltip("Resume this coordinator and its helpers")
+                    .on_click(move |_, _, cx| {
+                        if let Some(app) = app.upgrade() {
+                            app.update(cx, |this, cx| this.pause_coordinator(&coordinator, cx));
+                        }
+                    }),
+            );
+        Some(
+            v_flex()
+                .w_full()
+                .child(row)
+                .child(div().w_full().h(gpui_kit::px(1.)).bg(style::hairline(cx)))
+                .into_any_element(),
+        )
     }
 
     fn has_send_content(&self, cx: &App) -> bool {
@@ -839,11 +924,19 @@ impl Composer {
         if self.moving_line(cx).is_some() {
             return;
         }
+        // A paused coordinator rejects messages on the runner; the banner over
+        // the composer has Resume so Return doesn't fire a doomed send.
+        if self.paused_coordinator(cx).is_some() {
+            return;
+        }
         if self.thread_id.is_none() {
             return self.send_new_thread(window, cx);
         }
         if self.editing.is_some() {
             return self.send_edit(cx);
+        }
+        if self.run_bang_command(window, cx) {
+            return;
         }
         let (draft_text, images) = self.draft(cx);
         // Pictures from the asks' boxes come first, numbered as the answers
@@ -900,6 +993,69 @@ impl Composer {
         cx.notify();
     }
 
+    /// A message that starts with `!` (and has no pictures) is a command for
+    /// the thread's Terminal, as in Claude Code's bash mode: the Terminal
+    /// opens, it runs there with Return pressed, and the agent never sees
+    /// it. Only ever what's typed in this box: a command out of a reply
+    /// waits at the prompt for Return. A card of asks stays as it was, as a
+    /// `!` line is never an answer (Ville, 25 Nov: it went out as one). The
+    /// box empties at once; the words come back with a note when the shell
+    /// can't take them. False when it isn't one, so it sends as usual.
+    fn run_bang_command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (text, images) = self.draft(cx);
+        let Some(command) = threadbear_core::terminal::bang_command(&text) else {
+            return false;
+        };
+        if !images.is_empty() {
+            return false;
+        }
+        let (Some(thread), Some(app)) = (self.thread_id.clone(), self.app.upgrade()) else {
+            return false;
+        };
+        let block = threadbear_core::terminal::ShellBlock {
+            command: command.to_owned(),
+        };
+        let task = app.update(cx, |a, cx| {
+            crate::terminal::put_in_terminal(a, block, &thread, true, window, cx)
+        });
+        let Some(task) = task else {
+            // Where a play icon would be missing: the words stay in the box.
+            app.update(cx, |a, cx| {
+                a.show_error(
+                    "A ! command runs in the thread's Terminal, which only a thread on this Mac, open in the main panel, has. The words are still in the box."
+                        .into(),
+                    cx,
+                )
+            });
+            return true;
+        };
+        let typed = self.input.read(cx).value().to_string();
+        self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            use crate::terminal::PutOutcome;
+            let why = match task.await {
+                Some(PutOutcome::Typed | PutOutcome::AlreadyThere) => return,
+                Some(PutOutcome::Occupied) => {
+                    "Another command is waiting for Return in the Terminal, so this one is back in the box."
+                }
+                _ => "The Terminal is busy, so the command is back in the box.",
+            };
+            this.update_in(cx, |this, window, cx| {
+                // Not over anything typed since.
+                if this.input.read(cx).value().is_empty() {
+                    this.input.update(cx, |s, cx| s.set_value(typed, window, cx));
+                }
+                if let Some(app) = this.app.upgrade() {
+                    app.update(cx, |a, cx| a.show_error(why.into(), cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+
     /// `AppModel.send(threadId: nil)`: the new-thread page's box. The words
     /// stay (greyed, locked) until the thread exists; a failure leaves them.
     fn send_new_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -917,8 +1073,8 @@ impl Composer {
     }
 
     fn saved_picks(&self) -> Option<SavedPicks> {
-        self.card.seq.map(|seq| SavedPicks {
-            seq,
+        self.card.source_seq.map(|source_seq| SavedPicks {
+            source_seq,
             picks: self.card.picks.clone(),
             notes: self.card.notes.clone(),
             next_picks: self.card.next_picks.clone(),
@@ -933,8 +1089,8 @@ impl Composer {
         })
     }
 
-    /// The Stop button (⌘. goes through ThreadPane::stop too).
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    /// The Stop button, and ⌘. (shell.rs).
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.stopping = Some(crate::now_ms());
         if let Some(pane) = self.pane() {
             pane.update(cx, |p, cx| p.stop(cx));
@@ -1016,54 +1172,6 @@ impl Composer {
         }
     }
 
-    /// Append a board card as its usual chip, preserving pictures (including
-    /// ones still being copied) and the rest of the draft.
-    pub(crate) fn mention_card(
-        &mut self,
-        task: &threadbear_core::projects::Task,
-        cx: &mut Context<Self>,
-    ) {
-        let mention = threadbear_core::board::PendingMention {
-            reference: task.reference(),
-            edit: self.editing.as_ref().map(|e| e.seq),
-        };
-        if !self.pending_mentions.contains(&mention) {
-            self.pending_mentions.push(mention);
-        }
-        cx.notify();
-    }
-
-    fn append_card_reference(
-        &mut self,
-        reference: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let text = self.input.read(cx).value().to_string();
-        let added = threadbear_core::board::adding(reference, &text);
-        if added != text {
-            let blank = text.trim().is_empty();
-            let range = if blank {
-                0..text.len()
-            } else {
-                text.len()..text.len()
-            };
-            self.input
-                .update(cx, |s, cx| s.set_selected_range(range, cx));
-            let tail = if blank {
-                added.as_str()
-            } else {
-                &added[text.len()..]
-            };
-            self.insert_pieces(
-                threadbear_core::inline_chips::draft_pieces(tail, 0),
-                &[],
-                window,
-                cx,
-            );
-        }
-    }
-
     /// The box holding exactly `text` from the next frame: the tour's first
     /// message, written for them.
     pub(crate) fn replace_text(&mut self, text: String, cx: &mut Context<Self>) {
@@ -1123,7 +1231,7 @@ impl Composer {
                 if !images_json.is_empty() {
                     params["images"] = json!(images_json);
                 }
-                match crate::call(client.clone(), "threads.edit", params).await {
+                match crate::call_action(client.clone(), "threads.edit", params).await {
                     Ok(_) => {
                         this.update(cx, |this, cx| {
                             // Done with: the box gets back what was in it before,
@@ -1261,7 +1369,7 @@ impl Composer {
             ..
         } = restore;
         if let Some(saved) = card {
-            if self.card.seq == Some(saved.seq) {
+            if self.card.source_seq == Some(saved.source_seq) {
                 self.card.picks = saved.picks;
                 self.card.notes = saved.notes;
                 self.card.next_picks = saved.next_picks;
@@ -1592,7 +1700,7 @@ impl Composer {
                             }
                         }
                     }
-                    crate::call(
+                    crate::call_action(
                         client,
                         "media.import",
                         json!({ "path": imported.to_string_lossy() }),
@@ -2302,7 +2410,9 @@ impl Composer {
                 ))
                 .into_any_element();
         }
-        let tip = if running {
+        let tip = if self.paused_coordinator(cx).is_some() {
+            "Resume this coordinator before sending work"
+        } else if running {
             "Send (into this turn)"
         } else {
             "Send (Return)"
@@ -2566,27 +2676,15 @@ impl Render for Composer {
                 self.apply_restore(restore, window, cx);
             }
         }
-        let mentions = threadbear_core::board::take_mentions(
-            &mut self.pending_mentions,
-            self.editing.as_ref().map(|e| e.seq),
-            self.restore.is_some(),
-        );
-        if !mentions.is_empty() {
-            for reference in mentions {
-                self.append_card_reference(&reference, window, cx);
-            }
-            // This is the window actually drawing the box now. A Highlights
-            // window never activates or focuses a hidden box elsewhere.
-            self.focus(window, cx);
-            crate::web_panels::keyboard_to_app(window);
-        }
         self.renumber_chips(cx);
         // With answers picked the box is for anything else; under asks with
         // none picked it's the way to answer in other words.
         let moving = self.moving_line(cx);
+        let paused_coordinator = self.paused_coordinator(cx).is_some();
         let placeholder: SharedString = match &moving {
             Some(line) => line.clone().into(),
             None if self.editing.is_some() => "Your message…".into(),
+            None if paused_coordinator => "Coordinator is paused. Resume above to send…".into(),
             None => self.card_placeholder(cx).into(),
         };
         if self.shown_placeholder != placeholder {
@@ -2606,9 +2704,10 @@ impl Render for Composer {
         // Right-click it to send the message later (composer_send.rs).
         let send_button = self.with_send_menu(send_button, cx);
         let controls = self.render_controls(send_button, window, cx);
-        // The box: the limit box and the open card, each over a line, then
-        // the message.
-        let limit = self.render_limit_box(cx);
+        // The box: the limit box, paused coordinator banner and open card, each
+        // over a line, then the message.
+        let paused_banner = self.render_paused_coordinator_box(cx);
+        let limit = self.render_limit_box(window, cx);
         // A thread on a virtual runner whose login needs a cloud token
         // (token_card.rs), in the same place.
         let token_card = self.render_token_card(window, cx);
@@ -2767,6 +2866,7 @@ impl Render for Composer {
                                 }),
                             )
                             .children(token_card)
+                            .children(paused_banner)
                             .children(limit)
                             .children(card)
                             .child(body)

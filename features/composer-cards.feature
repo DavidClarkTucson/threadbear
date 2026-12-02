@@ -89,20 +89,8 @@ Feature: The open card in the composer
   # The runner's loose-ends check (protocol "Loose ends") comes on the
   # thread's summary: the GPUI app dropped it, so its done card never said
   # "Still open" when the Swift app's did (12 Nov).
-  # Experiment inboxGuess (docs/protocol/threads.md, "Inbox guess"): the GPUI app
-  # only. The Swift app is frozen and archives straight off.
-  @card.done @planned.exp.inboxguess @inbox-guess @swift-pending
-  Scenario: Archive on the done card asks whether I needed to see the thread
-    When I open the thread "Tidy the imports in the uploader"
-    And I press "archive" on the card
-    Then the Archive menu offers "Didn't need this | Glad I saw this | Not sure"
-    And the "Inbox" section lists "Tidy the imports in the uploader"
-    When I pick "Didn't need this" from the Archive menu
-    Then the "Archived" section lists "Tidy the imports in the uploader"
-    And the runner was told I archived "Tidy the imports in the uploader" as "didntNeedToSee"
-
-  @card.done @planned.exp.inboxguess @swift-pending
-  Scenario: Without the experiment, Archive on the done card archives straight off
+  @card.done @swift-pending
+  Scenario: Archive on the done card archives straight off
     When I open the thread "Tidy the imports in the uploader"
     And I press "archive" on the card
     Then the "Archived" section lists "Tidy the imports in the uploader"
@@ -153,12 +141,12 @@ Feature: The open card in the composer
     And the agent there finishes a turn another lab reviewed
     Then the card in the composer says "Done"
     And the transcript's review line says "Reviewed by Codex: 1 open"
-    And the transcript's review line says "#1 fixed: Drops the session on refresh."
     And the card doesn't show "Reviewed by"
-    # Folded as the line of work is, showing only what's still open (20 Nov).
+    # Folded to its heading as the line of work is, open findings too (28 Nov).
     And the transcript's review line is folded
     When I open the transcript's review line
     Then the transcript's review line is open
+    And the transcript's review line says "#1 fixed: Drops the session on refresh."
 
   @card.collapse
   Scenario: Folded, the card's picks show as chips over the box, and one can be taken back

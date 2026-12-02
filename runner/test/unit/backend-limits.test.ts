@@ -320,12 +320,22 @@ test("a phone's message can carry only that phone's own uploads", async () => {
 test("a phone can't queue commands for a runner that doesn't exist", async () => {
   const s = await setup();
   assert.equal(await outcome(call(s.ctx, phone.create, { token: TOKEN, text: 'x', runnerId: 'fake-runner-1' })), 'notFound');
-  assert.equal(await outcome(call(s.ctx, phone.quickAsk, { token: TOKEN, question: 'q', answer: 'a', askedAt: 1, runnerId: 'fake-runner-2' })), 'notFound');
   assert.equal(s.rows('commands').length, 0);
   // Real ones, and "any", still go.
   assert.equal(await outcome(call(s.ctx, phone.create, { token: TOKEN, text: 'x', runnerId: MINI })), 'ok');
   assert.equal(await outcome(call(s.ctx, phone.create, { token: TOKEN, text: 'x', runnerId: 'any' })), 'ok');
   assert.equal(await outcome(call(s.ctx, phone.create, { token: TOKEN, text: 'x' })), 'ok');
+});
+
+test('legacy phone Pocket and Quick Ask stubs validate the token and answer cleanly', async () => {
+  const s = await setup();
+  await s.ctx.db.insert('pocketCards', { key: 'old', title: 'Old', text: 'Still in DB', updatedAt: 'u' });
+  assert.deepEqual(await call(s.ctx, phone.pocket, { token: TOKEN }), []);
+  assert.equal(await call(s.ctx, phone.removePocketCard, { token: TOKEN, id: 'old' }), null);
+  assert.equal(await outcome(call(s.ctx, phone.quickAsk, { token: TOKEN, question: 'q', answer: 'a', askedAt: 1, runnerId: MINI })), 'invalid');
+  assert.equal(await outcome(call(s.ctx, phone.pocket, { token: 'bad-token' })), 'auth');
+  assert.equal(await outcome(call(s.ctx, phone.removePocketCard, { token: 'bad-token', id: 'old' })), 'auth');
+  assert.equal(await outcome(call(s.ctx, phone.quickAsk, { token: 'bad-token', question: 'q', answer: 'a', askedAt: 1 })), 'auth');
 });
 
 test('what waits for one runner is capped, in number and in bytes', async () => {
@@ -1042,6 +1052,25 @@ test('an F-Droid phone registers its UnifiedPush endpoint and keys (API 93), and
   assert.equal(await reg(endpoint, { p256dh: p256dh.slice(1), auth }), 'invalid');
   assert.equal(await reg(endpoint, { p256dh, auth: auth + 'A' }), 'invalid');
   assert.equal(await reg('fXyZ1234567890abcdef:APA91bHexample_token-with-dashes_0123456789abcdefghij', { p256dh, auth }, 'android'), 'invalid');
+});
+
+test('a phone with a thread open gets no push for that thread, and a late clear for another thread leaves it be', async () => {
+  const s = await setup();
+  const tok = 'fXyZ1234567890abcdef:APA91bHexample_token-with-dashes_0123456789abcdefghij';
+  await call(s.ctx, phone.registerDevice, { token: TOKEN, apnsToken: tok, environment: 'production', platform: 'android' });
+  const to = async (about: string) => ((await call(s.ctx, devices.targets, { about })) as { apnsToken: string }[]).length;
+  await call(s.ctx, phone.setViewing, { token: TOKEN, apnsToken: tok, threadId: 'A', open: true });
+  assert.equal(await to('A'), 0);
+  assert.equal(await to('B'), 1);
+  // Opened B, then the clear for A arrived late: B still counts.
+  await call(s.ctx, phone.setViewing, { token: TOKEN, apnsToken: tok, threadId: 'B', open: true });
+  await call(s.ctx, phone.setViewing, { token: TOKEN, apnsToken: tok, threadId: 'A', open: false });
+  assert.equal(await to('B'), 0);
+  assert.equal(await to('A'), 1);
+  await call(s.ctx, phone.setViewing, { token: TOKEN, apnsToken: tok, threadId: 'B', open: false });
+  assert.equal(await to('B'), 1);
+  // A phone that never registered for notifications: nothing to hold back, no error.
+  await call(s.ctx, phone.setViewing, { token: TOKEN, apnsToken: 'unknown', threadId: 'B', open: true });
 });
 
 test('phone:webPushKey makes one VAPID key for the deployment and hands every phone the same public half', async () => {

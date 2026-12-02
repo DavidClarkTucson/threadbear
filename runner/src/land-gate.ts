@@ -28,7 +28,8 @@
 // only in a checkout whose origin is that repo. In a fork, gh reads the
 // `upstream` remote's runs before origin's, so Mike's red Windows build held
 // a fork's landing that only had to work on its owner's Mac.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { untrustedGitRunSync } from './safe-git.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { repoKey } from './upstream.ts';
@@ -210,25 +211,6 @@ const memoKey = (r: Run): string => `${r.databaseId}@${r.updatedAt ?? ''}`;
 // long as the workflow's timeouts are now: a fix that raises one would
 // otherwise pass over the run it timed out in, and the older green run
 // behind it would count (Codex's review).
-// origin's github.com/owner/name, or undefined with no origin.
-function originRepo(root: string): string | undefined {
-  try {
-    const url = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    return url.trim() ? repoKey(url) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-// gh's -R for origin's GitHub repo. A fork's checkout often has gh's default
-// (gh repo set-default) on the repo it was forked from, for everything else
-// gh is asked; the gate still goes by the fork's own runs, not upstream's.
-// None when origin isn't on GitHub, which leaves gh to pick as it would.
-export function originRepoArgs(root: string): string[] {
-  const repo = originRepo(root);
-  return repo?.startsWith('github.com/') ? ['-R', repo.slice('github.com/'.length)] : [];
-}
-
 async function timedOutJobs(root: string, r: Run, run: Gh): Promise<string[] | undefined> {
   const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\//.exec(r.url)?.[1];
   if (!repo) return undefined;
@@ -309,6 +291,23 @@ export async function lastVerdict(root: string, file: string, run: Gh = gh, memo
   return runs.length >= RUNS_LOOKED_AT ? { state: 'unknown', why: `none of its last ${RUNS_LOOKED_AT} runs on main finished` } : { state: 'none' };
 }
 
+// origin's github.com/owner/name, or undefined with no origin.
+function originRepo(root: string): string | undefined {
+  // Through safe-git.ts, which finds git by absolute path on Windows rather
+  // than in the repo's folder (Gemini's break-it review of 187/188).
+  const r = untrustedGitRunSync(root, ['remote', 'get-url', 'origin']);
+  return r.ok && r.stdout.trim() ? repoKey(r.stdout) : undefined;
+}
+
+// gh's -R for origin's GitHub repo. A fork's checkout often has gh's default
+// (gh repo set-default) on the repo it was forked from, for everything else
+// gh is asked; the gate still goes by the fork's own runs, not upstream's.
+// None when origin isn't on GitHub, which leaves gh to pick as it would.
+export function originRepoArgs(root: string): string[] {
+  const repo = originRepo(root);
+  return repo?.startsWith('github.com/') ? ['-R', repo.slice('github.com/'.length)] : [];
+}
+
 const firstLine = (s: string): string => s.trim().split('\n')[0] ?? '';
 
 // Every landing asks GitHub, and a dozen threads landing at once (each with
@@ -325,12 +324,9 @@ type Kept = { at: number; verdict: Verdict };
 
 // The repo's shared git folder, for `root` (a worktree or the main checkout).
 export function gateCacheDir(root: string): string | undefined {
-  try {
-    const out = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return out ? path.join(out, 'threadbear-land-gate') : undefined;
-  } catch {
-    return undefined;
-  }
+  const r = untrustedGitRunSync(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const out = r.ok ? r.stdout.trim() : '';
+  return out ? path.join(out, 'threadbear-land-gate') : undefined;
 }
 
 // The cancelled runs looked into, in the cache's folder, newest kept.

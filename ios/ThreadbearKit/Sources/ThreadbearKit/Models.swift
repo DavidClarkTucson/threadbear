@@ -47,7 +47,9 @@ public struct Question: Codable, Sendable, Hashable {
 public enum PendingApproval: Codable, Sendable, Hashable {
     /// planSeq: on Claude's ExitPlanMode card, the seq of the plan row it
     /// waits on (backend API 72), so the plan shown is that one.
-    case approval(id: String, name: String, title: String, options: [ApprovalOption], inputSummary: String?, planSeq: Int? = nil)
+    /// reason: what made it ask, in a sentence (backend API 113: Auto's
+    /// safety check, a rule, a hook).
+    case approval(id: String, name: String, title: String, options: [ApprovalOption], inputSummary: String?, planSeq: Int? = nil, reason: String? = nil)
     case question(id: String, questions: [Question])
     /// `ask_secret` (docs/protocol/threads.md, "Secrets"): `key` is the runner's
     /// X25519 public key (raw, base64), which the phone seals the value to.
@@ -58,7 +60,7 @@ public enum PendingApproval: Codable, Sendable, Hashable {
 
     public var id: String {
         switch self {
-        case let .approval(id, _, _, _, _, _), let .question(id, _), let .secret(id, _, _, _, _), let .other(id, _): id
+        case let .approval(id, _, _, _, _, _, _), let .question(id, _), let .secret(id, _, _, _, _), let .other(id, _): id
         }
     }
 
@@ -86,6 +88,10 @@ public enum PendingApproval: Codable, Sendable, Hashable {
             // Options this build doesn't know are dropped rather than
             // failing the whole inbox.
             let raw = try c.decodeIfPresent([String].self, forKey: .options) ?? ["allow", "deny"]
+            // Decode these separately to keep Xcode 26's type checker within its budget.
+            let planSeq: Double? = try? c.decodeIfPresent(Double.self, forKey: .planSeq)
+            let reason: String? = try? c.decodeIfPresent(String.self, forKey: .reason)
+            let nonemptyReason = reason.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
             self = .approval(
                 id: id,
                 name: try c.decodeIfPresent(String.self, forKey: .name) ?? "",
@@ -93,7 +99,8 @@ public enum PendingApproval: Codable, Sendable, Hashable {
                 options: raw.compactMap(ApprovalOption.init(rawValue:)),
                 inputSummary: try c.decodeIfPresent(String.self, forKey: .inputSummary),
                 // Convex numbers are float64; one that isn't a whole seq pairs with nothing.
-                planSeq: (try? c.decodeIfPresent(Double.self, forKey: .planSeq)).flatMap { $0 }.flatMap { $0.wholeCount() }
+                planSeq: planSeq?.wholeCount(),
+                reason: nonemptyReason
             )
         case let kind?:
             self = .other(id: id, kind: kind)
@@ -103,7 +110,7 @@ public enum PendingApproval: Codable, Sendable, Hashable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
-        case let .approval(id, name, title, options, inputSummary, planSeq):
+        case let .approval(id, name, title, options, inputSummary, planSeq, reason):
             try c.encode(id, forKey: .approvalId)
             try c.encode("approval", forKey: .kind)
             try c.encode(name, forKey: .name)
@@ -111,6 +118,7 @@ public enum PendingApproval: Codable, Sendable, Hashable {
             try c.encode(options, forKey: .options)
             try c.encodeIfPresent(inputSummary, forKey: .inputSummary)
             try c.encodeIfPresent(planSeq, forKey: .planSeq)
+            try c.encodeIfPresent(reason, forKey: .reason)
         case let .question(id, questions):
             try c.encode(id, forKey: .approvalId)
             try c.encode("question", forKey: .kind)
@@ -238,7 +246,11 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
     public var cwd: String
     public var accountId: String
     public var provider: String
+    public var poolId: String?
     public var model: String?
+    public var modelInUse: String?
+    public var effort: String?
+    public var effortInUse: String?
     public var status: ThreadStatus
     public var needsYou: Bool
     public var unread: Bool
@@ -328,7 +340,8 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
 
     public init(
         threadId: String, runnerId: String = "mac", title: String, cwd: String = "~/ThreadbearThreads",
-        accountId: String = "claude-main", provider: String = "claude", model: String? = nil,
+        accountId: String = "claude-main", provider: String = "claude", poolId: String? = nil,
+        model: String? = nil, modelInUse: String? = nil, effort: String? = nil, effortInUse: String? = nil,
         status: ThreadStatus = .idle, needsYou: Bool = false, unread: Bool = false, preview: String = "",
         lastActivityAt: Date, snoozedUntil: Date? = nil, snoozedUntilRestart: Bool? = nil, woke: Woke? = nil, archivedAt: Date? = nil, starredAt: Date? = nil,
         costUsd: Double? = nil, projects: [ProjectRef]? = nil, working: String? = nil,
@@ -348,7 +361,11 @@ public struct PhoneThread: Codable, Sendable, Hashable, Identifiable {
         self.cwd = cwd
         self.accountId = accountId
         self.provider = provider
+        self.poolId = poolId
         self.model = model
+        self.modelInUse = modelInUse
+        self.effort = effort
+        self.effortInUse = effortInUse
         self.status = status
         self.needsYou = needsYou
         self.unread = unread
@@ -762,17 +779,19 @@ public struct ThreadPictures: Sendable, Hashable {
         return matching.first { $0.seq == seq } ?? matching.last { $0.seq <= seq } ?? matching.last
     }
 
-    /// The photos Mike sent with his message at `seq`, in their order, as
-    /// the runner put them up (`src` picture:N, share-images.ts
+    /// The photos and videos Mike sent with his message at `seq`, in their order,
+    /// as the runner put them up (`src` picture:N and video:N, share-images.ts
     /// pastedImagesInEvent). Empty when they stayed on the Mac.
     public func pasted(seq: Int) -> [MessageImage] {
         images
-            .compactMap { image -> (Int, MessageImage)? in
-                guard image.seq == seq, let n = Self.pictureNumber(image.src) else { return nil }
-                return (n, image)
+            .compactMap { image -> (Int, Int, MessageImage)? in
+                guard image.seq == seq else { return nil }
+                if let n = Self.pictureNumber(image.src) { return (0, n, image) }
+                if let n = Self.videoNumber(image.src) { return (1, n, image) }
+                return nil
             }
-            .sorted { $0.0 < $1.0 }
-            .map(\.1)
+            .sorted { ($0.0, $0.1) < ($1.0, $1.1) }
+            .map(\.2)
             // Each is a download and a bitmap: one message's are held to the
             // same count as its Markdown pictures (Daybreak finding 130).
             .prefix(MarkdownBlock.maxPictures)
@@ -789,13 +808,21 @@ public struct ThreadPictures: Sendable, Hashable {
         let placed = Set(InlinePictures.pieces(text).compactMap { piece -> Int? in
             if case .picture(let n) = piece { n } else { nil }
         })
-        let unplaced = pasted(seq: seq).filter { !placed.contains(Self.pictureNumber($0.src) ?? 0) }
+        let unplaced = pasted(seq: seq).filter {
+            guard let n = Self.pictureNumber($0.src) else { return false }
+            return !placed.contains(n)
+        }
         guard unplaced.count >= count else { return text }
         return String(text[..<match.range.lowerBound])
     }
 
     static func pictureNumber(_ src: String?) -> Int? {
         guard let src, src.hasPrefix("picture:"), let n = Int(src.dropFirst(8)), n > 0 else { return nil }
+        return n
+    }
+
+    static func videoNumber(_ src: String?) -> Int? {
+        guard let src, src.hasPrefix("video:"), let n = Int(src.dropFirst(6)), n > 0 else { return nil }
         return n
     }
 
@@ -948,8 +975,12 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
     /// The main Mac (backend API 56): heartbeating with the owner key. A new
     /// thread waits for it when none of the placed runners is online.
     public var main: Bool?
+    /// Usage pools configured on this runner (backend API 107).
+    public var usagePools: [PhoneUsagePool]?
+    /// Runner's default pool, login, models and efforts (backend API 107).
+    public var defaults: PhoneRunnerDefaults?
 
-    public init(runnerId: String, name: String, version: String? = nil, lastSeenAt: Date, draining: Bool? = nil, placed: Bool? = nil, main: Bool? = nil) {
+    public init(runnerId: String, name: String, version: String? = nil, lastSeenAt: Date, draining: Bool? = nil, placed: Bool? = nil, main: Bool? = nil, usagePools: [PhoneUsagePool]? = nil, defaults: PhoneRunnerDefaults? = nil) {
         self.runnerId = runnerId
         self.name = name
         self.version = version
@@ -957,6 +988,8 @@ public struct PhoneRunner: Codable, Sendable, Hashable, Identifiable {
         self.draining = draining
         self.placed = placed
         self.main = main
+        self.usagePools = usagePools
+        self.defaults = defaults
     }
 
     /// The runner writes a heartbeat every 60 s; three missed is offline.
@@ -991,6 +1024,18 @@ public struct PhoneIdentity: Codable, Sendable, Hashable {
 /// The App Store app meets backends of every age (everyone's Threadbear
 /// updates on its own schedule), so it says when one is too old rather than
 /// failing in odd ways. docs/setup-and-updates.md section 2.4.
+/// One video queued with `phone:send` or `phone:create` (backend API 114):
+/// 1 storage id for a compressed clip up to 10 MB, or up to 12 chunk storage ids.
+public struct PhoneVideoUpload: Codable, Sendable, Hashable {
+    public let chunks: [String]
+    public let name: String?
+
+    public init(chunks: [String], name: String? = nil) {
+        self.chunks = chunks
+        self.name = name
+    }
+}
+
 public enum BackendCompatibility {
     /// The lowest backend API version this app works with. Raise it only when
     /// the app starts relying on something a newer backend added.
@@ -998,7 +1043,7 @@ public enum BackendCompatibility {
     /// The newest backend API this app knows. From 2 a thread's messages come
     /// from phone:messages (every message and tool line, paged in Convex);
     /// an older backend still gets phone:thread and the runner's paging.
-    public static let currentAPIVersion = 35
+    public static let currentAPIVersion = 118
     public static let messagePagesAPIVersion = 2
     /// From 79 phone:messages gives a login's notes to an app that asks.
     public static let loginNotesAPIVersion = 79
@@ -1009,8 +1054,6 @@ public enum BackendCompatibility {
     /// From 5 phone:projects rows carry each project's icon (a symbol, and
     /// a picture as a URL). Older backends answer the same query without it.
     public static let projectIconsAPIVersion = 5
-    /// From 10 phone:quickAsk records a quick ask as a thread.
-    public static let quickAskAPIVersion = 10
     /// From 14 thread rows carry the open card of asks and the done card's
     /// next steps, and phone:send takes answers. Older backends leave them
     /// out, and the phone shows neither card.
@@ -1033,9 +1076,9 @@ public enum BackendCompatibility {
     /// From 18 a message can carry photos (phone:imageUploadUrl). Older
     /// backends can't take them, so the phone doesn't offer them.
     public static let photosAPIVersion = 18
-    /// From 19 the Pocket (phone:pocket). Cards already saved on the phone
-    /// still show on anything older, or with no signal.
-    public static let pocketAPIVersion = 19
+    /// From 114 a message can carry compressed or chunked videos (`videos` on
+    /// phone:send and phone:create). Older backends refuse the field.
+    public static let videosAPIVersion = 114
     /// From 20 accounts carry their models and phone:create takes an effort,
     /// for the new thread pickers. Older backends get neither picker.
     public static let modelsAPIVersion = 20
@@ -1082,12 +1125,195 @@ public enum BackendCompatibility {
     /// thread's design reviews through its runner, and phone:reviewImages
     /// follows their stills. Older backends: a review opens on the Mac.
     public static let designReviewsAPIVersion = 86
+    /// From 106 a review's shots carry the agent's marks and their video or
+    /// sound, and phone:respondReview takes the phone's own marks. Older
+    /// backends: no Mark button, and the board shows stills only.
+    public static let reviewMarksAPIVersion = 106
+    /// From 107 runners carry usagePools and defaults, thread rows carry
+    /// poolId/modelInUse/effort/effortInUse, accounts carry model descriptions
+    /// and planEnded, phone:create takes poolId/provider, and phone:update can
+    /// change a thread's pool, login, provider, model or effort.
+    public static let mobilePickerAPIVersion = 107
+    /// From 116 starred models in the model picker sync through Convex
+    /// (`phone:starredModels`, `phone:setStarredModels`).
+    public static let starredModelsAPIVersion = 116
+    /// From 118 cross-device user preferences sync through Convex
+    /// (`phone:userPrefs`, `phone:setUserPrefs`).
+    public static let userPrefsAPIVersion = 118
 
     /// The line to show, or nil when the backend is fine.
     public static func problem(_ identity: PhoneIdentity) -> String? {
         let version = identity.apiVersion ?? 0
         guard version < minimumAPIVersion else { return nil }
         return "Threadbear on your Mac is older than this app expects, so some things may not work. Update it on the Mac."
+    }
+}
+
+/// Synced model-picker favourites (`phone:starredModels`, `phone:setStarredModels`, API 116).
+public struct StarredModelsSnapshot: Codable, Sendable, Equatable {
+    public var models: [String]
+    public var rev: Int
+
+    public init(models: [String], rev: Int) {
+        self.models = models
+        self.rev = rev
+    }
+}
+
+/// Wayne Sutton's bear accent colours (matching desktop `style::Accent`), synced via `userPrefs.accent`.
+public enum AccentChoice: String, CaseIterable, Codable, Sendable, Identifiable {
+    case system, fur, honey, berry, rose, plum, sky, moss, slate
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .system: "System Blue"
+        case .fur: "Fur"
+        case .honey: "Honey"
+        case .berry: "Berry"
+        case .rose: "Rose"
+        case .plum: "Plum"
+        case .sky: "Sky"
+        case .moss: "Moss"
+        case .slate: "Slate"
+        }
+    }
+
+    /// 24-bit RGB hex matching desktop `style::Accent::rgb`, or nil for the system default.
+    public var rgb: UInt32? {
+        switch self {
+        case .system: nil
+        case .fur: 0xD69454
+        case .honey: 0xE0A33A
+        case .berry: 0xC2414B
+        case .rose: 0xD9668C
+        case .plum: 0x8A5CC2
+        case .sky: 0x3E8ED0
+        case .moss: 0x5E9B4F
+        case .slate: 0x6B7280
+        }
+    }
+
+    public static func fromName(_ name: String?) -> AccentChoice {
+        guard let name else { return .system }
+        return AccentChoice(rawValue: name) ?? .system
+    }
+}
+
+/// Last-used new-thread picker choices synced across Mac and phones (`userPrefs.lastPicker`, API 118).
+public struct LastPickerPrefs: Codable, Sendable, Equatable {
+    public var poolId: String?
+    public var poolProviders: [String: String]?
+    public var models: [String: String]?
+    public var efforts: [String: String]?
+
+    public init(poolId: String? = nil, poolProviders: [String: String]? = nil, models: [String: String]? = nil, efforts: [String: String]? = nil) {
+        self.poolId = poolId?.isEmpty == false ? poolId : nil
+        self.poolProviders = poolProviders?.isEmpty == false ? poolProviders : nil
+        self.models = models?.isEmpty == false ? models : nil
+        self.efforts = efforts?.isEmpty == false ? efforts : nil
+    }
+
+    public var isEmpty: Bool {
+        poolId == nil && (poolProviders?.isEmpty ?? true) && (models?.isEmpty ?? true) && (efforts?.isEmpty ?? true)
+    }
+
+    public func toJSONValue() -> JSONValue {
+        var obj: [String: JSONValue] = [:]
+        if let poolId, !poolId.isEmpty { obj["poolId"] = .string(poolId) }
+        if let poolProviders, !poolProviders.isEmpty {
+            obj["poolProviders"] = .object(poolProviders.mapValues(JSONValue.string))
+        }
+        if let models, !models.isEmpty {
+            obj["models"] = .object(models.mapValues(JSONValue.string))
+        }
+        if let efforts, !efforts.isEmpty {
+            obj["efforts"] = .object(efforts.mapValues(JSONValue.string))
+        }
+        return .object(obj)
+    }
+}
+
+/// Partial update to cross-device user preferences (`phone:setUserPrefs`, API 118).
+public struct UserPrefsPatch: Sendable, Equatable {
+    public var recentSlash: [String]?
+    public var lastPicker: LastPickerPrefs?
+    public var accent: String?
+    public var dictationWords: [String]?
+
+    public init(recentSlash: [String]? = nil, lastPicker: LastPickerPrefs? = nil, accent: String? = nil, dictationWords: [String]? = nil) {
+        self.recentSlash = recentSlash
+        self.lastPicker = lastPicker
+        self.accent = accent
+        self.dictationWords = dictationWords
+    }
+
+    public var isEmpty: Bool {
+        recentSlash == nil && lastPicker == nil && accent == nil && dictationWords == nil
+    }
+
+    public mutating func merge(_ other: UserPrefsPatch) {
+        if let v = other.recentSlash { recentSlash = v }
+        if let v = other.lastPicker { lastPicker = v }
+        if let v = other.accent { accent = v }
+        if let v = other.dictationWords { dictationWords = v }
+    }
+
+    public mutating func fillMissing(from baseline: UserPrefsPatch) {
+        if recentSlash == nil { recentSlash = baseline.recentSlash }
+        if lastPicker == nil { lastPicker = baseline.lastPicker }
+        if accent == nil { accent = baseline.accent }
+        if dictationWords == nil { dictationWords = baseline.dictationWords }
+    }
+
+    public func hasField(_ field: String) -> Bool {
+        switch field {
+        case "recentSlash": recentSlash != nil
+        case "lastPicker": lastPicker != nil
+        case "accent": accent != nil
+        case "dictationWords": dictationWords != nil
+        default: false
+        }
+    }
+
+    public func withoutFields(in other: UserPrefsPatch) -> UserPrefsPatch {
+        UserPrefsPatch(
+            recentSlash: other.recentSlash == nil ? recentSlash : nil,
+            lastPicker: other.lastPicker == nil ? lastPicker : nil,
+            accent: other.accent == nil ? accent : nil,
+            dictationWords: other.dictationWords == nil ? dictationWords : nil
+        )
+    }
+
+    public func toJSONValue() -> JSONValue {
+        var obj: [String: JSONValue] = [:]
+        if let recentSlash { obj["recentSlash"] = .array(recentSlash.map(JSONValue.string)) }
+        if let lastPicker { obj["lastPicker"] = lastPicker.toJSONValue() }
+        if let accent { obj["accent"] = .string(accent) }
+        if let dictationWords { obj["dictationWords"] = .array(dictationWords.map(JSONValue.string)) }
+        return .object(obj)
+    }
+}
+
+/// Cross-device user preferences snapshot (`phone:userPrefs`, `phone:setUserPrefs`, API 118).
+public struct UserPrefsSnapshot: Codable, Sendable, Equatable {
+    public var recentSlash: [String]?
+    public var lastPicker: LastPickerPrefs?
+    public var accent: String?
+    public var dictationWords: [String]?
+    public var revs: [String: Int]
+
+    public init(recentSlash: [String]? = nil, lastPicker: LastPickerPrefs? = nil, accent: String? = nil, dictationWords: [String]? = nil, revs: [String: Int] = [:]) {
+        self.recentSlash = recentSlash
+        self.lastPicker = lastPicker
+        self.accent = accent
+        self.dictationWords = dictationWords
+        self.revs = revs
+    }
+
+    public func rev(for field: String) -> Int {
+        revs[field] ?? 0
     }
 }
 
@@ -1174,6 +1400,58 @@ public enum ArchiveVerdict: String, Sendable, Hashable, CaseIterable {
     case worked, didntWork, notNeeded
 }
 
+/// A nullable field in a thread settings update: omit, send null, or send a value.
+public enum SettingsField: Sendable, Hashable {
+    case keep
+    case clear
+    case set(String)
+
+    public var json: JSONValue? {
+        switch self {
+        case .keep: nil
+        case .clear: .null
+        case let .set(value): .string(value)
+        }
+    }
+}
+
+/// Model, effort, pool or login change sent via phone:update (backend API 107).
+public struct ThreadSettingsChange: Sendable, Hashable {
+    public var accountId: String?
+    public var poolId: SettingsField
+    public var provider: String?
+    public var model: SettingsField
+    public var effort: SettingsField
+
+    public init(
+        accountId: String? = nil,
+        poolId: SettingsField = .keep,
+        provider: String? = nil,
+        model: SettingsField = .keep,
+        effort: SettingsField = .keep
+    ) {
+        self.accountId = accountId
+        self.poolId = poolId
+        self.provider = provider
+        self.model = model
+        self.effort = effort
+    }
+
+    public var isEmpty: Bool {
+        accountId == nil && poolId == .keep && provider == nil && model == .keep && effort == .keep
+    }
+
+    public var json: JSONValue {
+        var out: [String: JSONValue] = [:]
+        if let accountId { out["accountId"] = .string(accountId) }
+        if let pool = poolId.json { out["poolId"] = pool }
+        if let provider { out["provider"] = .string(provider) }
+        if let model = model.json { out["model"] = model }
+        if let effort = effort.json { out["effort"] = effort }
+        return .object(out)
+    }
+}
+
 public enum ThreadChange: Sendable, Hashable {
     case snooze(until: Date)
     case snoozeUntilRestart
@@ -1186,6 +1464,8 @@ public enum ThreadChange: Sendable, Hashable {
     case markSeen
     case rename(String)
     case star(Bool)
+    /// Change model, effort, pool or login (backend API 107).
+    case settings(ThreadSettingsChange)
 
     var json: JSONValue {
         switch self {
@@ -1198,6 +1478,7 @@ public enum ThreadChange: Sendable, Hashable {
         case .markSeen: ["markSeen": true]
         case let .rename(title): ["title": .string(title)]
         case let .star(on): ["star": .bool(on)]
+        case let .settings(change): change.json
         }
     }
 }

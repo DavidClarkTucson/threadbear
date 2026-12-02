@@ -12,6 +12,7 @@ import type { PermissionMode } from './protocol.ts';
 import { AGENT_MESSAGE_PREFIX, ErrorCode, RpcError, sentByAgent } from './protocol.ts';
 import { above, MODE_NAMES, raises, scheduleModes, type Authority } from './threadbear-mcp.ts';
 import { ceilingMode } from './runner/ceiling.ts';
+import { scheduleAuthority } from './schedule-authority.ts';
 
 type Params = Record<string, unknown>;
 
@@ -31,6 +32,7 @@ export const GATED_READS: ReadonlySet<string> = new Set([
   'threads.unsubscribe',
   'threads.subagent',
   'threads.highlights',
+  'prWatch.list',
   'threads.commands',
   'folders.commands',
   'threads.contextUsage',
@@ -50,10 +52,13 @@ export const GATED_READS: ReadonlySet<string> = new Set([
   'instructions.get',
   'librarian.status',
   'settings.get',
+  'starredModels.get',
+  'userPrefs.get',
   'runner.status',
   'upstream.status',
   'clis.list',
   'connectors.status',
+  'plugins.list',
   'usage.stats',
   'media.import',
 ]);
@@ -68,13 +73,14 @@ export type CallerGateDeps = {
     coordinators?: { rpcRefusal(threadId: string, method: string, p: Params): string | undefined; projectForThread?(threadId: string): string | undefined };
   };
   // Threads a draining runner still has (rpc.ts's RemoteThreads).
-  remote?: { owns(threadId: string): boolean; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): (ThreadLike & { id: string })[] };
+  remote?: { owns(threadId: string): boolean; authorityMode?(threadId: string): PermissionMode; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): (ThreadLike & { id: string })[] };
   // The pictures a thread below Full may send: only ones it imported, each
   // once (media-quota.ts take), sent as the copies take makes. Without it,
   // such a thread sends none.
   images?: { take(threadId: string, images: unknown): { path: string }[]; releaseHeld(images: unknown): void };
   schedules?: {
     find(idOrPrefix: string): { id: string; title: string; threadId?: string; permissionMode?: PermissionMode; check?: string; paused?: boolean };
+    isHere?(runnerId: string): boolean;
     list(threadId?: string): { threadId?: string; check?: string }[];
   };
 };
@@ -104,19 +110,17 @@ export class CallerGate {
     const { runner, remote } = this.deps;
     if (runner.has(threadId)) return { mode: runner.get(threadId).permissionMode ?? 'ask' };
     const t = remote?.owns(threadId) ? remote.summaries([...ALL]).find((x) => x.id === threadId) : undefined;
-    return t ? { mode: t.permissionMode ?? 'ask' } : undefined;
+    return t ? { mode: remote?.authorityMode?.(threadId) ?? 'ask' } : undefined;
   }
 
   // What another thread's agent has, for anything that reaches it. One this
   // runner can't read counts as full, as threadbear-mcp.ts's accessOf does.
   private targetAccess(threadId: string): Authority {
-    const { runner, remote } = this.deps;
+    const { runner } = this.deps;
     if (runner.has(threadId)) return { mode: runner.accessOf(threadId) };
-    const t = remote?.owns(threadId) ? remote.summaries([...ALL]).find((x) => x.id === threadId) : undefined;
-    // A busy thread on a draining runner may be running a turn that started
-    // with more than its saved mode; a summary doesn't say, so assume it did.
-    const busy = t?.status === 'running' || t?.status === 'starting' || t?.status === 'waiting';
-    return { mode: busy ? 'full' : (t?.permissionMode ?? 'full') };
+    // A draining runner's summary cannot attest to its live turn or what
+    // may start before a forwarded call lands. Its tools can ask on a card.
+    return { mode: 'full' };
   }
 
   private title(threadId: string): string {
@@ -140,6 +144,8 @@ export class CallerGate {
   // Throws a refusal, or returns the params to run with (the caller's own
   // mode filled in, what only a client with the token may say taken out).
   check(threadId: string, method: string, p: Params): Params {
+    if (method === 'artifacts.manage') throw new RpcError(ErrorCode.notAllowed, 'Use Publish in the HTML preview in Threadbear.');
+    if (method === 'artifacts.data') throw new RpcError(ErrorCode.notAllowed, 'Open the page\'s Data view in Threadbear.');
     // Pausing a coordinator and answering its helpers' questions are the
     // user's, from the project home. Starting one and handing it a charter
     // and to-dos is open to an ordinary thread on Full access (below it,
@@ -174,6 +180,17 @@ export class CallerGate {
     // Sharing this Mac's logins puts its tokens on another machine: only the
     // user's switch in the Runners panel, Full access or not.
     if (method === 'runners.shareLogins') throw new RpcError(ErrorCode.notAllowed, "Sharing this Mac's logins with another runner is the user's to do: Use this Mac's Claude logins in the app's Runners panel.");
+    // Approving or dismissing Tier-1 Memory Vault rule proposals is strictly
+    // the user's click in the Memory panel, Full access or not.
+    if (method === 'memoryVault.approveProposal' || method === 'memoryVault.dismissProposal') {
+      throw new RpcError(ErrorCode.notAllowed, "Approving or dismissing Memory Vault rule proposals is the user's to do from the Memory panel in the app.");
+    }
+    // Adding, trusting, enabling, reloading or removing Agent Plugins runs
+    // MCP servers and links skills across harnesses: strictly the user's click
+    // in Settings > Plugins, Full access or not.
+    if (method.startsWith('plugins.') && method !== 'plugins.list') {
+      throw new RpcError(ErrorCode.notAllowed, "Managing Agent Plugins is the user's to do from Settings > Plugins in the app.");
+    }
     // A login's cloud token, and threads on a virtual runner (a box billed by
     // the hour, holding a year-long token), are the user's own, from the app.
     if (method.startsWith('cloudTokens.')) throw new RpcError(ErrorCode.notAllowed, "A login's cloud token is the user's to set, from the card in the app.");
@@ -188,10 +205,28 @@ export class CallerGate {
       const { by: _b, ...rest } = p;
       p = known?.mode === 'full' ? { ...rest, by: 'full' } : rest;
     }
+    // Who made a schedule, changed one or started a thread is the thread
+    // this key belongs to, at any access, never what the call says: the
+    // memory vault answers a thread's writes by them (memory-vault.ts
+    // threadTaint). Only the runner says a schedule or itself started one.
+    // With the mode it's allowed at now, which the scheduler and the runner
+    // check again just before they save it: requests on one connection run
+    // side by side, so one lowering this thread can land while a create
+    // waits (Daybreak finding 222).
+    const creatorMode = known?.mode ?? 'ask';
+    if (method === 'schedules.create') p = { ...p, createdBy: threadId, creatorMode };
+    if (method === 'schedules.update') p = { ...p, by: threadId };
+    if (method === 'threads.create') {
+      const given = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as Params) : {};
+      const { scheduledBy: _s, editedBy: _e, ...said } = given;
+      p = { ...p, creatorMode, startedBy: { ...said, kind: given.kind === 'tool' ? 'tool' : 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } };
+    }
     // Words a thread sends are never the runner's note or the phone's, at
     // any access (Codex's review, 25 Nov): only the owner's tools say so.
+    // Nor Mike's answers to a card, which only his apps send: one answering
+    // an "Add this rule" ask approves a rule (rule-cards.ts).
     if (method === 'threads.send') {
-      const { origin: _o, wakeReason: _w, ...rest } = p;
+      const { origin: _o, wakeReason: _w, answers: _a, askViews: _v, ...rest } = p;
       p = rest;
     }
     const coordinatorInput = (input: Params): Params => {
@@ -218,8 +253,6 @@ export class CallerGate {
       // Only to a thread on this runner: to one another runner has (a
       // handover, another Mac), the copy's path would cross to a runner that
       // can't check it, after this tick (Codex's and Gemini's third reviews).
-      const to = method === 'threads.send' ? str(p, 'threadId') : undefined;
-      if (method === 'threads.send' && (!to || !this.deps.runner.has(to))) throw needs("sending pictures to a thread that isn't on this runner");
       return { ...out, images: this.deps.images.take(threadId, p.images) };
     };
     switch (method) {
@@ -228,14 +261,20 @@ export class CallerGate {
         // runner's default (which may be full).
         const mode = (p.permissionMode ?? caller.mode) as PermissionMode;
         if (above({ mode }, caller)) throw needs(`starting a thread with ${MODE_NAMES[mode] ?? mode}`, 'create_thread');
+        // Another runner can't check this thread again once the request is
+        // on its way, so a lowering meanwhile couldn't stop it: above Ask, it
+        // asks (Daybreak finding 222).
+        if (typeof p.runnerId === 'string' && raises(mode, 'ask')) throw needs(`starting a thread with ${MODE_NAMES[mode] ?? mode} on another runner`, 'create_thread');
         const given = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as Params) : {};
         // `unconfine` is only ever the user's: an older runner across a
         // handover still reads it (the sandbox taken out 16 Nov 2026).
         const { unconfine: _u, ...rest } = p;
-        return takeImages({ ...rest, permissionMode: mode, startedBy: { ...given, kind: 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } });
+        // `tool` stays: the thread it names came from outside (memory-vault.ts threadTaint).
+        return takeImages({ ...rest, permissionMode: mode, startedBy: { ...given, kind: given.kind === 'tool' ? 'tool' : 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } });
       }
       case 'threads.send': {
         const id = str(p, 'threadId');
+        if (Array.isArray(p.images) && p.images.length && (!id || !this.deps.runner.has(id))) throw needs("sending pictures to a thread that isn't on this runner");
         if (id && id !== threadId) {
           const t = this.targetAccess(id);
           if (above(t, caller)) throw needs(`sending a message to ${this.title(id)}, which has ${MODE_NAMES[t.mode]}`, 'send_message');
@@ -255,14 +294,21 @@ export class CallerGate {
       case 'threads.interrupt': {
         const id = str(p, 'threadId');
         if (id === threadId) throw new RpcError(ErrorCode.notAllowed, "That's the thread this runs in. Just end the turn.");
-        return { ...p, byAgent: true };
+        if (!id || above(this.targetAccess(id), caller)) throw needs(`interrupting ${id ? this.title(id) : 'a thread'}`, 'interrupt_thread');
+        return { ...p, byAgent: true, controlCeiling: caller.mode };
       }
       case 'threads.update':
         return this.update(threadId, caller, p, needs);
       case 'threads.setProjects': {
         const id = str(p, 'threadId');
         if (id && id !== threadId && above(this.targetAccess(id), caller)) throw needs(`changing the projects of ${this.title(id)}`, 'join_project');
-        return { ...p, by: 'agent' };
+        return { ...p, by: 'agent', controlCeiling: id && id !== threadId ? caller.mode : undefined };
+      }
+      // A PR's auto-fix wand, for this thread only: the watch messages the thread that
+      // set it, so turning it on reaches no thread but the caller's own.
+      case 'prWatch.set': {
+        if (str(p, 'threadId') !== threadId) throw needs("setting a PR's auto-fix wand for another thread");
+        return p;
       }
       case 'threads.showPanel': {
         if (str(p, 'threadId') !== threadId) throw needs("opening another thread's panel", 'show_panel');
@@ -286,7 +332,7 @@ export class CallerGate {
   }
 
   private update(threadId: string, caller: Authority, p: Params, needs: (what: string, tool?: string) => RpcError): Params {
-    const out: Params = { ...p };
+    const out: Params = { ...p, byAgent: true };
     const id = str(p, 'threadId');
     if (!id) return out;
     const self = id === threadId;
@@ -295,6 +341,11 @@ export class CallerGate {
         throw needs(`setting ${k} on a thread`);
       }
     }
+    // Authorize the whole mutation, not selected fields: a model change,
+    // Stop, wake or Archive steers the target just as a message does.
+    // Unknown and busy draining targets count as Full (targetAccess).
+    if (!self && above(this.targetAccess(id), caller)) throw needs(`changing ${this.title(id)}`, p.cwd !== undefined || p.accountId !== undefined ? 'move_thread' : 'update_thread');
+    if (!self) out.controlCeiling = caller.mode;
     if (self && (p.archived === true || (p.snoozedUntil !== undefined && p.snoozedUntil !== null))) {
       throw new RpcError(ErrorCode.notAllowed, "Can't snooze or archive the thread this runs in from inside its own turn. Call end_turn with archive: true or a snooze instead.");
     }
@@ -347,6 +398,10 @@ export class CallerGate {
     }
     const mode = (p.permissionMode ?? caller.mode) as PermissionMode;
     if (above({ mode }, caller)) throw needs(`scheduling new threads with ${MODE_NAMES[mode] ?? mode}`, 'schedule_message');
+    // Another runner can't check this thread again once it has the
+    // schedule: above Ask, it asks (Daybreak finding 222).
+    const there = str(p, 'runnerId');
+    if (there && !this.deps.schedules?.isHere?.(there) && raises(mode, 'ask')) throw needs(`scheduling new threads with ${MODE_NAMES[mode] ?? mode} on another runner`, 'schedule_message');
     return { ...p, permissionMode: mode, createdBy: threadId };
   }
 
@@ -364,7 +419,7 @@ export class CallerGate {
     // has a check. A login another runner doesn't have is saved as given and
     // stops the schedule quietly, like a delete (OpenCode's review of the
     // Daybreak finding 138 fix).
-    const changes = ['text', 'title', 'at', 'cron', 'cwd', 'timezone', 'accountId', 'poolId', 'provider', 'model', 'effort'].some((k) => p[k] !== undefined) || (p.paused === false && sc.paused);
+    const changes = ['text', 'title', 'at', 'cron', 'cwd', 'timezone', 'accountId', 'poolId', 'provider', 'model', 'modelFallback', 'effort'].some((k) => p[k] !== undefined) || (p.paused === false && sc.paused);
     if (changes && (above(was, caller) || sc.check)) throw needs(`changing the schedule "${sc.title}"`, 'update_schedule');
     // Lowering one above the caller, or taking its check off, is free for a
     // schedule the caller could have made, but on Mike's it takes away what he
@@ -379,6 +434,7 @@ export class CallerGate {
     // in its own thread's schedules too: they only ever lower one.
     delete out.keepCeiling;
     out.ceiling = ceilingMode(caller.mode);
+    out.expectedAuthority = scheduleAuthority(sc, sc.threadId ? was.mode : undefined);
     return out;
   }
 
@@ -386,7 +442,7 @@ export class CallerGate {
     const sc = this.findSchedule(p, needs);
     const will: Authority = sc.threadId ? this.targetAccess(sc.threadId) : { mode: scheduleModes(sc).ceiling };
     if (above(will, caller) || sc.check) throw needs(`running the schedule "${sc.title}" now`, 'update_schedule');
-    return { ...p, by: ceilingMode(caller.mode) };
+    return { ...p, by: ceilingMode(caller.mode), expectedAuthority: scheduleAuthority(sc, sc.threadId ? will.mode : undefined) };
   }
 
   // Deleting takes away what Mike set up and, with a check, the approval he
@@ -398,7 +454,7 @@ export class CallerGate {
     const was: Authority = sc.threadId ? this.targetAccess(sc.threadId) : { mode: scheduleModes(sc).ceiling };
     if (above(was, caller) || sc.check) throw needs(`deleting the schedule "${sc.title}"`, 'delete_schedule');
     // The one compared, not a prefix that could be read again differently.
-    return { ...p, scheduleId: sc.id };
+    return { ...p, scheduleId: sc.id, expectedAuthority: scheduleAuthority(sc, sc.threadId ? was.mode : undefined) };
   }
 
   private findSchedule(p: Params, needs: (what: string, tool?: string) => RpcError, tool = 'update_schedule') {

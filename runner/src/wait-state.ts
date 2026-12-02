@@ -32,7 +32,7 @@ export type Section = 'inbox' | 'running' | 'hibernating' | 'archived';
 type StateInfo = { section: Section; description: string };
 
 export const WAIT_STATES: Record<WaitState, StateInfo> = {
-  working: { section: 'running', description: 'A turn is running or starting.' },
+  working: { section: 'running', description: 'A turn is running or starting, or a message from the user waits in the runner\'s queue to start one.' },
   job: { section: 'running', description: 'No turn, but a background job (a shell job, sub-agent or workflow) or a coordinator\'s helper is still going, and the last turn asks nothing of the user that it is not still waiting on.' },
   onThreads: { section: 'running', description: "Its own agent put it away to hear back from other threads (end_turn's waitFor) that haven't finished yet." },
   landing: { section: 'running', description: "Its own agent put it away until something it watches for (a landing, CI going green) while its commits aren't on main yet." },
@@ -40,7 +40,7 @@ export const WAIT_STATES: Record<WaitState, StateInfo> = {
   sending: { section: 'running', description: "An app's own guess while a message the user sent is on its way and the runner hasn't started the turn. The runner never sends it." },
   card: { section: 'inbox', description: 'Its turn is stuck on a card only the user can answer (a permission, a question, ask_secret). It runs out, so it goes first in every order.' },
   review: { section: 'inbox', description: 'The turn is over and a design review (show_options) waits on his pick.' },
-  needsYou: { section: 'inbox', description: "The last turn asked the user for something he hasn't done yet, or ended without saying and he hasn't read it, or it's marked unread." },
+  needsYou: { section: 'inbox', description: "No turn or job is going, and the last turn asked the user for something he hasn't done yet, or ended without saying and he hasn't read it, or it's marked unread." },
   limit: { section: 'inbox', description: "Its login ran out of usage; it carries on by itself when the limit resets." },
   done: { section: 'inbox', description: 'Finished with nothing for the user (said nothing, or read). Follow-ups and open loose ends keep it here.' },
   scheduled: { section: 'hibernating', description: 'Idle with nothing for the user, and a schedule will message it.' },
@@ -68,7 +68,7 @@ export const WAIT_MOVES: Move[] = [
   { from: ['working', 'job'], to: 'onThreads', on: 'end_turn waits for other threads' },
   { from: ['working', 'job'], to: 'landing', on: 'end_turn hibernates until something it watches for, with commits not on main' },
   { from: ['working', 'job'], to: 'appRestart', on: 'end_turn waits for the app to restart onto what it landed' },
-  { from: ['working', 'job', 'needsYou', 'done', 'review', 'limit', 'scheduled'], to: 'hibernating', on: 'the user or its agent hibernates it' },
+  { from: ['working', 'job', 'card', 'needsYou', 'done', 'review', 'limit', 'scheduled'], to: 'hibernating', on: 'the user or its agent hibernates it, or a quiet coordinator finishes with nothing for the user' },
   { from: ['working', 'job', 'done'], to: 'scheduled', on: 'a schedule is booked to message it' },
   { from: ['job'], to: 'needsYou', on: 'the job ends and its card asks the user for something' },
   { from: ['job'], to: 'done', on: 'the job ends with nothing for the user' },
@@ -85,8 +85,8 @@ export const WAIT_MOVES: Move[] = [
   { from: PUT_AWAY, to: 'done', on: 'the user wakes it and it has nothing for him' },
   { from: ['onThreads', 'appRestart', 'hibernating'], to: 'card', on: 'a card stays open while it hibernates and then wakes' },
   // The quiet inbox archives too (runner/src/runner/quiet-inbox.ts): a
-  // helper's finished thread, and with quietInboxMine one of Mike's a model
-  // guessed he didn't need to see.
+  // helper's finished thread, and with Settings.quietInbox one of yours a
+  // strong model guessed you didn't need to see.
   { from: '*', to: 'archived', on: 'the user archives it, or the quiet inbox does' },
   { from: ['archived'], to: 'needsYou', on: 'the user unarchives it' },
   { from: ['archived'], to: 'done', on: 'the user unarchives it' },
@@ -115,6 +115,7 @@ export type WaitInputs = {
   wakeWhen?: { topic?: string; agent?: true };
   waitingOn?: { done?: true }[];
   awaitingAppRestart?: true;
+  awaitingRuns?: true;
   looseEnds?: { ends: { kind: string }[] };
   waitingForRoom?: unknown;
   archivedAt?: string;
@@ -129,25 +130,35 @@ export type WaitInputs = {
 // schedule booked read as "Moved to Hibernating ... nothing needs you" while
 // its helper built what it had just promised (Omi, 26 Nov 2026). Its asks
 // still go first: a coordinator can ask Mike something while a helper works.
-export function waitStateOf(t: WaitInputs, opts: { now: number; scheduled: boolean; helpers?: number }): WaitState {
+// `queued`: a message from the user or another thread (not a schedule's or
+// the runner's) waits in the runner's queue and will start a turn by itself
+// (Runner.queueStarts). The thread is starting, so it's
+// under Running, not back in the Inbox with the last turn's "needs you" while
+// a busy Mac takes its time (Mike, 1 Dec 2026). Out of usage it stays `limit`.
+export function waitStateOf(t: WaitInputs, opts: { now: number; scheduled: boolean; helpers?: number; queued?: boolean; coordinator?: boolean }): WaitState {
   if (t.archivedAt) return 'archived';
   const snoozed = Boolean(t.snoozedUntilRestart) || (t.snoozedUntil !== undefined && Date.parse(t.snoozedUntil) > opts.now);
   if (snoozed) {
     if (t.waitingOn?.some((w) => !w.done)) return 'onThreads';
     if (t.awaitingAppRestart) return 'appRestart';
-    if (waitingToLand(t)) return 'landing';
+    if (t.awaitingRuns || waitingToLand(t)) return 'landing';
     return 'hibernating';
   }
   const turn = t.status === 'running' || t.status === 'starting';
   const busy = turn || t.status === 'waiting';
   const background = Boolean(t.background?.length);
   if (t.status === 'waiting') return 'card';
+  if (opts.queued && !t.waitingForRoom) return 'working';
   if ((t.pendingReviews ?? 0) > 0 && !busy && !background) return 'review';
-  if (waitingOnMike(t, busy) || (t.needsYou && !(background && !busy))) return 'needsYou';
+  // An unread reply waits for the turn and its jobs to end: a busy thread is
+  // under Running even then, and back in the Inbox once it's done (Mike, 27
+  // Nov 2026, after a review round's turn sat in the Inbox as "Working").
+  if (waitingOnMike(t, busy) || (t.needsYou && !busy && !background)) return 'needsYou';
   if (turn) return 'working';
   if (background || (opts.helpers ?? 0) > 0) return 'job';
   if (t.status === 'idle' && t.needs !== 'you' && !t.waitingForRoom && opts.scheduled) return 'scheduled';
   if (t.waitingForRoom) return 'limit';
+  if (t.status === 'idle' && t.needs !== 'you' && opts.coordinator) return 'hibernating';
   return 'done';
 }
 

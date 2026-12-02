@@ -18,12 +18,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.mikerosoft.threadbear.android.ui.InboxScreen
 import com.mikerosoft.threadbear.android.ui.NewThreadScreen
-import com.mikerosoft.threadbear.android.ui.PocketScreen
 import com.mikerosoft.threadbear.android.ui.RunnerOrderScreen
 import com.mikerosoft.threadbear.android.ui.SettingsScreen
 import com.mikerosoft.threadbear.android.ui.LocalPageForward
@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handle(intent)
         setContent {
-            ThreadbearTheme {
+            ThreadbearTheme(accent = model.accentChoice) {
                 val snackbar = remember { SnackbarHostState() }
                 CompositionLocalProvider(LocalModel provides model, LocalSnackbar provides snackbar) {
                     Root(model, openThread)
@@ -119,7 +119,6 @@ private fun Root(model: AppModel, openThread: MutableStateFlow<String?>) {
                     open = { nav.openThread(it) },
                     newThread = { nav.navigate("new") { launchSingleTop = true } },
                     settings = { nav.navigate("settings") { launchSingleTop = true } },
-                    pocket = { nav.navigate("pocket") { launchSingleTop = true } },
                 )
             }
             composable("new") {
@@ -128,21 +127,10 @@ private fun Root(model: AppModel, openThread: MutableStateFlow<String?>) {
             }
             composable("settings") { SettingsScreen(back = { nav.popBackStack() }, runnerOrder = { nav.navigate("settings/runners") }) }
             composable("settings/runners") { RunnerOrderScreen(back = { nav.popBackStack() }) }
-            composable("pocket") {
-                // Only once the Pocket's gone, as the iPhone's cover: the thread
-                // or New thread goes on the inbox, not over the Pocket.
-                PocketScreen(
-                    close = { nav.popBackStack() },
-                    openThread = { id -> nav.openThread(id) { popUpTo("inbox") } },
-                    add = {
-                        model.shell.composeText.value = "Add to my pocket: "
-                        nav.navigate("new") { popUpTo("inbox") }
-                    },
-                )
-            }
             composable("thread/{id}") { entry ->
                 val context = androidx.compose.ui.platform.LocalContext.current
                 LaunchedEffect(entry.arguments?.getString("id")) { entry.arguments?.getString("id")?.let { Push.clear(context, it) } }
+                entry.arguments?.getString("id")?.let { ReportViewing(model, it) }
                 ThreadScreen(threadId = entry.arguments?.getString("id") ?: "", back = { nav.popBackStack() },
                     open = { nav.openThread(it) })
             }
@@ -158,6 +146,30 @@ private fun Root(model: AppModel, openThread: MutableStateFlow<String?>) {
             confirmButton = { TextButton(onClick = { model.acceptPair(request) }) { Text("Pair") } },
             dismissButton = { TextButton(onClick = { model.cancelPair() }) { Text("Cancel") } },
         )
+    }
+}
+
+/**
+ * Tells the backend this thread is on screen while its page is the one in
+ * front and the app is resumed, again every 30 seconds, so its pushes skip
+ * this phone (phone:setViewing). Leaving the thread, the app going to the
+ * background or the screen locking stops the page's RESUMED state, which
+ * clears it; a killed app stops counting after 90 seconds by itself.
+ */
+@Composable
+private fun ReportViewing(model: AppModel, threadId: String) {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(threadId, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            try {
+                while (true) {
+                    model.viewing(threadId, open = true)
+                    kotlinx.coroutines.delay(30_000)
+                }
+            } finally {
+                model.viewing(threadId, open = false)
+            }
+        }
     }
 }
 
@@ -194,7 +206,7 @@ private fun AskForNotifications(model: AppModel) {
 
 /**
  * Every way into a thread goes through here: an id that isn't a thread id
- * (a "/" from odd backend data, a Pocket card, a link) would make a route
+ * (a "/" from odd backend data or a link) would make a route
  * that matches nothing, and navigate() throws on that.
  */
 private fun androidx.navigation.NavController.openThread(id: String, options: androidx.navigation.NavOptionsBuilder.() -> Unit = {}) {

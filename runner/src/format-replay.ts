@@ -24,12 +24,13 @@
 // at the bottom), which a fork also runs to bring in a release with a format
 // commit in it (docs/bringing-in-updates.md). Only node's own modules, so a
 // fork that doesn't have this file yet can run the release's copy of it.
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { untrustedGit, untrustedGitEnv, verifiedGitBlob, verifyGitObjects } from './safe-git.ts';
 
 export const FORMAT_LIST = '.git-blame-ignore-revs';
 
@@ -98,14 +99,9 @@ export function parseFormatList(text: string): FormatEntry[] {
 
 type Run = { ok: boolean; code: number; stdout: string; stderr: string };
 
-const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'advice.graftFileDeprecated=false'];
 
 function cleanEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  // Ones that point git at some other repo or index (set inside a git hook).
-  // And config handed down from a `git -c` or a hook, which would beat GIT_SAFE.
-  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT']) delete env[k];
-  for (const k of Object.keys(env)) if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k)) delete env[k];
+  const env = untrustedGitEnv();
   // Replacement objects and grafts off, after the caller's: an id is that
   // object, so a release's signed commit merges as itself, never what a
   // refs/replace/ entry or info/grafts in this checkout puts in its place
@@ -133,16 +129,15 @@ export async function substitutes(cwd: string): Promise<string | undefined> {
 // checkout's objects git reads a commit's tree and parents from in place of
 // the commit (Codex's review of Daybreak 180). Not for tb land's replays,
 // which carry the owner's own commits.
-let noCommitGraph = false;
 
-export function git(cwd: string, args: string[], extra: NodeJS.ProcessEnv = {}): Promise<Run> {
-  return new Promise((resolve) => {
-    execFile('git', [...GIT_SAFE, ...(noCommitGraph ? ['-c', 'core.commitGraph=false'] : []), '-C', cwd, ...args], { env: cleanEnv(extra), maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60_000, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
-      const e = err as { code?: unknown; signal?: unknown } | null;
-      const code = !e ? 0 : typeof e.code === 'number' ? e.code : e.signal ? -1 : 1;
-      resolve({ ok: !err, code, stdout: String(stdout), stderr: String(stderr) });
-    });
-  });
+
+export async function git(cwd: string, args: string[], extra: NodeJS.ProcessEnv = {}): Promise<Run> {
+  if (args[0] === 'show' && args.length === 2 && args[1].includes(':')) {
+    const bytes = await verifiedGitBlob(cwd, args[1]);
+    return bytes ? { ok: true, code: 0, stdout: bytes.toString('utf8'), stderr: '' } : { ok: false, code: 1, stdout: '', stderr: 'The requested verified blob is absent.' };
+  }
+  const env = Object.fromEntries(Object.entries(extra).filter((v): v is [string, string] => v[1] !== undefined));
+  return untrustedGit(cwd, args, { env, timeoutMs: 10 * 60_000 });
 }
 
 async function out(cwd: string, args: string[], extra?: NodeJS.ProcessEnv): Promise<string> {
@@ -441,21 +436,14 @@ export class TreeFormatter {
   }
 }
 
-function stdinGit(cwd: string, args: string[], input: string, extra: NodeJS.ProcessEnv): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const child = execFile('git', [...GIT_SAFE, ...(noCommitGraph ? ['-c', 'core.commitGraph=false'] : []), '-C', cwd, ...args], { env: cleanEnv(extra), maxBuffer: 16 * 1024 * 1024, timeout: 10 * 60_000, killSignal: 'SIGKILL' }, (err, _o, stderr) =>
-      err ? reject(new Error(`git ${args.join(' ')}: ${String(stderr).trim()}`)) : resolve(),
-    );
-    child.stdin?.end(input);
-  });
+async function stdinGit(cwd: string, args: string[], input: string, extra: NodeJS.ProcessEnv): Promise<void> {
+  const env = Object.fromEntries(Object.entries(extra).filter((v): v is [string, string] => v[1] !== undefined));
+  const r = await untrustedGit(cwd, args, { env, input, timeoutMs: 10 * 60_000 });
+  if (!r.ok) throw new Error(`git ${args.join(' ')}: ${r.stderr.trim()}`);
 }
 
-function gitBuffer(cwd: string, object: string): Promise<Buffer | undefined> {
-  return new Promise((resolve) => {
-    execFile('git', [...GIT_SAFE, ...(noCommitGraph ? ['-c', 'core.commitGraph=false'] : []), '-C', cwd, 'cat-file', 'blob', object], { env: cleanEnv(), encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 60_000, killSignal: 'SIGKILL' }, (err, stdout) =>
-      resolve(err ? undefined : stdout),
-    );
-  });
+async function gitBuffer(cwd: string, object: string): Promise<Buffer | undefined> {
+  return verifiedGitBlob(cwd, object);
 }
 
 // Whether every folder on the way to `rel` under `root` is a real folder
@@ -531,7 +519,14 @@ export type Carried =
 // Touches no working tree. A commit made empty is dropped, as rebase drops
 // it, unless it was empty to start with. `tip` must have no merges past
 // `base`.
-export async function carryAcross(cwd: string, a: { base: string; tip: string; onto: string; formatter: TreeFormatter }): Promise<Carried> {
+export type MergeDriverFlags = { args: readonly string[]; env?: Record<string, string> };
+
+function mergeRun(cwd: string, args: string[], mergeDriver?: MergeDriverFlags): Promise<Run> {
+  if (!mergeDriver) return git(cwd, args);
+  return git(cwd, [...mergeDriver.args, ...args], mergeDriver.env ?? {});
+}
+
+export async function carryAcross(cwd: string, a: { base: string; tip: string; onto: string; formatter: TreeFormatter; mergeDriver?: MergeDriverFlags }): Promise<Carried> {
   const notes: string[] = [];
   const list = (await out(cwd, ['rev-list', '--reverse', '--topo-order', `${a.base}..${a.tip}`])).split('\n').filter(Boolean);
   if ((await out(cwd, ['rev-list', '--merges', `${a.base}..${a.tip}`])) !== '') {
@@ -564,7 +559,7 @@ export async function carryAcross(cwd: string, a: { base: string; tip: string; o
     const subject = await out(cwd, ['log', '-1', '--format=%s', c]);
     const formatted = await formatCommit(cwd, a.formatter, c, prev, notes, subject);
     const fc = await asCommit(formatted.tree);
-    const merged = await git(cwd, ['merge-tree', '--write-tree', '--name-only', `--merge-base=${prevCommit}`, tip, fc]);
+    const merged = await mergeRun(cwd, ['merge-tree', '--write-tree', '--name-only', `--merge-base=${prevCommit}`, tip, fc], a.mergeDriver);
     if (!merged.ok) {
       if (merged.code === 1) {
         const lines = merged.stdout.split('\n');
@@ -743,7 +738,7 @@ function recipe(e: FormatEntry): string {
 // other that would have to be run comes back as `untrusted`, before anything
 // has run, for a person to make again by hand. One the branch already made
 // on `onto` as it is now needs no running: it's picked as it is.
-export async function remakeOwn(cwd: string, onto: string, tip: string, opts: { toolsOnly?: boolean } = {}): Promise<Remade | undefined> {
+export async function remakeOwn(cwd: string, onto: string, tip: string, opts: { toolsOnly?: boolean; mergeDriver?: MergeDriverFlags } = {}): Promise<Remade | undefined> {
   const list = await git(cwd, ['show', `${tip}:${FORMAT_LIST}`]);
   if (!list.ok) return undefined;
   // Not one already on `onto` (a later commit reusing its words isn't it),
@@ -809,7 +804,7 @@ export async function remakeOwn(cwd: string, onto: string, tip: string, opts: { 
       }
       remade.push(c);
     } else {
-      const merged = await git(cwd, ['merge-tree', '--write-tree', '--name-only', `--merge-base=${c}^`, cur, c]);
+      const merged = await mergeRun(cwd, ['merge-tree', '--write-tree', '--name-only', `--merge-base=${c}^`, cur, c], opts.mergeDriver);
       if (!merged.ok) {
         if (merged.code !== 1) return { ok: false, error: `git merge-tree failed on ${short(c)}: ${(merged.stderr || merged.stdout).trim().split('\n')[0]}` };
         const files: string[] = [];
@@ -879,8 +874,10 @@ export type Merged = { ok: true; notes: string[] } | { ok: false; conflict: stri
 // both sides have). Then `target` merges as usual, both sides formatted.
 // Runs in the checkout at `cwd`, which must be clean. A conflict is left
 // in place for a person when `leave` is set, and undone otherwise.
-export async function mergeAcross(cwd: string, target: string, opts: { message?: string; leave?: boolean; final?: boolean } = {}): Promise<Merged> {
+export async function mergeAcross(cwd: string, target: string, opts: { message?: string; leave?: boolean; final?: boolean; mergeDriver?: MergeDriverFlags } = {}): Promise<Merged> {
   const notes: string[] = [];
+  try { await verifyGitObjects(cwd, ['HEAD', target], true); }
+  catch (error) { return { ok: false, error: String(error), notes }; }
   const head = await out(cwd, ['rev-parse', 'HEAD']);
   const cross = await crossings(cwd, head, target);
   // Back to where it started; says so when it couldn't be.
@@ -892,8 +889,13 @@ export async function mergeAcross(cwd: string, target: string, opts: { message?:
   // Only a conflict is left for a person (opts.leave); anything else goes back.
   const failWith = async (error: string): Promise<Merged> => ({ ok: false, error: error + (await undo()), notes });
   const merge = async (what: string, message: string, step: string): Promise<Merged | undefined> => {
-    const m = await git(cwd, ['merge', '--no-ff', '-m', message, what]);
-    if (m.ok) return undefined;
+    try { await verifyGitObjects(cwd, ['HEAD', what], true); }
+    catch (error) { return failWith(String(error)); }
+    const m = await mergeRun(cwd, ['merge', '--no-ff', '-m', message, what], opts.mergeDriver);
+    if (m.ok) {
+      try { await verifyGitObjects(cwd); return undefined; }
+      catch (error) { return failWith(String(error)); }
+    }
     const conflict = (await out(cwd, ['diff', '--name-only', '--diff-filter=U']).catch(() => '')).split('\n').filter(Boolean);
     if (conflict.length) {
       if (!opts.leave) {
@@ -914,6 +916,7 @@ export async function mergeAcross(cwd: string, target: string, opts: { message?:
   async function crossAll(): Promise<Merged> {
   for (const f of cross) {
     const parent = await out(cwd, ['rev-parse', `${f.commit}^`]);
+    await verifyGitObjects(cwd, [parent, f.commit]);
     // Only formatting, or its tree can't stand in for it.
     const changed = (await git(cwd, ['diff', '--name-only', '-z', parent, f.commit])).stdout.split('\0').filter(Boolean);
     const outside = changed.filter((p) => !f.entry.paths.some((s) => p === s || p.startsWith(`${s}/`)));
@@ -984,7 +987,7 @@ async function cli(argv: string[]): Promise<number> {
     }
     const mi = argv.indexOf('-m');
     const message = mi > 0 ? argv[mi + 1] : undefined;
-    noCommitGraph = true;
+
     const substituted = await substitutes(top);
     if (substituted) {
       say(substituted);

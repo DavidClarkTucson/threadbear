@@ -221,6 +221,18 @@ fn summary(row: &Value) -> Option<ThreadSummary> {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        model_in_use: row["modelInUse"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 200)
+            .map(str::to_owned),
+        effort: row["effort"]
+            .as_str()
+            .filter(|s| matches!(*s, "low" | "medium" | "high" | "xhigh" | "max" | "ultra"))
+            .map(str::to_owned),
+        effort_in_use: row["effortInUse"]
+            .as_str()
+            .filter(|s| matches!(*s, "low" | "medium" | "high" | "xhigh" | "max" | "ultra"))
+            .map(str::to_owned),
         status,
         needs_you: row["needsYou"].as_bool().unwrap_or(false),
         preview: text("preview"),
@@ -591,6 +603,88 @@ pub fn token_card(b: &RunnerBox, logins: &crate::logins::RunnerLogins) -> Option
     })
 }
 
+/// How long a newly-created remote thread waits for its runner's index row
+/// before its pending placeholder expires (prevents ghost rows if creation
+/// vanished on the remote runner).
+pub const CREATED_PENDING_MS: i64 = 120_000;
+
+/// How long a moved-away thread waits for its destination runner to list it
+/// (matches the runner's `REMOTE_MOVING_MS` = 35 min).
+pub const MOVED_PENDING_MS: i64 = 35 * 60_000;
+
+/// Why a remote thread is held in `PendingRemote` even before its destination's
+/// index lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingRemoteKind {
+    /// Newly created on another runner (`threads.create`).
+    Created { expires_at: i64 },
+    /// Source runner let go during a move; waiting on the destination runner.
+    MovedAway { expires_at: i64 },
+}
+
+impl PendingRemoteKind {
+    fn expires_at(&self) -> i64 {
+        match self {
+            PendingRemoteKind::Created { expires_at }
+            | PendingRemoteKind::MovedAway { expires_at } => *expires_at,
+        }
+    }
+}
+
+/// Explicit bounded table of remote threads awaiting their destination's first
+/// authoritative row (replaces the unbounded `made: HashSet<String>`).
+#[derive(Clone, Debug, Default)]
+pub struct PendingRemote {
+    entries: std::collections::HashMap<String, PendingRemoteKind>,
+}
+
+impl PendingRemote {
+    pub fn note_created(&mut self, id: String, now_ms: i64) {
+        self.entries.insert(
+            id,
+            PendingRemoteKind::Created {
+                expires_at: now_ms + CREATED_PENDING_MS,
+            },
+        );
+    }
+
+    pub fn note_moved_away(&mut self, id: String, now_ms: i64) {
+        self.entries.insert(
+            id,
+            PendingRemoteKind::MovedAway {
+                expires_at: now_ms + MOVED_PENDING_MS,
+            },
+        );
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+    }
+
+    pub fn remove(&mut self, id: &str) -> bool {
+        self.entries.remove(id).is_some()
+    }
+
+    pub fn retain_unconfirmed(&mut self, confirmed: &std::collections::HashSet<String>) {
+        self.entries.retain(|id, _| !confirmed.contains(id));
+    }
+
+    /// Drops expired placeholders and returns their thread IDs so callers don't
+    /// re-insert a stuck moved-away thread for another TTL window.
+    pub fn expire(&mut self, now_ms: i64) -> std::collections::HashSet<String> {
+        let mut expired = std::collections::HashSet::new();
+        self.entries.retain(|id, kind| {
+            if now_ms < kind.expires_at() {
+                true
+            } else {
+                expired.insert(id.clone());
+                false
+            }
+        });
+        expired
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,6 +756,31 @@ mod tests {
         assert!(rows.threads[0].is_coordinator());
         assert!(!rows.threads[1].is_coordinator());
         assert!(!rows.threads[2].is_coordinator());
+    }
+
+    #[test]
+    fn a_rows_effort_and_model_in_use_reach_the_summary() {
+        let oversized = "x".repeat(201);
+        let list = decode_remote_threads(&json!({
+            "runners": [{ "id": "r", "name": "Hetzner Cloud" }],
+            "threads": [
+                { "runnerId": "r", "threadId": "t1", "status": "idle", "createdAt": "2026-11-09T01:00:00.000Z",
+                  "modelInUse": "gpt-6.2-sol", "effort": "high", "effortInUse": "low" },
+                { "runnerId": "r", "threadId": "t2", "status": "idle", "createdAt": "2026-11-09T01:00:00.000Z",
+                  "modelInUse": "", "effort": "", "effortInUse": "" },
+                { "runnerId": "r", "threadId": "t3", "status": "idle", "createdAt": "2026-11-09T01:00:00.000Z",
+                  "modelInUse": oversized, "effort": "turbo", "effortInUse": "bogus" },
+            ],
+        }));
+        assert_eq!(list.threads[0].model_in_use.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(list.threads[0].effort.as_deref(), Some("high"));
+        assert_eq!(list.threads[0].effort_in_use.as_deref(), Some("low"));
+        assert_eq!(list.threads[1].model_in_use, None);
+        assert_eq!(list.threads[1].effort, None);
+        assert_eq!(list.threads[1].effort_in_use, None);
+        assert_eq!(list.threads[2].model_in_use, None);
+        assert_eq!(list.threads[2].effort, None);
+        assert_eq!(list.threads[2].effort_in_use, None);
     }
 
     #[test]
@@ -797,6 +916,27 @@ mod tests {
             moved_away(&thread).is_none(),
             "an ordinary delete still deletes"
         );
+    }
+
+    #[test]
+    fn pending_remote_expires_created_and_moved_entries_by_ttl() {
+        let mut pending = PendingRemote::default();
+        pending.note_created("t-new".into(), 1_000);
+        pending.note_moved_away("t-moved".into(), 1_000);
+        assert!(pending.contains("t-new"));
+        assert!(pending.contains("t-moved"));
+
+        let exp1 = pending.expire(1_000 + CREATED_PENDING_MS);
+        assert!(exp1.contains("t-new"), "returns expired id");
+        assert!(!pending.contains("t-new"), "created placeholder expired");
+        assert!(
+            pending.contains("t-moved"),
+            "moved placeholder still waits for destination"
+        );
+
+        let exp2 = pending.expire(1_000 + MOVED_PENDING_MS);
+        assert!(exp2.contains("t-moved"), "returns expired moved id");
+        assert!(!pending.contains("t-moved"), "moved placeholder expired");
     }
 
     #[test]

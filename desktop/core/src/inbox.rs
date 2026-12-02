@@ -49,8 +49,8 @@ pub struct AwaitingApp {
     pub commit: Option<String>,
 }
 
-/// Archived by the quiet inbox for Mike's own threads (`quietlyArchived`,
-/// experiment quietInboxMine): when, and the model's one line on why he
+/// Archived by Quiet inbox for your own threads (`quietlyArchived`,
+/// `Settings.quietInbox`): when, and the model's one line on why you
 /// didn't need to see it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct QuietlyArchived {
@@ -136,6 +136,10 @@ pub struct ThreadSummary {
     /// (wait_for_app_restart): its work isn't over until he's running it.
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub awaiting_app_restart: Option<bool>,
+    /// Hibernating until GitHub workflow runs finish (end_turn's
+    /// waitForRuns): its work isn't over until they have.
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub awaiting_runs: Option<bool>,
     /// Waiting to hear the app restarted onto a build with this commit
     /// (wait_for_app_restart), hibernating or not: the Updates panel lists
     /// it with whether the build on its way has it.
@@ -537,6 +541,7 @@ impl ThreadSummary {
             return false;
         }
         self.awaiting_app_restart == Some(true)
+            || self.awaiting_runs == Some(true)
             || self
                 .waiting_on
                 .iter()
@@ -827,7 +832,7 @@ pub fn needs_you_count<'a>(
             t.review_waiting()
                 || t.needs_answer()
                 || t.waiting_on_mike()
-                || (t.needs_you && !t.working_in_background())
+                || (t.needs_you && !t.busy() && !t.working_in_background())
                 || !(t.busy() || t.working_in_background())
         })
         .count()
@@ -925,8 +930,8 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     wakes: &HashMap<String, Wake>,
     nesting: Option<&crate::nested::Nesting>,
 ) -> Vec<Section<T>> {
-    let (mut coordinators, mut starred, mut inbox, mut running, mut hibernating, mut archived) =
-        (vec![], vec![], vec![], vec![], vec![], vec![]);
+    let (mut starred, mut inbox, mut running, mut hibernating, mut archived) =
+        (vec![], vec![], vec![], vec![], vec![]);
     for row in threads {
         let t = summary(row);
         if nesting.is_some_and(|n| n.is_nested(&t.id)) {
@@ -937,7 +942,6 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
             .map(|g| g.section)
             .unwrap_or_else(|| section_of(t, now_ms, wakes));
         let section = match key {
-            "coordinators" => &mut coordinators,
             "archived" => &mut archived,
             "starred" => &mut starred,
             "hibernating" => &mut hibernating,
@@ -960,7 +964,6 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
         },
     };
     sort_sections(
-        coordinators,
         starred,
         inbox,
         running,
@@ -972,14 +975,12 @@ fn sections_with<'a, T: Borrow<ThreadSummary> + Clone + 'a>(
     )
 }
 
-/// Which section a thread goes under: "coordinators", "starred", "inbox",
-/// "running", "hibernating" or "archived" (`sections_ordered`'s rules, for counting one
+/// Which section a thread goes under: "starred", "inbox", "running",
+/// "hibernating" or "archived" (`sections_ordered`'s rules, for counting one
 /// without building them all).
 pub fn section_of(t: &ThreadSummary, now_ms: i64, wakes: &HashMap<String, Wake>) -> &'static str {
     if t.is_archived() || t.wait_state() == Some("archived") {
         "archived"
-    } else if t.is_coordinator() {
-        "coordinators"
     } else if t.is_starred() {
         "starred"
     } else if let Some(state) = t.wait_state() {
@@ -1032,7 +1033,7 @@ fn section_of_legacy(
     } else if t.review_waiting()
         || t.needs_answer()
         || t.waiting_on_mike()
-        || (t.needs_you && !t.working_in_background())
+        || (t.needs_you && !t.busy() && !t.working_in_background())
     {
         "inbox"
     } else if t.busy() || t.working_in_background() {
@@ -1087,7 +1088,6 @@ struct SortKeys {
     reason = "baselined when the lint was turned on (20 Nov 2026); take it off when this is next split up"
 )]
 fn sort_sections<T: Borrow<ThreadSummary>>(
-    mut coordinators: Vec<T>,
     mut starred: Vec<T>,
     mut inbox: Vec<T>,
     mut running: Vec<T>,
@@ -1103,12 +1103,6 @@ fn sort_sections<T: Borrow<ThreadSummary>>(
     // Inbox with this on every frame).
     use std::cmp::Reverse;
     let newest_first = |t: &ThreadSummary| (Reverse(keys(t).activity_ms), t.id.clone());
-    coordinators.sort_by(|a, b| {
-        let (a, b) = (summary(a), summary(b));
-        a.coordinator_project_id
-            .cmp(&b.coordinator_project_id)
-            .then_with(|| a.id.cmp(&b.id))
-    });
     starred.sort_by(|a, b| {
         let (a, b) = (summary(a), summary(b));
         a.starred_at
@@ -1148,7 +1142,6 @@ fn sort_sections<T: Borrow<ThreadSummary>>(
     archived.sort_by_cached_key(|t| (Reverse(summary(t).archived_ms()), summary(t).id.clone()));
     [
         ("starred", "Starred", starred),
-        ("coordinators", "Coordinators", coordinators),
         ("inbox", "Inbox", inbox),
         ("running", "Running", running),
         ("hibernating", "Hibernating", hibernating),
@@ -1436,37 +1429,57 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_hints_decode_leniently_and_keep_their_section_when_read() {
+    fn coordinator_hints_decode_leniently_and_sort_through_ordinary_sections() {
         for value in [Value::Null, json!(3), json!({}), json!(""), json!("  ")] {
             let row = thread(1, json!({"coordinatorProjectId": value}));
             assert!(!row.is_coordinator());
             assert_eq!(section_of(&row, now(), &HashMap::new()), "inbox");
         }
-        let row = thread(
+        let asking = thread(
             1,
             json!({"coordinatorProjectId":"p_a", "waitState":"card", "needs":"you", "lastSeenSeq":10}),
         );
-        assert!(row.is_coordinator());
-        assert_eq!(section_of(&row, now(), &HashMap::new()), "coordinators");
-        assert_eq!(needs_you_count([&row], now()), 1);
+        assert!(asking.is_coordinator());
+        assert_eq!(section_of(&asking, now(), &HashMap::new()), "inbox");
+        assert_eq!(needs_you_count([&asking], now()), 1);
         let sleeping = thread(
             2,
-            json!({"coordinatorProjectId":"p_b", "waitState":"hibernating", "snoozedUntil":"9999-12-31T00:00:00Z"}),
+            json!({"coordinatorProjectId":"p_b", "waitState":"hibernating"}),
         );
         let gone = thread(
             3,
             json!({"coordinatorProjectId":"p_c", "archivedAt":"2026-11-06T09:00:00Z"}),
         );
-        let starred = thread(4, json!({"starredAt":"2026-11-06T09:30:00Z"}));
-        let rows = [sleeping, gone, row, starred];
+        let starred_coord = thread(
+            4,
+            json!({"coordinatorProjectId":"p_s", "waitState":"hibernating", "starredAt":"2026-11-06T09:30:00Z"}),
+        );
+        let rows = [sleeping, gone, asking, starred_coord];
         let sections = sections(rows.iter(), now());
         assert_eq!(
             sections.iter().map(|s| s.key).collect::<Vec<_>>(),
-            ["starred", "coordinators", "inbox", "archived"]
+            ["starred", "inbox", "hibernating", "archived"]
         );
         assert_eq!(ids(&sections, "starred"), ["t4"]);
-        assert_eq!(ids(&sections, "coordinators"), ["t1", "t2"]);
+        assert_eq!(ids(&sections, "inbox"), ["t1"]);
+        assert_eq!(ids(&sections, "hibernating"), ["t2"]);
         assert_eq!(ids(&sections, "archived"), ["t3"]);
+        let scheduled = thread(
+            5,
+            json!({"coordinatorProjectId":"p_d", "waitState":"scheduled"}),
+        );
+        assert_eq!(
+            section_of(&scheduled, now(), &HashMap::new()),
+            "hibernating"
+        );
+        let legacy_sleeping = thread(
+            6,
+            json!({"coordinatorProjectId":"p_e", "snoozedUntil":"9999-12-31T00:00:00Z"}),
+        );
+        assert_eq!(
+            section_of(&legacy_sleeping, now(), &HashMap::new()),
+            "hibernating"
+        );
     }
 
     fn thread(n: u32, over: Value) -> ThreadSummary {
@@ -1720,11 +1733,15 @@ mod tests {
             5,
             json!({ "snoozedUntil": "2026-11-07T00:00:00Z", "archivedAt": "2026-11-06T09:00:00Z", "waitingOn": [{ "threadId": "x", "title": "Fix main's CI" }] }),
         );
-        let all = [waiting, heard, for_app, asleep, archived];
+        let for_runs = thread(
+            7,
+            json!({ "needs": "nothing", "snoozedUntil": "2026-11-07T00:00:00Z", "awaitingRuns": true }),
+        );
+        let all = [waiting, heard, for_app, asleep, archived, for_runs];
         let s = sections(&all, now());
         assert_eq!(
             ids(&s, "running"),
-            ["t3", "t1"],
+            ["t7", "t3", "t1"],
             "still at its job, so not hibernating (newest first)"
         );
         assert_eq!(

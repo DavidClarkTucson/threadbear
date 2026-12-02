@@ -220,6 +220,7 @@ function mockUsageStats(days) {
   const firstHour = Math.floor(since / HOUR) * HOUR;
   const tokens = [];
   const limits = [];
+  const spend = [];
   for (const [i, a] of accounts.entries()) {
     const pace = tokenPace[a.id] ?? 0.2;
     const rand = seeded(17 + i * 101);
@@ -238,6 +239,16 @@ function mockUsageStats(days) {
       hours.push([h, total - cacheRead - cacheWrite - output, output, cacheRead, cacheWrite]);
     }
     tokens.push({ accountId: a.id, hours });
+    if (a.provider === 'opencode') {
+      const curHour = Math.floor(now / HOUR) * HOUR;
+      const threeDaysAgo = curHour - 3 * 24 * HOUR;
+      const spendHours = [
+        [threeDaysAgo, 'opencode', 'grok-4.7', 13.51, 18_000_000],
+        [curHour, 'google', 'gemini-4-neon', 36.52, 72_000_000],
+        [curHour, 'opencode', 'seaglass-alpha-free', 0, 8_900_000],
+      ].filter((r) => r[0] + HOUR > since);
+      if (spendHours.length) spend.push({ accountId: a.id, hours: spendHours });
+    }
     // A model's own week ("Weekly Fable") is charted too, under its title.
     const charted = (a.usage?.windows ?? []).filter((x) => ['weekly', 'five_hour', 'weekly_model'].includes(x.kind));
     for (const w of charted) {
@@ -270,7 +281,7 @@ function mockUsageStats(days) {
       limits.push({ accountId: a.id, kind, ...(kind === 'weekly_model' ? { title: w.title } : {}), samples });
     }
   }
-  return { generatedAt: iso(), ready: true, tokens, limits };
+  return { generatedAt: iso(), ready: true, tokens, limits, ...(spend.length ? { spend } : {}) };
 }
 // mock.accounts {old: true}: acts like a runner from before step 4, with
 // no Codex accounts, no usage, notes or plans on the rest, and no clis.*
@@ -377,7 +388,7 @@ const devicesRefusal = () => {
 
 let mockInstructions = { text: '' };
 const settings = {
-  defaultCwd: defaults.cwd, idleMinutes: 30, maxLiveCLIs: 6, followMain: true, bulletReplies: true, oneReply: true, labReview: true, labReviewers: [{ provider: 'codex', model: 'gpt-6.1-sol' }, { provider: 'claude', effort: 'xhigh' }], labPanel: [], labPanelLines: 150, keepAwake: true, fullSync: false, spareWeek: true,
+  defaultCwd: defaults.cwd, idleMinutes: 30, maxLiveCLIs: 6, followMain: true, bulletReplies: true, oneReply: true, labReview: true, labReviewers: [{ provider: 'codex', model: 'gpt-6.1-sol' }, { provider: 'claude', effort: 'xhigh' }], labPanel: [], labPanelLines: 150, keepAwake: true, fullSync: false, spareWeek: true, quietInbox: false,
   models: {
     pool: 'claude',
     privateFolders: ['~/dev/clients/acme'],
@@ -517,16 +528,11 @@ const coordinatorRequest = process.env.TB_MOCK_COORDINATORS ? coordinatorDemo({
 }) : undefined;
 if (process.env.TB_MOCK_LIVE_PAGES) addLivePageDemo(process.env.TB_MOCK_LIVE_PAGES);
 // The experiments the mock's hello says are on: nested threads with
-// TB_MOCK_NESTED, and the done card's Archive menu with TB_MOCK_INBOX_GUESS.
+// TB_MOCK_NESTED, etc.
 function mockExperiments() {
   return [
     // TB_MOCK_NESTED_OFF keeps its demo threads with the experiment off.
     ...(process.env.TB_MOCK_NESTED && !process.env.TB_MOCK_NESTED_OFF ? ['nestedThreads'] : []),
-    ...(process.env.TB_MOCK_INBOX_GUESS ? ['inboxGuess'] : []),
-    // A live page's card, with TB_MOCK_LIVE_PAGES (addLivePageDemo).
-    ...(process.env.TB_MOCK_LIVE_PAGES ? ['livePages'] : []),
-    // The Recipes view, with TB_MOCK_RECIPES (addRecipesDemo).
-    ...(process.env.TB_MOCK_RECIPES ? ['recipes'] : []),
     ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
@@ -638,7 +644,7 @@ async function archiveRequest(method, p) {
   };
 }
 
-// TB_MOCK_RECIPES: the recipes experiment on, with recipes in every state
+// TB_MOCK_RECIPES: seeds sample recipes in every state (and their demo runs)
 // (docs/protocol/projects.md, "Recipes"): three on with a month of made-up runs, one
 // off, the rest not added. The ones that come with Threadbear use their
 // header pictures from runner/src/recipes; the rest have colours only.
@@ -742,7 +748,6 @@ function needRecipe(id) {
   return r;
 }
 async function recipeRequest(client, method, p) {
-  if (!process.env.TB_MOCK_RECIPES) throw rpcError(-32601, 'Recipes is an experiment that is off');
   // A moment's wait, as a busy runner's, so the spinners show.
   await new Promise((r) => setTimeout(r, Number(process.env.TB_MOCK_RECIPES_MS ?? 400)));
   switch (method) {
@@ -795,8 +800,8 @@ async function recipeRequest(client, method, p) {
   throw rpcError(-32601, `Unknown method ${method}`);
 }
 
-// TB_MOCK_LIVE_PAGES=<an .html file>: the livePages experiment on, and
-// demo_live_page, a thread whose reply shows that page as a live page.
+// TB_MOCK_LIVE_PAGES=<an .html file>: demo_live_page, a thread whose reply
+// shows that page as a live page.
 function addLivePageDemo(page) {
   const id = 'demo_live_page';
   const at = new Date(Date.now() - 5 * 60_000).toISOString();
@@ -835,13 +840,6 @@ const mockPr = {
 // threads it started, as in mockup sub-A. Only when asked, as it adds rows
 // other specs count.
 if (process.env.TB_MOCK_NESTED) addDemoNested();
-// Parts of a project (docs/protocol/projects.md, Projects, "Parts"): Photo sync as a
-// part of Threadbear, for features/projects.feature.
-if (process.env.TB_MOCK_PARTS) {
-  const photo = projects.find((p) => p.title === 'Photo sync');
-  const tb = projects.find((p) => p.title === 'Threadbear');
-  if (photo && tb) photo.parentId = tb.id;
-}
 // A big set for timing the Projects view (TB_MOCK_PERF_PROJECTS=<threads>):
 // that many threads over 80 projects, nearly all archived, the open ones
 // partly waiting on a card of asks, and a third of the projects with a
@@ -858,6 +856,10 @@ fs.writeFileSync(path.join(dataDir, 'secrets/runner-token'), token + '\n', { mod
 // as a deploy would, so the app's "Runner restarted" note has two to name.
 let runnerVersion = '0.0.0-mock';
 let restarts = 0;
+let restartEpoch = 0;
+// In-flight settings.update calls (may be waiting in jitter) so mock.* setup
+// overrides wait for earlier client edits instead of being overwritten by them.
+const pendingSettingsUpdates = new Set();
 const startedAt = iso();
 // A restart waiting for threads (mock.restartPending): { when, reason?,
 // resumeThreadId?, requestedAt, waitingFor: string[] }.
@@ -963,25 +965,44 @@ async function handle(client, { id, method, params = {} }) {
     // A new thread on mac-mini through this runner, as the relay files it.
     caller = { ...client, as: BRUCE };
   }
-  // THREADBEAR_MOCK_JITTER_MS: every request answered after a random wait up
-  // to this long, so answers can come back in a different order from the
-  // asks, as a busy real runner's can (features/tools/stress.mjs).
-  const jitter = Number(process.env.THREADBEAR_MOCK_JITTER_MS ?? 0);
-  // Not the specs' own mock.* calls: they set up a scenario in order, and a
-  // real runner never sees them.
-  if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
-  if (slow.ms > 0 && ['threads.send', 'threads.create', 'threads.update'].includes(method)) {
-    await new Promise((resolve) => setTimeout(resolve, slow.ms));
+  const epoch = restartEpoch;
+  const run = async () => {
+    // THREADBEAR_MOCK_JITTER_MS: every request answered after a random wait up
+    // to this long, so answers can come back in a different order from the
+    // asks, as a busy real runner's can (features/tools/stress.mjs).
+    const jitter = Number(process.env.THREADBEAR_MOCK_JITTER_MS ?? 0);
+    // Not the specs' own mock.* calls: they set up a scenario in order, and a
+    // real runner never sees them.
+    if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
+    if (slow.ms > 0 && ['threads.send', 'threads.create', 'threads.update'].includes(method)) {
+      await new Promise((resolve) => setTimeout(resolve, slow.ms));
+    }
+    // If the client disconnected or the runner restarted while this delayed
+    // request was waiting, drop it instead of mutating post-restart state or
+    // replying to a dead socket.
+    if (!method.startsWith('mock.') && (client.ws.readyState !== 1 || !clients.has(client) || restartEpoch !== epoch)) return;
+    const result = await dispatch(caller, method, params);
+    if (id !== undefined && id !== null) reply(client, id, result ?? {});
+    // Like the real runner: a client that says hello hears about a restart
+    // that's waiting, straight after the hello result.
+    if (method === 'hello' && pendingRestart) {
+      const onYou = pendingRestart.waitingFor.filter((id) => threads.get(id)?.summary.status === 'waiting').length;
+      notice(client, 'info', pendingMessage(pendingRestart.waitingFor.length, onYou));
+    }
+  };
+  if (method === 'settings.update') {
+    const pending = run();
+    pendingSettingsUpdates.add(pending);
+    try {
+      return await pending;
+    } finally {
+      pendingSettingsUpdates.delete(pending);
+    }
   }
-  const result = await dispatch(caller, method, params);
-  if (id !== undefined && id !== null) reply(client, id, result ?? {});
-  // Like the real runner: a client that says hello hears about a restart
-  // that's waiting, straight after the hello result.
-  if (method === 'hello' && pendingRestart) {
-    const onYou = pendingRestart.waitingFor.filter((id) => threads.get(id)?.summary.status === 'waiting').length;
-    notice(client, 'info', pendingMessage(pendingRestart.waitingFor.length, onYou));
-  }
+  return run();
 }
+
+let mockArtifacts;
 
 async function dispatch(client, method, p) {
   if (coordinatorRequest && (method.startsWith('coordinators.') || ['mock.coordinatorFinish', 'mock.coordinatorVerify', 'mock.coordinatorNotesChanged', 'mock.coordinatorAsk', 'mock.coordinatorTaskBoard'].includes(method))) {
@@ -989,6 +1010,49 @@ async function dispatch(client, method, p) {
     return coordinatorRequest(method, p);
   }
   switch (method) {
+    case 'mock.artifacts':
+      mockArtifacts = new Map();
+      return {};
+    case 'artifacts.manage': {
+      if (!mockArtifacts) return { available: false };
+      let entry = mockArtifacts.get(p.path) ?? null;
+      if (p.action === 'status') {
+        return {
+          available: true,
+          url: entry?.url ?? null,
+          visibility: entry?.visibility ?? null,
+          changed: false,
+        };
+      }
+      if (p.action === 'sync') {
+        const visibility = p.visibility === 'public' || p.visibility === 'private'
+          ? p.visibility
+          : entry?.visibility ?? 'private';
+        const url = entry?.url ?? 'https://example.test/a/mock-artifact';
+        entry = { url, visibility };
+        mockArtifacts.set(p.path, entry);
+        return { available: true, url: entry.url, visibility: entry.visibility, changed: true };
+      }
+      if (p.action === 'setVisibility') {
+        if (!entry || (typeof p.expected === 'string' && p.expected !== entry.url)) {
+          return { available: true, url: entry?.url ?? null, visibility: entry?.visibility ?? null, changed: false };
+        }
+        entry = { ...entry, visibility: p.visibility === 'public' ? 'public' : 'private' };
+        mockArtifacts.set(p.path, entry);
+        return { available: true, url: entry.url, visibility: entry.visibility, changed: true };
+      }
+      if (p.expected !== (entry?.url ?? null)) {
+        return { available: true, url: entry?.url ?? null, visibility: entry?.visibility ?? null, changed: false };
+      }
+      if (p.action === 'publish') {
+        const url = entry?.url ?? 'https://example.test/a/mock-artifact';
+        entry = { url, visibility: 'public' };
+        mockArtifacts.set(p.path, entry);
+        return { available: true, url: entry.url, visibility: entry.visibility, changed: true };
+      }
+      mockArtifacts.delete(p.path);
+      return { available: true, url: null, visibility: null, changed: true };
+    }
     case 'hello':
       // The Mac mini has two logins of its own and no pools, as the real one does,
       // so the pickers on its threads plainly aren't this Mac's.
@@ -1070,7 +1134,7 @@ async function dispatch(client, method, p) {
       if (oldRunner) throw rpcError(-32601, 'Method not found');
       validatePools(p.pools);
       // Saved ones are runner.json's, not the code default's.
-      pools = p.pools.map(({ id, title, accountIds, folders, icon }) => ({ id, title: title || id, accountIds, ...(folders?.length ? { folders } : {}), ...(icon ? { icon } : {}) }));
+      pools = p.pools.map(({ id, title, accountIds, folders, icon, backup }) => ({ id, title: title || id, accountIds, ...(backup ? { backup } : {}), ...(folders?.length ? { folders } : {}), ...(icon ? { icon } : {}) }));
       broadcast('pools.updated', { pools });
       return { pools };
     }
@@ -1357,13 +1421,18 @@ async function dispatch(client, method, p) {
       // A login named pins the thread; null pins it where it is; a pool id
       // puts it in that pool, moving it onto one of the pool's logins if
       // its own isn't in it.
-      if (p.accountId !== undefined || p.poolId === null) delete s.poolId;
+      // As the runner: pinned, a wait for the pool's room is over.
+      if (p.accountId !== undefined || p.poolId === null) {
+        delete s.poolId;
+        delete s.waitingForRoom;
+      }
       if (typeof p.poolId === 'string') {
         const pool = poolOf(p.poolId);
         if (!pool) throw rpcError(-32602, `no pool ${p.poolId}`);
         s.poolId = pool.id;
-        if (!pool.accountIds.includes(s.accountId)) {
-          const sameProvider = pickInPool(pool, s.provider);
+        const wantProvider = typeof p.provider === 'string' && p.provider ? p.provider : s.provider;
+        if (!pool.accountIds.includes(s.accountId) || providerOf(s.accountId) !== wantProvider) {
+          const sameProvider = pickInPool(pool, wantProvider);
           const next = sameProvider ?? pickInPool(pool);
           if (next) {
             if (providerOf(next) !== s.provider) {
@@ -2044,6 +2113,24 @@ async function dispatch(client, method, p) {
       for (const c of clients) if (c.authed && c.as === null) send(c, 'remoteThreads.updated', remoteThreads(c));
       return {};
     }
+    case 'starredModels.get': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      return { models: null, synced: false };
+    }
+    case 'starredModels.set': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (!Array.isArray(p.models) || !p.models.every((x) => typeof x === 'string')) throw rpcError(-32602, 'models must be a list of "<provider>:<id>" keys');
+      return { models: [...new Set(p.models)], synced: false };
+    }
+    case 'userPrefs.get': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      return { prefs: null, synced: false };
+    }
+    case 'userPrefs.set': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      const patch = p.patch && typeof p.patch === 'object' && !Array.isArray(p.patch) ? p.patch : {};
+      return { prefs: { ...patch, revs: {} }, synced: false };
+    }
     case 'runners.list':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       // With what each one's heartbeat says, for the Runners panel: mac-mini
@@ -2146,6 +2233,13 @@ async function dispatch(client, method, p) {
     case 'librarian.update':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       return projectRequest(method, p);
+    // Project tasks (docs/protocol/projects.md, "Tasks"): a canned list on the
+    // Threadbear demo project, kept in memory.
+    case 'tasks.list':
+    case 'tasks.create':
+    case 'tasks.update':
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      return taskRequest(method, p);
     // The Connectors gateway (docs/protocol/panels.md, "Connectors"): a made-up
     // one, with a service signed out so the panel and its dot show.
     // mock.connectors changes it.
@@ -2184,9 +2278,10 @@ async function dispatch(client, method, p) {
     case 'github.prAct': {
       await new Promise((resolve) => setTimeout(resolve, 400));
       if (p.action === 'close') mockPr.state = 'closed';
-      else if (p.action === 'reopen' || p.action === 'ready') {
+      else if (p.action === 'reopen') mockPr.state = 'open';
+      else if (p.action === 'ready') {
         mockPr.state = 'open';
-        if (p.action === 'ready') mockPrReadied = true;
+        mockPrReadied = true;
       }
       else if (p.action === 'merge') mockPr.state = 'merged';
       else if (p.action === 'comment') mockPr.activity = [...mockPr.activity, { kind: 'comment', author: 'mikecann', body: String(p.body ?? ''), at: iso() }];
@@ -2233,6 +2328,7 @@ async function dispatch(client, method, p) {
       if (p.keepAwake !== undefined) settings.keepAwake = Boolean(p.keepAwake);
       if (p.fullSync !== undefined) settings.fullSync = Boolean(p.fullSync);
       if (p.spareWeek !== undefined) settings.spareWeek = Boolean(p.spareWeek);
+      if (p.quietInbox !== undefined) settings.quietInbox = Boolean(p.quietInbox);
       const m = p.models ?? {};
       if (m.pool !== undefined) {
         if (m.pool !== null && !poolOf(m.pool)) throw rpcError(-32602, `No pool called ${m.pool}`);
@@ -2622,14 +2718,20 @@ async function dispatch(client, method, p) {
       broadcastSummary(t.summary.id);
       return { thread: t.summary };
     }
+    case 'mock.pools': {
+      if (Array.isArray(p.pools)) { validatePools(p.pools); pools = p.pools; }
+      broadcast('pools.updated', { pools });
+      return { pools };
+    }
     case 'mock.accounts': {
-      // Replaces the account list ({accounts}), or plays a runner from
+      // Replaces the account list ({accounts}), optional pools ({pools}), or plays a runner from
       // before step 4 ({old: true}: no usage, no clis.*) until {old: false}.
       if (Array.isArray(p.accounts)) accounts = p.accounts;
+      if (Array.isArray(p.pools)) pools = p.pools;
       if (typeof p.old === 'boolean') oldRunner = p.old;
       broadcast('accounts.updated', { accounts: publicAccounts() });
       if (!oldRunner) broadcast('pools.updated', { pools });
-      return { accounts: publicAccounts(), old: oldRunner };
+      return { accounts: publicAccounts(), pools, old: oldRunner };
     }
     case 'mock.summaryList':
       summaryListOverride = p.value;
@@ -2637,6 +2739,7 @@ async function dispatch(client, method, p) {
     case 'mock.restart':
       return restartNow(p);
     case 'mock.coordinatorExperiment': {
+      if (pendingSettingsUpdates.size) await Promise.allSettled([...pendingSettingsUpdates]);
       const experiment = settings.experiments?.find((e) => e.id === 'coordinators');
       if (!experiment) throw rpcError(-32601, 'The coordinator fixture is off.');
       experiment.on = Boolean(p.on);
@@ -2964,6 +3067,7 @@ const DEMO_ASKS = [
 /**
  * MOCK_SCRIPTED_TURNS names a JSON file of made-up turns, each
  * { match (a regex for the message) or answer (one for a question's answer), thinking, tools: [{ name, kind, title, input, result, ms }],
+ *   secret ({ label, reason, placeholder, at (the tool it comes before), declined, afterMs }: an ask_secret card the turn waits on),
  *   reply, chunk, chunkMs, end ({ needs, asks } or { needs, next }) }, played at a believable speed
  * instead of the canned answer. For recording the site's clips; nothing else sets it.
  */
@@ -3030,8 +3134,28 @@ async function playScripted(threadId, turnId, started, turn, interrupted) {
   if (turn.usage) scriptUsage(threadId, turn.usage);
   await sleep(turn.firstMs ?? 500);
   if (turn.thinking) persist(threadId, { type: 'reasoning', itemId: 'r_' + crypto.randomBytes(4).toString('hex'), text: turn.thinking }, turnId);
-  for (const tool of turn.tools ?? []) {
+  const tools = turn.tools ?? [];
+  for (let i = 0; i <= tools.length; i++) {
     if (interrupted()) break;
+    // `secret: { label, reason, placeholder, at, declined }`: an ask_secret card before
+    // tools[at] (0 if left out), and the turn waits for it. Declined, the turn ends with
+    // `declined` (or a line saying so) as its reply.
+    if (turn.secret && i === (turn.secret.at ?? 0)) {
+      const { label, reason = '', placeholder } = turn.secret;
+      const approvalId = 'sec_' + crypto.randomBytes(4).toString('hex');
+      persist(threadId, { type: 'secret.requested', approvalId, label, reason, ...(placeholder ? { placeholder } : {}) }, turnId);
+      setStatus(threadId, 'waiting', true);
+      t.approvalWaiters ??= new Map();
+      const answer = await new Promise((resolve) => t.approvalWaiters.set(approvalId, resolve));
+      setStatus(threadId, 'running', false);
+      if (answer.decision === 'deny') {
+        persist(threadId, { type: 'assistant.text', itemId: 'm_' + crypto.randomBytes(4).toString('hex'), text: turn.secret.declined ?? "OK, I've left it without one." }, turnId);
+        return finishTurn(threadId, turnId, started, 'completed');
+      }
+      await sleep(turn.secret.afterMs ?? 600);
+    }
+    const tool = tools[i];
+    if (!tool) break;
     const toolId = 'c_' + crypto.randomBytes(4).toString('hex');
     persist(threadId, { type: 'tool.call', itemId: toolId, name: tool.name ?? 'Bash', kind: tool.kind ?? 'command', title: tool.title, input: tool.input ?? { command: tool.title } }, turnId);
     await sleep(tool.ms ?? 700);
@@ -3331,6 +3455,7 @@ function restartNow(p) {
   const downMs = Number(p.downMs ?? 3000);
   const resumeId = p.resume?.threadId ?? pendingRestart?.resumeThreadId;
   if (resumeId) need(resumeId);
+  restartEpoch += 1;
   const oldVersion = runnerVersion;
   const newVersion = `0.0.0-mock+r${restarts + 1}`;
   const text = p.resume?.text ?? 'The runner restarted on release 20261027T101500Z-abc1234. Check that your change works, then carry on.';
@@ -3568,12 +3693,12 @@ function remoteThreads(client) {
 }
 
 
-// A box as RemoteRunner.box has it: its token's word only while its login
-// has none or a refused one.
+// A box as RemoteRunner.box has it: its login always, and its token's word
+// only while its login has none or a refused one.
 function boxView(b) {
   const token = cloudTokens.get(b.login);
   const need = !token ? 'none' : token.state === 'dead' ? 'dead' : undefined;
-  return { state: b.state, service: b.service, ...(need ? { token: need, login: b.login } : {}) };
+  return { state: b.state, service: b.service, ...(b.login ? { login: b.login } : {}), ...(need ? { token: need } : {}) };
 }
 
 function broadcastRemote() {
@@ -4028,6 +4153,51 @@ function addDemoSchedules() {
   }
 }
 
+// ---------------------------------------------------------------- project tasks
+
+let projectTasks;
+function demoTasks() {
+  const t = (n, title, state, extra = {}) => ({
+    id: `t_demo${String(n).padStart(4, '0')}`, number: n, projectId: 'p_3b1d9e20', type: 'task', title, state,
+    threadIds: [], order: n, by: 'agent', rev: 1, createdAt: iso(), updatedAt: iso(), ...extra,
+  });
+  return [
+    t(1, 'Pick a sidebar layout for tasks', 'todo', { type: 'question', by: 'librarian', options: [{ label: 'A' }, { label: 'B' }] }),
+    t(2, 'Make uploads resume after a crash', 'doing', { threadIds: ['demo_upload_resume'] }),
+    t(3, 'Resume from the last good chunk', 'done', { parentId: 't_demo0002', closedAt: iso() }),
+    t(4, 'Retry with backoff', 'todo', { parentId: 't_demo0002' }),
+    t(5, 'Relay keys', 'waiting', { owner: { kind: 'person', name: 'Wayne' } }),
+    t(6, 'Compare SQLite and plain files', 'todo', { threadIds: ['demo_sqlite_vs_files'] }),
+    t(7, 'Ship the release notes', 'done', { closedAt: iso() }),
+  ];
+}
+function tasksOf(projectId) {
+  projectTasks ??= demoTasks();
+  return projectTasks.filter((x) => !projectId || x.projectId === projectId);
+}
+function taskRequest(method, p) {
+  projectTasks ??= demoTasks();
+  if (method === 'tasks.list') return { on: true, tasks: tasksOf(p.projectId) };
+  let task;
+  if (method === 'tasks.create') {
+    needProject(p.projectId);
+    const n = Math.max(0, ...tasksOf(p.projectId).map((x) => x.number)) + 1;
+    task = { id: 't_' + crypto.randomBytes(5).toString('hex'), number: n, projectId: p.projectId, type: p.type ?? 'task', title: String(p.title ?? '').trim(), state: p.state ?? 'todo', threadIds: [], order: n, by: 'you', rev: 1, createdAt: iso(), updatedAt: iso() };
+    if (!task.title) throw rpcError(-32602, 'A task needs a title.');
+    projectTasks.push(task);
+  } else {
+    task = projectTasks.find((x) => x.id === p.taskId);
+    if (!task) throw rpcError(-32602, `No task ${p.taskId}.`);
+    if (p.rev !== undefined && p.rev !== task.rev) throw rpcError(-32000, `Task #${task.number} changed meanwhile. Load it again.`);
+    for (const key of ['title', 'type', 'state', 'details', 'answer']) if (p[key] !== undefined) task[key] = p[key];
+    if (p.state) task.closedAt = p.state === 'done' || p.state === 'dropped' ? iso() : undefined;
+    task.rev += 1;
+    task.updatedAt = iso();
+  }
+  broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
+  return { task };
+}
+
 // ---------------------------------------------------------------- projects
 
 function projectRequest(method, p) {
@@ -4062,8 +4232,6 @@ function projectRequest(method, p) {
       }
       if (p.state !== undefined) { project.state = p.state; project.stateUpdatedAt = iso(); }
       if (p.archived !== undefined) project.archived = Boolean(p.archived) || undefined;
-      // Parts (docs/protocol/projects.md, Projects, "Parts"): '' or null makes it its own.
-      if (p.parentId !== undefined) project.parentId = p.parentId || undefined;
       project.updatedAt = iso();
       if (p.title !== undefined) for (const s of membersOf(project.id)) { renameIn(s, project); broadcastSummary(s.id); }
       broadcastProjects();
@@ -4401,7 +4569,7 @@ function addDemoProjects() {
       { title: 'Admin', url: 'https://walkies.example.app/admin' },
       { title: 'App Store', url: 'https://apps.apple.com/app/walkies/id6700000000' },
     ],
-    // A task board from Notion (docs/protocol/projects.md, "Project tasks").
+    // A task board from Notion (docs/protocol/projects.md, "Notion task boards").
     notion: 'https://www.notion.so/Walkies-1a2b3c4d5e6f40718293a4b5c6d7e8f9',
     tasks: walkiesTasks(ago(2)),
   };
