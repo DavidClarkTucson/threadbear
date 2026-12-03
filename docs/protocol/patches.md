@@ -85,17 +85,16 @@ and video while it's out of sight.
 `items` gets `{ cwd, threadId, thread, sh }`, where `sh(command)` runs a command
 in `cwd` through a login shell and resolves with what it printed (it
 rejects on a non-zero exit, and on output over 16 MB rather than hand
-back part of it). For a project's patch trusted by its hash,
-`sh` runs from the folder holding `.threadbear/` instead, and only what
-trusting it covers (see "Trusting a folder's patches"); `cwd` is still
+back part of it). For a project's patch,
+`sh` runs from the folder holding `.threadbear/` instead, and only scripts
+approved with it (see "Trusting a repo's patches"); `cwd` is still
 where the thread is.
 
 To read the thread itself from a patch, read the file, not the runner:
 `$THREADBEAR_HOME/threads/<threadId>/events.ndjson` (one event per line,
 as `threads.events` returns them; `sh` has `THREADBEAR_HOME` set).
 `tb` from `sh` works in a home patch (`~/.threadbear/patches`) and is
-refused in a project's patch trusted by its hash (`tb` isn't on "The
-short list of shell"). Even where it works it calls back into the
+refused in a project's patch (`tb` isn't a script approved with it). Even where it works it calls back into the
 runner that's waiting on the patch, and fails now and then
 (`ECONNRESET`, "didn't prove itself in time" on a busy runner, 19 Nov).
 `sh` rejects only on a non-zero exit, and a pipe's is its last
@@ -134,7 +133,7 @@ written from data the thread's folder gave it.
 
 A hook is a command the runner runs by itself, so in a
 project's patch it's one script in the repo and plain words (see
-"Trusting a folder's patches"):
+"Trusting a repo's patches"):
 
 ```ts
   hooks: [
@@ -248,7 +247,13 @@ dashboards of two of a project's folders, each get their folder's name
 after it (`Convex · web`, or `Convex · apps/web` when the folder names are
 the same too), so their tabs and rail buttons say which is which. A
 file whose export doesn't fit is listed in `patches` with an `error` and
-gives nothing. A project's file only loads once it's trusted (below).
+gives nothing. A project's file only loads once you've trusted its
+repo's patches, once, like installing an editor extension: later edits
+and pulls load without asking, and an agent below Full access can't
+change them (see "Trusting a repo's patches"). It may import only files
+in its own `.threadbear` folder and Node's built-ins (`node:fs`), so put
+shared helpers in `.threadbear/patches/` (a file there that isn't a
+patch, such as `lib/x.ts`), not elsewhere in the repo or in a package.
 
 ### The Convex panel
 
