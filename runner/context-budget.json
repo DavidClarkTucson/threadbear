@@ -1,20 +1,20 @@
 {
   "claude": {
-    "instructions": 3584,
-    "tools": 42207,
-    "total": 45791
+    "instructions": 3572,
+    "tools": 42070,
+    "total": 45642
   },
   "codex": {
-    "instructions": 2131,
-    "tools": 42306,
-    "total": 44437
+    "instructions": 2119,
+    "tools": 42169,
+    "total": 44288
   },
   "worktreeInstructions": 654,
   "perTool": {
     "add_button": 1947,
     "ask_secret": 1326,
     "create_project": 1335,
-    "create_thread": 2636,
+    "create_thread": 2659,
     "delete_schedule": 267,
     "delete_thread": 445,
     "end_turn": 10639,
@@ -29,12 +29,12 @@
     "pin": 1120,
     "read_project": 379,
     "read_thread": 520,
-    "schedule_message": 3627,
+    "schedule_message": 3633,
     "send_message": 562,
     "show_options": 3571,
     "show_panel": 1400,
     "unpin": 300,
-    "update_project": 3124,
+    "update_project": 2816,
     "update_schedule": 1759,
     "update_thread": 1720,
     "wait_for_app_restart": 768
