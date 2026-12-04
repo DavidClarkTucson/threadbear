@@ -1765,11 +1765,7 @@ impl SettingsWindow {
 
     /// How the arrow keys move in text boxes (`arrowsReachEnds`, on to
     /// begin with on a Mac).
-    fn typing_section(
-        &mut self,
-        crumb: Option<SearchCrumb>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn typing_section(&mut self, crumb: Option<SearchCrumb>, cx: &mut Context<Self>) -> AnyElement {
         let on = self
             .app
             .upgrade()
