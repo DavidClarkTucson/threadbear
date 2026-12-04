@@ -200,4 +200,13 @@ test('a failing test defined in a helper counts against the test file that impor
   assert.deepEqual(JSON.parse(fs.readFileSync(report, 'utf8')).failed, ['test/uses.test.mjs']);
   assert.deepEqual(fs.readFileSync(failed, 'utf8').trim().split('\n').map((p) => path.basename(p)), ['uses.test.mjs']);
   assert.ok(!fs.readFileSync(passed, 'utf8').includes('uses.test.mjs'), fs.readFileSync(passed, 'utf8'));
+  // Run to the end too, so the file's own test passes after the helper's
+  // failed: still not passed. Node before 24.22 sends no entryFile.
+  const all = f.run(
+    `--test-reporter=${path.join(helpers, 'failed-files-reporter.mjs')}`, `--test-reporter-destination=${failed}`,
+    `--test-reporter=${path.join(helpers, 'passed-files-reporter.mjs')}`, `--test-reporter-destination=${passed}`,
+    'test/uses.test.mjs');
+  assert.equal(all.status, 1, all.out);
+  assert.deepEqual(fs.readFileSync(failed, 'utf8').trim().split('\n').map((p) => path.basename(p)), ['uses.test.mjs']);
+  assert.ok(!fs.readFileSync(passed, 'utf8').includes('uses.test.mjs'), fs.readFileSync(passed, 'utf8'));
 });
