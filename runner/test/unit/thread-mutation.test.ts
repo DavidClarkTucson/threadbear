@@ -70,8 +70,6 @@ describe('thread-mutation-authority', () => {
   }
 
   test('Auto interrupt of a Full thread goes to the user even when the card reviewer would allow it', async () => {
-    // This fork's Ask me later: an Auto thread isn't held on a card, so the call is
-    // refused and left in Permission requests for the user, without the reviewer.
     let reviews = 0;
     const h = makeHarness(undefined, {}, { models: { generate: async (p) => {
       if (p.feature === 'cardReviewer') reviews++;
@@ -82,11 +80,13 @@ describe('thread-mutation-authority', () => {
     const me = h.runner.create({ text: 'me', permissionMode: 'auto', accountId: 'claude-3' }).thread;
     h.adapter.last.init();
     const tool = buildThreadbearTools(h.runner, me.id).find((x) => x.name === 'interrupt_thread')!;
-    const out = await tool.handler({ threadId: target.id } as never, {});
-    assert.equal(out.isError, true);
-    assert.match(JSON.stringify(out.content), /left in their Permission requests/);
+    const p = tool.handler({ threadId: target.id } as never, {});
+    let card;
+    for (let i = 0; i < 50 && !card; i++) { await tick(); card = h.events(me.id).find((x) => x.type === 'approval.requested'); }
+    assert.ok(card && card.type === 'approval.requested');
     assert.equal(reviews, 0);
-    assert.equal(h.events(me.id).some((x) => x.type === 'approval.requested'), false);
+    h.runner.respondApproval({ threadId: me.id, approvalId: card.approvalId, decision: 'deny' });
+    await p;
     assert.equal(h.runner.get(target.id).status, 'running');
   });
 });
