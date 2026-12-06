@@ -301,6 +301,10 @@ pub(crate) struct MenuRow {
     enabled: bool,
     children: Vec<MenuRow>,
     separator: bool,
+    /// A small button at the line's right end while it's highlighted, doing
+    /// something else than the line: its symbol, tip and action (the
+    /// Hibernate presets' "Or if inbox empties").
+    trailing: Option<(&'static str, &'static str, MenuAction)>,
 }
 
 impl MenuRow {
@@ -313,6 +317,7 @@ impl MenuRow {
             enabled: true,
             children: vec![],
             separator: false,
+            trailing: None,
         }
     }
     pub(crate) fn separator() -> Self {
@@ -324,7 +329,17 @@ impl MenuRow {
             enabled: false,
             children: vec![],
             separator: true,
+            trailing: None,
         }
+    }
+    pub(crate) fn with_trailing(
+        mut self,
+        symbol: &'static str,
+        tip: &'static str,
+        action: MenuAction,
+    ) -> Self {
+        self.trailing = Some((symbol, tip, action));
+        self
     }
     pub(crate) fn disabled(mut self) -> Self {
         self.enabled = false;
@@ -343,6 +358,7 @@ impl MenuRow {
             enabled: true,
             children,
             separator: false,
+            trailing: None,
         }
     }
     /// A line of the new-thread box's Runs on menu: `star` marks the default
@@ -368,6 +384,7 @@ impl MenuRow {
             enabled: true,
             children: vec![],
             separator: false,
+            trailing: None,
         }
     }
     /// A folder on the runner a new thread will start on (Runs on's Folder).
@@ -380,6 +397,7 @@ impl MenuRow {
             enabled: true,
             children: vec![],
             separator: false,
+            trailing: None,
         }
     }
     /// Other… under it, to type a path on that Mac.
@@ -392,6 +410,7 @@ impl MenuRow {
             enabled: true,
             children: vec![],
             separator: false,
+            trailing: None,
         }
     }
 }
@@ -407,6 +426,9 @@ pub(crate) enum MenuAction {
     ShouldHaveShown,
     Wake,
     Hibernate(&'static str),
+    /// A preset, or the Inbox emptying if that comes first (the preset's
+    /// trailing button; docs/protocol/hibernation.md, "Or if inbox empties").
+    HibernateOrEmptyInbox(&'static str),
     HibernateUntilRestart,
     PickTime,
     WakeWhen,
@@ -1172,6 +1194,7 @@ impl Threadbear {
         &mut self,
         id: String,
         until_ms: i64,
+        or_empty_inbox: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1191,7 +1214,11 @@ impl Threadbear {
                 t.awaiting_app_restart = None;
                 t.awaiting_runs = None;
             },
-            json!({ "snoozedUntil": until }),
+            if or_empty_inbox {
+                json!({ "snoozedUntil": until, "wakeOnEmptyInbox": true })
+            } else {
+                json!({ "snoozedUntil": until })
+            },
             cx,
         );
         self.cheer_if_inbox_cleared(from_inbox, cx);
@@ -1499,6 +1526,7 @@ impl Threadbear {
             && matches!(
                 action,
                 MenuAction::Hibernate(_)
+                    | MenuAction::HibernateOrEmptyInbox(_)
                     | MenuAction::HibernateUntilRestart
                     | MenuAction::PickTime
                     | MenuAction::WakeWhen
@@ -1533,7 +1561,11 @@ impl Threadbear {
             MenuAction::Wake => self.wake_row(&id, cx),
             MenuAction::Hibernate(preset) => {
                 let until = rows::snooze_date(preset, &rows::local_now());
-                self.snooze_row(id, until, window, cx);
+                self.snooze_row(id, until, false, window, cx);
+            }
+            MenuAction::HibernateOrEmptyInbox(preset) => {
+                let until = rows::snooze_date(preset, &rows::local_now());
+                self.snooze_row(id, until, true, window, cx);
             }
             MenuAction::HibernateUntilRestart => self.snooze_until_restart(id, window, cx),
             MenuAction::PickTime => self.open_pick_time(id, window, cx),
@@ -1650,7 +1682,7 @@ impl Threadbear {
         rows.push(MenuRow::submenu(
             "Hibernate",
             "moon.zzz",
-            self.snooze_menu_rows(),
+            self.snooze_menu_rows(!t.is_remote()),
         ));
         if t.snoozed_until.is_some() {
             rows.push(MenuRow::item("Wake", "sun.max", MenuAction::Wake));
@@ -1756,11 +1788,24 @@ impl Threadbear {
     }
 
     /// `SnoozeMenuItems`/`SnoozeNSMenu`: the presets, then Pick a time and Wake when.
-    fn snooze_menu_rows(&self) -> Vec<MenuRow> {
+    /// `local`: a thread on this Mac's runner, which can also wake when the
+    /// Inbox empties (another runner's can't yet: hibernation.md, "Or if inbox empties").
+    fn snooze_menu_rows(&self, local: bool) -> Vec<MenuRow> {
         let now = rows::local_now();
         let mut items: Vec<MenuRow> = rows::snooze_presets(&now)
             .into_iter()
-            .map(|p| MenuRow::item(p.title, p.symbol(), MenuAction::Hibernate(p.id)))
+            .map(|p| {
+                let row = MenuRow::item(p.title, p.symbol(), MenuAction::Hibernate(p.id));
+                if local {
+                    row.with_trailing(
+                        "tray",
+                        rows::OR_EMPTY_INBOX_TIP,
+                        MenuAction::HibernateOrEmptyInbox(p.id),
+                    )
+                } else {
+                    row
+                }
+            })
             .collect();
         // Only while a restart is waiting, so a thread holding it up can go
         // away now and come back after (`app.restartPending`).
@@ -2016,7 +2061,8 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let menu_rows = self.snooze_menu_rows();
+        let local = self.threads.get(&id).is_some_and(|t| !t.is_remote());
+        let menu_rows = self.snooze_menu_rows(local);
         self.open_menu(Some(id), menu_rows, position, true, window, cx);
     }
 
@@ -2153,7 +2199,7 @@ impl Threadbear {
                     };
                     let id = id.clone();
                     entity
-                        .update(cx, |this, cx| this.snooze_row(id, ms, window, cx))
+                        .update(cx, |this, cx| this.snooze_row(id, ms, false, window, cx))
                         .ok();
                     true
                 })
@@ -2964,9 +3010,9 @@ impl Threadbear {
         )
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             let menu_rows = this.sort_menu_rows();
-            // As the Swift app's pull-down (a SwiftUI Menu) hangs: its
-            // edge a point left of the button's and 9 below it,
-            // measured off macOS 26's screen (features/tools/menu-shot.ts).
+            // As the Swift app's pull-down (a SwiftUI Menu) hung: its
+            // edge a point left of the button's and 9 below it, measured
+            // off macOS 26's screen (menu-shot.ts, gone with the Swift app).
             let button = this.sidebar.sort_button.get();
             let at = point(button.left() - px(1.), button.bottom() + px(9.));
             this.open_menu(None, menu_rows, at, false, window, cx);
@@ -3126,14 +3172,21 @@ impl Threadbear {
             .as_deref()
             .filter(|_| t.projects.as_ref().is_none_or(|ps| ps.is_empty()))
             .map(|id| (self.runner_icon_symbol(Some(id)), self.runner_place_of(id)));
+        // A project's coordinator wears the Projects list's ring, so it
+        // reads apart from the project's other threads when it reaches Inbox.
+        let coordinator = self
+            .coordinator_for_thread(&t.id)
+            .map(|c| c.state == threadbear_core::coordinators::State::Paused);
         let tile = render_tile(
             t,
             &look,
             behind,
             project_icon,
             runner_tile,
+            coordinator,
             if nested_row { NEST_TILE } else { TILE },
             p,
+            cx,
         );
         let offline = t
             .runner_id
@@ -3837,6 +3890,8 @@ impl Threadbear {
                 "mark": mark,
                 "trailing": tail.text,
                 "tile": tile,
+                // The ring round a coordinator's own tile, and whether it's grey.
+                "ring": self.coordinator_for_thread(&t.id).map(|c| if c.state == threadbear_core::coordinators::State::Paused { "paused" } else { "active" }),
                 "hoverButtons": hovered.then(|| mode.actions().iter().map(|a| self.row_action_tip(*a, t)).collect::<Vec<_>>()),
                 "runner": t.runner_id.as_deref().map(|id| self.runner_place_of(id)),
                 // Laid out within the part of the list that's showing (null
@@ -4063,14 +4118,22 @@ impl Threadbear {
 /// reads as Swift's cut-out does. `runner_tile`: another runner's thread with
 /// no project draws its machine's icon (a little larger, as a Mac mini is a
 /// flat box) in place of the folder, and names it in the tooltip.
+/// `coordinator`: a project coordinator's own thread, `Some(paused)`, gets
+/// the ring round its tile that the Projects list gives its project.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site, each argument a separate part of the row's look"
+)]
 fn render_tile(
     t: &ThreadSummary,
     look: &RowLook,
     behind: Hsla,
     project_icon: Option<&ProjectIcon>,
     runner_tile: Option<(&'static str, String)>,
+    coordinator: Option<bool>,
     tile_size: f32,
     p: &Palette,
+    cx: &App,
 ) -> impl IntoElement {
     // A nested thread's tile is smaller than its starter's (mockup sub-A).
     let scaled = move |n: f32| n * tile_size / TILE;
@@ -4078,6 +4141,11 @@ fn render_tile(
     let help = match &runner_tile {
         Some((_, place)) => format!("{place}, in {}", abbreviate_home(&t.cwd)),
         None => rows::tile_help(t),
+    };
+    let help = match coordinator {
+        Some(true) => format!("{help}'s coordinator, paused"),
+        Some(false) => format!("{help}'s coordinator"),
+        None => help,
     };
     let size = px(tile_size);
     let tinted = |content: AnyElement| {
@@ -4232,7 +4300,18 @@ fn render_tile(
                     .bg(behind),
             )
         })
-        .child(div().absolute().left_0().bottom_0().child(face))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .child(match coordinator {
+                    Some(paused) => {
+                        crate::projects::coordinator_ringed(face, tile_size, 2., paused, cx)
+                    }
+                    None => face,
+                }),
+        )
         .when_some(mark, |s, m| s.child(m))
 }
 
@@ -4641,6 +4720,17 @@ fn fill_menu(
         if let Some(symbol) = symbol {
             item = item.icon(symbol);
         }
+        if let Some((symbol, tip, action)) = row.trailing.clone() {
+            let (entity2, thread2) = (entity.clone(), thread.clone());
+            item = item.trailing(icons::symbol(symbol), tip, move |_, window, cx| {
+                let (thread, action) = (thread2.clone(), action.clone());
+                entity2
+                    .update(cx, |this, cx| {
+                        this.run_menu_action(thread, action, window, cx)
+                    })
+                    .ok();
+            });
+        }
         menu = menu.item(item);
     }
     menu
@@ -4759,8 +4849,11 @@ pub(crate) fn automation(
                 app.update(cx, |t, cx| t.hibernate_when(id.clone(), said, window, cx));
             } else {
                 let seconds = cmd["seconds"].as_f64().unwrap_or(3600.);
+                let or_empty = cmd["orEmptyInbox"].as_bool().unwrap_or(false);
                 let until = now_ms() + (seconds * 1000.) as i64;
-                app.update(cx, |t, cx| t.snooze_row(id.clone(), until, window, cx));
+                app.update(cx, |t, cx| {
+                    t.snooze_row(id.clone(), until, or_empty, window, cx)
+                });
             }
             Ok(json!(format!("ok {id}")))
         }
@@ -4892,6 +4985,21 @@ pub(crate) fn automation(
                                 break;
                             }
                         }
+                        // Sideways: a tick past the right of the review
+                        // strip beside the thread.
+                        if found.is_empty() {
+                            if let Some(strip) = app.read(cx).review_pane_strip(cx) {
+                                let pane = strip.bounds();
+                                if bounds.center().y >= pane.top()
+                                    && bounds.center().y <= pane.bottom()
+                                    && crate::settings_window::scroll_to_x(&strip, bounds)
+                                {
+                                    window.refresh();
+                                    window.render_frame(cx);
+                                    found = shown(window);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -4994,11 +5102,16 @@ pub(crate) fn automation(
                         .iter()
                         .find(|r| r.title == title)
                         .ok_or_else(|| format!("no row {title}"))?;
+                    // `trailing`: the line's button at its right end instead
+                    // (the Hibernate presets' "Or if inbox empties").
+                    let action = if cmd["trailing"].as_bool() == Some(true) {
+                        row.trailing.as_ref().map(|(_, _, a)| a.clone())
+                    } else {
+                        row.action.clone()
+                    };
                     (
                         m.thread.clone(),
-                        row.action
-                            .clone()
-                            .ok_or_else(|| format!("{title} has no action"))?,
+                        action.ok_or_else(|| format!("{title} has no action"))?,
                     )
                 };
                 app.update(cx, |t, cx| t.run_menu_action(thread, action, window, cx));

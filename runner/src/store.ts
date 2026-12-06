@@ -2,7 +2,7 @@ import type { HighlightState } from './highlights.ts';
 import type { CiRunsState } from './ci-runs.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { WaitingForRoom, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButton, ReviewDraft, EffortLevel, MessageOrigin, PanelRequest, PermissionMode, ThreadShare, PersistedEvent, Provider, ArchivedBy, ArchiveVerdict, Subagent, ThreadProject, ThreadSchedule, ThreadStartedBy, ThreadStatus, ImageRef, LooseEnd, ContextUsage, LabReviewLedger, ReviewFinding } from './protocol.ts';
+import type { WaitingForRoom, Ask, AskAnswer, NeedsWho, DesignReview, ReplyButton, ReviewDraft, EffortLevel, MessageOrigin, PanelRequest, PermissionMode, ThreadShare, PersistedEvent, Provider, ArchivedBy, ArchiveVerdict, Subagent, ThreadProject, ThreadSchedule, ThreadStartedBy, ThreadStatus, OutsideMark, ImageRef, LooseEnd, ContextUsage, LabReviewLedger, ReviewFinding } from './protocol.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { paths } from './config.ts';
 import type { WorktreeRecord } from './worktrees.ts';
@@ -17,13 +17,14 @@ export type LabLedger = LabReviewLedger & { delivered?: number; answered?: numbe
 // A reviewer's verdict: its findings, none when nothing holds up.
 export type ReviewVerdict = { findings: Pick<ReviewFinding, 'severity' | 'claim' | 'where' | 'case'>[] };
 
-export type QueuedSend = { helperRunId?: string; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number };
+export type QueuedSend = { helperRunId?: string; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true };
 
 // What thread.json holds: the public summary fields plus a few internal ones.
 // A report held for a thread from one it started (runner/nested.ts).
 // `ceiling`: the most access the starter may have when it's passed on
 // (runner/ceiling.ts).
-export type HeldReport = { from: string; text: string; at: string; ceiling?: PermissionMode };
+// `outside`: written while its sender read an email (runner/outside.ts).
+export type HeldReport = { from: string; text: string; at: string; ceiling?: PermissionMode; outside?: string };
 // An email kept for a thread's next turn (runner/mail.ts).
 export type HeldMail = { text: string; at: string };
 export type PressNote = { id: string; line: string; told?: { seq: number; inFlight?: boolean } };
@@ -61,10 +62,10 @@ export function cleanPresses(raw: unknown): PressNote[] | undefined {
 // summary and the start loop walk these for every thread: `presses: {}`,
 // then `queue: {}`, stopped the runner at every start (security review and
 // Muse's review of the fix, 11 Nov 2026, finding 96). True if it changed.
-const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries'];
+const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'pendingReview', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries'];
 const STRING_LISTS = ['reviewDeliveries', 'allowRules', 'pendingApprovals', 'projectsLeft', 'projectsTold', 'vaultTold', 'vaultViews', 'ruleNews'];
 const NUMBER_LISTS = ['interruptedMessages', 'withheldSeqs'];
-const OBJECTS = ['wakeCeiling', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
+const OBJECTS = ['wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
 const NESTED: [string, string, 'object' | 'string' | 'number'][] = [
   ['needs', 'asks', 'object'],
   ['needs', 'ticked', 'number'],
@@ -135,14 +136,21 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
   }
   // A lab review's ledger is read as its rounds and findings.
   if (isObject(rec.labReview) && !(typeof rec.labReview.rounds === 'number' && Array.isArray(rec.labReview.findings))) delete rec.labReview;
+  if (rec.reviewHeldForMike !== undefined && rec.reviewHeldForMike !== true) delete rec.reviewHeldForMike;
   if (isObject(rec.highlights) && !(Array.isArray(rec.highlights.items) && Array.isArray(rec.highlights.edited))) delete rec.highlights;
-  // A wait is on a thread, by its id.
-  if (Array.isArray(rec.waitingOn)) {
-    const waits = rec.waitingOn.filter((w) => typeof w.threadId === 'string' && typeof (w.title ?? '') === 'string' && (w.done === undefined || (isObject(w.done) && typeof (w.done.reply ?? '') === 'string' && typeof (w.done.why ?? '') === 'string')));
-    rec.waitingOn = waits;
+  // A wait is on a thread, by its id (both sleep waitingOn and in-flight pendingReview).
+  for (const field of ['waitingOn', 'pendingReview'] as const) {
+    if (!Array.isArray(rec[field])) continue;
+    const waits = rec[field].filter((w) => typeof w.threadId === 'string' && typeof (w.title ?? '') === 'string' && (w.done === undefined || (isObject(w.done) && typeof (w.done.reply ?? '') === 'string' && typeof (w.done.why ?? '') === 'string')));
     // A `by` that isn't one is dropped, and the wait counts as from the least (hibernation.ts, mayHear).
     // One saved by a thread in the old sandbox (`confined: true`) counts as the least too.
-    for (const w of waits) if (w.by !== undefined && !(isObject(w.by) && ['ask', 'plan', 'auto', 'full'].includes(w.by.mode) && (w.by as { confined?: unknown }).confined !== true)) delete w.by;
+    for (const w of waits) {
+      if (w.by !== undefined && !(isObject(w.by) && ['ask', 'plan', 'auto', 'full'].includes(w.by.mode) && (w.by as { confined?: unknown }).confined !== true)) delete w.by;
+      if (w.seq !== undefined && !(Number.isInteger(w.seq) && w.seq >= 0)) delete w.seq;
+      if (field === 'pendingReview') w.review = true;
+    }
+    if (field === 'pendingReview' && !waits.length) delete rec.pendingReview;
+    else rec[field] = waits;
   }
   // What it said last, which a wait on it carries.
   if (isObject(rec.finished) && rec.finished.reply !== undefined && typeof rec.finished.reply !== 'string') delete rec.finished.reply;
@@ -163,6 +171,10 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
     if (!ok) delete rec.wakeNews;
   }
   if (rec.title !== undefined && typeof rec.title !== 'string') rec.title = String(rec.title);
+  // A mark that isn't the shape the runner writes still marks it: the
+  // thread is held to less until Mike writes, never let off by a bad file.
+  if (rec.outside !== undefined && !(isObject(rec.outside) && typeof rec.outside.source === 'string' && rec.outside.source.trim() && typeof rec.outside.since === 'string')) rec.outside = { source: 'outside', since: '' };
+  if (rec.outsideAt !== undefined && typeof rec.outsideAt !== 'string') rec.outsideAt = '';
   return before !== undefined && JSON.stringify(rec) !== before;
 }
 
@@ -221,8 +233,16 @@ export type ThreadRecord = {
   explicitModel?: 'pickerId' | 'modelId' | 'unresolved';
   // The schedule accepts other models in its pool, including after a switch.
   modelFallback?: true;
-  // Authority the new-thread schedule had when it queued its first prompt.
+  // The most access it may have when its first message reaches its agent:
+  // what the thread or schedule that started it had (new-threads.ts,
+  // startCeiling). The name is from when only a schedule's had one.
   scheduleStartCeiling?: PermissionMode;
+  // The lowest ceiling of the messages in turns since its last completed
+  // one: words its agent may not have read (a turn that failed on a limit,
+  // the network or a restart before the model got to them). The runner's
+  // own carry-ons hold to it (runner/ceiling.ts, carryOnCeiling). Cleared
+  // when a turn completes.
+  carryCeiling?: PermissionMode;
   effort?: EffortLevel;
   modelInUse?: string; // full id the CLI ran the last turn on
   effortInUse?: EffortLevel; // the level the CLI reported for the last turn
@@ -278,10 +298,13 @@ export type ThreadRecord = {
   // work since), been archived or been deleted.
   // `until`: waits for something in particular, which the librarian
   // judges from its looks at that thread (met), not for any finish.
+  // `seq`: with `until`, that thread's last seq when the wait was asked for:
+  // only what it says after that counts (hibernation.ts, waitMet). None on
+  // a wait from before 3 Dec 2026, where all of it counts, as it did then.
   // `review`: the thread is a review of this one's change (runner/lab-review.ts).
   // `by`: the waiting thread's access when it said to wait (hibernation.ts,
   // mayHear): what it asked to hear isn't passed on once it has more.
-  waitingOn?: { threadId: string; title: string; until?: string; review?: true; by?: { mode: PermissionMode }; done?: { at: string; how: 'finished' | 'met' | 'archived' | 'deleted'; reply?: string; why?: string; verdict?: ReviewVerdict; edited?: string[] } }[];
+  waitingOn?: { threadId: string; title: string; until?: string; seq?: number; review?: true; by?: { mode: PermissionMode }; done?: { at: string; how: 'finished' | 'met' | 'archived' | 'deleted'; reply?: string; why?: string; verdict?: ReviewVerdict; edited?: string[]; outside?: string } }[];
   // Hibernating until Mike's app restarts onto what its turn landed
   // (wait_for_app_restart), not for him: sent as awaitingAppRestart, so the
   // app keeps it under Running. Cleared with the rest of a wait.
@@ -310,11 +333,22 @@ export type ThreadRecord = {
   // On a review thread: the verdict its end_turn gave (findings), for the
   // thread it reviewed.
   reviewVerdict?: ReviewVerdict;
+  // On a review thread: Mike stepped in (stopped it) or an authority/control-
+  // ceiling check held it for him, so automatic review cleanup must never
+  // archive it behind his back.
+  reviewHeldForMike?: true;
+  // In-flight automatic lab review waits (single reviewer or panel). Kept
+  // outside place.ts's SLEEP_FIELDS so waking the thread (an FYI message from
+  // another thread, a schedule, or a wake) never orphans the reviewer thread(s)
+  // or loses collected panel verdicts. Cleared when delivered, or abandoned
+  // when Mike writes, or when the thread is archived or deleted.
+  pendingReview?: ThreadRecord['waitingOn'];
   // A review a draining, restarting or stopping runner couldn't start (it
   // makes no threads), for the runner that adopts or loads this one to start.
   // `seq`: where that turn's events end, which its diff is read back from.
   labReviewOwed?: { turnId: string; seq?: number; reply?: string };
   snoozedByAgent?: true; // its snooze until a time was its agent's, not Mike's (place.ts)
+  wakeOnEmptyInbox?: true; // Mike's "or if inbox empties": the Inbox emptying wakes it before its time (inbox-empty.ts)
   snoozedAt?: string; // when it was last put away, for how long it slept; may be stale once awake
   woke?: { at: string; since?: string }; // woke by itself and not looked at yet (since = snoozedAt)
   archivedAt?: string;
@@ -349,6 +383,11 @@ export type ThreadRecord = {
   wakeCeiling?: { said: string; ceiling: PermissionMode };
   // Emails about its work, kept for its agent's next turn (runner/mail.ts).
   heldMail?: HeldMail[];
+  // Outside content started its agent's work without Mike since he last
+  // wrote, and when outside content last reached it so
+  // (docs/protocol/outside.md, "Outside content"; runner/outside.ts).
+  outside?: OutsideMark;
+  outsideAt?: string;
   starredAt?: string; // Mike starred it: the Starred section, oldest star first
   preview: string;
   lastSeq: number;
@@ -399,6 +438,10 @@ export type ThreadRecord = {
   queue: QueuedSend[];
   // User message seqs in the event log, saved by an early Stop for the next send.
   interruptedMessages?: number[];
+  // The ceilings of those saved messages that had one below Full (by seq):
+  // another thread's words, merged into Mike's next message only while the
+  // thread is still within them (withInterruptedMessages).
+  interruptedCeilings?: Record<string, PermissionMode>;
   // Which ordinary message carried saved rows, so an edit can undo delivery.
   messageRecoveries?: { seq: number; messages: number[] }[];
   pendingApprovals: string[];

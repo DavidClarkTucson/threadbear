@@ -32,6 +32,8 @@ export type StartSessionOptions = {
   model?: string;
   effort?: EffortLevel; // undefined: the model's own level
   permissionMode: PermissionMode;
+  // Starts with setOutside on (runner/outside.ts).
+  outside?: boolean;
   // Native session id. With resume=false it's pre-assigned to a brand new
   // session; with resume=true the CLI loads that session's transcript.
   // Codex assigns its own ids, so it ignores this when resume=false and
@@ -62,6 +64,9 @@ export type StartSessionOptions = {
   // local settings and gets these instead: the same settings without the
   // parts that run anything.
   untrustedProjectSettings?: Record<string, unknown>;
+  // Threadbear's self-updating main checkout (`release.checkout`), write-denied
+  // to restricted threads (`main-vouch.ts`).
+  followCheckout?: string;
   // Whether an edit of this file (absolute) changes code Threadbear runs
   // by itself: a patch, what a hashed patch covers, Claude settings and
   // what they name (code-writes.ts). Outside Full access such an edit
@@ -123,8 +128,9 @@ export type AdapterOutput =
   // A rate-limit reading for the session's account (D's UsageStore keeps
   // it). email and plan come with it when the CLI reports them.
   // aside: titles of windows shown but never deciding the login's room or
-  // its block (Gemini's Claude and GPT group: agy-usage.ts).
-  | { kind: 'limits'; windows: UsageWindow[]; blocked?: boolean; email?: string; plan?: string; resets?: UsageResets; aside?: string[] }
+  // its block (Gemini's Claude and GPT group: agy-usage.ts). blockedUntil
+  // (ms): when a block no window explains ends, as the CLI said.
+  | { kind: 'limits'; windows: UsageWindow[]; blocked?: boolean; blockedUntil?: number; email?: string; plan?: string; resets?: UsageResets; aside?: string[] }
   // The CLI got going, and the version of the process actually running this
   // session (not the one that created it) when it says one: Antigravity
   // doesn't, and a start that never says it got going counts as failed.
@@ -280,6 +286,10 @@ export interface AgentSession {
   setModel(model: string | undefined): Promise<void>;
   setEffort(effort: EffortLevel | undefined): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
+  // Outside content holds the thread back (runner/outside.ts): while on,
+  // calls to another server's tools that send or post ask first, whatever
+  // the mode. Claude only: Codex runs MCP tools without asking.
+  setOutside?(on: boolean): void;
   // From now on every tool call goes to the approval card's check, past
   // any allow rule the CLI loaded: a session started in Full with a
   // folder's untrusted permission rules, after the thread left Full, for
@@ -293,6 +303,13 @@ export interface AgentSession {
   // message hands it over with the refusal; where it cannot (ACP), the runner
   // keeps the logical turn open and sends the message as the next prompt.
   unreadMessage?(): boolean;
+  // The ids of the messages it has taken but not yet put to its agent in a
+  // turn, which will start at whatever mode it has by then: Codex holds one
+  // that comes while it starts, ACP one that comes during a turn, Claude's
+  // CLI one it queues behind a response it's still writing. The runner
+  // doesn't raise the thread above such a message's ceiling meanwhile
+  // (runner/ceiling.ts).
+  unstarted?(): string[];
   // Moves the session to another folder from its next turn, in the same
   // native session. Only on adapters with movesFolders.
   setCwd?(cwd: string): Promise<void>;

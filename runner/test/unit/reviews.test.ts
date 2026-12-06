@@ -324,10 +324,13 @@ test('an option keeps its shots and url, and old single-image options are unchan
   const {h,thread,source}=fixture();
   const {review}=h.runner.createReview(thread.id,{title:'Diagrams',options:[
     {id:'A',title:'Board',path:source,url:'http://localhost:5190/a',shots:[{path:source,title:'Mid-drag'},{path:source,title:'Detail'}]},
-    {id:'B',title:'Dossier',shots:[{path:source,title:'Overview'},{path:source}]},
+    {id:'B',title:'Dossier',shots:[{path:source,title:'Overview'},{path:source,note:'How it **sounds** when one lands.'}]},
     {id:'C',title:'Map',path:source},
   ]});
   const [a,b,c]=review.options;
+  // A shot's own note, for one that points at no part of a picture (Mike, 4 Dec).
+  assert.deepEqual(b.shots?.map(s=>s.note),[undefined,'How it **sounds** when one lands.']);
+  assert.deepEqual(a.shots?.map(s=>s.note),[undefined,undefined,undefined]);
   assert.equal(a.shots?.length,3);
   assert.equal(a.shots?.[0].image.path,a.image.path,'image is the first shot, for clients that show one');
   assert.deepEqual(a.shots?.map(s=>s.title),[undefined,'Mid-drag','Detail']);
@@ -530,9 +533,9 @@ test('a review page that is UTF-8 without saying so gets a charset in its copy',
 });
 
 // The bubbles leave the "Passed over:" line out by its wording, so theirs must match.
-test('the Mac, phone and GPUI bubbles know the passed-over line', () => {
+test('the phone and GPUI bubbles know the passed-over line', () => {
   const root=path.join(import.meta.dirname,'../../..');
-  for (const file of ['app/Sources/ThreadbearCore/Protocol/DesignReview.swift','ios/ThreadbearKit/Sources/ThreadbearKit/ReviewAnswer.swift','desktop/core/src/reducer/event.rs'])
+  for (const file of ['ios/ThreadbearKit/Sources/ThreadbearKit/ReviewAnswer.swift','desktop/core/src/reducer/event.rs'])
     assert.ok(fs.readFileSync(path.join(root,file),'utf8').includes(JSON.stringify(PASSED_OVER_TAIL)),file);
 });
 

@@ -27,7 +27,7 @@ export function gitProgram(): string {
 // `git worktree add`. Settings given with -c beat the repo's own, so these
 // turn it off (and the untracked cache, which feeds from it) whatever the
 // folder says. Every git the runner runs in a thread's folder goes through
-// these (docs/protocol/trust.md, "Trusting a folder's patches").
+// these (docs/protocol/trust.md, "Trusting a repo's patches").
 export const UNTRUSTED_GIT_CONFIG: readonly string[] = ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false'];
 
 // The arguments for `git -C <dir> ...args` with those settings first.
@@ -732,6 +732,10 @@ function execGit(dir: string, args: readonly string[], env: NodeJS.ProcessEnv, t
       const out = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout));
       resolve({ ok: !err, code, stdout: out.toString('utf8'), stderr: String(stderr), ...(bytes ? { bytes: out } : {}) });
     });
+    // A git that exits before reading its input (a refused repo, a failing
+    // batch) closes the pipe; the exit code and stderr say why, so the
+    // write's EPIPE mustn't become an uncaught error.
+    child.stdin?.on('error', () => {});
     child.stdin?.end(input);
   });
 }
@@ -990,7 +994,7 @@ function* objectChecks(roots: readonly string[], history: boolean): Generator<st
   for (let at = 0; at < objects.length; at += 32) {
     const batch = objects.slice(at, at + 32);
     const r = yield ['cat-file', '--batch', batch.join('\n') + '\n'];
-    if (!r.ok || !r.bytes) throw new Error('Cannot read the release objects for verification.');
+    if (!r.ok || !r.bytes) throw new Error(`Cannot read the release objects for verification: ${r.stderr.trim() || (r.ok ? 'git gave no output' : `git exited ${r.code}`)}`);
     const bytes = r.bytes; let pos = 0;
     for (const expected of batch) {
       const nl = bytes.indexOf(10, pos);
@@ -1097,7 +1101,9 @@ export async function verifyGitCheckout(dir: string, root: string): Promise<void
   const listed = await untrustedGit(dir, ['ls-tree', '-rz', '--full-tree', root], { bytes: true });
   if (!listed.ok || !listed.bytes) throw new Error('Cannot list the checked-out snapshot.');
   const parents = new Set<string>();
+  let checked = 0;
   for (const entry of UTF8.decode(listed.bytes).split('\0').filter(Boolean)) {
+    if ((++checked & 31) === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     const m = /^(100644|100755|120000|160000) (blob|commit) ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(entry);
     if (!m || !m[4]!.split('/').every((part) => part && part !== '.' && part !== '..' && !part.includes('\\'))) throw new Error('Invalid checkout path.');
     const parts = m[4]!.split('/'); let parent = dir;

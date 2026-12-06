@@ -49,7 +49,7 @@ thread_local! {
     static FRAME: Cell<u64> = const { Cell::new(0) };
 }
 
-fn frame_now() -> u64 {
+pub(crate) fn frame_now() -> u64 {
     FRAME.with(Cell::get)
 }
 
@@ -101,6 +101,9 @@ pub(crate) struct WebPanels {
     client: Option<Arc<Client>>,
     /// Links that left a panel for the browser, newest last (the dump's).
     left: Vec<String>,
+    /// A page of its own site a panel goes to once its page is made, by the
+    /// panel's key (`visit`).
+    visits: HashMap<String, String>,
     /// Whether something could be over the pages in the last frame.
     covered: bool,
 }
@@ -119,6 +122,7 @@ pub(crate) fn init(cx: &mut App) {
         renewing: HashSet::new(),
         client: None,
         left: Vec::new(),
+        visits: HashMap::new(),
         covered: false,
     });
     cx.set_global(Shared(entity.clone()));
@@ -408,15 +412,36 @@ fn sweep(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(panels) = panels(cx) else { return };
     let modal = window.has_active_dialog(cx) || window.has_active_sheet(cx) || popover;
-    let height = f32::from(window.viewport_size().height);
     // The kit's menus wherever they are, including ones the app doesn't
     // place itself (a panel tab's right-click menu is the dock's): without
     // them that menu opened behind the page (Mike, 13 Nov).
     let kit_menus = crate::media_view::open_menus(window, cx);
+    // A review beside the thread has a page's view of its own, placed by the
+    // same rules (review_window/pane.rs).
+    {
+        let under_kit_menu = Cell::new(false);
+        let covered = |b: Bounds<Pixels>| {
+            let menu_over = menu_at
+                .is_some_and(|at| at.x + px(300.) > b.origin.x && at.x < b.origin.x + b.size.width);
+            let kit_over = kit_menus.iter().any(|m| {
+                m.size.width <= px(0.)
+                    || (m.origin.x < b.origin.x + b.size.width
+                        && m.origin.x + m.size.width > b.origin.x)
+            });
+            under_kit_menu.set(under_kit_menu.get() || kit_over);
+            modal || menu_over || kit_over
+        };
+        crate::review_window::sweep_review_panes(frame, &covered, window, cx);
+        if under_kit_menu.get() {
+            crate::media_view::look_again_soon(window, cx);
+        }
+    }
+    let Some(panels) = panels(cx) else { return };
+    let height = f32::from(window.viewport_size().height);
     let mut covered_any = false;
     let mut kit_covered = false;
+    let mut story_flipped = false;
     for kept in &panels.read(cx).pages {
         let (mut stamp, mut b) = kept.drawn.get();
         if stamp != frame {
@@ -436,6 +461,7 @@ fn sweep(
                     && m.origin.x + m.size.width > b.origin.x)
         });
         let covered = modal || menu_over || kit_over;
+        let was_hidden = kept.page.hidden();
         covered_any |= covered && stamp == frame;
         kit_covered |= kit_over && stamp == frame;
         if stamp == frame
@@ -455,6 +481,16 @@ fn sweep(
         } else {
             kept.page.set_hidden(true);
         }
+        // A story's page coming or going changes the box's chip
+        // (story_chip.rs), which this frame has already drawn.
+        if was_hidden != kept.page.hidden()
+            && crate::story_chip::story_of(&kept.page.address(), &kept.page.title()).is_some()
+        {
+            story_flipped = true;
+        }
+    }
+    if story_flipped {
+        cx.defer(|cx| cx.refresh_windows());
     }
     if kit_covered {
         crate::media_view::look_again_soon(window, cx);
@@ -538,6 +574,9 @@ impl WebPanels {
                         }
                     }
                 });
+                if let Some(to) = self.visits.remove(&key) {
+                    page.visit(&to);
+                }
                 self.failed.remove(&key);
                 self.pages.push(Kept {
                     key,
@@ -568,9 +607,16 @@ impl WebPanels {
                 }
                 crate::open_gate::open_web(&url, cx);
             }
-            PanelEvent::Changed | PanelEvent::Focused => {}
+            PanelEvent::Changed => {
+                // A move to another story changes the box's chip (story_chip.rs).
+                if let Some(page) = self.page(key) {
+                    if crate::story_chip::moved(key, &page.address(), &page.title()) {
+                        cx.refresh_windows();
+                    }
+                }
+            }
+            PanelEvent::Focused => {}
         }
-        let _ = key;
         cx.notify();
     }
 
@@ -584,6 +630,69 @@ impl WebPanels {
         self.pages.retain(|k| k.key != key);
         self.failed.remove(key);
     }
+}
+
+/// The Storybook story on a url panel beside `thread` that's showing now,
+/// for the box's chip (story_chip.rs).
+pub(crate) fn story_beside(thread: &ThreadSummary, cx: &App) -> Option<crate::story_chip::Story> {
+    let panels = panels(cx)?;
+    let pool = panels.read(cx);
+    thread
+        .panels()
+        .into_iter()
+        .filter(|p| p.kind == "url" && p.convex.is_none())
+        .filter_map(|p| p.url)
+        .find_map(|url| {
+            [false, true].into_iter().find_map(|pinned| {
+                let page = pool.page(&page_key(url.clone(), pinned))?;
+                if page.hidden() {
+                    return None;
+                }
+                crate::story_chip::story_of(&page.address(), &page.title())
+            })
+        })
+}
+
+/// The thread's url panel on `url`'s site (scheme, host and port), so a
+/// link to it opens there rather than in the browser: a Storybook story
+/// beside the thread, say.
+pub(crate) fn panel_for_link(
+    thread: &ThreadSummary,
+    url: &str,
+) -> Option<threadbear_core::highlights::Panel> {
+    let want = threadbear_web::site(url)?;
+    thread
+        .panels()
+        .into_iter()
+        .filter(|p| p.kind == "url" && p.convex.is_none())
+        .find(|p| p.url.as_deref().and_then(threadbear_web::site).as_ref() == Some(&want))
+}
+
+/// Takes the url panel `panel_id` beside `thread` to `url`, a page of its
+/// own site, as a link in it would: now if its page is made, else once it
+/// is. Reload still goes back to the panel's own page.
+pub(crate) fn visit(thread: &ThreadSummary, panel_id: &str, url: &str, cx: &mut App) {
+    let Some(key) = thread
+        .panels()
+        .into_iter()
+        .find(|p| p.id == panel_id && p.kind == "url" && p.convex.is_none())
+        .and_then(|p| p.url)
+        .filter(|u| !u.trim().is_empty())
+    else {
+        return;
+    };
+    let Some(panels) = panels(cx) else { return };
+    panels.update(cx, |pool, _| {
+        if let Some(page) = pool.page(&pinned_key(&key)) {
+            page.visit(url);
+        }
+        match pool.page(&key) {
+            Some(page) => page.visit(url),
+            None => {
+                pool.visits.insert(key, url.to_owned());
+            }
+        }
+    });
 }
 
 /// show_panel's `reload` (`reloadRequested`): a url panel's page back to
@@ -1162,7 +1271,7 @@ fn running(
         State::Unavailable => {
             "There's no web runtime for this system yet, so this page opens in your browser."
         }
-        _ => "This page shows here once the web runtime is installed (Settings > General).",
+        _ => "This page shows here once the web runtime is installed (Settings > Advanced).",
     };
     Err(away(why, open, cx))
 }
@@ -1317,6 +1426,24 @@ pub(crate) fn bar_buttons(app: &Threadbear, panel_id: &str, cx: &mut App) -> Opt
             false,
             p,
             move |_| page.go_back(),
+        ));
+    }
+    // Pin notes on the page for the thread's box (panel_pins.rs).
+    if let (Some(page), Some(composer)) = (page.clone(), app.composers.get(&thread.id)) {
+        let key = page_key(url.clone(), pinned);
+        let on = crate::panel_pins::active(&key);
+        let composer = composer.downgrade();
+        row = row.child(bar_button(
+            "web-bar-pins",
+            if on { "paperplane" } else { "pin" },
+            if on {
+                "Send these notes to the message box".into()
+            } else {
+                "Pin notes on the page for the agent".into()
+            },
+            false,
+            p,
+            move |cx| crate::panel_pins::press(key.clone(), page.clone(), composer.clone(), cx),
         ));
     }
     if let Some(page) = page {
@@ -2193,7 +2320,7 @@ pub(crate) fn fill_pane_dump(
         )),
         _ => Some((
             "note",
-            "This page shows here once the web runtime is installed (Settings > General).".into(),
+            "This page shows here once the web runtime is installed (Settings > Advanced).".into(),
         )),
     };
     let mut web = serde_json::Map::new();
@@ -2261,6 +2388,12 @@ pub(crate) fn fill_pane_dump(
             if page.can_go_back() {
                 buttons.push("Back".into());
             }
+            // The pins' button, as the bar draws it (panel_pins.rs).
+            buttons.push(if crate::panel_pins::active(&url) {
+                "Send these notes to the message box".into()
+            } else {
+                "Pin notes on the page for the agent".into()
+            });
             buttons.push("Reload the panel's own page".into());
         }
         buttons.push("Open in browser".into());

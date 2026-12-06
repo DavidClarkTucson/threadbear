@@ -202,6 +202,9 @@ impl DockContent for Panels {
             if let Some(folder_icon) = t.folder_panel_icon(panel, cx) {
                 return Some(folder_icon);
             }
+            if let Some(review_icon) = t.review_panel_icon(panel, cx) {
+                return Some(review_icon);
+            }
         }
         if let Some(symbol) = panel_symbol(panel) {
             return Some(
@@ -286,6 +289,15 @@ impl DockContent for Panels {
         // A folder panel: Back (when drilled in), List/Icons, Open in Finder (folders.rs).
         if threadbear_core::highlights::folder_panel_path(panel).is_some() {
             return app.update(cx, |t, cx| t.folder_panel_buttons(panel, cx));
+        }
+        // A review beside its thread: the agent's marks, and its window
+        // (review_window/pane.rs).
+        if crate::review_window::review_panel_thread(panel).is_some() {
+            return app.update(cx, |t, cx| t.review_panel_buttons(panel, cx));
+        }
+        // The Usage panel: its settings in a menu (usage.rs).
+        if panel == USAGE {
+            return app.update(cx, |t, cx| t.usage_panel_buttons(cx));
         }
         if panel != MAIN {
             // A web panel's Back, Reload and Open in browser (web_panels.rs).
@@ -667,6 +679,7 @@ impl Threadbear {
             .or_else(|| self.pr_panel_title(panel))
             .or_else(|| self.file_panel_title(panel, cx))
             .or_else(|| self.folder_panel_title(panel, cx))
+            .or_else(|| self.review_panel_title(panel, cx))
         {
             return title;
         }
@@ -733,6 +746,7 @@ impl Threadbear {
             && crate::pinned_panels::pinned(panel).is_none()
             && threadbear_core::pull_requests::panel_url(panel).is_none()
             && !threadbear_core::highlights::is_preview_panel(panel)
+            && crate::review_window::review_panel_thread(panel).is_none()
     }
 
     /// `available` in `RootView.content`: Highlights, Files and a thread's own
@@ -752,6 +766,11 @@ impl Threadbear {
         // (pinned_panels.rs).
         if crate::pinned_panels::pinned(panel).is_some() {
             return self.pinned_owner(panel).is_some();
+        }
+        // A review's panel while its thread has one open beside it: one left
+        // in a saved layout by a quit has nothing to show.
+        if let Some(thread) = crate::review_window::review_panel_thread(panel) {
+            return crate::review_window::review_pane_is_open(thread, cx);
         }
         // GitHub PR, file and folder panels are always available while open in the dock.
         if threadbear_core::pull_requests::panel_url(panel).is_some()
@@ -948,6 +967,10 @@ impl Threadbear {
                         self.reopen_folder_panel(panel, cx);
                         continue;
                     }
+                    if crate::review_window::review_panel_thread(panel).is_some() {
+                        self.reopen_review_panel(panel, cx);
+                        continue;
+                    }
                 }
                 self.show_pane(panel, cx);
             }
@@ -995,6 +1018,7 @@ impl Threadbear {
         // panel's tabs update before saving so dragged-out panels are kept.
         self.thread_panels_layout_changed(&layout, cx);
         self.thread_tabs_layout_changed(&layout, cx);
+        self.review_panels_layout_changed(&layout, cx);
         self.settings.saved.dock_layout = serde_json::to_value(self.layout_for_save(&layout)).ok();
         self.save_settings_soon(cx);
         // A patch panel come into sight goes in ⌘K's Recent.
@@ -1282,7 +1306,7 @@ impl Threadbear {
         };
         let until =
             threadbear_core::sidebar::snooze_date(preset, &threadbear_core::sidebar::local_now());
-        self.snooze_row(id, until, window, cx);
+        self.snooze_row(id, until, false, window, cx);
     }
 
     /// A thread named from outside the list: the Inbox view, with its section
@@ -1814,9 +1838,15 @@ impl Threadbear {
         self.reload_shortcuts(std::fs::read_to_string(&path).ok(), cx);
         self.shortcuts_path = Some(path.clone());
         let name = path.file_name().map(std::ffi::OsStr::to_os_string);
-        let mut watch =
+        // A link (to a dotfiles folder, say) is changed where it points, which
+        // its folder here never hears: that one is still polled.
+        let linked = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+        let mut watch = if linked {
+            None
+        } else {
             crate::file_watch::FolderWatch::new(cx, move |this: &mut Threadbear, _, paths, cx| {
-                if !paths.iter().any(|p| p.file_name() == name.as_deref()) {
+                // No paths: its watch has just started (file_watch.rs).
+                if !paths.is_empty() && !paths.iter().any(|p| p.file_name() == name.as_deref()) {
                     return;
                 }
                 let Some(path) = this.shortcuts_path.clone() else {
@@ -1826,31 +1856,48 @@ impl Threadbear {
                 if now != this.shortcuts_text {
                     this.reload_shortcuts(now, cx);
                 }
-            });
+            })
+        };
         if let (Some(w), Some(folder)) = (watch.as_mut(), path.parent()) {
             w.set(&std::iter::once(folder.to_string_lossy().into_owned()).collect());
         }
-        // A link (to a dotfiles folder, say) is changed where it points, which
-        // its folder here never hears: that one is still polled.
-        let linked = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
-        if !linked && watch.as_ref().is_some_and(|w| !w.watching().is_empty()) {
-            self.shortcuts_files = watch;
-            return;
-        }
-        self.shortcuts_watch = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(600))
-                .await;
-            let now = std::fs::read_to_string(&path).ok();
-            let Ok(changed) = this.update(cx, |this, _| now != this.shortcuts_text) else {
-                break;
+        // Whether the folder could be watched is known once its watch has
+        // started, off the main thread (file_watch.rs): then one more look, for
+        // a change made while it started; if not, a look every 600 ms.
+        let watched = watch.as_ref().map(|w| w.watched());
+        self.shortcuts_files = watch;
+        self.shortcuts_watch = Some(cx.spawn(async move |this, cx| {
+            let heard = match watched {
+                Some(watched) => !watched.await.is_empty(),
+                None => false,
             };
-            if changed
+            if !heard
                 && this
-                    .update(cx, |this, cx| this.reload_shortcuts(now, cx))
+                    .update(cx, |this, _| this.shortcuts_files = None)
                     .is_err()
             {
-                break;
+                return;
+            }
+            loop {
+                if !heard {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(600))
+                        .await;
+                }
+                let now = std::fs::read_to_string(&path).ok();
+                let Ok(changed) = this.update(cx, |this, _| now != this.shortcuts_text) else {
+                    break;
+                };
+                if changed
+                    && this
+                        .update(cx, |this, cx| this.reload_shortcuts(now, cx))
+                        .is_err()
+                {
+                    break;
+                }
+                if heard {
+                    break;
+                }
             }
         }));
     }
@@ -2425,6 +2472,10 @@ impl Threadbear {
             // A folder open in its own panel (folders.rs).
             _ if threadbear_core::highlights::folder_panel_path(panel).is_some() => {
                 self.folder_panel_view(panel, ghost, window, cx)
+            }
+            // A design review beside its thread (review_window/pane.rs).
+            _ if crate::review_window::review_panel_thread(panel).is_some() => {
+                self.review_panel_view(panel, ghost, cx)
             }
             // Highlights, Files, Patches and a patch's own panels are sections of
             // the one pane beside the thread (highlights.rs), each its own panel

@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
 import { escapeRegExp, skipOnWindows } from '../helpers/platform.ts';
 import { checkSummary } from '../helpers/protocol-check.ts';
-import { claudeCommands, claudeCommandsKinds, claudeSettingsWithoutCommands, CLAUDE_PATCH_ID, indexOddity, setMaxWalkForTests } from '../../src/claude-trust.ts';
+import { claudeCommands, claudeCommandsKinds, claudeOptions, claudeSettingsWithoutCommands, CLAUDE_PATCH_ID, indexOddity, setMaxWalkForTests } from '../../src/claude-trust.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { aheadFails, lookAhead, type AheadLook } from '../../src/look-ahead.ts';
 import { RACY_MS, setRacyMsForTests } from '../../src/look-record.ts';
@@ -112,7 +112,17 @@ test('hooks with no env hash as they did before env was asked about, so trusting
   const stable = (v: unknown): string => Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v);
   const sha = (b: string | Buffer) => crypto.createHash('sha256').update(b).digest('hex');
   const line = `.claude/hooks/session-start.mjs ${sha(fs.readFileSync(path.join(dir, '.claude', 'hooks', 'session-start.mjs')))}`;
-  assert.equal(claudeCommands(dir, home)!.hash, sha(['threadbear-claude-1', stable(parts), line].join('\n')));
+  // Only the system folders on PATH, so whatever `bun` this Mac has (a
+  // wrapper script, or one in a folder the PATH check turns down) can't
+  // join the hash (forks' check-ups, 1 Dec 2026).
+  const savedPath = process.env.PATH;
+  process.env.PATH = ['/usr/bin', '/bin'].join(path.delimiter);
+  try {
+    assert.equal(claudeCommands(dir, home)!.hash, sha(['threadbear-claude-1', stable(parts), line].join('\n')));
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+  }
 });
 
 test("what's left while untrusted: project and local settings merged, without anything that runs, sets the environment or allows tools", () => {
@@ -1694,4 +1704,10 @@ test('a git index read to its checksum: one cut short, or with an extension runn
   // An extension whose size runs past the checksum.
   const ext = Buffer.concat([index.subarray(0, index.length - 20), Buffer.from('TREE'), Buffer.from([0, 0, 0x10, 0]), index.subarray(index.length - 20)]);
   assert.match(indexOddity(ext) ?? '', /end/);
+});
+
+test("a Full thread an email holds back counts its folder's grants, as an Auto one does (runner/outside.ts)", () => {
+  assert.equal(claudeOptions({ permissionMode: 'full' }).grants, false);
+  assert.equal(claudeOptions({ permissionMode: 'full', outside: { source: 'email', since: '2026-12-03T04:00:00Z' } }).grants, true);
+  assert.equal(claudeOptions({ permissionMode: 'auto' }).grants, true);
 });

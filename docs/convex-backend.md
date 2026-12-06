@@ -467,6 +467,14 @@ first. The lessons are Agent Archive's:
   keeps equal).
   Deploy and admin keys (`CONVEX_DEPLOY_KEY`, `adminKey`) are recognized by
   name, including values without digits or a recognizable token prefix.
+  Rules v3 (4 Dec 2026, found by `cut-safety-property.test.ts` and a cross-lab
+  review): a connection URL with a digit, dot or dash glued before its scheme
+  (`1.postgres://`), an empty user (`redis://:pw@host`) or an `@` in its
+  password, and a credential's name after a dot or bracket
+  (`obj?.accessToken = "..."`, `...password=`) were left as they were, and a
+  secret inside a quoted value under a harmless name
+  (`options="user=a password=..."`) went unread. A URL's password stops at
+  `?` and `#`, and `token===expected` isn't an assignment.
 - **One way up.** Agent Archive's tool output over 64 KB took a path the backend
   didn't scrub, and was never replaced. Here it's one wrapper on `ConvexSync.post`
   and a generic walk over every field, and the backend's `clean()` in each mutation.
@@ -647,7 +655,7 @@ everything else under 31 MB each. Calls: `sync:appendMessages` 31K,
 4.5K, `sync:setProjects` 1.6K, the rest under 1.5K each. Storage is 93%
 `messages` (55K rows; every message is kept). Push relay, schedule
 lease polling (`sync:schedules`, `sync:claimSchedule`) and project task
-reads are all small: Notion reads never touch Convex.
+reads are all small.
 
 What each cost comes from:
 

@@ -39,7 +39,10 @@ the requests above, so once a restart has begun `create_thread` and
 to another thread (or as a new thread's first message) start with a line
 saying which thread sent them, `[Sent by the agent in the thread "<title>"
 (<id8>)]` (on one line); the app draws such a message as a card from that
-thread rather than as Mike's. The `then` a thread's agent gives
+thread rather than as Mike's, folded to its first sentence until opened.
+`send_message` takes an optional `subject`, which the runner puts first,
+bold on a line of its own (asterisks taken out, one line, at most 120
+characters), so the folded line shows it. The `then` a thread's agent gives
 `move_thread` starts with `[Sent by the agent before moving to <folder>]`
 instead, and the app draws it as a card from the thread's own agent. The
 runner doesn't take either kind for Mike's: they leave reviews open and
@@ -102,9 +105,9 @@ caller starts or schedules gets the caller's mode, not `full`. A folder on a car
 really leads, links followed, and that's the folder used; one that leads
 elsewhere by the time Mike answers is refused (full access callers keep
 the path as written). `join_project`'s card shows the project's whole
-brief (title, folders, goals, state, notes, Notion board and its cards, links), and one
+brief (title, folders, goals, state, notes, links), and one
 that changed while the card was up is refused; `update_project` asks for
-the Notion board and links too. A project with a folder that's a link can't
+links too. A project with a folder that's a link can't
 be joined to such a thread this way at all, as the link can be pointed
 elsewhere after the card; Mike can do it himself. A message's sender line is
 on its card, one line, and goes as shown. A card shows every argument of the call whole, never a

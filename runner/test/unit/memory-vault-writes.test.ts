@@ -514,6 +514,10 @@ test('a thread started from one started from outside, or at another runner\'s re
   assert.equal(await threadTaint({ kind: 'thread', label: 'Agent', threadId: 'a' }, (id) => ({ startedBy: { kind: 'thread', label: 'Agent', threadId: id === 'a' ? 'b' : 'a' } })), 'outside', 'a loop');
   assert.equal(await threadTaint({ kind: 'thread', label: 'Agent', threadId: 'p' }, () => ({ startedBy: { kind: 'schedule', label: 'Schedule' } })), undefined);
   assert.equal(await threadTaint(undefined, () => undefined), undefined);
+  // Outside content reached it, or a thread it came from, with nobody
+  // watching (runner/outside.ts), even after Mike wrote there.
+  assert.equal(await threadTaint(undefined, () => undefined, { outsideAt: '2026-12-03T04:00:00Z' }), 'outside');
+  assert.equal(await threadTaint({ kind: 'thread', label: 'Agent', threadId: 'p' }, (id) => (id === 'p' ? { startedBy: { kind: 'schedule', label: 'Schedule' }, outsideAt: '' } : undefined)), 'outside');
 
   // Through the tool: the child of an email-started thread.
   const r = rig();
@@ -759,7 +763,7 @@ test("aliases: the brief follows them, one added later merges without a restart,
   assert.equal(vault.read('repos/~-dev-old-app/topics/o.md'), undefined);
   assert.match(vault.read('repos/~-dev-app/MEMORY.md')!, /topics\/o\.md/);
   // A thread still in the old folder is briefed from the new one.
-  assert.match(vault.briefFor({ cwd: path.join(home, 'dev', 'old-app'), home, projectIds: [] })!, /Repo Memory \(~-dev-app\)[\s\S]*old memory/);
+  assert.match(vault.briefFor({ cwd: path.join(home, 'dev', 'old-app'), home, projectIds: [] })!, /Repo Memory \(~-dev-app: repos\/~-dev-app\/MEMORY\.md\)[\s\S]*old memory/);
   assert.equal(vault.repoFolderFor(path.join(home, 'dev', 'old-app'), home), '~-dev-app');
 
   const loop = vaultAliasFolders({ '~/a': '~/b', '~/b': '~/c', '~/c': '~/a', '~/d': '~/a', '~/e': '~/f' }, path.resolve('/Users/alex'));
