@@ -65,7 +65,7 @@ Feature: The slash command palette
     And the palette is closed
     And the transcript doesn't show my message "then tidy it with"
 
-  @composer.slash @swift-pending
+  @composer.slash
   Scenario: A start-only skill partway through a message is shown dimmed
     When I type "then tidy it with /shi" in the composer
     Then the palette's commands are "/ship"
@@ -74,7 +74,7 @@ Feature: The slash command palette
     And the palette's details have the buttons "Move to start"
     And the palette's details say "This skill only runs at the start of a message. Picking it moves it there, with your words after it."
 
-  @composer.slash @swift-pending
+  @composer.slash
   Scenario: Return on a start-only skill partway through moves it to the start, unsent
     When I type "then tidy it with /shi" in the composer
     And I press Return
