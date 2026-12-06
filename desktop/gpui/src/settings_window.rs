@@ -1445,6 +1445,7 @@ impl SettingsWindow {
     /// (`closeShortcut`, Allow to begin with): a row of the Quitting section.
     fn close_shortcut_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
         use crate::settings::CloseShortcut;
+        use gpui_kit::component::menu::DropdownMenu as _;
         let current = self.app.upgrade().map_or(CloseShortcut::Allow, |a| {
             a.read(cx).settings.close_shortcut()
         });

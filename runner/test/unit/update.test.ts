@@ -1404,6 +1404,15 @@ test("a build leaves its checks out when a landing passed them at that commit, a
   assert.deepEqual(skipped, [false]);
 });
 
+test('the follower compares the same release paths deploy.mjs records, or it rebuilds the same commit for ever', async () => {
+  const { RELEASE_PATHS } = await import('../../src/update.ts');
+  const deploy = fs.readFileSync(new URL('../../scripts/deploy-git.mjs', import.meta.url), 'utf8');
+  const m = deploy.match(/const RELEASE_PATHS = (\[[^\]]*\]);/);
+  assert.ok(m, 'deploy.mjs has RELEASE_PATHS');
+  const recorded = JSON.parse(m[1].replace(/'/g, '"')) as string[];
+  assert.deepEqual([...RELEASE_PATHS].sort(), [...recorded].sort());
+});
+
 test('beforeBuild runs ahead of deploy and its failure does not stop the build', async () => {
   const order: string[] = [];
   const h = harness({}, {

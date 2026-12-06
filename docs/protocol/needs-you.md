@@ -46,8 +46,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   to three) are where to go to do it or judge it, `{ title, url }`: a web
   page (`http(s)://`), a file or folder on Mike's Mac (`file://`, an
   absolute or `~` path), or `review:<id>`, one of the thread's design
-  reviews (the id `show_options` returned, letters, digits and dashes);
-  anything else is dropped. The app shows a
+  reviews (the id `show_options` returned, letters, digits and dashes), or
+  `thread:<id>` (a whole id); anything else is dropped. The app shows a
   picture, PDF, text file or page in the pane, opens a review's window as
   its card does, and opens anything else (a
   folder, a `.tandem` project) in its own app. A review link has no
@@ -155,8 +155,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   form. Claude's CLI ends the turn at an accepted `end_turn` only with
   bullets, so today's form answers, reading either form's asks: under one
   reply, a call in the older form is told "Stop here" if its message is
-  already written (`oneReplyAlreadyWritten`, so the Stop hook doesn't ask
-  for another and its bullets don't replace it) and to write its reply if
+  already written (`oneReplyAlreadyWritten`: no Stop hook ask, no bullets in
+  its place, and "Done." alone to the CLI's no-visible-output nudge) and to write its reply if
   not. With One reply off, a one-reply call is refused until it has
   written a message (`NO_REPLY`). Claude's server lists today's form but
   lets any arguments through its own validation, so the handler does the
@@ -174,17 +174,17 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   left out. Called again, it's taken as it is. Nothing reaches the app. It
   can't tell whether the turn tried, as turns are busy with other work, so it
   asks; and it can't see a hand-over written as plain prose off the card.
-- **A card in plain words.** A card with answers to pick from is refused once
-  in ten cards that ask (`PLAIN_CARD_EVERY`, sooner after a compaction or an edit), with an error result that starts `Not ended: read this card as
-  the user will` (`plainCardNudge`), asking the agent to reread its question,
-  labels and `does` lines as someone who hasn't seen its working or the files
-  it links, and reword any name it coined. Called again, it's taken as it is.
-  A card that links a show_options review (`review:`) is left alone, as
-  lettered mockups are fine there. Nothing reaches the app. It's a note, not
-  a line in the description: in replays of cards Mike couldn't follow, the
-  line changed nothing and the note rewrote every one.
+- **A card in plain words.** A card with answers to pick from, or a Done card (`needs:
+  "nothing"`) with `next` rows, is refused once in ten cards (`PLAIN_CARD_EVERY`), starting
+  `Not ended: read this card as the user will` (`plainCardNudge`), asking the
+  agent to reread its question, labels and `does` lines (or its `next` rows,
+  hours later with the thread forgotten: no jargon, coined names, unexplained
+  follow-ups, or filler) and reword them plainly. Called again, it is taken as
+  it is. A card linking `review:` is left alone (lettered mockups are fine). Nothing
+  reaches the app. It's a note, not a description line: in replays of cards Mike
+  couldn't follow, the line changed nothing and the note rewrote them.
 - **Done in a project still going.** A Done card (`needs: "nothing"`) in a
-  thread Mike started (no `startedBy`) that's in a project not archived, with asks or follow-ups from earlier cards nobody answered that no earlier note listed (`notYetNoted`), is
+  thread Mike started (no `startedBy`) that's in a project not archived is
   refused once a turn, with an error result that starts `Not ended: this
   card says Done, and this thread is part of a project that isn't finished`
   (`projectStepNudge`). It quotes the project's state (first 400
@@ -205,8 +205,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   out don't count towards the ten. A project it can't read within 2 seconds
   is left out. Since 23 Nov 2026 it's also left alone while something will
   run the thread again: a background job or sub-agent of its own still
-  going, or a schedule sending to it that isn't paused or finished. Called again, it's taken as it is. Since 20 Nov
-  2026: the calendar site's thread said Done twice with its project's state
+  going, or a schedule sending to it that isn't paused or finished. The same card sent again (needs, asks and next unchanged) is refused again (`sameCardAgain`, `SAME_CARD_PROJECT`) until `update_project` goes through. Since 20 Nov 2026: the calendar site's thread said Done twice with its project's state
   saying "Next is Peter's review of the live site" and three follow-ups
   never answered, and Mike nearly archived it. He didn't want old questions
   carried onto cards by rule, as some no longer apply.
@@ -333,7 +332,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   9.
 - **Once a turn, or once a message.** A second `end_turn` after an accepted
   one in the same turn is refused ("Already ended") and changes nothing; Opus
-  once sent its card four times. A `user.message` since then opens the turn
+  once sent its card four times. On Claude any other tool after it is refused too, by a PreToolUse hook (`AFTER_END_TURN`),
+  until a message or wake note is handed over (1 Dec 2026: a second reply buried the first). A `user.message` since then opens the turn
   again, as it's owed an answer of its own (a message sent during a call that
   came back accepted counts, since the agent can't have read it), so that
   message's `end_turn` is taken and its card replaces the last. The other

@@ -647,8 +647,9 @@ shown on the composer (the box you type in) and changed by clicking it.
   A prefix rule never covers a command that chains, pipes or redirects.
   Allow once tells the thread to try again and lets that one call through.
   Keep blocking changes nothing. A card of the kind that always comes to
-  you, or an edit to a file Threadbear runs as code, can only be allowed
-  once, and only on a Mac. The rules are kept in `asks-later.json` in the
+  you (steering a thread with more access, lasting permissions) still
+  comes to you at once, as a card; an edit to a file Threadbear runs as
+  code can only be allowed once, and only on a Mac. The rules are kept in `asks-later.json` in the
   data folder.
   With `"defaults": { "alwaysAuto": true }` in `runner.json`, every new
   Claude thread starts in Auto, whatever mode it was started with: Full
@@ -715,7 +716,15 @@ access it was allowed at. If you raise the other thread before it arrives
 another Mac, a schedule it set up for that thread), its agent doesn't get
 it: the thread comes to Needs you with a note saying what wasn't passed on
 and where to read it, and a repeating schedule pauses until you resume it
-(resuming it, or Run now, is your OK).
+(resuming it, or Run now, is your OK). A project's brief works the same way:
+what such a thread changed in it with no card (no thread with more access
+was in the project then) isn't put in the instructions of a thread with
+more access, one you raise or put in the project later. That thread is told
+the brief as it last stood at its access, with what you and threads with
+that access changed since, and a line saying `read_project` has the newer
+one. Once you've rewritten in the app what the other thread wrote, every
+thread is told the brief whole again. And a thread you lower
+while it's starting a thread or setting up a schedule makes neither.
 
 A card shows the whole command. On the phone, one that's too long to read
 there in full, one with anything but plain ASCII in it (an accent, an
@@ -2712,7 +2721,10 @@ thread button on a tab BrowserBear has marked for an agent uses it). Another
 app can start a thread for you with `threadbear://new?text=<words>`, plus
 `project=<id>` and `folder=<one of its folders>` on the Mac: the new-thread
 box opens with the words in it, in that project and folder if this Mac has
-them, and nothing is sent until you press Send. The iPhone app takes the same
+them, and nothing is sent until you press Send. On the Mac, `context=<more>`
+adds more words after a blank line, and control and hidden direction
+characters are taken out, so what's in the box is all Send carries. The
+iPhone app takes the same
 link and opens its New thread sheet with the words (Earshot's Ask Claude
 button uses it to start a thread that works out who a voice was). The desktop
 app also takes `threadbear://settings`, which opens Settings on General, and

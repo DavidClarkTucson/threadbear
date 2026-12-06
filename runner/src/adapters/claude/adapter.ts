@@ -25,7 +25,7 @@ import { codeWriteNote, codeWriteReason, runsAsCodeByName, type CodeWrite } from
 import path from 'node:path';
 import { RUNNER_VERSION } from '../../config.ts';
 import { stripModelSuffix } from '../../accounts.ts';
-import { END_TURN_FULL_NAME, END_TURN_NUDGE, endTurnMessageStands, endTurnWantsReply, needsFromTool, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, missingLinksNudge, owedReplyAfterCompact, replyAsks, replyAsksNudge, WakeRead } from '../../needs.ts';
+import { END_TURN_FULL_NAME, END_TURN_NUDGE, endTurnMessageStands, endTurnWantsReply, needsFromTool, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, AFTER_END_TURN, missingLinksNudge, owedReplyAfterCompact, replyAsks, replyAsksNudge, WakeRead } from '../../needs.ts';
 import { missingFileLinks } from '../../highlights.ts';
 import { CLAUDE_COORDINATOR_BUILTINS, HELPER_REPORT, coordinatorTool, isHelperQuestionTool } from './coordinator.ts';
 import { shareClaudeHome } from '../../claude-home-share.ts';
@@ -483,8 +483,8 @@ function sessionOptions(opts: StartSessionOptions, deps: ClaudeAdapterDeps, oneR
     // Always allowed so "Ask before edits" can be switched off mid-session.
     allowDangerouslySkipPermissions: true,
   };
-  // Native Claude Code defaults to Bash for search. Name Grep and Glob
-  // as available tools without pre-approving them via allowedTools.
+  // Kept in step with ClaudeSession's own options (its constructor), which
+  // also adds the sandbox; a ping refuses every tool, so it needs none.
   if (opts.coordinator?.role === 'coordinator') options.tools = [...CLAUDE_COORDINATOR_BUILTINS];
   const servers = deps.mcpServersFor?.(opts.threadId, { coordinator: opts.coordinator?.role === 'coordinator' });
   if (servers && Object.keys(servers).length) options.mcpServers = servers;
@@ -542,6 +542,9 @@ class ClaudeSession implements AgentSession {
   // the turn now ending called it (a taken call, from the PostToolUse hook).
   private hasEndTurn = false;
   private endTurnTaken = false;
+  // Something for the agent to act on came after the taken end_turn (a
+  // message handed over, a wake note), so its tools are its own again.
+  private freedAfterEnd = false;
   // askBeforeEveryTool was called.
   private askEvery = false;
   // One reply: whether this session's end_turn is that kind, and whether
@@ -591,7 +594,7 @@ class ClaudeSession implements AgentSession {
     this.sink = sink;
     this.deps = deps;
     this.mode = opts.permissionMode;
-    this.normalizer = new ClaudeNormalizer(fileContext(opts.cwd, opts.mediaDir, opts.blobsDir));
+    this.normalizer = new ClaudeNormalizer(fileContext(opts.cwd, opts.mediaDir, opts.blobsDir, undefined, opts.account.configDir));
     this.exitPromise = new Promise((r) => (this.resolveExit = r));
   }
 
@@ -617,6 +620,15 @@ class ClaudeSession implements AgentSession {
     const options: Options = {
       ...sessionOptions(opts, deps, this.oneReply),
       ...(this.secretsSandbox ? { sandbox: this.sandboxSettings() } : {}),
+      systemPrompt: { type: 'preset', preset: 'claude_code', ...(opts.instructions ? { append: opts.instructions } : {}) },
+      includePartialMessages: true,
+      thinking: { type: 'adaptive', display: 'summarized' },
+      // Backups of the files the session's tools change, so an edit of an
+      // earlier message can put them back (rewind below).
+      enableFileCheckpointing: true,
+      permissionMode: sdkPermissionMode(opts.permissionMode),
+      // Always allowed so "Ask before edits" can be switched off mid-session.
+      allowDangerouslySkipPermissions: true,
       canUseTool: (name, input, o) => this.canUseTool(name, input, o),
       // The CLI says which effort level a turn ran at (after its own
       // defaults and any downgrade) only through hooks; Stop fires once a
@@ -653,7 +665,25 @@ class ClaudeSession implements AgentSession {
       abortController: this.abort,
       spawnClaudeCodeProcess: groupSpawner(deps.registry, deps.log, (line) => this.stderr(line), opts.threadId),
     };
-    this.hasEndTurn = opts.coordinator?.role === 'helper' ? false : Object.keys(options.mcpServers ?? {}).some((k) => END_TURN_FULL_NAME.startsWith(`mcp__${k}__`));
+    // Native Claude Code defaults to Bash for search. Name Grep and Glob
+    // as available tools without pre-approving them via allowedTools.
+    if (opts.coordinator?.role === 'coordinator') options.tools = [...CLAUDE_COORDINATOR_BUILTINS];
+    const servers = deps.mcpServersFor?.(opts.threadId, { coordinator: opts.coordinator?.role === 'coordinator' });
+    if (servers && Object.keys(servers).length) options.mcpServers = servers;
+    this.hasEndTurn = opts.coordinator?.role === 'helper' ? false : Object.keys(servers ?? {}).some((k) => END_TURN_FULL_NAME.startsWith(`mcp__${k}__`));
+    // Any tool after a taken end_turn (onAfterEndTurn): only on a session
+    // with end_turn, so the rest make no round trip per call. Last, so the
+    // other hooks keep their places.
+    if (this.hasEndTurn) options.hooks?.PreToolUse?.push({ hooks: [async (input: HookInput) => this.onAfterEndTurn(input)] });
+    if (opts.model) options.model = opts.model;
+    const effort = claudeEffort(opts.effort);
+    if (effort) options.effort = effort;
+    // The never-ask tools go in as allow rules too, so the CLI lets them
+    // through before its own checks (Auto's classifier included) rather
+    // than relying on canUseTool being reached. They're not the thread's
+    // rules, so they're never saved with them.
+    const allowed = [...(opts.allowRules ?? []).filter((r) => !isTbPrefixRule(r)), ...[...(deps.neverAsk ?? [])].filter((n) => !deps.alwaysAsk?.has(n))];
+    if (allowed.length) options.allowedTools = [...new Set(allowed)];
     if (opts.resume) {
       options.resume = opts.sessionId;
       if (opts.resumeAt) options.resumeSessionAt = opts.resumeAt;
@@ -748,6 +778,7 @@ class ClaudeSession implements AgentSession {
 
   private forgetEndTurn(): void {
     this.endTurnTaken = false;
+    this.freedAfterEnd = false;
     this.wroteAfterEnd = false;
     this.messageStands = false;
     this.pastEndTurn = false;
@@ -755,6 +786,20 @@ class ClaudeSession implements AgentSession {
     this.doneCard = false;
     this.replyAfterEnd = '';
     this.replyBlocks.clear();
+  }
+
+  // A tool call after the turn's end_turn was taken: the card and reply are
+  // set, and work done now lands out of sight or buries the reply. On 1 Dec
+  // 2026, in David Clark's fork, an agent called ShareOnboardingGuide after
+  // its end_turn and wrote a second reply, which took the place of its
+  // "edits done" report. end_turn itself still goes through (adding archive
+  // or snooze, or a card the Stop hook reopened: forgetEndTurn), as does a
+  // sub-agent's call, and anything once a message or wake note has come in.
+  private onAfterEndTurn(input: HookInput): { hookSpecificOutput?: { hookEventName: 'PreToolUse'; permissionDecision: 'deny'; permissionDecisionReason: string } } {
+    if (input.hook_event_name !== 'PreToolUse' || !this.hasEndTurn || !this.endTurnTaken || this.freedAfterEnd) return {};
+    const call = input as { tool_name?: string; agent_id?: string };
+    if (call.agent_id || call.tool_name === END_TURN_FULL_NAME) return {};
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: AFTER_END_TURN } };
   }
 
   private onEndTurn(input: HookInput): Record<string, never> {
@@ -971,7 +1016,19 @@ class ClaudeSession implements AgentSession {
         }
         this.noteLifecycle(msg as Record<string, unknown>);
         this.noteCalls(msg as Record<string, unknown>);
-        for (let out of this.normalizer.handle(msg as Record<string, unknown>)) {
+        // One frame the normaliser can't read (a tool input of a shape it
+        // didn't expect) is left out, as Codex's and ACP's readers do, rather
+        // than closing the CLI and failing the turn. Not a result: the turn
+        // has to end.
+        let outs: ReturnType<ClaudeNormalizer['handle']>;
+        try {
+          outs = this.normalizer.handle(msg as Record<string, unknown>);
+        } catch (e) {
+          if ((msg as { type?: string }).type === 'result') throw e;
+          this.deps.log.warn('claude message left out: it could not be read', { threadId: this.opts.threadId, type: String((msg as { type?: unknown }).type), error: e instanceof Error ? e.message : String(e) });
+          continue;
+        }
+        for (let out of outs) {
           // The mode the call went through on, recorded at the call.
           if (out.kind === 'wrote') {
             const mode = this.writeModes.get(out.itemId);
@@ -989,6 +1046,7 @@ class ClaudeSession implements AgentSession {
           // ahead of the call comes through.
           if (out.kind === 'event') {
             const ev = out.event;
+            if (ev.type === 'system.note' && ev.wake && this.endTurnTaken) this.freedAfterEnd = true;
             if (this.wake.see(ev)) this.forgetEndTurn();
             if (ev.type === 'tool.call' && ev.name === END_TURN_FULL_NAME) {
               this.endTurnCall = ev.itemId;
@@ -1056,6 +1114,7 @@ class ClaudeSession implements AgentSession {
   }
 
   private handedOver(uuid: string): void {
+    if (this.notStarted.has(uuid) && this.endTurnTaken) this.freedAfterEnd = true;
     this.notStarted.delete(uuid);
   }
 

@@ -85,22 +85,38 @@ pub fn new_thread(url: &str) -> Option<NewThreadLink> {
         return None;
     }
     let mut link = NewThreadLink::default();
+    let (mut text, mut context) = (String::new(), String::new());
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let value = crate::open_policy::percent_decode(&value.replace('+', " "));
         match key {
-            "text" => {
-                link.text = plain_words(&value)
-                    .chars()
-                    .take(NEW_THREAD_TEXT_MAX)
-                    .collect()
-            }
+            "text" => text = plain_words(&value),
+            // More words for the box, after a blank line (a ticket, notes).
+            "context" => context = plain_words(&value),
             "project" if is_thread_id(&value) => link.project = Some(value),
-            "folder" if !value.is_empty() => link.folder = Some(value),
+            "folder" if link_folder_ok(&value) => link.folder = Some(value),
             _ => {}
         }
     }
+    let words: Vec<String> = [text, context]
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .collect();
+    link.text = words
+        .join("\n\n")
+        .chars()
+        .take(NEW_THREAD_TEXT_MAX)
+        .collect();
     Some(link)
+}
+
+/// A link's folder is kept only when it's absolute or under `~`, with no
+/// `..` and no control characters; the app then checks it's one of the
+/// project's folders.
+fn link_folder_ok(folder: &str) -> bool {
+    (folder.starts_with('/') || folder == "~" || folder.starts_with("~/"))
+        && !folder.split('/').any(|part| part == "..")
+        && !folder.chars().any(char::is_control)
 }
 
 /// A link's words as plain lines: `\r\n`, `\r` and the line and paragraph
@@ -219,6 +235,31 @@ mod tests {
             "a".repeat(NEW_THREAD_TEXT_MAX + 5)
         );
         assert_eq!(new_thread(&long).unwrap().text.len(), NEW_THREAD_TEXT_MAX);
+    }
+
+    #[test]
+    fn a_new_thread_link_adds_context_and_hides_nothing() {
+        let link = new_thread(
+            "threadbear://new?text=Review%20the%20PR%E2%80%AE&context=MACG-1234%E2%80%8B%07",
+        )
+        .unwrap();
+        assert_eq!(link.text, "Review the PR\n\nMACG-1234");
+        assert_eq!(
+            new_thread("threadbear://new?context=only").unwrap().text,
+            "only"
+        );
+        // A folder that climbs out, or isn't absolute, is dropped.
+        for bad in ["..%2Fx", "%2Fa%2F..%2Fb", "dev%2Fme", "%2Fa%07"] {
+            let url = format!("threadbear://new?text=hi&folder={bad}");
+            assert_eq!(new_thread(&url).unwrap().folder, None, "{bad}");
+        }
+        assert_eq!(
+            new_thread("threadbear://new?folder=%2FUsers%2Fme%2Fx")
+                .unwrap()
+                .folder
+                .as_deref(),
+            Some("/Users/me/x")
+        );
     }
 
     #[test]

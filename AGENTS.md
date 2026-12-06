@@ -70,7 +70,7 @@ thing on Tinker Desk's desktop from a throwaway copy (`ssh tinker-desk
 - Land through `tb land` in your worktree (`runner/bin/tb` if `tb` isn't found), in the
   background with a 2-hour timeout (7200000 ms: a landing waiting in the queue outlasts
   30 minutes). Never push main or merge by hand. If it refuses, it says what to fix
-  (docs/thread-worktrees.md). It moves this Mac's main, not GitHub's: say "local main".
+  (docs/thread-worktrees.md). It moves this Mac's main: call that "local main" in replies.
 - On Mike's Hetzner Cloud runner git may push only `cloud/**` branches: push your work as
   `cloud/<topic>` and say so. Landing happens from the main Mac.
 - The live runner and installed apps follow main by themselves. After landing an app

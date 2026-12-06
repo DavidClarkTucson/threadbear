@@ -177,7 +177,7 @@ pull that renamed the repo's package `zod` sent `import 'zod'` to one of
 the repo's scripts (Gautam's scan, 6 Nov); a workspace package (a link
 in `node_modules` to `packages/x`, which Node follows) is a file of the
 repo's that nothing hashed in the same way, so it refuses the patch too.
-`#` imports are refused for the same reason (above).
+`#` imports are refused for the same reason (above). And [What a trusted patch shares](trust-shared.md).
 
 **Committed node_modules.** A repo can commit its own
 `node_modules/zod` (`git add -f` gets past `.gitignore`), and `import
@@ -778,9 +778,7 @@ patch trust's store and rules.
   comments, flow mappings or quoted keys), other frontmatter that can't be
   read key by key, more than 300 files, or more than 20,000 folders to
   look through for agents, skills and commands (nested skills, outside
-  git, or through a link to a folder; a repo met on such a walk, as in a folder
-  of checkouts, is listed by its git rather than walked, up to 500 of them, so
-  what it ignores doesn't count). Nor can an allow rule (or `allowed-tools`) that covers
+  git, or through a link to a folder; a repo met on such a walk is listed by its git, not walked, up to 500). Nor can an allow rule (or `allowed-tools`) that covers
   Threadbear's own tools (`mcp__threadbear...`, `mcp__*`, `*`, or
   bypassing permissions: `defaultMode` or an agent's `permissionMode`), in
   a thread that asks first. JavaScript a hook reaches that runs commands
@@ -822,6 +820,8 @@ patch trust's store and rules.
   for a thread that asks first (`heldGrants`) sends every tool call to the
   approval check, past the CLI's allow rules, from the moment the thread
   leaves Full (a PreToolUse hook answering `ask`).
+- **Looking ahead**: a first message may use the look taken as its page opened, if it found
+  nothing and all it touched stats the same; else it looks afresh (runner/src/look-ahead.ts).
 - What a command reaches is hashed up to the top of the repo, or of the
   outer repo when an `.mcp.json` or `.claude` folder above the thread's
   folder is in one (a thread in a submodule).
@@ -934,9 +934,9 @@ access none of this changes anything.
 | `worktree` | a thread with a worktree of its own (see Worktrees) | no panel: the action `worktree.land`, "Land", which runs `tb land` |
 
 A client shows what it can: a `url` panel in a web view, an `image` panel
-by asking `panels.render` now and then while it's on screen, a `list` or `html` panel
-the same way (when it's shown and every 15 seconds while it is; `html` in a web view
-with scripts off and no navigation, "Patches"), and an unknown `kind` as a page if it has a `url`.
+by asking `panels.render` now and then while it's on screen, a `list`
+panel the same way (when it's shown and every 15 seconds while it is), an `html` panel the same way in
+a web view with scripts off and no navigation ("Patches"), and an unknown `kind` as a page if it has a `url`.
 
 ### Git used for worktrees and deployment
 

@@ -342,7 +342,11 @@ too).
    session from before this, and every Codex thread), the runner reverses
    the `edit.diff` events after the message itself, newest first
    (`how: "diffs"`); a file that has changed since in a way the diff
-   doesn't fit is left alone and listed in `failed` with the reason.
+   doesn't fit is left alone and listed in `failed` with the reason, as is
+   one reached through a link (any in the thread's folder; outside it, one
+   a person or agent made), a hard link, a named pipe, one over 16 MB, and
+   anything in Threadbear's own folder. Diffs that came with a moved thread
+   (`moved: true`, or before its "Moved from" note) are never undone.
    Changes made by shell commands are never undone.
 5. **Records it.** A `thread.rewound` event (`fromSeq` = `seq`, `toSeq`
    its own seq - 1, `files`), then the edited text starts a new turn as a
@@ -383,9 +387,23 @@ with three choices:
   thread gets `continuedIn` and a `system.note`, and is left where it is.
   A turn that fails, is stopped or says nothing gets a `system.note` and
   no new thread. `continuing` is set while the handoff turn runs.
-- **Not now** is the app's own: it hides the card for that thread until
-  it reaches the next level, or its context drops (a compact) and grows
-  back.
+- **Not now** is the app's own: it hides the card for that thread until it
+  reaches the next level, or its context drops (a compact) and grows back.
+
+The agent is asked too, when a job ends: end_turn refuses a card from a
+turn whose `update_project` went through (`updatedProjectThisTurn`) in a
+thread at 200,000 context tokens or more (`HANDOFF_CONTEXT_TOKENS`), with
+an error result starting `Not ended: this thread has grown long, and you
+saved where its work stands this turn` (`handoffNudge`). It asks the agent
+to offer a fresh thread in `next` or an ask, and to write a handoff and
+`create_thread` if the user takes it. Once a job: not again within three
+cards (`HANDOFF_EVERY`), once a turn in memory for a Codex sub-agent. A card
+that already offers one (a fresh or new thread, or a handoff), archives,
+snoozes or waits on threads is taken at once, as is one in a thread another thread started or already `continuedIn`.
+The same card sent again (needs, asks and next unchanged) is refused again (`SAME_CARD_HANDOFF`) until it changes.
+Since 1 Dec 2026, in David Clark's fork: a thread chained seven jobs, saved
+its project's state eight times and reached ~485K tokens without the offer
+his CLAUDE.md asks for.
 
 ## Who started a thread
 
@@ -930,7 +948,7 @@ own secret questions were declined (Codex approvals). Now:
   and calls `phone:secret { token, threadId, approvalId, sealed?: { epk,
   nonce, box }, decline?: true }` (backend API 35), which queues a
   `respond` command with `{ approvalId, decision: "answered" | "deny",
-  sealed? }`. The runner opens it; `sync:finishCommand` drops `sealed`
+  secret: true, sealed? }`. The runner opens it; `sync:finishCommand` drops `sealed`
   from the row whether or not that worked. A runner only puts a secret on
   the row for a backend of 35 or later (an older one's schema would refuse
   the write). A phone from before API 35 draws a card it doesn't know as

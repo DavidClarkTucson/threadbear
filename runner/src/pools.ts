@@ -334,6 +334,7 @@ export function backAt(a: Account, now: number, dryUntil?: number): number | und
   // says when.
   if (a.signedOut || a.planEnded) return undefined;
   const main = mainWindows(a);
+  // windowRoom: a login over its cap (accountCaps) is held back like one at its limit.
   const holding = main.filter((w) => windowRoom(a, w) < MIN_ROOM_PERCENT);
   if (!holding.length && a.usage?.blocked) {
     if (dryUntil !== undefined && dryUntil > now) return dryUntil;

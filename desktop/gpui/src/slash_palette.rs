@@ -301,6 +301,7 @@ impl Composer {
 
     fn note_recent(&self, name: &str, cx: &mut Context<Self>) {
         if let Some(app) = self.app.upgrade() {
+            // Kept in the user's prefs too, so other Macs see it (Mike's).
             app.update(cx, |app, cx| {
                 use threadbear_core::user_prefs::UserPrefsPatch;
                 let before = app.new_thread.prefs.recent_slash.clone();

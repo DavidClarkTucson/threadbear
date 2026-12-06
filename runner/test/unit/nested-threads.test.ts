@@ -200,6 +200,10 @@ test("nestedThreads: create_thread's nested: false starts it detached, and a hel
   };
   await call(parent, 'create_thread', { text: 'Fix the sleep timer in Poddle', folder: '.', nested: false });
   await call(parent, 'create_thread', { text: 'Build the pane', folder: '.' });
+  // prompt is taken for text (30 Nov 2026), and neither is refused by name.
+  await call(parent, 'create_thread', { prompt: 'Check the prompt alias', folder: '.' });
+  assert.ok(h.runner.list().some((x) => x.title === 'Check the prompt alias'));
+  assert.match(await call(parent, 'create_thread', { folder: '.' }), /needs text/);
   const apart = h.runner.list().find((x) => x.title === 'Fix the sleep timer in Poddle')!;
   const kept = h.runner.list().find((x) => x.title === 'Build the pane')!;
   assert.equal(apart.detached, true);

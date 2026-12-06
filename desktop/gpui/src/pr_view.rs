@@ -836,6 +836,11 @@ impl SidePane {
                     right.child(self.ready_button(url, busy == Some("ready"), held, checking, cx));
             }
         }
+        // A draft can't be merged: Ready for review stands where Merge
+        // would, and once GitHub has it the PR reads again with Merge.
+        if pr.can_merge && pr.state == PrState::Draft {
+            right = right.child(self.ready_button(url, busy == Some("ready"), held, checking, cx));
+        }
         // The buttons go under the views when the pane's too narrow for both.
         let bar = h_flex()
             .flex_none()
