@@ -35,7 +35,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen, relativeFuture, relativeTime };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, PLAIN_CARD_EVERY, HANDOFF_CONTEXT_TOKENS, HANDOFF_EVERY, handoffNudge, handoffNudged, offersHandoff, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardHandoffNudge } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, PLAIN_CARD_EVERY, LONG_THREAD_CONTEXT_TOKENS, LONG_THREAD_EVERY, offersFreshThread, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardLongThreadNudge, longThreadNudge, longThreadNudged } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -55,7 +55,7 @@ import { starterIn, type StartRequest } from './cross-runner.ts';
 import { SECRET_TIMEOUT_DEFAULT_MIN, SECRET_TIMEOUT_MAX_MIN } from './secrets.ts';
 import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { pickRunner } from './moves.ts';
-import { above, ceilingMode, higherMode, LEAST, LOWERED_SINCE, raises, type Authority } from './access.ts';
+import { above, ceilingMode, higherMode, LEAST, leavesPlan, LOWERED_SINCE, PLAN_EXIT_REFUSED, raises, type Authority } from './access.ts';
 import { TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
 export { above, LEAST, raises, type Authority };
 import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, refusalsThisTurn } from './runner/lab-review.ts';
@@ -85,6 +85,9 @@ export type ThreadControl = {
   // A message the agent can't have read when it wrote this end_turn
   // (needs.ts, UNREAD_MESSAGE). Asking counts as a refusal for it.
   unreadMessage?: (threadId: string) => boolean;
+  // Threads that messaged this turn, and whether archiving would hide an
+  // unread answer to the user (Runner.threadMessages).
+  threadMessages?: (threadId: string) => { from: string[]; hidesAnswer: boolean } | undefined;
   // What this thread's subagents are parked on (approvals.ts).
   openSubagentCards?: (threadId: string) => string[];
   // Background jobs or sub-agents of this thread's still running, which
@@ -313,8 +316,11 @@ export function buildThreadbearTools(
     // (needs.ts, projectStepNudge), off likewise.
     projectStepNote?: boolean;
     // The note offering a fresh thread once a job ends in a long thread
-    // (needs.ts, handoffNudge), off likewise.
-    handoffNote?: boolean;
+    // (needs.ts, longThreadNudge), off likewise.
+    longThreadNote?: boolean;
+    // The once-a-turn notes on work another open thread has (needs.ts,
+    // HANDOFF_NUDGE, SETTLED_ELSEWHERE_NUDGE, SCHEDULE_HERE_NUDGE), off likewise.
+    otherThreadsNote?: boolean;
     coordinators?: () => Coordinators | undefined;
     // The memory vault's remember and propose_rule (memory-vault.ts), only
     // while that experiment is on.
@@ -531,26 +537,90 @@ export function buildThreadbearTools(
   };
 
   // The note to a card that closes a job in a long thread (needs.ts,
-  // handoffNudge): this turn saved the project's state, the context is past
-  // HANDOFF_CONTEXT_TOKENS, the card doesn't offer a fresh thread already,
-  // and the note hasn't gone out within the last HANDOFF_EVERY cards. Not
+  // longThreadNudge): this turn saved the project's state, the context is past
+  // LONG_THREAD_CONTEXT_TOKENS, the card doesn't offer a fresh thread already,
+  // and the note hasn't gone out within the last LONG_THREAD_EVERY cards. Not
   // when the card archives, sleeps or waits on other threads, nor in a
   // thread another one started, nor in one already carried on elsewhere.
   // Capped at once a turn in memory too, for a Codex sub-agent's call
   // (notedInTurn, above).
-  const handoffNote = async (input: { archive?: unknown; snooze?: unknown; waitFor?: unknown }, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): Promise<string | undefined> => {
-    if (opts.handoffNote === false) return undefined;
+  const longThreadNote = async (input: { archive?: unknown; snooze?: unknown; waitFor?: unknown }, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): Promise<string | undefined> => {
+    if (opts.longThreadNote === false) return undefined;
     if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length)) return undefined;
-    if (!updatedProjectThisTurn(events, SERVER_NAME) || offersHandoff(asks, next)) return undefined;
-    if (sameCardAgain(events, 'handoff', input, SERVER_NAME)) return sameCardHandoffNudge();
-    if (alreadyNoted('handoff', events, false)) return undefined;
+    if (!updatedProjectThisTurn(events, SERVER_NAME) || offersFreshThread(asks, next)) return undefined;
+    if (sameCardAgain(events, 'longThread', input, SERVER_NAME)) return sameCardLongThreadNudge();
+    if (alreadyNoted('longThread', events, false)) return undefined;
     const me = await inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined);
     const tokens = me?.contextTokens ?? 0;
-    if (!me || me.startedBy?.kind === 'thread' || me.continuedIn || tokens < HANDOFF_CONTEXT_TOKENS) return undefined;
+    if (!me || me.startedBy?.kind === 'thread' || me.continuedIn || tokens < LONG_THREAD_CONTEXT_TOKENS) return undefined;
     if (!codex && !(await replied()).landed) return undefined;
-    if (handoffNudged(await recentEvents(HANDOFF_EVERY))) return undefined;
-    markNoted('handoff', events);
-    return handoffNudge(tokens);
+    if (longThreadNudged(await recentEvents(LONG_THREAD_EVERY))) return undefined;
+    markNoted('longThread', events);
+    return longThreadNudge(tokens);
+  };
+
+  // The threads this one sent a message to here, and its last seq then, for the
+  // once-a-turn notes on work another open thread has (needs.ts,
+  // HANDOFF_NUDGE). Kept in memory, as code mode's calls never show up
+  // as send_message in the thread's events.
+  const sentTo = new Map<string, number>();
+  const otherThreadsNote = async (input: Record<string, unknown>, all: PersistedEvent[], needs: string): Promise<string | undefined> => {
+    // One note a turn, of the three: called again as it was, it's taken.
+    if (opts.otherThreadsNote === false || alreadyNoted('elsewhere', all, handoffNudged(all) || settledElsewhereNudged(all) || settledHereNudged(all)) || opts.coordinators?.()?.forThread(selfId)) return undefined;
+    // turnEvents' last page can reach back into earlier turns.
+    const from = all.findLastIndex((e) => e.type === 'turn.started');
+    const events = from > 0 ? all.slice(from) : all;
+    if (!events.length) return undefined;
+    const sentHere = [...sentTo].filter(([, seq]) => seq >= events[0].seq).map(([id]) => id);
+    // Mike's messages this turn, with the one that started it, which comes
+    // just before its turn.started.
+    const first = events[0];
+    const opening = first.type === 'turn.started' ? ((await control.events(selfId, { beforeSeq: first.seq, limit: 10 })).events as PersistedEvent[]).filter((e) => e.turnId === first.turnId) : [];
+    const linked = threadsMikeLinked([...opening, ...events]).filter((id) => id !== selfId && !sentHere.includes(id));
+    // Told by another thread, with nothing for the user and nothing it
+    // would hide: it may archive itself (SETTLED_HERE_NUDGE).
+    const told = needs === 'nothing' ? control.threadMessages?.(selfId) : undefined;
+    const toldBy = told && !told.hidesAnswer ? told.from.filter((id) => !selfId.startsWith(id)) : [];
+    if (!sentHere.length && !linked.length && !toldBy.length) return undefined;
+    // As checkJobs: a call not in the thread's events is a sub-agent's.
+    if (!codex && !(await replied()).landed) return undefined;
+    // A coordinator's hidden helper isn't this thread's to hear of.
+    const look = (id: string) => (opts.coordinators?.()?.helperOwner(id) ? Promise.resolve(undefined) : inTime((async () => control.get(id))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined));
+    const me = await look(selfId);
+    if (!me) return undefined;
+    // Passed on, and still here: only in a thread the user didn't start
+    // (one they did is theirs to read), and not to its own starter, which
+    // its report goes to anyway.
+    const putAway = input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length > 0) || (input.waitForRuns !== undefined && input.waitForRuns !== false);
+    if (me.startedBy && !putAway) {
+      const starter = me.startedBy.kind === 'thread' ? me.startedBy.threadId : undefined;
+      const open: string[] = [];
+      for (const id of sentHere.filter((x) => x !== starter)) {
+        const t = await look(id);
+        if (t && !t.archivedAt) open.push(id);
+      }
+      if (open.length) {
+        markNoted('elsewhere', all);
+        return handoffNudge(open);
+      }
+    }
+    const waiting: string[] = [];
+    for (const id of linked) {
+      const t = await look(id);
+      if (t && !t.archivedAt && t.needs === 'you') waiting.push(id);
+    }
+    if (waiting.length) {
+      markNoted('elsewhere', all);
+      return settledElsewhereNudge(waiting);
+    }
+    if (!toldBy.length || putAway) return undefined;
+    markNoted('elsewhere', all);
+    return settledHereNudge(toldBy);
+  };
+  // An archive another thread's message prompted, over an answer the user
+  // hasn't read: refused every time (completeTurn keeps it too).
+  const checkKeepsAnswer = (input: { archive?: unknown }): void => {
+    if (input.archive === true && control.threadMessages?.(selfId)?.hidesAnswer) throw new Error(KEEPS_ANSWER);
   };
 
   const coordinatorNote = async (needs: string, asks: Ask[], afterJobs?: true): Promise<string | undefined> => {
@@ -1154,7 +1224,7 @@ export function buildThreadbearTools(
   const scheduleTools = [
     tool(
       'schedule_message',
-      'Schedules a message to be sent later, once or over and over, like a Convex scheduled function or cron. By default it goes to this thread, so you can check back on something yourself ("look at the deploy again in 20 minutes"); it starts a turn here when it comes due (after any turn that is running then). Or send it to another thread, or set new_thread to start a fresh thread each time (for recurring jobs like a morning summary). Attaching a schedule to this thread moves it to Hibernating whenever it finishes idle, so use new_thread: true for far-future or separate reminders (e.g. a renewal months away). Give exactly one of `when` (once) and `cron` (repeating). The message should be a complete instruction: when it arrives the agent may not remember why it was scheduled.',
+      'Schedules a message to be sent later, once or over and over, like a Convex scheduled function or cron. By default it goes to this thread, so you can check back on something yourself ("look at the deploy again in 20 minutes"); it starts a turn here when it comes due (after any turn that is running then). Or send it to another thread, or set new_thread to start a fresh thread each time (for recurring jobs like a morning summary). Attaching a schedule to this thread moves it to Hibernating whenever it finishes idle. Each new_thread run is a new thread in the user\'s inbox: only for work apart from this one\'s (a renewal months away). Give exactly one of `when` (once) and `cron` (repeating). The message should be a complete instruction: when it arrives the agent may not remember why it was scheduled.',
       {
         text: z.string().min(1).describe('The message to send when it comes due.'),
         when: z.string().optional().describe('Once: 30m, 2h, 1d, tomorrow (9 am) or an ISO time.'),
@@ -1186,6 +1256,18 @@ export function buildThreadbearTools(
         if (ownCoord) {
           if (new_thread) throw new Error('A project coordinator can only schedule sweeps on its own thread (omit new_thread).');
           if (check?.trim()) throw new Error('A project coordinator has no shell, so its schedules cannot run a shell check command.');
+        }
+        // A one-off in a new thread, asked about once a turn (needs.ts,
+        // SCHEDULE_HERE_NUDGE). Not a starred one or one for another
+        // machine: both are said to be things of their own.
+        if (new_thread && when !== undefined && !star && !runner?.trim() && opts.otherThreadsNote !== false) {
+          // A bad time is said first, rather than spending the note.
+          parseWhen(when, now());
+          const events = await turnEvents();
+          if (!alreadyNoted('scheduleHere', events, scheduleHereNudged(events))) {
+            markNoted('scheduleHere', events);
+            throw new Error(scheduleHereNudge());
+          }
         }
         // From a thread not in full mode, new threads get its mode unless
         // the call says otherwise, and anything above it asks (raising access).
@@ -2047,7 +2129,7 @@ export function buildThreadbearTools(
         archive: z
           .boolean()
           .optional()
-          .describe('true archives this thread once the turn is over: only when the user asked for that (or the message that started the thread says to), with needs "nothing". Asked after you called end_turn? Call it again with this.'),
+          .describe('true archives this thread once the turn is over, with needs "nothing": only when the user or the message that started it asked for that, or another thread tells you this work is done or handled there. Asked after you called end_turn? Call it again with this.'),
         snooze: z
           .string()
           .optional()
@@ -2070,6 +2152,7 @@ export function buildThreadbearTools(
         // hands the message over, so only an accepted one needs this.
         await refuseUnread();
         await checkAway(input, events);
+        checkKeepsAnswer(input);
         const repeat = repeatEndTurn(events, input);
         if (repeat) return repeat;
         checkFindings(input, needs, events);
@@ -2089,11 +2172,13 @@ export function buildThreadbearTools(
           markNoted('deadEnd', events);
           throw new Error(deadEndNudge(asks));
         }
+        const elsewhere = await otherThreadsNote(input, events, needs);
+        if (elsewhere) throw new Error(elsewhere);
         await checkJobs(input, needs, events);
         const projectNote = (await coordinatorNote(needs, asks, parsed?.afterJobs)) ?? (await projectStepNote(input, needs, parsed?.next, events));
         if (projectNote) throw new Error(projectNote);
         await checkPlainCard(needs, asks, parsed?.next, events);
-        const handoff = await handoffNote(input, asks, parsed?.next, events);
+        const handoff = await longThreadNote(input, asks, parsed?.next, events);
         if (handoff) throw new Error(handoff);
         let restart = '';
         if (needs === 'you' && appRestarts && asksForAppRestart(asks)) {
@@ -2173,7 +2258,7 @@ export function buildThreadbearTools(
         archive: z
           .boolean()
           .optional()
-          .describe('true to archive this thread once the turn is over. Only when the user has asked for this thread to be archived or the message that started it says to, and only with needs "nothing". If they ask after you have called end_turn, call it again with this.'),
+          .describe('true to archive this thread once the turn is over. Only when the user has asked for this thread to be archived, the message that started it says to, or another thread\'s message this turn says the work here is done or handled there, and only with needs "nothing". If they ask after you have called end_turn, call it again with this.'),
         snooze: z
           .string()
           .optional()
@@ -2200,6 +2285,7 @@ export function buildThreadbearTools(
         // Before NO_REPLY: a first call refused for that stands as the card,
         // put-away and all, if the agent writes its reply and stops.
         await checkAway({ ...args, needs }, await turnEvents());
+        checkKeepsAnswer(args);
         // A summary is the reply (the runner writes it into the thread).
         // No reply yet: refused, so the agent writes one. An error result
         // also keeps the CLI from taking this call as the turn's end.
@@ -2241,11 +2327,13 @@ export function buildThreadbearTools(
           markNoted('deadEnd', events);
           throw new Error(deadEndNudge(asks ?? []));
         }
+        const elsewhere = await otherThreadsNote(args, events, needs);
+        if (elsewhere) throw new Error(elsewhere);
         await checkJobs(args, needs, events);
         const projectNote = (await coordinatorNote(needs, asks ?? [], parsed?.afterJobs)) ?? (await projectStepNote(args, needs, parsed?.next, events));
         if (projectNote) throw new Error(projectNote);
         await checkPlainCard(needs, asks ?? [], parsed?.next, events);
-        const handoff = await handoffNote(args, asks ?? [], parsed?.next, events);
+        const handoff = await longThreadNote(args, asks ?? [], parsed?.next, events);
         if (handoff) throw new Error(handoff);
         // Asking Mike to Restart to Update means wanting to know when he
         // has, to check the change in the running app: the same as
@@ -2880,7 +2968,8 @@ export function buildThreadbearTools(
         await confirm('send_message', await sendReason(id, sender, undefined, before), { threadId: id, from: head.trim(), text }, extra?.signal);
         const ceiling: PermissionMode = sender ? asCeiling(higherOf(sender.mode, lowerOf(before.mode, (await accessOf(id)).mode))) : 'full';
         // From a thread outside content holds back, it holds that one back too (runner/outside.ts).
-        const mark = (await control.get(selfId)).outside?.source;
+        const me = await control.get(selfId);
+        const mark = me.outside?.source;
         // Lowered while the card or the lookups waited (finding 226): not
         // sent, as the message would go at the access it had. A raise keeps
         // the ceiling worked out above.
@@ -2895,6 +2984,7 @@ export function buildThreadbearTools(
         const sent = (await control.send(id, head + text, [], { ceiling, sender: { threadId: selfId, mode: sender?.mode ?? 'full' }, ...(mark ? { outside: mark } : {}) })) as { turnId: string; held?: boolean };
         // A report to the thread that started this one, kept until its
         // other threads finish (docs/protocol/threads.md, "Nested threads").
+        sentTo.set(id, me.lastSeq);
         if (sent.held) return `Held for ${id.slice(0, 8)} "${(await control.get(id)).title}": it gets this with the other reports once the threads it started have finished, so there's no need to send it again.`;
         return `Sent to ${id.slice(0, 8)} "${(await control.get(id)).title}".`;
       }),
@@ -2961,6 +3051,10 @@ export function buildThreadbearTools(
         }
         if (archived !== undefined) upd.archived = archived;
         if (archived === true) upd.archivedBy = 'agent';
+        // Plan first ranks with Ask, but only Mike takes a thread out of it,
+        // by approving the plan: not a card here, nor an Always allow saved
+        // before (Daybreak 232). The runner checks again as it changes it.
+        if (permissionMode !== undefined && leavesPlan(permissionMode, (await modeOf(id)).mode)) throw new Error(PLAN_EXIT_REFUSED);
         // Raising access (above): a mode above the thread's own asks, from a
         // thread not in full mode; lowering doesn't.
         const by = await restricted();
