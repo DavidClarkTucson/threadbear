@@ -252,6 +252,21 @@ if [ "$LOCAL" = 0 ] && [ "$E2E" = 0 ]; then
       echo "No check host could take it, and this run was only for one."
       exit 4
     fi
+    if [ -n "${THREADBEAR_CHECK_OFFLINE_EXIT:-}" ]; then
+      case "$THREADBEAR_CHECK_OFFLINE_EXIT" in
+        [1-9]|[1-9][0-9]|1[01][0-9]|12[0-3])
+          echo "No check host could be reached ($CHECK_HOST), and this landing check stays off this Mac." >&2
+          exit "$THREADBEAR_CHECK_OFFLINE_EXIT" ;;
+      esac
+    elif [ "${THREADBEAR_CHECK_FIRST:-}" = 1 ] && [ -n "${THREADBEAR_CHECK_BUSY_EXIT:-}" ]; then
+      # Older tb land processes set THREADBEAR_CHECK_FIRST + BUSY_EXIT without
+      # OFFLINE_EXIT: keep their landing checks off this Mac too.
+      case "$THREADBEAR_CHECK_BUSY_EXIT" in
+        [1-9]|[1-9][0-9]|1[01][0-9]|12[0-3])
+          echo "No check host could be reached ($CHECK_HOST), and this landing check stays off this Mac." >&2
+          exit "$THREADBEAR_CHECK_BUSY_EXIT" ;;
+      esac
+    fi
     echo "So the checks run on this Mac instead, at low priority."
     # How low is runner.json's jobPriority (runner/src/background.ts), or
     # THREADBEAR_JOB_PRIORITY: background is taskpolicy -b (Mike's, for his
@@ -309,7 +324,7 @@ PASSES_GIVEN="${THREADBEAR_CHECK_PASSES:-}"
 # the thread's key for any test runner's home and send it there, where it's
 # refused (tb.test.ts and worktrees-landing.test.ts, David's Mac, 11 Nov).
 unset THREADBEAR_HOME THREADBEAR_DATA_DIR THREADBEAR_PORT THREADBEAR_URL THREADBEAR_LOG \
-  THREADBEAR_THREAD_ID THREADBEAR_THREAD_KEY THREADBEAR_RUNNER_VERSION THREADBEAR_RUNNER_HOME THREADBEAR_CHECK_BUSY_EXIT THREADBEAR_CHECK_FALLBACK \
+  THREADBEAR_THREAD_ID THREADBEAR_THREAD_KEY THREADBEAR_RUNNER_VERSION THREADBEAR_RUNNER_HOME THREADBEAR_CHECK_BUSY_EXIT THREADBEAR_CHECK_OFFLINE_EXIT THREADBEAR_CHECK_FALLBACK \
   THREADBEAR_CHECK_PREFER THREADBEAR_CHECK_GROUP THREADBEAR_CHECK_ONLY THREADBEAR_CHECK_HOST_ONLY THREADBEAR_CHECK_PASSES
 # And their old names, which the runner and tb would otherwise take for these.
 for v in $(compgen -e | grep '^THREADBARE_' || true); do unset "$v"; done

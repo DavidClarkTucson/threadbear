@@ -84,7 +84,7 @@ export type Dump = {
   };
   /** The line under the bar when the thread can't go on where it is (LimitBanner). */
   limit?: { text: string; button?: string | null; carryOn?: string | null } | null;
-  composer: { draft: string; text: string; images?: number; editing?: number | null; chip?: string; chipBadge?: string | null; mode?: string; card?: string[] | null; reviewPicks?: string[]; drafts?: string[]; cwd?: string; runner?: string | null; creating?: boolean };
+  composer: { draft: string; text: string; images?: number; editing?: number | null; chip?: string; chipBadge?: string | null; mode?: string; card?: string[] | null; drafts?: string[]; cwd?: string; runner?: string | null; creating?: boolean };
   /** The new-thread page while it's showing. */
   newThread?: { heading: string; note: string; project?: string | null; rooms: { label: string; line: string; selected: boolean; note?: string | null }[] } | null;
   /** The slash palette over the composer while it's open. */
@@ -125,6 +125,8 @@ export type Dump = {
   subagent?: string | null;
   /** The error bar's text, when it's up. */
   error?: string | null;
+  /** Pending visitor access requests on private hosted HTML pages (GPUI). */
+  artifactAccessRequests?: { id: string; slug: string; title: string; requesterName?: string | null; requestedAt: number; resolving?: string | null }[];
   /** The window's panels, in one line ("row[threads (no title) 29% | thread 47% | ...]"). */
   dock?: string;
   /** The Threads panel is on screen: in the layout and not folded away with ⌘/. */
@@ -141,6 +143,7 @@ export type Dump = {
   zoom?: number;
   /** The thread the Archived note names, while it's up. */
   archivedNote?: string | null;
+  archivedNoteHibernated?: boolean | null;
   /** The last archive or hibernate flight: where the page started (the
    * transcript, in window points from the top left) and aimed, and once it
    * landed, where the heading's box was. */
@@ -203,7 +206,7 @@ export type Flight = { to: 'archive' | 'hibernate'; thread?: string | null; star
 
 /** `dot` is the accent dot (something only you can do), `quietDot` the grey one. */
 /** `nextVersion` (Updates only): what its icon shows of the next version, a turning ring while it's on its way and green once it's ready. */
-export type RailButton = { title: string; badge?: number | null; dot?: boolean; quietDot?: boolean; nextVersion?: 'none' | 'coming' | 'ready'; active: boolean };
+export type RailButton = { title: string; tip?: string; badge?: number | null; dot?: boolean; quietDot?: boolean; nextVersion?: 'none' | 'coming' | 'ready'; active: boolean };
 
 /** One of the activity bar's panels: whether it's on show, and what it says. */
 /** `docked`: in the layout, in front of its tab group or behind another tab (GPUI only). */

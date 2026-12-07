@@ -208,27 +208,8 @@ const fileItself = (d) => d.nesting === 0 && d.entryFile === undefined && (d.lin
 const passedFiles = new Set();
 const failedFiles = new Set();
 const failedTests = [];
-stream.on('test:complete', (d) => {
-  if (fileItself(d) && d.details?.passed && !stopped.signal.aborted) passedFiles.add(key(d.file));
-});
 const runFiles = new Set(order.map(([f]) => key(f)));
-stream.on('test:fail', (d) => {
-  if (typeof d.file !== 'string' || d.todo !== undefined || stopped.signal.aborted) return;
-  if (!fileItself(d) && !failedTests.includes(d.name)) failedTests.push(d.name);
-  // A test a helper defines has the helper as its file, and the test file
-  // that imported it as entryFile: it's the test file that runs again.
-  // Before Node 24.22 there's no entryFile, and the test file's own
-  // test:summary (below) says it failed.
-  const file = key(d.entryFile ?? d.file);
-  if (runFiles.has(file)) failed(file);
-});
-// Each file's process ends with a test:summary of its own, with its file.
-stream.on('test:summary', (d) => {
-  if (typeof d.file !== 'string' || d.success || stopped.signal.aborted) return;
-  const file = key(d.file);
-  if (runFiles.has(file)) failed(file);
-});
-function failed(file) {
+const recordFail = (file) => {
   failedFiles.add(file);
   if (!failFast) return;
   process.exitCode = 1;
@@ -237,7 +218,23 @@ function failed(file) {
   setTimeout(() => process.exit(1), 10_000).unref();
   // After this event's other listeners (the reporters) have it.
   queueMicrotask(() => stopped.abort());
-}
+};
+stream.on('test:complete', (d) => {
+  if (!fileItself(d) || stopped.signal.aborted) return;
+  if (d.details?.passed) passedFiles.add(key(d.file));
+  else if (d.details?.passed === false) recordFail(key(d.file));
+});
+stream.on('test:fail', (d) => {
+  if (typeof d.file !== 'string' || d.todo !== undefined || stopped.signal.aborted) return;
+  if (!fileItself(d) && !failedTests.includes(d.name)) failedTests.push(d.name);
+  // A test a helper defines has the helper as its file, and the test file
+  // that imported it as entryFile: it's the test file that runs again.
+  // Before Node 24.22 there's no entryFile: the helper isn't a file this
+  // run was given, and the test file's own test:complete says it failed.
+  const file = key(d.entryFile ?? d.file);
+  if (d.entryFile === undefined && !runFiles.has(file)) return;
+  recordFail(file);
+});
 process.on('exit', () => {
   if (failFast && failedFiles.size > 0) {
     const unfinished = order.map(([f]) => key(f)).filter((f) => !passedFiles.has(f) && !failedFiles.has(f));

@@ -46,7 +46,7 @@ import { FrozenClis } from './frozen-cli.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
-import { AGENT_PLUGINS_EXPERIMENT, AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
+import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { MemoryVault, memoryToolControl, memoryVaultMethods, runnerVaultHooks, VAULT_EXPERIMENT } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
@@ -92,8 +92,9 @@ import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
 import { acquireLock } from './lock.ts';
-import { guardRunnerPaths, isDirectory, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
+import { guardRunnerPaths, isDirectory, isRunnerSecret, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
 import { protectedRunnerPaths } from './secrets-guard.ts';
+import { useGitSnapshotHome } from './safe-git.ts';
 import { Models } from './models/index.ts';
 import { SettingsService, modelMethods, settingsMethods } from './settings.ts';
 import { SelfProfiler, profileMethods, watchStalls } from './self-profile.ts';
@@ -123,7 +124,7 @@ import { ERROR_EXIT_CODE, ERROR_LEAVE_DEADLINE_MS, ERROR_STOP_DEADLINE_MS, decid
 import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS, LIVE_PAGES_LINE, RICH_BLOCKS_LINE, WEB_PAGES_LINE, SERVER_NAME, buildThreadbearTools, taskLines, threadbearMcpServer, type RemoteControl } from './threadbear-mcp.ts';
 import { moveBoards } from './coordinator-board-move.ts';
 import { CrossRunner } from './cross-runner.ts';
-import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
+import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, movingPacked, previewInfo, stillRunner, type ThreadMoving } from './moves.ts';
 import type { RemoteThreads } from './thread-index.ts';
 import { elsewhereInInbox } from './inbox-empty.ts';
 import { FarReports, ROWS as FAR_ROWS, TICK_MS as FAR_TICK_MS, type FarRow } from './far-reports.ts';
@@ -304,6 +305,8 @@ async function main(): Promise<void> {
   // the server is listening so startup doesn't stall on it.
   removeTempFiles(cfg.home, paths.run(cfg.home));
   guardRunnerPaths(protectedRunnerPaths(cfg.home));
+  // git's private copies of a repo's config go in there too (safe-git.ts).
+  useGitSnapshotHome(cfg.home, isRunnerSecret);
 
   const registry = new ProcessRegistry(paths.run(cfg.home), log);
   const registryKey = readRegistryKey(cfg.home);
@@ -350,7 +353,13 @@ async function main(): Promise<void> {
   // start() saves threads (THREADBEAR-2D), so it reaches the runner and
   // peers lazily; it only uses them once an app says hello.
   const appRestarts = new AppRestarts({
-    runner: { get: (id) => runner.get(id), has: (id) => runner.has(id), note: (id, text) => runner.note(id, text), send: (...a) => runner.send(...a) },
+    runner: {
+      get: (id) => runner.get(id),
+      has: (id) => runner.has(id),
+      note: (id, text) => runner.note(id, text),
+      send: (...a) => runner.send(...a),
+      isHibernatingForOtherThanApp: (id) => runner.isHibernatingForOtherThanApp(id),
+    },
     home: cfg.home,
     clock: realClock,
     log,
@@ -469,7 +478,6 @@ async function main(): Promise<void> {
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
   });
   agentPlugins.syncSkills();
-  let lastPluginsOn = experimentOn(cfg.home, AGENT_PLUGINS_EXPERIMENT);
   const sessionMcpServers = (opts?: { coordinator?: boolean }): Record<string, RunnerMcpServer> => {
     const out: Record<string, RunnerMcpServer> = {};
     const archive = experimentOn(cfg.home, ARCHIVE_EXPERIMENT) ? archiveMcpServer() : undefined;
@@ -538,6 +546,8 @@ async function main(): Promise<void> {
         extraGuidance: () => richGuidance(),
         dataDir: cfg.home,
         mcpServers: sessionMcpServers,
+        reachable: (provider, model) => runner.reachable(provider, model),
+        hadNetworkDisruptionSince: (sinceMs) => runner.hadNetworkDisruptionSince(sinceMs),
       }),
     ]),
   );
@@ -661,6 +671,7 @@ async function main(): Promise<void> {
         }),
     }),
     projects,
+    crossThreadOn: () => !box && experimentOn(cfg.home, 'crossThreadSharing'),
     atMac: () => atMac,
     config: cfg,
     store,
@@ -773,7 +784,7 @@ async function main(): Promise<void> {
   const syncRunnerId = cfg.sync.runnerId ?? ensureRunnerId(cfg.home);
   // The main Mac's logins, one share at a time (login-share.ts applyShared).
   let sharing: Promise<unknown> = Promise.resolve();
-  const takeSharedLogins = (entries: { email: unknown; box: unknown }[]): Promise<unknown> => {
+  const takeSharedLogins = (entries: { email: unknown; box: unknown }[], sentAt: number): Promise<unknown> => {
     const go = async () => {
       const wanted: SharedLogin[] = [];
       const failed: { email: string; message: string }[] = [];
@@ -796,6 +807,7 @@ async function main(): Promise<void> {
         wanted,
         failed,
         runner.safeAccounts(),
+        sentAt,
       );
       accounts.rescanNow();
       runner.rescanAccounts();
@@ -858,6 +870,7 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
     home: cfg.home,
+    crossThread: { on: () => !box && experimentOn(cfg.home, 'crossThreadSharing') },
     vault: {
       on: () => experimentOn(cfg.home, VAULT_EXPERIMENT),
       read: (rel) => memoryVault.read(rel),
@@ -1166,6 +1179,7 @@ async function main(): Promise<void> {
     virtualRunners: () => !box && experimentOn(cfg.home, 'virtualRunners'),
     followProblem: () => (updaterReady ? updater.status().followProblem : undefined),
     updateFailed: () => reportedFailure(),
+    onNetworkError: () => runner.noteNetworkDisruption(),
     // A thread past a move's switch is the other runner's: never written
     // from here again (runner/moves.ts).
     runner: {
@@ -1232,7 +1246,7 @@ async function main(): Promise<void> {
       // The main Mac's Use this Mac's Claude logins (login-share.ts): its
       // logins sealed to this runner's secrets key, set up in accounts/.
       // A box's login is its cloud token, so not there.
-      ...(box ? {} : { loginsSealKey: () => runner.secrets.publicKey(), loginsShare: (logins: { email: unknown; box: unknown }[]) => takeSharedLogins(logins) }),
+      ...(box ? {} : { loginsSealKey: () => runner.secrets.publicKey(), loginsShare: (logins: { email: unknown; box: unknown }[], sentAt: number) => takeSharedLogins(logins, sentAt) }),
       // A box's one thread, under its own id, in its clone, on its one login.
       ...(box
         ? {
@@ -1280,7 +1294,7 @@ async function main(): Promise<void> {
     elsewhere: (id) => peers.owns(id) || peers.isArriving(id),
     elsewhereIds: () => [...peers.summaries(['inbox', 'snoozed', 'archived']).map((t) => t.id), ...peers.arrivingIds()],
     elsewhereThread: (id) => peers.find(id),
-    movedAway: (id) => movesRef?.gone(id) ?? false,
+    movedAway: (id) => (movesRef?.gone(id) ?? false) || movingPacked(runner.threads.get(id)?.rt.moving),
     version: RUNNER_VERSION,
     release: RELEASE.release,
     startedAt,
@@ -1319,9 +1333,13 @@ async function main(): Promise<void> {
     onJump: (gapMs) => {
       log.info('the clock jumped: reconnecting', { gapMs });
       sync.reconnectNow('clock jumped');
+      runner.onClockJump(gapMs);
       // Not a box's save hold: only the backend lets that go (box-save.ts SaveHold).
     },
   });
+  runner.checkClockJump = () => {
+    clockJumps.tick();
+  };
   // Counts only, and off unless runner.json asks (src/secret-check.ts).
   const secretCheck = new SecretCheck({ home: cfg.home, enabled: cfg.secretCheck === true, log });
   if (secretCheck.on) {
@@ -1694,13 +1712,6 @@ async function main(): Promise<void> {
   runner.onNotification((n) => {
     if (n.method === 'thread.updated') updates.threadChanged(n.params.thread.id);
     else if (n.method === 'thread.deleted') updates.threadChanged(n.params.threadId);
-    else if (n.method === 'settings.updated') {
-      const pluginsOn = experimentOn(cfg.home, AGENT_PLUGINS_EXPERIMENT);
-      if (pluginsOn !== lastPluginsOn) {
-        lastPluginsOn = pluginsOn;
-        agentPlugins.reload();
-      }
-    }
   });
   const artifactWatches = new ArtifactWatches({
     slug: (source) => sync.artifactWatchSlug(source),
@@ -1737,7 +1748,13 @@ async function main(): Promise<void> {
     ...instructionsMethods(instructions),
     ...modelMethods(models),
     ...devicesMethods(sync),
-    ...usageStatsMethods({ tally, history: usageHistory, clock: realClock }),
+    ...usageStatsMethods({
+      tally,
+      history: usageHistory,
+      clock: realClock,
+      refreshTokens: cfg.tokenTally !== false ? () => (draining ? Promise.resolve() : tally.pass()) : undefined,
+      refreshLimits: (opts) => (draining ? Promise.resolve() : runner.refreshLimits(opts)),
+    }),
     ...archiveMethods(agentArchive),
   };
   const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
@@ -1823,6 +1840,17 @@ async function main(): Promise<void> {
     }
     const source = crypto.createHash('sha256').update(p.path).digest('hex');
     return artifactWatches.watch(p.path, source, p.view, p.on !== false);
+  };
+  methods['artifacts.accessRequests'] = () => ({ requests: sync.artifactAccessRequests() });
+  methods['artifacts.resolveAccessRequest'] = (p) => {
+    if (typeof p.id !== 'string' || !p.id || p.id.length > 128) {
+      throw new RpcError(ErrorCode.badParams, 'Give the access request id.');
+    }
+    if (p.action !== 'makePublic' && p.action !== 'ignore') {
+      throw new RpcError(ErrorCode.badParams, 'Choose makePublic or ignore.');
+    }
+    const expectedUpdatedAt = typeof p.expectedUpdatedAt === 'number' && Number.isFinite(p.expectedUpdatedAt) ? p.expectedUpdatedAt : undefined;
+    return sync.resolveArtifactAccessRequest(p.id, p.action, expectedUpdatedAt);
   };
   methods['artifacts.manage'] = (p) => {
     if (typeof p.path !== 'string' || !path.isAbsolute(p.path) || !/\.html?$/i.test(p.path) || p.path.length > 4096) {
@@ -2202,7 +2230,9 @@ async function main(): Promise<void> {
       describe: (id) => describeMove(id),
       idle: (id) => runner.moveIdle(id),
       setMoving: (id, m) => runner.setMoving(id, m),
+      movingThreads: () => runner.movingThreads(),
       has: (id) => runner.threads.has(id),
+      hasOnDisk: (id) => runner.hasThreadOnDisk(id),
       async pack(id, row) {
         const packed = await runner.packForMove(id, row);
         const keep = scheduler.forMove(id);
@@ -2254,6 +2284,7 @@ async function main(): Promise<void> {
   const movesTimer = setInterval(() => {
     refreshNames();
     moves.start();
+    moves.reconcileMissingMoving();
   }, 30_000);
   movesTimer.unref();
   const startedMoves = new Map<string, string>();

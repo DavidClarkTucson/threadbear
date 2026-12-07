@@ -315,7 +315,11 @@ Queries:
 - `phone:cancel({ token, commandId })` (API 57) → `true` if the send was
   still pending and is now `failed` with note "Cancelled" (its photos
   deleted), `false` once the runner has taken it. `sync:takeCommand` checks
-  `pending` in its own transaction, so only one of the two wins.
+  `pending` in its own transaction, so only one of the two wins. Only the
+  token that sent it may: every command a token queues keeps it
+  (`issuerTokenId`, 7 Dec 2026, Daybreak 240), and any other token, or any
+  token on a row from before that, gets `ConvexError({ kind: "forbidden" })`
+  and the send and its files stay. `phone:waiting` still lists every token's.
 
 Since API 16, `phone:search({ token, text })` returns up to 30 archived
 thread rows whose title or last reply has those words (Convex full-text
@@ -427,6 +431,18 @@ phone names must be one that has heartbeated (or `"any"`), else
   `phone:webPushKey({ token })` → `{ vapid }`, made once and kept in
   `webPushVapid`. An iPhone sends no platform. A phone token
   keeps at most 5 registrations; a new one past that replaces its oldest.
+  A push address another live token registered moves to this token only
+  when `pushKey` matches the one it was registered with (proof it's the same
+  install: its keychain key survives a reinstall and a re-pair) and this
+  token was paired after that one (a late registration from an older pairing
+  can't move it back); otherwise `{ kind: "forbidden" }` and the row stays as
+  it was. A row whose token is revoked, expired or gone, or that has none,
+  gets no pushes and counts as no registration: a new one replaces it and
+  keeps nothing of it. Apple tokens are kept in lower case and UnifiedPush
+  endpoints as the URL parser writes them (no fragment), so the same phone
+  can't be registered twice by writing its address differently.
+  `phone:setNotifications` and `phone:setViewing` only change this token's
+  own row: another's is treated as unregistered (Daybreak 241, 7 Dec 2026).
   Revoking a token takes effect in that one small write (its phones get no
   more pushes at once, `devices:targets`); their rows are deleted after, 100
   a run (`tokens:dropDevices`). A push arrives when a thread starts needing Mike,
@@ -467,6 +483,14 @@ first. The lessons are Agent Archive's:
   keeps equal).
   Deploy and admin keys (`CONVEX_DEPLOY_KEY`, `adminKey`) are recognized by
   name, including values without digits or a recognizable token prefix.
+  Rules v3 (4 Dec 2026, found by `cut-safety-property.test.ts` and a cross-lab
+  review): a connection URL with a digit, dot or dash glued before its scheme
+  (`1.postgres://`), an empty user (`redis://:pw@host`) or an `@` in its
+  password, and a credential's name after a dot or bracket
+  (`obj?.accessToken = "..."`, `...password=`) were left as they were, and a
+  secret inside a quoted value under a harmless name
+  (`options="user=a password=..."`) went unread. A URL's password stops at
+  `?` and `#`, and `token===expected` isn't an assignment.
 - **One way up.** Agent Archive's tool output over 64 KB took a path the backend
   didn't scrub, and was never replaced. Here it's one wrapper on `ConvexSync.post`
   and a generic walk over every field, and the backend's `clean()` in each mutation.

@@ -18,10 +18,9 @@ export default async function* passedFiles(source) {
     if (!file) continue;
     if (event.type === 'test:pass' && (event.data.skip !== undefined || event.data.todo !== undefined)) failed.add(file);
     else if (event.type === 'test:pass') passed.add(file);
-    else if (event.type === 'test:fail') failed.add(file);
     // Before Node 24.22 there's no entryFile: the test file's own
-    // test:summary says one of its helper's tests failed.
-    else if (event.type === 'test:summary' && event.data.success === false) failed.add(file);
+    // test:complete says it failed.
+    else if (event.type === 'test:fail' || (event.type === 'test:complete' && event.data.details?.passed === false)) failed.add(file);
   }
   for (const f of passed) if (!failed.has(f)) yield `${f}\n`;
 }

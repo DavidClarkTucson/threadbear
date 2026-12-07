@@ -599,7 +599,17 @@ impl BlockNode {
                 text.push_str(&Self::children_text(children, kind));
             }
             BlockNode::Blockquote { children, .. } => {
-                let block_text = Self::children_text(children, kind);
+                let block_text = if matches!(kind, BlockTextKind::SelectedSource) {
+                    children
+                        .iter()
+                        .map(|child| child.text_by_kind(kind))
+                        .map(|s| s.trim_end_matches('\n').to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                } else {
+                    Self::children_text(children, kind)
+                };
 
                 if !block_text.is_empty() {
                     if matches!(kind, BlockTextKind::SelectedSource) {
@@ -2963,11 +2973,15 @@ impl Paragraph {
                     );
                 }
                 let link_click_handler = node_cx.link_click_handler.clone();
+                let pressed = image.url.clone();
                 child_nodes.push(
                     img(node_cx.image_source(image))
                         .id(ix)
                         .object_fit(ObjectFit::Contain)
                         .max_w(relative(1.))
+                        .on_mouse_down(gpui::MouseButton::Right, move |event, _, _| {
+                            super::pressed_image::note_pressed_image(pressed.clone(), event.position)
+                        })
                         .when_some(image.width, |this, width| this.w(width))
                         .when_some(image.link.clone(), |this, link| {
                             let link_click_handler = link_click_handler.clone();
@@ -3191,6 +3205,7 @@ impl Paragraph {
 
                 items.push(InlineFlowItem::Image {
                     source: node_cx.image_source(image),
+                    url: image.url.clone(),
                     link: image.link.clone(),
                     title: image.title(),
                     width: image.width,
@@ -5723,6 +5738,40 @@ mod tests {
         assert_eq!(
             quote.selected_text(SelectionFormat::Source),
             "> quoted text\n"
+        );
+    }
+
+    #[test]
+    fn blockquote_selected_source_separates_blocks_with_blank_lines() {
+        let quote = BlockNode::Blockquote {
+            span: None,
+            children: vec![
+                BlockNode::Paragraph(selected_paragraph("intro")),
+                BlockNode::List {
+                    ordered: false,
+                    start: None,
+                    span: None,
+                    children: vec![
+                        BlockNode::ListItem {
+                            children: vec![BlockNode::Paragraph(selected_paragraph("one"))],
+                            spread: false,
+                            checked: None,
+                            span: None,
+                        },
+                        BlockNode::ListItem {
+                            children: vec![BlockNode::Paragraph(selected_paragraph("two"))],
+                            spread: false,
+                            checked: None,
+                            span: None,
+                        },
+                    ],
+                },
+                BlockNode::Paragraph(selected_paragraph("outro")),
+            ],
+        };
+        assert_eq!(
+            quote.selected_text(SelectionFormat::Source),
+            "> intro\n>\n> - one\n> - two\n>\n> outro\n"
         );
     }
 

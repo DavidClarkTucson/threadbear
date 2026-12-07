@@ -5,6 +5,8 @@ import {
   ARTIFACT_CSP,
   ARTIFACT_TICKET_COOKIE,
   MAX_ARTIFACT_BYTES,
+  artifactAccessRequestSlug,
+  artifactAccessStatusSlug,
   artifactPage,
   artifactSlug,
   artifactTicketCookie,
@@ -13,6 +15,7 @@ import {
   type ArtifactDataConfig,
   privateArtifactGate,
   readArtifactTicket,
+  sanitizeRequesterName,
   slugFromUrl,
 } from '../../../convex/artifactPage.ts';
 
@@ -41,6 +44,8 @@ test('artifacts allow up to 10 MiB and run authored scripts inside an opaque off
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
   assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  // No opener to postMessage to (cross-lab review of Daybreak 229).
+  assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin');
   const policy = response.headers.get('content-security-policy') ?? '';
   assert.equal(policy, ARTIFACT_CSP);
   assert.match(policy, /(?:^|; )frame-src 'none'(?:;|$)/);
@@ -52,6 +57,14 @@ test('artifacts allow up to 10 MiB and run authored scripts inside an opaque off
   assert.match(policy, /(?:^|; )base-uri about:(?:;|$)/);
   assert.match(policy, /(?:^|; )script-src 'unsafe-inline' 'unsafe-eval' blob: data:(?:;|$)/);
   assert.match(policy, /(?:^|; )media-src data: blob:(?:;|$)/);
+});
+
+test('a page without data gets no title strip, one with data keeps it for its access controls', async () => {
+  const plain = await artifactPage('<p>hi</p>', undefined, 'Mockup').text();
+  assert.doesNotMatch(plain, /<header>/);
+  assert.match(plain, /<title>Mockup<\/title>/);
+  const data = await artifactPage('<p>hi</p>', undefined, 'Party', { endpoint: `https://site.example/a/${slug}/data`, mode: 'owner', tables: [] }).text();
+  assert.match(data, /<header><span>Party<\/span><span class="badge">Owner access<\/span><\/header>/);
 });
 
 test('artifactPage streams stored Blob content as inert base64 for the viewer', async () => {
@@ -145,8 +158,8 @@ function fakeLocation(href: string, queue: (task: () => void) => void, win: () =
 }
 
 // The real viewer script and the real frame bridge, joined by one ordered task queue.
-async function artifactInBrowser(href: string, data?: ArtifactDataConfig) {
-  const page = await artifactPage('<h2 id="cost">Cost</h2>', undefined, 'T', data).text();
+async function artifactInBrowser(href: string, data?: ArtifactDataConfig, html = '<h2 id="cost">Cost</h2>') {
+  const page = await artifactPage(html, undefined, 'T', data).text();
   const finish = page.slice(page.lastIndexOf('<script>(()=>{') + 8, page.lastIndexOf('</script>'));
   const tasks: (() => void)[] = [];
   const queue = (task: () => void) => tasks.push(task);
@@ -178,13 +191,15 @@ async function artifactInBrowser(href: string, data?: ArtifactDataConfig) {
   const frame = fakeWindow({ parent, location: inner.location, history: inner.history, URL, Element: class {}, HTMLFormElement: class {}, window: {} });
   runInNewContext(finish, viewer);
   // The frame parses its srcdoc: the bridge's script runs before anything authored.
-  assert.match(iframe.srcdoc, /^<base href="about:srcdoc"><script>/);
-  runInNewContext(iframe.srcdoc.slice(iframe.srcdoc.indexOf('<script>') + 8, iframe.srcdoc.indexOf('</script>')), frame);
+  assert.match(iframe.srcdoc, /^<base href="about:srcdoc"><meta http-equiv="Content-Security-Policy" content="connect-src 'none'"><script>/);
+  // The first script is the frame guard (artifact-sandbox-browser.test.ts runs it in real browsers); then the bridge.
+  const [guard, bridge] = [...iframe.srcdoc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  runInNewContext(bridge!, frame);
   // A #link clicked in the frame: a native jump within its about:srcdoc.
   const follow = (hash: string) => inner.location.replace('about:srcdoc' + hash);
   const load = () => { iframe.dispatch('load'); flush(); };
   const typeHash = (value: string) => { top.location.replace(value); flush(); };
-  return { top: top.location, inner: inner.location, scrolls: inner.navigations, viewer, frame, contentWindow, follow, load, flush, typeHash, element, srcdoc: iframe.srcdoc, seq: () => sent.at(-1)!.seq };
+  return { top: top.location, inner: inner.location, scrolls: inner.navigations, viewer, frame, contentWindow, follow, load, flush, typeHash, element, srcdoc: iframe.srcdoc, guard: guard!, seq: () => sent.at(-1)!.seq };
 }
 
 test('a #section in the link scrolls the page there, and #links in the page move the address bar', async () => {
@@ -303,18 +318,42 @@ test('artifactPage never forwards #code= or #token= fragments into the untrusted
   }
 });
 
-test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, and clears expired tokens on 401', async () => {
-  async function runGate(opts?: { publicFallbackUrl?: string; initialToken?: string; authStatus?: number }) {
+test('private artifact gate offers request access for visitors, deep-links owners, auto-unlocks on storage, and polls until public', async () => {
+  type FakeEl = {
+    textContent: string;
+    href: string;
+    value: string;
+    disabled: boolean;
+    hidden: boolean;
+    attrs: Record<string, string>;
+    listeners: Record<string, Listener[]>;
+    setAttribute(k: string, v: string): void;
+    addEventListener(t: string, fn: Listener): void;
+  };
+  const ALL_GATE_IDS = [
+    'title', 'note', 'actions', 'action', 'secondary',
+    'req-form', 'req-name', 'req-submit', 'req-error', 'req-wait',
+    'owner-footer', 'owner-signin', 'other', 'other-primary', 'help',
+  ];
+  async function runGate(opts?: {
+    publicFallbackUrl?: string;
+    initialToken?: string;
+    authStatus?: number;
+    requestResponse?: { status: number; body?: unknown };
+    statusResponse?: { status: number; body?: unknown };
+  }) {
     const html = await privateArtifactGate(slug, undefined, opts?.publicFallbackUrl ? { publicFallbackUrl: opts.publicFallbackUrl } : undefined).text();
     const match = html.match(/<script nonce="[^"]+">([\s\S]+)<\/script>/);
     assert.ok(match);
     const store = new Map<string, string>(opts?.initialToken ? [['threadbear.token', opts.initialToken]] : []);
     const session = new Map<string, string>();
-    const elements: Record<string, { textContent: string; href: string; hidden: boolean; attrs: Record<string, string>; listeners: Record<string, Listener[]>; setAttribute(k: string, v: string): void; addEventListener(t: string, fn: Listener): void }> = {};
-    for (const id of ['title', 'note', 'action', 'secondary', 'other', 'help']) {
+    const elements: Record<string, FakeEl> = {};
+    for (const id of ALL_GATE_IDS) {
       elements[id] = {
         textContent: '',
         href: '',
+        value: '',
+        disabled: false,
         hidden: true,
         attrs: {},
         listeners: {},
@@ -322,13 +361,20 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
         addEventListener(t, fn) { (this.listeners[t] ??= []).push(fn); },
       };
     }
+    const docListeners = new Map<string, Listener[]>();
+    let visibilityState = 'visible';
     let cookie = '';
     let reloads = 0;
     let status = opts?.authStatus ?? 204;
-    const fetches: { url: string; auth: string }[] = [];
+    let statusResp = opts?.statusResponse ?? { status: 200, body: { ok: true, public: false } };
+    const intervals = new Map<number, () => void>();
+    let nextTimer = 1;
+    const fetches: { url: string; auth: string; body?: string }[] = [];
     const win = fakeWindow({
       document: {
         getElementById: (id: string) => elements[id],
+        addEventListener: (t: string, fn: Listener) => { docListeners.set(t, [...(docListeners.get(t) ?? []), fn]); },
+        get visibilityState() { return visibilityState; },
         get cookie() { return cookie; },
         set cookie(v: string) {
           if (v.includes('Max-Age=0')) cookie = '';
@@ -345,14 +391,23 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
         setItem: (k: string, v: string) => void session.set(k, v),
         removeItem: (k: string) => void session.delete(k),
       },
+      setInterval: (fn: () => void) => { const id = nextTimer++; intervals.set(id, fn); return id; },
+      clearInterval: (id: number) => { intervals.delete(id); },
       location: { href: `https://threadbear.example/a/${slug}`, reload() { reloads++; } },
-      fetch: async (url: string, init: { headers?: Record<string, string> }) => {
-        fetches.push({ url, auth: init.headers?.Authorization ?? '' });
+      fetch: async (url: string, init: { headers?: Record<string, string>; body?: string } = {}) => {
+        fetches.push({ url, auth: init.headers?.Authorization ?? '', body: init.body });
+        if (url.endsWith('/access-request')) {
+          const r = opts?.requestResponse ?? { status: 200, body: { ok: true, status: 'pending' } };
+          return { status: r.status, ok: r.status >= 200 && r.status < 300, json: async () => r.body };
+        }
+        if (url.endsWith('/access-status')) {
+          return { status: statusResp.status, ok: statusResp.status >= 200 && statusResp.status < 300, json: async () => statusResp.body };
+        }
         return { status };
       },
     });
     const flushMicrotasks = async () => {
-      for (let i = 0; i < 4; i++) await Promise.resolve();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
     };
     runInNewContext(match[1], win);
     await flushMicrotasks();
@@ -363,6 +418,9 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
       flushMicrotasks,
       get reloads() { return reloads; },
       setStatus(next: number) { status = next; },
+      setStatusResponse(next: { status: number; body?: unknown }) { statusResp = next; },
+      setVisibility(v: string) { visibilityState = v; },
+      tickPoll() { for (const fn of [...intervals.values()]) fn(); },
       dispatchStorage(key: string, newValue: string | null) {
         if (newValue !== null) store.set(key, newValue);
         win.dispatch('storage', { key, newValue });
@@ -370,30 +428,51 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
     };
   }
 
-  // Unsigned browser gets the deep-link button and Other browser? toggle.
+  // Unsigned visitor on a private page sees Request access form + subtle Owner sign-in footer.
   const unsigned = await runGate();
-  assert.equal(unsigned.elements.action.textContent, 'Sign in with Threadbear');
-  assert.equal(unsigned.elements.action.href, `threadbear://sign-in?page=${slug}`);
-  assert.equal(unsigned.elements.other.hidden, false);
+  assert.equal(unsigned.elements['req-form'].hidden, false);
+  assert.equal(unsigned.elements['owner-footer'].hidden, false);
+  assert.equal(unsigned.elements['owner-signin'].href, `threadbear://sign-in?page=${slug}`);
   assert.equal(unsigned.elements.help.hidden, true);
   unsigned.elements.other.listeners.click[0]({});
   assert.equal(unsigned.elements.help.hidden, false);
-  // Signing in from another tab fires a storage event and unlocks automatically.
-  unsigned.dispatchStorage('threadbear.token', 'tb_fresh');
+
+  // Submitting Request access posts name, enters waiting state, and reloads once public.
+  unsigned.elements['req-name'].value = 'Mike';
+  unsigned.elements['req-form'].listeners.submit[0]({ preventDefault() {} });
   await unsigned.flushMicrotasks();
-  assert.equal(unsigned.fetches.length, 1);
-  assert.equal(unsigned.fetches[0].auth, 'Bearer tb_fresh');
+  assert.equal(unsigned.fetches[0].url, `/a/${slug}/access-request`);
+  assert.equal(unsigned.fetches[0].body, JSON.stringify({ name: 'Mike' }));
+  assert.equal(unsigned.elements.title.textContent, 'Request sent');
+  assert.equal(unsigned.elements['req-wait'].hidden, false);
+  assert.equal(unsigned.reloads, 0);
+  unsigned.tickPoll();
+  await unsigned.flushMicrotasks();
+  assert.equal(unsigned.reloads, 0);
+  unsigned.setStatusResponse({ status: 200, body: { ok: true, public: true } });
+  unsigned.tickPoll();
+  await unsigned.flushMicrotasks();
   assert.equal(unsigned.reloads, 1);
 
-  // Public page ?owner=1 carries &owner=1 in the deep link.
+  // Signing in from another tab fires a storage event and unlocks automatically.
+  const unsignedOwner = await runGate();
+  unsignedOwner.dispatchStorage('threadbear.token', 'tb_fresh');
+  await unsignedOwner.flushMicrotasks();
+  assert.equal(unsignedOwner.fetches.length, 1);
+  assert.equal(unsignedOwner.fetches[0].auth, 'Bearer tb_fresh');
+  assert.equal(unsignedOwner.reloads, 1);
+
+  // Public page ?owner=1 carries &owner=1 in the deep link and does not show Request access.
   const owner = await runGate({ publicFallbackUrl: `/a/${slug}` });
+  assert.equal(owner.elements['req-form'].hidden, true);
   assert.equal(owner.elements.action.href, `threadbear://sign-in?page=${slug}&owner=1`);
   assert.equal(owner.elements.secondary.href, `/a/${slug}`);
 
-  // Expired token (401) is cleared so a fresh sign-in does not hit ReplaceSignIn.
+  // Expired token (401) is cleared and shows the request gate with owner sign-in footer.
   const expired = await runGate({ initialToken: 'tb_old', authStatus: 401 });
   assert.equal(expired.store.get('threadbear.token'), undefined);
-  assert.equal(expired.elements.action.href, `threadbear://sign-in?page=${slug}`);
+  assert.equal(expired.elements['req-form'].hidden, false);
+  assert.equal(expired.elements['owner-signin'].href, `threadbear://sign-in?page=${slug}`);
 
   // Fresh token arriving via storage while an old-token check is still in flight retries and unlocks.
   const html = await privateArtifactGate(slug).text();
@@ -401,9 +480,9 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
   assert.ok(match);
   const store = new Map<string, string>([['threadbear.token', 'tb_old']]);
   const session = new Map<string, string>();
-  const elements: Record<string, { textContent: string; href: string; hidden: boolean; setAttribute(): void; addEventListener(): void }> = {};
-  for (const id of ['title', 'note', 'action', 'secondary', 'other', 'help']) {
-    elements[id] = { textContent: '', href: '', hidden: true, setAttribute() {}, addEventListener() {} };
+  const elements: Record<string, { textContent: string; href: string; value: string; disabled: boolean; hidden: boolean; setAttribute(): void; addEventListener(): void }> = {};
+  for (const id of ALL_GATE_IDS) {
+    elements[id] = { textContent: '', href: '', value: '', disabled: false, hidden: true, setAttribute() {}, addEventListener() {} };
   }
   let cookie = '';
   let reloads = 0;
@@ -411,6 +490,8 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
   const win = fakeWindow({
     document: {
       getElementById: (id: string) => elements[id],
+      addEventListener() {},
+      visibilityState: 'visible',
       get cookie() { return cookie; },
       set cookie(v: string) { cookie = v.includes('Max-Age=0') ? '' : (v.split(';')[0] ?? ''); },
     },
@@ -424,6 +505,8 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
       setItem: (k: string, v: string) => void session.set(k, v),
       removeItem: (k: string) => void session.delete(k),
     },
+    setInterval: () => 1,
+    clearInterval: () => {},
     location: { href: `https://threadbear.example/a/${slug}`, reload() { reloads++; } },
     fetch: (_url: string, init: { headers?: Record<string, string> }) =>
       new Promise<{ status: number }>((resolve) => {
@@ -444,4 +527,146 @@ test('private artifact gate deep-links to Threadbear, auto-unlocks on storage, a
   fetches[1].resolve({ status: 204 });
   for (let i = 0; i < 6; i++) await Promise.resolve();
   assert.equal(reloads, 1);
+});
+
+test('access-request path parsers and requester name sanitizer enforce strict bounds and strip bidi/combining spoofing', () => {
+  assert.equal(artifactAccessRequestSlug(`/a/${slug}/access-request`), slug);
+  assert.equal(artifactAccessRequestSlug(`/a/${slug}`), null);
+  assert.equal(artifactAccessStatusSlug(`/a/${slug}/access-status`), slug);
+  assert.equal(artifactAccessStatusSlug(`/a/bad/access-status`), null);
+  assert.equal(sanitizeRequesterName('  Mike\t\nCann  '), 'Mike Cann');
+  assert.equal(sanitizeRequesterName('   \u0007  '), undefined);
+  assert.equal(sanitizeRequesterName('a'.repeat(80))?.length, 40);
+  // Bidi override, zero-width joiner, and combining marks are stripped.
+  assert.equal(sanitizeRequesterName('Mike\u202E\u200B\u0301'), 'Mike');
+});
+
+// The frame guard on its own, in a stand-in for the frame's window: just
+// enough DOM for it to take hold of (the real thing: artifact-sandbox-browser.test.ts).
+function guardedFrame(guard: string, opts: { noObserver?: boolean; inBody?: boolean } = {}) {
+  class NodeList { items: unknown[]; constructor(items: unknown[]) { this.items = items; } get length() { return this.items.length; } item(i: number) { return this.items[i]; } }
+  const removed: unknown[] = [];
+  const observed: unknown[] = [];
+  const written: string[] = [];
+  const parsed: string[] = [];
+  const shadowInits: Record<string, unknown>[] = [];
+  let frames: unknown[] = [];
+  let cleared = 0;
+  let stopped = 0;
+  let notify = () => {};
+  class Element {
+    remove() { removed.push(this); frames = frames.filter((f) => f !== this); }
+    attachShadow(init: Record<string, unknown>) { shadowInits.push({ ...init }); return new ShadowRoot(); }
+    setHTMLUnsafe(html: string) { parsed.push(html); }
+  }
+  class DocumentFragment { querySelectorAll() { return new NodeList(frames.filter((f) => (f as { root?: unknown }).root === this)); } }
+  class ShadowRoot extends DocumentFragment { setHTMLUnsafe(html: string) { parsed.push(html); } }
+  class Document {
+    static parseHTMLUnsafe(html: string) { parsed.push(html); }
+    querySelectorAll() { return new NodeList(frames.filter((f) => !(f as { root?: unknown }).root)); }
+    replaceChildren() { cleared++; frames = []; }
+    // The guard joins a call's arguments into one string before it gets here.
+    write(...s: string[]) { written.push(s.join('')); }
+    writeln(...s: string[]) { written.push(s.join('')); }
+  }
+  class MutationObserver {
+    constructor(fn: () => void) { notify = fn; }
+    observe(target: unknown, o: Record<string, unknown>) { assert.equal(Object.getPrototypeOf(o), null); assert.equal(o.subtree, true); observed.push(target); }
+  }
+  const document = new Document();
+  const win: Record<string, unknown> = {
+    Object, Reflect, String, TypeError, NodeList, Element, DocumentFragment, ShadowRoot, Document, Range: class {},
+    ...(opts.noObserver ? {} : { MutationObserver }),
+    document: Object.assign(document, { documentElement: { replaceChildren() { cleared++; } }, body: opts.inBody ? {} : null }),
+    stop() { stopped++; },
+    RTCPeerConnection: class {}, webkitRTCPeerConnection: class {}, RTCDataChannel: class {}, RTCSessionDescription: class {},
+  };
+  // window.length counts the document's frames, and one the page has hidden where no query finds it.
+  Object.defineProperty(win, 'length', { get: () => frames.filter((f) => [undefined, 'hidden'].includes((f as { root?: string }).root)).length, configurable: true });
+  win.window = win;
+  runInNewContext(guard, win);
+  return {
+    win, document, removed, observed, written, parsed, shadowInits,
+    cleared: () => cleared, stopped: () => stopped,
+    addFrame(root?: unknown) { const f = Object.assign(new Element(), { root }); frames.push(f); notify(); return f; },
+    hideFrame() { frames.push(Object.assign(new Element(), { root: 'hidden' })); notify(); },
+  };
+}
+
+test('the frame guard takes WebRTC away for good before the page runs', async () => {
+  const at = await artifactInBrowser('https://threadbear.example/a/x');
+  assert.ok(at.srcdoc.indexOf(at.guard) < at.srcdoc.indexOf('threadbear.artifact.hash'), 'the guard runs before the bridge and the page');
+  const frame = guardedFrame(at.guard);
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 'RTCIceTransport']) {
+    assert.equal(frame.win[name], undefined, name);
+    const d = Object.getOwnPropertyDescriptor(frame.win, name)!;
+    assert.equal(d.configurable, false, name);
+    assert.equal(d.writable, false, name);
+  }
+  assert.equal(frame.stopped(), 0);
+  assert.deepEqual(frame.observed, [frame.document]);
+});
+
+test('the frame guard removes nested frames, in shadow roots too, and clears a page hiding one', async () => {
+  const { guard } = await artifactInBrowser('https://threadbear.example/a/x');
+  const frame = guardedFrame(guard);
+  const inDocument = frame.addFrame();
+  assert.deepEqual(frame.removed, [inDocument]);
+
+  // attachShadow reports each root, closed ones included, and a clone never copies one.
+  const host = new (frame.win.Element as new () => { attachShadow(init: object): unknown })();
+  const root = host.attachShadow({ mode: 'closed', clonable: true, delegatesFocus: true });
+  assert.deepEqual(frame.shadowInits, [{ mode: 'closed', clonable: false, delegatesFocus: true, slotAssignment: undefined, serializable: undefined, customElementRegistry: undefined, referenceTarget: undefined }]);
+  assert.equal(frame.observed.at(-1), root);
+  const inShadow = frame.addFrame(root);
+  assert.equal(frame.removed.at(-1), inShadow);
+  // A setter on Array.prototype can't keep a root off the list (Gemini's review).
+  runInNewContext('Object.defineProperty(Array.prototype, 1, { set() {}, configurable: true })', frame.win);
+  const hidden = host.attachShadow({ mode: 'closed' });
+  const inHidden = frame.addFrame(hidden);
+  assert.equal(frame.removed.at(-1), inHidden);
+  assert.equal(frame.cleared(), 0);
+
+  // A frame it can't find or remove but the window still counts: the whole page goes.
+  frame.hideFrame();
+  assert.equal(frame.cleared(), 1);
+});
+
+test('declarative shadow roots are switched off, in the page and in what its scripts parse', async () => {
+  const at = await artifactInBrowser('https://threadbear.example/a/x', undefined, '<div><template ShadowRootMode="closed"><iframe></iframe></template></div>');
+  const authored = at.srcdoc.slice(at.srcdoc.lastIndexOf('</script>') + 9);
+  assert.equal(authored, '<div><template tbDsdOff="closed"><iframe></iframe></template></div>');
+
+  const frame = guardedFrame(at.guard);
+  const el = new (frame.win.Element as new () => { setHTMLUnsafe(html: string): void })();
+  el.setHTMLUnsafe('<template SHADOWROOTMODE=open>');
+  (frame.win.Document as unknown as { parseHTMLUnsafe(html: string): void }).parseHTMLUnsafe('<template shadowrootmode=open>');
+  assert.deepEqual(frame.parsed, ['<template tbDsdOff=open>', '<template tbDsdOff=open>']);
+  // A write that ends partway into the name gets a zero-width space, so the
+  // next write (or the page after the script) can't finish it.
+  frame.document.write('<div><template shadowroot');
+  frame.document.write('mode="closed">', '<p>');
+  frame.document.writeln('<template shadowrootmode=open>');
+  frame.document.write('plain', ' S');
+  frame.document.write('<template a="x"sh');
+  frame.document.write('shadowroot');
+  assert.deepEqual(frame.written, ['<div><template shadowroot\u200b', 'mode="closed"><p>', '<template tbDsdOff=open>', 'plain S\u200b', '<template a="x"sh\u200b', 'shadowroot\u200b']);
+  // Only where an attribute name could start: ordinary writes split anywhere else stay as they are.
+  frame.written.length = 0;
+  frame.document.write('<div id="status');
+  frame.document.write('<p>Thanks');
+  frame.document.write('<style>.cards');
+  frame.document.writeln('<script>const x = this s');
+  assert.deepEqual(frame.written, ['<div id="status', '<p>Thanks', '<style>.cards', '<script>const x = this s']);
+});
+
+test('a frame guard that cannot take hold stops the page before anything authored runs', async () => {
+  const { guard } = await artifactInBrowser('https://threadbear.example/a/x');
+  const frame = guardedFrame(guard, { noObserver: true });
+  assert.equal(frame.stopped(), 1);
+  assert.equal(frame.cleared(), 1);
+  // Nor if it finds itself in the body, where the frame's own CSP meta wouldn't count.
+  const late = guardedFrame(guard, { inBody: true });
+  assert.equal(late.stopped(), 1);
+  assert.equal(guardedFrame(guard).stopped(), 0);
 });

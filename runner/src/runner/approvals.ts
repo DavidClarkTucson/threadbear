@@ -15,7 +15,7 @@ import { SECRET_TIMEOUT_DEFAULT_MIN, SECRET_TIMEOUT_MAX_MIN, type SecretFiles } 
 import { START_CARD, type RequestAnswer } from '../cross-runner.ts';
 import { noAppToAllow } from '../app-seen.ts';
 import { REMOTE_ALLOW_REFUSED, remoteCardShowsAll } from '../tools.ts';
-import { NEVER_REVIEWED, reviewCard, reviewerLeftIt, reviewsCards, type CardForReview, type CardVerdict } from './card-review.ts';
+import { NEVER_REVIEWED, reviewCard, reviewerLeftIt, reviewerMissedIt, reviewsCards, type CardForReview, type CardVerdict } from './card-review.ts';
 import { cliHears } from '../cli-session.ts';
 import { HELPER_REPORT } from '../coordinator-policy.ts';
 import { heldMode } from './outside.ts';
@@ -238,12 +238,20 @@ export const approvalsPart = {
       return { decision: 'allow' };
     }
     // Switched out of Auto meanwhile, it's an ordinary card.
-    const why = verdict.allow || entry.stale || !reviewsCards(this, st) ? undefined : verdict.why;
-    // Ask me later: refused now, and the question waits in Permission requests.
-    // Not a card the reviewer never judges (NEVER_REVIEWED: steering a thread
-    // with more access, lasting permissions): that one is the user's, now.
-    if (later && !verdict.allow && !entry.stale && !NEVER_REVIEWED.has(card.name) && this.asksLaterOn(st)) return this.blockForLater(st, card, why);
-    if (!why) return show();
+    const left = verdict.allow || entry.stale || !reviewsCards(this, st) ? undefined : verdict;
+    const why = left?.why;
+    // Ask me later: refused now, and the question waits in Permission requests,
+    // with the reviewer's reason, or why it couldn't judge it. Not a card the
+    // reviewer never judges (NEVER_REVIEWED: steering a thread with more
+    // access, lasting permissions): that one is the user's, now.
+    if (later && !verdict.allow && !entry.stale && !NEVER_REVIEWED.has(card.name) && this.asksLaterOn(st)) return this.blockForLater(st, card, why ?? left?.missed);
+    if (!why) {
+      if (!left?.missed) return show();
+      // It timed out or failed: said plainly, so the card doesn't read as one it doubted.
+      this.emit(st, { type: 'system.note', text: left.missed }, rt.turn?.turnId);
+      const a = await show();
+      return a.decision === 'deny' && !a.stopped && !a.noApp ? { ...a, reviewer: reviewerMissedIt(left.missed) } : a;
+    }
     this.emit(st, { type: 'system.note', text: `The reviewer left this one for you: ${why}` }, rt.turn?.turnId);
     // The agent sees only the answer, so without this it guessed why it was
     // asked and told Mike it was Claude's own safety check (20 Nov 2026).

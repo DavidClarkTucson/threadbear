@@ -15,6 +15,7 @@ import { requiredUnlessStepping } from './stepping';
 import { tokenStateV } from './cloudTokenStates';
 import { installStateV } from './relayInstallStates';
 import { grantStateV } from './boxTokenGrantStates';
+import { accessRequestStateV } from './artifactAccessRequestStates';
 
 // A thread's sharing, as the runner mirrors it (ThreadShare in
 // docs/protocol.md): "link" is readable by anyone with /s/<slug>; "off"
@@ -328,10 +329,35 @@ export const appSchema = defineSchema({
     dataEpoch: v.optional(v.number()),
     source: v.optional(v.string()),
     updatedAt: v.optional(v.number()),
+    // Last time an access-request push went out for this page (API 129), so
+    // repeated visitors can't flood the owner's phone.
+    lastAccessPushAt: v.optional(v.number()),
   })
     .index('by_slug', ['slug'])
     .index('by_source', ['source'])
     .index('by_storageId', ['storageId']),
+  // Visitor requests to view a private hosted HTML page (API 129), managed by
+  // artifactAccessRequestMachine.ts.
+  artifactAccessRequests: defineTable({
+    slug: v.string(),
+    artifactTitle: v.string(),
+    // Opaque push thread-id derived from slug so the raw slug never leaves the deployment.
+    pushId: v.string(),
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- Visitor name is optional user-supplied metadata in every state.
+    requesterName: v.optional(v.string()),
+    sourceHash: v.string(),
+    globalSourceHash: v.string(),
+    requestedAt: v.number(),
+    requestState: accessRequestStateV,
+    requestStateTimers: machineTimers,
+  })
+    .index('by_slug_state', ['slug', 'requestState.kind'])
+    .index('by_slug_sourceHash_state', ['slug', 'sourceHash', 'requestState.kind'])
+    .index('by_state_requestedAt', ['requestState.kind', 'requestedAt'])
+    .index('by_sourceHash_requestedAt', ['sourceHash', 'requestedAt'])
+    .index('by_globalSourceHash_requestedAt', ['globalSourceHash', 'requestedAt'])
+    .index('by_slug_requestedAt', ['slug', 'requestedAt'])
+    .index('by_requestedAt', ['requestedAt']),
   // One-use 30 s view tickets minted by POST /a/auth so a browser signed in to
   // Threadbear can load a private artifact at its clean /a/<slug> URL.
   artifactViews: defineTable({
@@ -754,6 +780,13 @@ export const appSchema = defineSchema({
     bodyBytes: v.optional(v.number()),
     // messageBytes counted again from its rows (sync.ts recountMessageBytes), once.
     messagesRecounted: v.optional(v.boolean()),
+    // Its project tasks, rows and bytes (sync.ts taskUsage), against
+    // MAX_TASKS_PER_RUNNER and MAX_TASK_BYTES_PER_RUNNER. Unset: not counted yet.
+    taskRows: v.optional(v.number()),
+    taskBytes: v.optional(v.number()),
+    // Its rows from before the counts were more than a call may count: full
+    // until they're purged, whatever is taken out meanwhile.
+    taskCountFull: v.optional(v.boolean()),
     pushMinute: v.optional(v.number()),
     pushes: v.optional(v.number()),
   }).index('by_runnerId', ['runnerId']),
@@ -943,6 +976,14 @@ export const appSchema = defineSchema({
     // quickAsk is legacy (retained so existing rows still validate on deploy).
     kind: v.union(v.literal('send'), v.literal('respond'), v.literal('update'), v.literal('create'), v.literal('page'), v.literal('share'), v.literal('quickAsk'), v.literal('interrupt'), v.literal('call'), v.literal('schedule'), v.literal('picture'), v.literal('press'), v.literal('slashCommands'), v.literal('designReviews'), v.literal('respondReview'), v.literal('save')),
     args: v.any(),
+    // The phone or browser token that queued it (phone.ts queue), so only that
+    // token can cancel it. None on a runner's or the backend's own, and on a
+    // phone's from before 7 Dec 2026, which no token can cancel. The id as
+    // plain text, not v.id('tokens'): an id field on a machine's table makes
+    // the Machines page list the table it names (viewer.ts), and tokens has
+    // every token's hash.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- app data set once at insert and the same in every state; absent on rows no token queued
+    issuerTokenId: v.optional(v.string()),
     state: v.union(v.literal('pending'), v.literal('taken'), v.literal('done'), v.literal('failed')),
     // The same, as its state machine has it (commandMachine.ts), which writes
     // `state` from it on every move. Required, once the backfill has given
@@ -1343,6 +1384,14 @@ export const appSchema = defineSchema({
     runRequestedAt: v.optional(v.string()),
     runRequestedAuthority: v.optional(v.string()),
     runRequestedBy: v.optional(v.union(v.literal('full'), v.literal('ask'), v.literal('auto'))),
+    // Internal rearm tracking (stripped from schedules/schedulesSince queries):
+    // `postRearm` lists the `updatedAt` strings written at or after the latest
+    // explicit `rearm: true` (clock-skew-safe), and `supersededRunAt` records a
+    // pre-rearm run's `lastRun.at` so runner retries with the rearmed revision
+    // cannot cancel the replacement. (`rearmedAt` kept optional for rows from 8e437fe06.)
+    rearmedAt: v.optional(v.string()),
+    postRearm: v.optional(v.array(v.string())),
+    supersededRunAt: v.optional(v.string()),
     // When what a runner reads last changed (API 48), for sync:schedulesSince.
     // A claim doesn't move it: runners aren't told about claims, so a claim
     // re-runs nobody. Rows from before have none until they're next written,

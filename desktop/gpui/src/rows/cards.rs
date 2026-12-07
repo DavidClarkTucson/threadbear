@@ -43,8 +43,9 @@ pub(crate) fn pill(
         style::label_text(cx),
         style::tertiary_label(cx),
     );
+    let on_accent = style::on_accent_text(cx);
     let (bg, border, fg): (Hsla, Hsla, Hsla) = match (prominent, enabled) {
-        (true, true) => (accent, gpui_kit::transparent_black(), gpui_kit::white()),
+        (true, true) => (accent, gpui_kit::transparent_black(), on_accent),
         (true, false) => (inline_bg, gpui_kit::transparent_black(), tertiary),
         (false, true) => (card_bg, card_border, label),
         (false, false) => (card_bg, card_border, tertiary),
@@ -80,7 +81,7 @@ pub(crate) fn pill(
                 div()
                     .text_size(px(size::SMALL))
                     .text_color(if prominent && enabled {
-                        gpui_kit::white().opacity(0.7)
+                        on_accent.opacity(0.75)
                     } else {
                         tertiary
                     })
@@ -92,7 +93,7 @@ pub(crate) fn pill(
 /// A card's frame: the faint fill, the hairline border, and for one waiting on
 /// Mike an accent bar down its left edge, drawn over the border and following
 /// the corners (`FillView.accent`).
-fn card_frame(content: impl IntoElement, accent: Option<Hsla>, cx: &App) -> Div {
+pub(super) fn card_frame(content: impl IntoElement, accent: Option<Hsla>, cx: &App) -> Div {
     let left = CARD_PAD + if accent.is_some() { ACCENT_BAR } else { 0. };
     div()
         .relative()
@@ -120,7 +121,7 @@ fn card_frame(content: impl IntoElement, accent: Option<Hsla>, cx: &App) -> Div 
 }
 
 /// The vertical room a card leaves (`rowTop + 2` above, `rowBottom + 2` below).
-fn card_row(row: &Row, card: impl IntoElement) -> AnyElement {
+pub(super) fn card_row(row: &Row, card: impl IntoElement) -> AnyElement {
     row_wrap(
         row,
         div()
@@ -1734,12 +1735,6 @@ impl ThreadPane {
         review: &DesignReview,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // While it waits, the options themselves down the thread, with the
-        // inlineReviews experiment on (review_window/inline.rs).
-        if self.draws_inline(review, cx) {
-            return self.inline_review_card(ix, row, review, cx);
-        }
-        self.forget_inline(&review.id);
         let (label, quiet, secondary) = (
             style::label_text(cx),
             style::quiet_text(cx),
