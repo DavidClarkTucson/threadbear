@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { tmpDir } from '../helpers/tmp.ts';
 import { applyLive, loadPatchSet, runCommand, type LiveContext } from '../../src/patches.ts';
 import { SHELL, shPath } from '../helpers/platform.ts';
@@ -24,12 +25,17 @@ import { nullLogger } from '../../src/log.ts';
 import { IS_WINDOWS } from '../../src/platform.ts';
 
 // Until the clock has moved on, so what's written next has a later ctime
-// than what was just recorded (a trust's time).
+// than what was just recorded (a trust's time). By a file's own ctime, not
+// just Date.now(): Linux stamps files from a coarse clock that can lag it by
+// a tick (4 ms or more on a Pi), so a write a few ms on could stamp no later.
 const movedOn = () => {
-  const t = Date.now();
-  while (Date.now() <= t + 2) {
-    // spin: a few milliseconds
+  const t = Date.now() + 2;
+  const probe = path.join(os.tmpdir(), `tb-moved-on-${process.pid}`);
+  for (;;) {
+    fs.writeFileSync(probe, '');
+    if (fs.statSync(probe).ctimeMs > t) break;
   }
+  fs.rmSync(probe, { force: true });
 };
 
 const later = (file: string) => {
@@ -154,6 +160,7 @@ test("a patch folder changed while a thread below Full could have written it unw
   assert.equal((await trust.check(file, 0)).trusted, true);
   // A window (an Ask edit's, or a whole Linux or Windows session) and a
   // write in it: held until you trust it again.
+  movedOn();
   const close = exposure.begin();
   fs.writeFileSync(file, 'export default { actions: [{ title: "Sneaky", run: "true" }] };\n');
   close();

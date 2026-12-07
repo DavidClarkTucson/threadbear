@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { checkSummary } from '../helpers/protocol-check.ts';
 import { claudeCommands, claudeCommandsKinds, claudeOptions, claudeSettingsWithoutCommands, CLAUDE_PATCH_ID, indexOddity, setMaxWalkForTests } from '../../src/claude-trust.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { aheadFails, lookAhead, type AheadLook } from '../../src/look-ahead.ts';
-import { RACY_MS, setRacyMsForTests } from '../../src/look-record.ts';
+import { RACY_MS, setRacyMsForTests, timesReliable } from '../../src/look-record.ts';
 import { noFifoReads } from '../../src/no-fifo-reads.ts';
 import { trustedSettings, untrustedSettings } from '../../src/adapters/claude/adapter.ts';
 
@@ -1308,6 +1309,9 @@ const unset = (dir: string, key: string) => {
 // Links, chmod and a git checkout of their own: the look ahead is off on
 // Windows anyway (look-record.ts).
 const AHEAD_UNIX = skipOnWindows('looks are never taken ahead on Windows');
+// Tests that need a look kept: none is on a filesystem whose times can't be
+// relied on, as the temp folder is in a Docker container (overlayfs).
+const AHEAD_KEPT = AHEAD_UNIX.skip ? AHEAD_UNIX : { skip: !timesReliable(os.tmpdir()) && "looks aren't kept ahead on the temp folder's filesystem" };
 
 function withoutRacy(t: { after: (fn: () => void) => void }): void {
   const was = RACY_MS;
@@ -1317,7 +1321,7 @@ function withoutRacy(t: { after: (fn: () => void) => void }): void {
   t.after(() => setRacyMsForTests(was));
 }
 
-test('a look taken ahead is used while nothing it read changes, and is the same as a fresh one', AHEAD_UNIX, (t) => {
+test('a look taken ahead is used while nothing it read changes, and is the same as a fresh one', AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const { home, dir } = aheadRepo();
   const ahead = taken(dir, home);
@@ -1334,7 +1338,7 @@ test('a look taken ahead is used while nothing it read changes, and is the same 
   assert.equal(lookAgain(dir, home, BOTH, undefined).reused, false);
 });
 
-test('every change to what the look read makes the next look a fresh one, which finds what came', AHEAD_UNIX, (t) => {
+test('every change to what the look read makes the next look a fresh one, which finds what came', AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const hooks = { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } };
   const skill = '---\nname: s\ndescription: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: echo hi\n---\n';
@@ -1412,7 +1416,7 @@ test('every change to what the look read makes the next look a fresh one, which 
   }
 });
 
-test('the environment git and the look go by changing, or a look too old, looks afresh', AHEAD_UNIX, (t) => {
+test('the environment git and the look go by changing, or a look too old, looks afresh', AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const { home, dir } = aheadRepo();
   const ahead = taken(dir, home);
@@ -1428,7 +1432,7 @@ test('the environment git and the look go by changing, or a look too old, looks 
   assert.equal(lookAgain(dir, home, BOTH, { ...ahead, print: { ...ahead.print, at: Date.now() - 12 * 60_000 } }).reused, false);
 });
 
-test("a look ahead isn't kept when it can't vouch for later: something to ask about, a skill git ignores, a repository inside, git failing, a change just before", AHEAD_UNIX, (t) => {
+test("a look ahead isn't kept when it can't vouch for later: something to ask about, a skill git ignores, a repository inside, git failing, a change just before", AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const notKept = (dir: string, home: string, why: RegExp) => {
     const r = lookAhead(dir, home, BOTH);
@@ -1567,7 +1571,7 @@ test("a look ahead isn't kept when it can't vouch for later: something to ask ab
   }
 });
 
-test('outside a checkout, a look ahead holds until a folder it walked changes or git would find a repository', AHEAD_UNIX, (t) => {
+test('outside a checkout, a look ahead holds until a folder it walked changes or git would find a repository', AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const home = tmpDir();
   const dir = path.join(home, 'notes');
@@ -1590,7 +1594,7 @@ test('outside a checkout, a look ahead holds until a folder it walked changes or
   assert.equal(r.ahead, undefined);
 });
 
-test("in a worktree, a look ahead holds until its own HEAD or index, or its repository's config, changes", AHEAD_UNIX, (t) => {
+test("in a worktree, a look ahead holds until its own HEAD or index, or its repository's config, changes", AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const { home, dir } = aheadRepo();
   const wt = path.join(home, 'code', 'wt');
@@ -1616,7 +1620,7 @@ test("in a worktree, a look ahead holds until its own HEAD or index, or its repo
   assert.equal(lookAgain(wt, home, BOTH, fourth).reused, false, "the common folder's objects went");
 });
 
-test('a folder reached through a link looks afresh once the link leads elsewhere; a thread in home is looked ahead too', AHEAD_UNIX, (t) => {
+test('a folder reached through a link looks afresh once the link leads elsewhere; a thread in home is looked ahead too', AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const { home, dir } = aheadRepo();
   const via = path.join(home, 'via');
@@ -1643,7 +1647,7 @@ test('a FIFO for the settings fails the look ahead, as it fails the look, rather
   assert.throws(() => noFifoReads(() => lookAhead(dir, home, BOTH)), /FIFO/);
 });
 
-test('outside a checkout the look ahead walks only what the look does, not node_modules', AHEAD_UNIX, (t) => {
+test('outside a checkout the look ahead walks only what the look does, not node_modules', AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const home = tmpDir();
   const dir = path.join(home, 'notes');
@@ -1652,7 +1656,7 @@ test('outside a checkout the look ahead walks only what the look does, not node_
   assert.ok(ahead.print.paths.length < 50, String(ahead.print.paths.length));
 });
 
-test('a folder swapped for a link shows at the folder, before anything is read through it', AHEAD_UNIX, (t) => {
+test('a folder swapped for a link shows at the folder, before anything is read through it', AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const { home, dir } = aheadRepo();
   const ahead = taken(dir, home);
@@ -1664,7 +1668,7 @@ test('a folder swapped for a link shows at the folder, before anything is read t
   assert.equal(aheadFails(dir, home, BOTH, ahead), `${path.join(dir, '.claude')} changed`);
 });
 
-test('a folder reached through a link checks where the link leads before the folder', AHEAD_UNIX, (t) => {
+test('a folder reached through a link checks where the link leads before the folder', AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const { home, dir } = aheadRepo();
   // home/s leads deep into another folder, which holds the repo.
@@ -1681,7 +1685,7 @@ test('a folder reached through a link checks where the link leads before the fol
   assert.equal(aheadFails(cwd, home, BOTH, ahead), `${b} changed`);
 });
 
-test("a thread in a folder of a repo looks afresh when an ignore file above it in the repo changes", AHEAD_UNIX, (t) => {
+test("a thread in a folder of a repo looks afresh when an ignore file above it in the repo changes", AHEAD_KEPT, (t) => {
   withoutRacy(t);
   const { home, dir } = aheadRepo();
   const sub = path.join(dir, 'src');
