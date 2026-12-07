@@ -470,6 +470,9 @@ function isSkillFile(f: string): boolean {
   return p.endsWith('/skill.md') && `/${p.slice(0, -'skill.md'.length)}`.includes('/.claude/skills/');
 }
 
+// What a repo's look says when git couldn't list its files.
+const NO_LISTING = "git couldn't list the folder's files, so Threadbear can't tell which skills Claude would load.";
+
 function nestedSkills(dir: string, depth = 0, container = false): { files: string[]; problem?: string; container?: true } {
   const git = (...args: string[]): string | undefined => {
     try {
@@ -548,7 +551,7 @@ function nestedSkills(dir: string, depth = 0, container = false): { files: strin
   // In a checkout by its .git, from the folder's real path as git finds it
   // (through a link into a repo), or as git itself says (a repo shaped
   // like a bare one, with no .git); either is enough.
-  if (inCheckout(realpath(dir)) || git('rev-parse', '--is-inside-work-tree') !== undefined) return { files: [], problem: "git couldn't list the folder's files, so Threadbear can't tell which skills Claude would load." };
+  if (inCheckout(realpath(dir)) || git('rev-parse', '--is-inside-work-tree') !== undefined) return { files: [], problem: NO_LISTING };
   // Not a git checkout: look through the folders. Taken ahead, only while
   // no folder above could be a repository git finds by itself (one shaped
   // like a bare one has a HEAD): then git's failing isn't a passing fault.
@@ -817,18 +820,36 @@ function walkForSkills(root: string, self: boolean, container = false): { files:
             throw err;
           }
         }
-      } else if (!container && fs.existsSync(path.join(p, '.git'))) {
+      } else if (!container && hasDotGit(p)) {
         // A repo of its own (a workspace folder of checkouts that isn't one
-        // itself, with a Claude project config of its own): what its git lists, as Claude skips what it ignores,
-        // rather than every build and package folder in it.
+        // itself, with a Claude project config of its own): what its git
+        // lists, as Claude skips what it ignores, rather than every build
+        // and package folder in it. Without that config (`container`), the
+        // .git check above leaves project settings off instead.
         if (++repos > MAX_REPOS) return { files, problem: 'the folder has more nested repositories than Threadbear looks through for skills Claude would load.' };
         const sub = nestedSkills(p, 1);
+        // A .git git won't read (an empty folder, say): walked as a plain
+        // folder, as every nested repo was before.
+        if (sub.problem === NO_LISTING) {
+          queue.push(p);
+          continue;
+        }
         files.push(...sub.files, ...skillFiles(path.join(p, '.claude', 'skills')));
         if (sub.problem) return { files, problem: sub.problem };
       } else queue.push(p);
     }
   }
   return { files };
+}
+
+// Whether `p` holds an entry named exactly `.git`: on a Mac's disk
+// existsSync finds `.GIT` too, which is an ordinary folder to git.
+function hasDotGit(p: string): boolean {
+  try {
+    return fs.readdirSync(p).includes('.git');
+  } catch {
+    return false;
+  }
 }
 
 function isLink(p: string): boolean {

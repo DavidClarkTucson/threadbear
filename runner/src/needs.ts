@@ -998,13 +998,13 @@ export function unansweredItems(events: PersistedEvent[], now: string[] = []): s
 // update_project eight times, grew to ~485K tokens of context and cost $34,
 // about 65% of it in calls above 300K. A saved project state is the
 // mechanical sign a job just finished, so the note comes on a turn that
-// called update_project, past HANDOFF_CONTEXT_TOKENS, and then not again for
-// HANDOFF_EVERY cards: once a job, not every turn.
-export const HANDOFF_NUDGE = 'Not ended: this thread has grown long, and you saved where its work stands this turn.';
-export const HANDOFF_CONTEXT_TOKENS = 200_000;
-export const HANDOFF_EVERY = 3;
-export function handoffNudge(tokens: number): string {
-  return `${HANDOFF_NUDGE} Its context is about ${Math.round(tokens / 1000)}K tokens, and every call re-reads all of it, so the next job costs far more here than in a new thread. Offer to carry on in a fresh thread: with needs "nothing", a follow-up in next such as "Start the next job in a fresh thread with a handoff"; with needs "you", that as an ask or an option. If the user takes it, write a short handoff (what's done, decisions and why, what's next, key files and commands) and start the new thread with create_thread. If they already said to keep going here, or there's no next job, say that in next instead: the same card sent again unchanged is refused.`;
+// called update_project, past LONG_THREAD_TOKENS, and then not again for
+// LONG_THREAD_EVERY cards: once a job, not every turn.
+export const LONG_THREAD_NUDGE = 'Not ended: this thread has grown long, and you saved where its work stands this turn.';
+export const LONG_THREAD_TOKENS = 200_000;
+export const LONG_THREAD_EVERY = 3;
+export function longThreadNudge(tokens: number): string {
+  return `${LONG_THREAD_NUDGE} Its context is about ${Math.round(tokens / 1000)}K tokens, and every call re-reads all of it, so the next job costs far more here than in a new thread. Offer to carry on in a fresh thread: with needs "nothing", a follow-up in next such as "Start the next job in a fresh thread with a handoff"; with needs "you", that as an ask or an option. If the user takes it, write a short handoff (what's done, decisions and why, what's next, key files and commands) and start the new thread with create_thread. If they already said to keep going here, or there's no next job, say that in next instead: the same card sent again unchanged is refused.`;
 }
 // Whether the card already offers a fresh thread.
 export function offersHandoff(asks: Ask[], next: string[] | undefined): boolean {
@@ -1029,17 +1029,17 @@ export function updatedProjectThisTurn(events: PersistedEvent[], serverName = 't
   }
   return false;
 }
-// Whether the note went out within the last HANDOFF_EVERY turns that left a
+// Whether the note went out within the last LONG_THREAD_EVERY turns that left a
 // card, not since cut out by an edit (plainCardNudged, likewise). A
 // compaction doesn't reset it: the thread is no shorter for it.
-export function handoffNudged(events: PersistedEvent[]): boolean {
+export function longThreadNudged(events: PersistedEvent[]): boolean {
   const cuts = events.flatMap((e) => (e.type === 'thread.rewound' ? [{ from: e.fromSeq, to: e.toSeq }] : []));
   let cards = 0;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (cuts.some((c) => e.seq >= c.from && e.seq <= c.to)) continue;
-    if (e.type === 'turn.completed' && e.needs && ++cards >= HANDOFF_EVERY) return false;
-    if (e.type === 'tool.result' && typeof e.text === 'string' && e.text.startsWith(HANDOFF_NUDGE)) return true;
+    if (e.type === 'turn.completed' && e.needs && ++cards >= LONG_THREAD_EVERY) return false;
+    if (e.type === 'tool.result' && typeof e.text === 'string' && e.text.startsWith(LONG_THREAD_NUDGE)) return true;
   }
   return false;
 }
@@ -1052,12 +1052,12 @@ export function handoffNudged(events: PersistedEvent[]): boolean {
 // (sameCardAgain), until the card changes or, for the project note, the
 // project's state is saved since (update_project).
 export const SAME_CARD_PROJECT = 'Not ended: this is the same Done card the note above sent back, unchanged.';
-export const SAME_CARD_HANDOFF = 'Not ended: this is the same card the long-thread note above sent back, unchanged.';
+export const SAME_CARD_LONG_THREAD = 'Not ended: this is the same card the long-thread note above sent back, unchanged.';
 export function sameCardProjectNudge(): string {
   return `${SAME_CARD_PROJECT} If this thread's part is finished, save that with update_project (what's done and what's left for the project), then call end_turn again. Otherwise change the card: put the user's next step on it as an ask with needs "you", or a step of yours in next or booked with schedule_message.`;
 }
-export function sameCardHandoffNudge(): string {
-  return `${SAME_CARD_HANDOFF} Change the card: offer the next job in a fresh thread, in next or as an ask. If the user already said to keep going here, say so in next instead ("Carry on in this thread rather than a fresh one, as you asked").`;
+export function sameCardLongThreadNudge(): string {
+  return `${SAME_CARD_LONG_THREAD} Change the card: offer the next job in a fresh thread, in next or as an ask. If the user already said to keep going here, say so in next instead ("Carry on in this thread rather than a fresh one, as you asked").`;
 }
 // The card's parts the notes are about: needs, asks and next.
 function cardKey(input: unknown): string {
@@ -1088,7 +1088,7 @@ function refusedCard(events: PersistedEvent[], note: string, serverName: string)
 // Whether this call is the card the note (or a repeat of it) sent back,
 // unchanged. For the project note, a project state saved since lets it by.
 export function sameCardAgain(events: PersistedEvent[], kind: 'project' | 'handoff', input: unknown, serverName = 'threadbear'): boolean {
-  const notes = kind === 'project' ? [PROJECT_STEP_NUDGE, SAME_CARD_PROJECT] : [HANDOFF_NUDGE, SAME_CARD_HANDOFF];
+  const notes = kind === 'project' ? [PROJECT_STEP_NUDGE, SAME_CARD_PROJECT] : [LONG_THREAD_NUDGE, SAME_CARD_LONG_THREAD];
   const refused = notes.map((n) => refusedCard(events, n, serverName)).filter((r) => r !== undefined).sort((a, b) => b.at - a.at)[0];
   if (!refused || cardKey(refused.input) !== cardKey(input)) return false;
   if (kind === 'project') {

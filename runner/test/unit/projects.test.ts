@@ -9,7 +9,7 @@ import { projectRouter, type PrimaryLink } from '../../src/handover.ts';
 import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_RETRIES, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, WAIT_MET_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM, QUESTIONS_SYSTEM, type LibrarianTasks } from '../../src/librarian.ts';
 import { ProjectTaskStore } from '../../src/project-tasks-store.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
-import { PROJECT_STEP_NUDGE, HANDOFF_NUDGE, SAME_CARD_PROJECT, SAME_CARD_HANDOFF, HANDOFF_CONTEXT_TOKENS, EMPTY_STOP_NOTE, oneReplyAlreadyWritten, endTurnMessageStands } from '../../src/needs.ts';
+import { PROJECT_STEP_NUDGE, LONG_THREAD_NUDGE, SAME_CARD_PROJECT, SAME_CARD_LONG_THREAD, LONG_THREAD_TOKENS, EMPTY_STOP_NOTE, oneReplyAlreadyWritten, endTurnMessageStands } from '../../src/needs.ts';
 import { AGENT_MESSAGE_PREFIX, type Schedule } from '../../src/protocol.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger, type Logger } from '../../src/log.ts';
@@ -1094,7 +1094,7 @@ test('end_turn: a long thread that saved its project state is asked to offer a f
   };
   s.text('m0', 'Sorted them.');
   // Short thread: saving the state is no reason to move.
-  s.out({ kind: 'context', contextTokens: HANDOFF_CONTEXT_TOKENS - 1 });
+  s.out({ kind: 'context', contextTokens: LONG_THREAD_TOKENS - 1 });
   saveState();
   let r = await endTurn({ needs: 'nothing' });
   assert.equal(r.error, false, r.text);
@@ -1108,11 +1108,11 @@ test('end_turn: a long thread that saved its project state is asked to offer a f
   nextTurn('now the next one');
   saveState();
   r = await endTurn({ needs: 'nothing' });
-  assert.ok(r.text.startsWith(HANDOFF_NUDGE), r.text);
+  assert.ok(r.text.startsWith(LONG_THREAD_NUDGE), r.text);
   assert.match(r.text, /about 310K tokens/);
   // Sent again as it was, it's refused again; a card that changed is taken.
   r = await endTurn({ needs: 'nothing' });
-  assert.ok(r.text.startsWith(SAME_CARD_HANDOFF), r.text);
+  assert.ok(r.text.startsWith(SAME_CARD_LONG_THREAD), r.text);
   r = await endTurn({ needs: 'nothing', next: ['Carry on in this thread rather than a fresh one, as you asked'] });
   assert.equal(r.error, false, r.text);
   // Once a job: the next save, a card later, gets no note again yet...
@@ -1127,7 +1127,7 @@ test('end_turn: a long thread that saved its project state is asked to offer a f
   nextTurn('one more job');
   saveState();
   r = await endTurn({ needs: 'nothing' });
-  assert.ok(r.text.startsWith(HANDOFF_NUDGE), r.text);
+  assert.ok(r.text.startsWith(LONG_THREAD_NUDGE), r.text);
   // A card that already offers it is taken at once, as is one that archives.
   nextTurn('keep going');
   for (let i = 0; i < 3; i++) {
@@ -1145,7 +1145,7 @@ test('end_turn: a long thread that saved its project state is asked to offer a f
   saveState();
   r = await endTurn({ needs: 'nothing', archive: true });
   assert.equal(r.error, false, r.text);
-  assert.ok(!r.text.startsWith(HANDOFF_NUDGE), r.text);
+  assert.ok(!r.text.startsWith(LONG_THREAD_NUDGE), r.text);
 });
 
 // The late end_turn's "Stop here" got the CLI's no-visible-output nudge on a

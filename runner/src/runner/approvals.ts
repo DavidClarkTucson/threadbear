@@ -240,11 +240,11 @@ export const approvalsPart = {
     // Switched out of Auto meanwhile, it's an ordinary card.
     const left = verdict.allow || entry.stale || !reviewsCards(this, st) ? undefined : verdict;
     const why = left?.why;
-    // Ask me later: refused now, and the question waits in Permission requests,
-    // with the reviewer's reason, or why it couldn't judge it. Not a card the
-    // reviewer never judges (NEVER_REVIEWED: steering a thread with more
-    // access, lasting permissions): that one is the user's, now.
-    if (later && !verdict.allow && !entry.stale && !NEVER_REVIEWED.has(card.name) && this.asksLaterOn(st)) return this.blockForLater(st, card, why ?? left?.missed);
+    // Ask me later: refused now, and the question waits in Permission requests.
+    // Not a card the reviewer never judges (NEVER_REVIEWED: steering a thread
+    // with more access, lasting permissions), nor one it couldn't judge (timed
+    // out or failed, `missed`): those are the user's, now.
+    if (later && !verdict.allow && !entry.stale && !left?.missed && !NEVER_REVIEWED.has(card.name) && this.asksLaterOn(st)) return this.blockForLater(st, card, why);
     if (!why) {
       if (!left?.missed) return show();
       // It timed out or failed: said plainly, so the card doesn't read as one it doubted.

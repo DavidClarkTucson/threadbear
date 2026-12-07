@@ -1211,6 +1211,9 @@ test("a workspace folder of repos that isn't one itself is looked through repo b
     fs.writeFileSync(p, text);
     return p;
   };
+  // A Claude project config of its own (like ~/gaggle's): without one it's a
+  // container, whose project settings stay off at the first repo inside.
+  settingsIn(ws, { model: 'sonnet' });
   for (const r of ['api', 'web']) {
     fs.mkdirSync(path.join(ws, r), { recursive: true });
     git(path.join(ws, r), 'init', '-q', '-b', 'main');
