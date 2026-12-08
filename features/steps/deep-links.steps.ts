@@ -37,6 +37,12 @@ Then("the new thread's box holds the lines {string}", async function (this: Thre
   await this.until(`the new thread's box holding ${JSON.stringify(want)}`, (d) => !d.selection?.id && d.composer.text === want);
 });
 
+When('the agent pins the link {string} as {string}', async function (this: ThreadbearWorld, url: string, title: string) {
+  const threadId = (await this.app.dump()).selection?.id;
+  assert.ok(threadId, 'no thread open');
+  await this.app.do({ cmd: 'mock', method: 'pin', params: { threadId, url, title } });
+});
+
 Then('the browser sign-in modal is open', async function (this: ThreadbearWorld) {
   await signInModalUp(this, true);
 });
