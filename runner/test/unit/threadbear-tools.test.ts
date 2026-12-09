@@ -11,7 +11,7 @@ import { FakeClock } from '../../src/clock.ts';
 import { Scheduler } from '../../src/schedules.ts';
 import { nullLogger } from '../../src/log.ts';
 import type { RemoteThreads } from '../../src/thread-index.ts';
-import { hasDeadEnd, HANDOFF_NUDGE, needsFromTool, PLAIN_CARD_NUDGE, SCHEDULE_HERE_NUDGE, SETTLED_ELSEWHERE_NUDGE, SETTLED_HERE_NUDGE, KEEPS_ANSWER, threadsMikeLinked, unreadMessageRefusal } from '../../src/needs.ts';
+import { hasDeadEnd, START_UNANSWERED, HANDOFF_NUDGE, needsFromTool, PLAIN_CARD_NUDGE, SCHEDULE_HERE_NUDGE, SETTLED_ELSEWHERE_NUDGE, SETTLED_HERE_NUDGE, KEEPS_ANSWER, threadsMikeLinked, unreadMessageRefusal } from '../../src/needs.ts';
 import { toPhoneAsk } from '../../src/sync.ts';
 import { CodexTools, type ToolDefinition } from '../../src/adapters/codex/tools.ts';
 import { toolTitle } from '../../src/tools.ts';
@@ -1760,6 +1760,36 @@ test('end_turn with asks and a shell job running: "now" is taken at once and goe
   const plain = tools(other, o.thread.id, undefined, () => true);
   toolCall(o.s, 'e1', END_TURN, ask);
   assert.equal((await plain.call('end_turn', ask)).error, false);
+});
+
+test("end_turn asks once for needs \"you\" after a start card on another runner closed unanswered", async () => {
+  // 3 and 7 Dec 2026: raven's threads ended "nothing was started" with needs
+  // "nothing" after the start card's hour ran out, and the work sat for days.
+  const h = makeHarness();
+  const { thread, s } = start(h);
+  toolCall(s, 'c1', 'mcp__threadbear__create_thread', { runner: 'main', text: 'Fix it.' });
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'c1', ok: true, text: `${START_UNANSWERED} in 60 minutes, so the user probably hasn't seen it.`, truncated: false, images: [] } });
+  s.text('m1', 'Nothing was started.');
+  const { call } = tools(h, thread.id, undefined, () => true);
+  const done = { needs: 'nothing' };
+  toolCall(s, 'e1', END_TURN, done);
+  const refused = await call('end_turn', done);
+  assert.equal(refused.error, true);
+  assert.match(refused.text, /^Not ended: a start card for a thread on another runner closed unanswered/);
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'e1', ok: false, text: refused.text, truncated: false, images: [] } });
+  // Once a turn: the user may already have said to drop it.
+  toolCall(s, 'e2', END_TURN, done);
+  assert.equal((await call('end_turn', done)).error, false);
+
+  // An ask on the card is what it wants, and isn't held up.
+  const h2 = makeHarness();
+  const t2 = start(h2);
+  toolCall(t2.s, 'c1', 'mcp__threadbear__create_thread', { runner: 'main', text: 'Fix it.' });
+  t2.s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'c1', ok: true, text: `${START_UNANSWERED} in 60 minutes.`, truncated: false, images: [] } });
+  t2.s.text('m1', 'The start card went unanswered.');
+  const ask = { needs: 'you', asks: [{ question: 'Start a thread on main: Fix it?', options: [{ label: 'Ask again' }, { label: 'Drop it' }] }] };
+  toolCall(t2.s, 'e1', END_TURN, ask);
+  assert.equal((await tools(h2, t2.thread.id, undefined, () => true).call('end_turn', ask)).error, false);
 });
 
 test('end_turn asks once about an ask pointing at another thread with no link, and takes a thread: link', async () => {

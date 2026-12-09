@@ -153,11 +153,33 @@ test('on a runner key: a card that closes without starting closes its request, s
   await new Promise((r) => setImmediate(r));
   const id = [...f.rows.keys()][0]!;
   f.settle({ status: 'expired' });
-  assert.match((await said)!, /Nobody answered/);
+  assert.match((await said)!, /^Nothing was started yet: nobody answered the start card in 60 minutes/);
   assert.equal(f.rows.get(id)!.state, 'closed');
   // A claimed one is the main Mac's to finish: the asking card says so.
   f.rows.set(id, { ...f.rows.get(id)!, state: 'claimed' });
   await assert.rejects(f.check(), /starting it now/);
+});
+
+test("on a runner key: an unanswered card tells the agent to put the request on the user's card, not to drop it", async () => {
+  // 3 and 7 Dec 2026: raven's threads said "nothing was started" with needs
+  // "nothing", and the work sat for days without David seeing it.
+  const f = fake({ owner: false, self: { id: 'cloud1', name: 'Cloud box' } });
+  const said = f.cross.start('cloud-thread', { runner: 'main', title: 'Fix the runner update', text: 'Fix it.', cwd: '~/threadbear' });
+  await new Promise((r) => setImmediate(r));
+  f.settle({ status: 'expired', message: 'No answer in time.' });
+  const text = (await said)!;
+  assert.match(text, /needs "you"/);
+  assert.match(text, /"Start a thread on main in ~\/threadbear: Fix the runner update\?"/);
+  assert.match(text, /"Ask again".*"Drop it"/);
+  assert.doesNotMatch(text, /in 60 minutes.*closed/);
+  // Closed by a restart rather than the hour: it says why, and the same ask.
+  const g = fake({ owner: false, self: { id: 'cloud1', name: 'Cloud box' } });
+  const again = g.cross.start('cloud-thread', { runner: 'main', text: 'Look at the logs.\nThen fix it.' });
+  await new Promise((r) => setImmediate(r));
+  g.settle({ status: 'expired', message: 'Cancelled.' });
+  const why = (await again)!;
+  assert.match(why, /before it closed \(Cancelled\.\)/);
+  assert.match(why, /"Start a thread on main: Look at the logs\.\?"/);
 });
 
 test('answering on the main Mac: only what the card showed starts, never a request filed again under its id', async () => {

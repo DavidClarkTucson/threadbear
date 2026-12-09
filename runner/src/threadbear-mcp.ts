@@ -35,7 +35,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen, relativeFuture, relativeTime };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, PLAIN_CARD_EVERY, LONG_THREAD_CONTEXT_TOKENS, LONG_THREAD_EVERY, offersFreshThread, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardLongThreadNudge, longThreadNudge, longThreadNudged } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, startUnansweredNudge, startUnansweredNudged, startWentUnanswered, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, PLAIN_CARD_EVERY, LONG_THREAD_CONTEXT_TOKENS, LONG_THREAD_EVERY, offersFreshThread, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardLongThreadNudge, longThreadNudge, longThreadNudged } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -2172,6 +2172,10 @@ export function buildThreadbearTools(
           markNoted('deadEnd', events);
           throw new Error(deadEndNudge(asks));
         }
+        if (needs !== 'you' && startWentUnanswered(events) && !alreadyNoted('startUnanswered', events, startUnansweredNudged(events))) {
+          markNoted('startUnanswered', events);
+          throw new Error(startUnansweredNudge());
+        }
         const elsewhere = await otherThreadsNote(input, events, needs);
         if (elsewhere) throw new Error(elsewhere);
         await checkJobs(input, needs, events);
@@ -2326,6 +2330,10 @@ export function buildThreadbearTools(
         if (needs === 'you' && hasDeadEnd(asks ?? []) && !alreadyNoted('deadEnd', events, deadEndNudged(events))) {
           markNoted('deadEnd', events);
           throw new Error(deadEndNudge(asks ?? []));
+        }
+        if (needs !== 'you' && startWentUnanswered(events) && !alreadyNoted('startUnanswered', events, startUnansweredNudged(events))) {
+          markNoted('startUnanswered', events);
+          throw new Error(startUnansweredNudge());
         }
         const elsewhere = await otherThreadsNote(args, events, needs);
         if (elsewhere) throw new Error(elsewhere);
