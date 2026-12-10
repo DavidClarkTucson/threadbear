@@ -303,7 +303,7 @@ function originRepo(root: string): string | undefined {
 // (gh repo set-default) on the repo it was forked from, for everything else
 // gh is asked; the gate still goes by the fork's own runs, not upstream's.
 // None when origin isn't on GitHub, which leaves gh to pick as it would.
-export function originRepoArgs(root: string): string[] {
+function originRepoArgs(root: string): string[] {
   const repo = originRepo(root);
   return repo?.startsWith('github.com/') ? ['-R', repo.slice('github.com/'.length)] : [];
 }

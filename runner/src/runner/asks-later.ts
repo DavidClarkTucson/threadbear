@@ -45,8 +45,8 @@ const ALWAYS = 'Always allow ';
 export const BLOCKED_FOR_LATER =
   "Threadbear blocked this: its safety check wouldn't allow it, and in this thread the user isn't asked straight away. It's been left in their Permission requests to answer later. Don't retry it or reword it to get past the check. Carry on with what you can do without it, and in your final reply say what you couldn't do and why.";
 
-export type SavedRule = { folder: string; rule: string; addedAt: number };
-export type OnceAllow = { threadId: string; key: string; until: number };
+type SavedRule = { folder: string; rule: string; addedAt: number };
+type OnceAllow = { threadId: string; key: string; until: number };
 export type LaterAsk = {
   id: string;
   threadId: string;
@@ -149,7 +149,7 @@ export function onceKey(name: string, input: Record<string, unknown>): string {
 }
 
 // Where a thread's saved rules belong: a worktree thread's repo, not its slot.
-export function ruleFolder(st: ThreadState): string {
+function ruleFolder(st: ThreadState): string {
   return st.rec.worktree?.mainCheckout ?? st.rec.cwd;
 }
 
@@ -169,7 +169,7 @@ function shownInput(name: string, input: Record<string, unknown>): string {
 }
 
 // The card the user answers in Permission requests.
-export function laterQuestion(ask: LaterAsk): Question {
+function laterQuestion(ask: LaterAsk): Question {
   const why = ask.why ? ` ${ask.why}` : '';
   const can = ask.rules.length ? '' : ' This kind of action can only ever be allowed once.';
   return {

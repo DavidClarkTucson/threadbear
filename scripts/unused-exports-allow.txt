@@ -511,7 +511,6 @@ runner/src/runner-keys.ts:clean
 runner/src/runner-keys.ts:madeDeployKeys
 runner/src/runner/buttons.ts:MAX_BUTTON_TEXT
 runner/src/runner/buttons.ts:MAX_BUTTON_TITLE
-runner/src/runner/card-review.ts:NEVER_REVIEWED
 runner/src/runner/card-review.ts:REVIEW_SYSTEM
 runner/src/runner/cold-compact.ts:COLD_COMPACT_INSTRUCTIONS
 runner/src/runner/cold-compact.ts:idleWords
