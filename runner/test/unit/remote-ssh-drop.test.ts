@@ -44,9 +44,7 @@ mkdir -p "\${dest/host:/}"
   const r = spawnSync('/bin/bash', [path.join(root, 'desktop/scripts/remote.sh'), 'host', '--', 'true'], {
     env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, THREADBEAR_PERF_LOCK_OWNER: '' },
     encoding: 'utf8',
-    // Generous: it's a guard against a hang, not a speed check. 20 s cut a
-    // run short on a loaded Mac (a runner update's check, 2 Dec 2026), and
-    // remote.sh's TERM trap then exited 143.
+    // Hang guard, not a speed check: 20 s cut remote.sh short on a heavily loaded Mac.
     timeout: 180_000,
   });
   assert.equal(r.status, 255, r.stderr);

@@ -100,10 +100,8 @@ async function connect(home: string, port: number) {
   const token = fs.readFileSync(path.join(home, 'secrets', 'runner-token'), 'utf8').trim();
   // The runner under test runs at background priority with the rest of the
   // check, and can take longer than the usual 5 s to prove itself.
-  // On a loaded Mac the runner's lookup of which process is connecting can
-  // run out of time and close with 4503 ("try again"); tb tries again
-  // (tb-connect.ts), and so does this, as a busy update's check failed on it
-  // (2 Dec 2026).
+  // Under heavy load the runner's peer-process lookup can time out and close
+  // with 4503 ("try again"); retry just as tb-connect.ts does.
   const end = Date.now() + 2 * PATIENCE_MS;
   for (;;) {
     let c: RunnerClient | undefined;
@@ -115,9 +113,14 @@ async function connect(home: string, port: number) {
       await new Promise((r) => setTimeout(r, 50));
       return { c, hello, notices };
     } catch (e) {
+      let code = c?.closeInfo?.code;
+      if (code === undefined && c && e instanceof Error && /^connection not open \(state [23]\)/.test(e.message)) {
+        const closed = await Promise.race([c.waitClosed(), new Promise<undefined>((r) => setTimeout(() => r(undefined), 500))]);
+        code = closed?.code;
+      }
       c?.close();
-      // No pause: the runner's lookup ran out its own time before saying 4503.
-      if (Date.now() > end || !(e instanceof Error && /\b4503\b/.test(e.message))) throw e;
+      const is4503 = code === 4503 || (e instanceof Error && /\b4503\b/.test(e.message));
+      if (Date.now() > end || !is4503) throw e;
     }
   }
 }

@@ -193,7 +193,7 @@ test('tb refuses flags its command does not read, explains one command with --he
   }
 });
 
-test('tb never loads node:sqlite, so no ExperimentalWarning lands in its output on a Node where SQLite is still experimental', async () => {
+test('tb never loads node:sqlite, so no ExperimentalWarning lands in its output', async () => {
   const { h, server, url } = await serve();
   try {
     const t = tb(h, url, ['list'], { NODE_OPTIONS: '' });

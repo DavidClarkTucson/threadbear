@@ -179,15 +179,35 @@ function makeRig(o: {
   };
 }
 
-test('opening an OpenCode DB prints no SQLite ExperimentalWarning, so the runner log and tb stay clean', async () => {
+test('opening an OpenCode DB loads node:sqlite lazily and suppresses only its ExperimentalWarning', async () => {
   const { spawnSync } = await import('node:child_process');
-  const helper = path.join(import.meta.dirname, '..', '..', 'src', 'sqlite.ts');
-  const code = `const { openSqlite } = await import(${JSON.stringify(helper)}); const db = openSqlite(':memory:'); db.prepare('SELECT 1').get(); db.close(); process.emitWarning('other', 'ExperimentalWarning');`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  assert.doesNotMatch(r.stderr, /SQLite/);
-  // Only SQLite's own warning is dropped; others still print.
-  assert.match(r.stderr, /ExperimentalWarning: other/);
+  const { pathToFileURL } = await import('node:url');
+  const subagents = pathToFileURL(path.join(import.meta.dirname, '..', '..', 'src', 'adapters', 'acp', 'opencode-subagents.ts')).href;
+  const tally = pathToFileURL(path.join(import.meta.dirname, '..', '..', 'src', 'token-tally.ts')).href;
+  const helper = pathToFileURL(path.join(import.meta.dirname, '..', '..', 'src', 'sqlite.ts')).href;
+  // 1. Importing opencode-subagents and token-tally does not load node:sqlite.
+  const eagerCheck = `
+    await import(${JSON.stringify(subagents)});
+    await import(${JSON.stringify(tally)});
+    if (process.moduleLoadList.some((m) => m.toLowerCase().includes("sqlite"))) process.exit(9);
+  `;
+  const r0 = spawnSync(process.execPath, ['--input-type=module', '-e', eagerCheck], { env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8' });
+  assert.equal(r0.status, 0, r0.stderr);
+  assert.doesNotMatch(r0.stderr, /SQLite/);
+
+  // 2. openSqlite loads node:sqlite on demand, suppresses only SQLite's ExperimentalWarning, and preserves other warnings.
+  const openCheck = `
+    const { openSqlite } = await import(${JSON.stringify(helper)});
+    const db = openSqlite(":memory:");
+    db.prepare("SELECT 1").get();
+    db.close();
+    if (!process.moduleLoadList.some((m) => m.toLowerCase().includes("sqlite"))) process.exit(10);
+    process.emitWarning("other SQLite notice", "ExperimentalWarning");
+  `;
+  const r1 = spawnSync(process.execPath, ['--input-type=module', '-e', openCheck], { env: { ...process.env, NODE_OPTIONS: '' }, encoding: 'utf8' });
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.doesNotMatch(r1.stderr, /SQLite is an experimental feature/);
+  assert.match(r1.stderr, /ExperimentalWarning: other SQLite notice/);
 });
 
 test('OpenCode sub-agent keeps thread in Running, populates Highlights subagents, survives idleMs, and transitions cleanly on wake', async () => {
