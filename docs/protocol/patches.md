@@ -99,8 +99,7 @@ To read the thread itself from a patch, read the file, not the runner:
 `$THREADBEAR_HOME/threads/<threadId>/events.ndjson` (one event per line,
 as `threads.events` returns them; `sh` has `THREADBEAR_HOME` set).
 `tb` from `sh` works in a home patch (`~/.threadbear/patches`) and is
-refused in a project's patch (`tb` isn't on "The
-short list of shell"). Even where it works it calls back into the
+refused in a project's patch (`tb` isn't a script approved with it). Even where it works it calls back into the
 runner that's waiting on the patch, and fails now and then
 (`ECONNRESET`, "didn't prove itself in time" on a busy runner, 19 Nov).
 `sh` rejects only on a non-zero exit, and a pipe's is its last
@@ -213,9 +212,11 @@ the pane that's open by default rather than only on the rail.
 **Tool patches.** A patch with `appliesTo` (a name glob, or a list of
 them, like `"*.tandem"`; a hidden name like `.storybook` matches only a
 glob that starts with a dot) belongs to a tool, not a place. It applies to a
-thread only where a folder from the thread's own up to home (else from
-one of its projects' folders) holds a matching name, and runs in that
-folder, whichever folder the patch file came from. Besides the usual
+thread only where a folder from the thread's own up to (not including) home
+(else from one of its projects' folders) holds a matching name, and runs in
+that folder, whichever folder the patch file came from; home itself is
+skipped so user-level tool config like `~/.storybook` doesn't match every
+thread or shadow a project's own. Besides the usual
 places, the runner looks for tool patches in the `.threadbear/patches/`
 of every project's folders, so a tool's repo can carry its patch: Tandem's
 lives in Tandem's repo, and any video folder with a `.tandem` file gets

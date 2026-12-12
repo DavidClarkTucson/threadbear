@@ -42,6 +42,7 @@ export function userMessage(msg: QueuedSend): EventBody {
     images: msg.images,
     ...(msg.videos?.length ? { videos: msg.videos } : {}),
     ...(msg.origin ? { origin: msg.origin } : {}),
+    ...(msg.notOwner ? { notOwner: true as const } : {}),
     ...(msg.wakeReason ? { wakeReason: msg.wakeReason } : {}),
     ...(msg.scheduleId ? { scheduleId: msg.scheduleId } : {}),
     ...(msg.reviewId ? { reviewId: msg.reviewId, reviewResponse: msg.reviewResponse } : {}),
@@ -312,7 +313,7 @@ export const TICKET_TITLE_PROMPT = [
 // modifiers, so legitimate titles like "Fix thread title: wrap long lines"
 // or "Thread title UI: rename and project icons" pass untouched.
 const TITLE_LABEL_RE =
-  /^\*{0,2}(?:(?:suggested|proposed|short|new|slack|threadbear|chat|conversation|message|screenshot|email)\s+){0,2}(?:thread\s+)?title\*{0,2}:\*{0,2}\s*/i;
+  /^\*{0,2}(?:(?:suggested|proposed|short|new|slack|threadbear|chat|conversation|message|screenshot|email)\s+){0,2}(?:(?:thread\s+)?title|words)\*{0,2}:\*{0,2}\s*/i;
 
 // Prompt echoes and meta-responses where a small model parrots TITLE_PROMPT
 // or describes the naming job instead of naming the thread (e.g. "Reply with
@@ -402,12 +403,6 @@ export function cleanTitle(text: string): string {
   const label = TITLE_LABEL_RE.exec(raw.slice(start, end));
   if (label) {
     start += label[0].length;
-    trimSpan();
-  }
-  // TICKET_TITLE_PROMPT's examples answer "Words: ...".
-  const words = /^words:\s*/i.exec(raw.slice(start, end));
-  if (words) {
-    start += words[0].length;
     trimSpan();
   }
   const dash = /\s[—–-]\s/.exec(raw.slice(start, end));

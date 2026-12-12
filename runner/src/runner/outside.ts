@@ -47,6 +47,11 @@ export function outsideNote(source: string, provider: Provider, mode: Permission
 }
 
 export const OUTSIDE_LIFTED = "You've written here, so its agent is back to your settings.";
+export const OUTSIDE_LIFTED_BY_MODE = 'You switched to Full access, so the hold is lifted.';
+
+export function isModeLiftNote(text: string): boolean {
+  return text === OUTSIDE_LIFTED_BY_MODE;
+}
 
 // What one of the notes above says of the hold, as another runner's
 // thread's notes come through the backend (far-reports.ts; sync.ts keeps
@@ -54,7 +59,7 @@ export const OUTSIDE_LIFTED = "You've written here, so its agent is back to your
 // undefined for any other note. Only the runner writes notes, so an agent
 // can't fake one.
 export function holdOfNote(text: string): string | null | undefined {
-  if (text === OUTSIDE_LIFTED) return null;
+  if (text === OUTSIDE_LIFTED || text === OUTSIDE_LIFTED_BY_MODE) return null;
   if (/^(An email|Something from outside) started this, so until you next write here /.test(text)) return text.startsWith('An email') ? 'email' : 'outside';
   return undefined;
 }
@@ -72,7 +77,13 @@ export const outsidePart = {
   // with his next message (heldMail), and a note in the thread says why.
   holdForOwner(this: Runner, st: ThreadState, msg: QueuedSend): void {
     const { rec } = st;
+    const first = msg.text.slice(0, msg.text.indexOf('\n') < 0 ? msg.text.length : msg.text.indexOf('\n')).trim().slice(0, 200);
+    const what = first ? `A message (${first})` : 'A message';
+    const then = msg.outside ? 'Its agent reads it with your next message.' : 'Send a message here to carry on.';
+    this.withhold(st, 'outside content came for a Codex thread', `${what} wasn't passed to this thread's agent by itself: it carries something from outside (an email), and Codex runs tools like email without asking. ${then}`);
     if (msg.helperRunId) this.coordinators?.helperUpdateWithheld(rec.id, msg.helperRunId);
+    // The runner's network carry-on: no turn runs for it (net-wait.ts).
+    this.netWait(st, { kind: 'withheld', turnId: msg.turnId });
     if (msg.seq !== undefined) rec.withheldSeqs = [...new Set([...(rec.withheldSeqs ?? []), msg.seq])];
     if (msg.outside) {
       const held = (rec.heldMail ??= []);
@@ -80,10 +91,6 @@ export const outsidePart = {
       if (held.length > HELD_MAIL_MAX) held.splice(0, held.length - HELD_MAIL_MAX);
     }
     this.markDirty(st);
-    const first = msg.text.slice(0, msg.text.indexOf('\n') < 0 ? msg.text.length : msg.text.indexOf('\n')).trim().slice(0, 200);
-    const what = first ? `A message (${first})` : 'A message';
-    const then = msg.outside ? 'Its agent reads it with your next message.' : 'Send a message here to carry on.';
-    this.withhold(st, 'outside content came for a Codex thread', `${what} wasn't passed to this thread's agent by itself: it carries something from outside (an email), and Codex runs tools like email without asking. ${then}`);
   },
 
   // Whether what waited-on threads said came from one reading outside
@@ -149,17 +156,15 @@ export const outsidePart = {
     const was = rec.outside;
     rec.outside = { source: was?.source ?? source, since: was?.since || now };
     rec.outsideAt = now;
+    if (st.rt.turn) st.rt.turn.hadOutside = st.rt.turn.hadOutside ?? rec.outside.source;
     this.markDirty(st);
     if (was) return;
-    this.emit(st, { type: 'system.note', text: outsideNote(source, rec.provider, rec.permissionMode), outside: true }, turnId);
-    // A CLI started with more never reads the email: the turn about to
-    // start gets a fresh one on the held mode (deliver releases a CLI
-    // marked to leave), rather than trusting a live mode change that may
-    // not take (Codex's review, 3 Dec 2026). Any live one, not only one
-    // whose saved mode is above it: a change from the menu may still be on
-    // its way to it (Codex's third review).
+    // Lower and detach any live CLI BEFORE writing the note: if emit throws
+    // (e.g. ENOSPC) and the queue retries, rec.outside is already set, so the
+    // live CLI must already be marked to leave and never read outside content.
     if (st.rt.session) this.cli(st, { kind: 'leave' });
     this.applyHeldMode(st);
+    this.emit(st, { type: 'system.note', text: outsideNote(source, rec.provider, rec.permissionMode), outside: true }, turnId);
     this.log.info('marked a thread as reading outside content', { threadId: rec.id, source });
   },
 

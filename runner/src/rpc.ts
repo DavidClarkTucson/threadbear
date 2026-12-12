@@ -19,7 +19,7 @@ import { ForeignPeer, type PeerCaller, type PeerSocket } from './peer.ts';
 import { cutSafely } from './safe-cut.ts';
 import { wellFormedJson } from './well-formed-json.ts';
 import { unsupportedResetMessage } from './reset-hint.ts';
-import { fetchPr, fetchPrFiles, forgetStates, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
+import { fetchPr, fetchPrFiles, forgetStates, listRepoPrs, parsePrUrl, prAct, prStates, prStatus, type PrAction, type PrRef } from './github-pr.ts';
 
 type Conn = {
   id: number;
@@ -588,9 +588,9 @@ export class RpcServer {
       if (!c.authed || c.identifying || c.dropped || c.ws.readyState !== WebSocket.OPEN) continue;
       if (n.method === 'thread.event' && !c.subs.has(n.params.threadId)) continue;
       if (n.method === 'drain.projectWait' && (!c.projectWaitReports || !c.subs.has(n.params.threadId))) continue;
-      // Which page's Data view is open, and when its rows change: the app's
-      // and tb's business, not an agent's.
-      if (n.method === 'artifacts.dataChanged' && c.owner !== true) continue;
+      // Which page's Data view is open, its rows, and visitor access requests:
+      // the app's and tb's business, not an agent's.
+      if ((n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged') && c.owner !== true) continue;
       this.write(c, c.projectWaitReports && withPending ? withPending : msg, transient);
     }
   }
@@ -1021,6 +1021,7 @@ export class RpcServer {
         if (p.model !== undefined) upd.model = p.model === null ? null : reqString(p, 'model');
         if (p.effort !== undefined) upd.effort = p.effort === null ? null : optEffort(p);
         if (p.permissionMode !== undefined) upd.permissionMode = optMode(p);
+        if (typeof p.liftOutsideSince === 'string' && p.liftOutsideSince) upd.liftOutsideSince = p.liftOutsideSince;
         if (p.snoozedUntil !== undefined) upd.snoozedUntil = p.snoozedUntil === null ? null : reqString(p, 'snoozedUntil');
         if (p.archived !== undefined) {
           if (typeof p.archived !== 'boolean') throw bad('archived must be a boolean');
@@ -1275,6 +1276,12 @@ export class RpcServer {
       case 'github.prStatus': {
         if (!Array.isArray(p.urls) || p.urls.some((u) => typeof u !== 'string')) throw bad('urls must be an array of strings');
         return ghCall(async () => ({ prs: await prStatus(p.urls as string[]) }));
+      }
+      case 'github.repoPrs': {
+        if (!Array.isArray(p.folders) || p.folders.some((f) => typeof f !== 'string')) throw bad('folders must be an array of strings');
+        const state = p.state === 'all' ? 'all' : 'open';
+        const force = p.force === true;
+        return ghCall(() => listRepoPrs(p.folders as string[], { state, force }));
       }
       // A PR's auto-fix wand (runner/pr-watch.ts).
       case 'prWatch.set': {

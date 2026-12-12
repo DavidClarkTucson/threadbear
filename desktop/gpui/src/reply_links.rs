@@ -544,7 +544,7 @@ impl ThreadPane {
             FileLinkAction::Finder => open_gate::reveal(&path, Origin::ThisMac, cx),
             // The pane belongs to the selected thread: a sub-agent's or a
             // project page's link goes to its app.
-            _ => open_gate::open_file(&path, Origin::ThisMac, cx),
+            _ => open_gate::open_link_file(&path, Origin::ThisMac, cx),
         }
     }
 
@@ -641,8 +641,13 @@ fn show_pane(app: &Entity<crate::app::Threadbear>, section: &str, cx: &mut App) 
 /// A project file with an app here to open it: a `.tandem` goes to Tandem
 /// whatever Default says. The file itself counts, not the name a symlink
 /// gives it (`FileLinkAction.opensInItsApp`); the gate looks again before
-/// anything opens.
+/// anything opens. An app opens as itself whatever Default says too: with
+/// Default on Panel, an ask's "Open Bearmail" browsed the bundle (7 Dec
+/// 2026).
 fn opens_in_its_app(path: &str) -> bool {
+    if rules::is_app_bundle(path) {
+        return true;
+    }
     if !hl::is_app_project(path) {
         return false;
     }

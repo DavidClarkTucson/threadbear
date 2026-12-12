@@ -242,8 +242,6 @@ export async function touchesFormatted(cwd: string, range: string, formats: Form
 
 // --------------------------------------------------------------- formatting a tree
 
-export type FormatNote = { commit?: string; what: string };
-
 function runCommand(command: string, cwd: string, timeoutMs: number): Promise<{ ok: boolean; text: string }> {
   return new Promise((resolve) => {
     // Git Bash on Windows; a group of its own elsewhere, so a time limit
@@ -423,9 +421,10 @@ export class TreeFormatter {
         const known = new Set((await out(this.cwd, ['ls-files', '-z', '--', ...f.entry.paths], env)).split('\0').filter(Boolean));
         const there = f.entry.paths.filter((p) => fs.existsSync(path.join(work, p)) || [...known].some((k) => k === p || k.startsWith(`${p}/`)));
         // --force: what it made counts even where a .gitignore in the tree says otherwise.
-        if (there.length) await out(this.cwd, [attr, `--work-tree=${work}`, 'add', '-A', '--force', '--', ...there], env);
+        // Literal, so untrustedGit can tell they don't reach a submodule.
+        if (there.length) await out(this.cwd, [attr, `--work-tree=${work}`, 'add', '-A', '--force', '--', ...there.map((p) => `:(literal)${p}`)], env);
       } else {
-        await out(this.cwd, [attr, `--work-tree=${work}`, 'add', '-u', '--', ...f.entry.paths], env);
+        await out(this.cwd, [attr, `--work-tree=${work}`, 'add', '-u', '--', ...f.entry.paths.map((p) => `:(literal)${p}`)], env);
       }
       const made = await out(this.cwd, ['write-tree'], env);
       const failed = ran.ok ? undefined : `${f.entry.command} failed: ${lastLines(ran.text, 6)}`;

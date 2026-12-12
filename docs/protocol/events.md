@@ -505,7 +505,7 @@ Persisted event types (stored in `events.ndjson`, returned by `threads.events`):
 
 | type | fields |
 |---|---|
-| `user.message` | `text`, `images: ImageRef[]`, `answers?: AskAnswer[]` (the open card's asks it answers, as `threads.send` gave them: for showing, the agent only gets `text`), `origin?: "runner" \| "schedule" \| "phone"` (`runner` when the runner sent the message by itself, such as the resume after a restart, or one of its own tools did, such as `tb red-watch`'s news of CI on main (connection.md, `threads.send`); `schedule` when a schedule sent it, with `scheduleId`; `phone` when it came from the phone through the Convex mirror (Sync), and the agent then gets it after a line saying so and whether the user is at the Mac, though `text` keeps what was typed; absent for anything a person or client sent), `wakeReason?: string` (only with `origin: "runner"`: what happened, in a few words, such as "The Threadbear GPUI app restarted onto daabd88f7"; a turn the runner's message started gets the same "14 h later" divider as one background work woke, saying this, or "Threadbear woke it" without one, unless a "Woke up" note already said so), `scheduleId?`, `editOf?: number` (the seq of the message this one replaced, see Editing a message), `sentAs?: string` (the `turnId` `threads.send` returned for a message that waited in the queue and then went into this running turn, as one sent while a cold thread compacts does; `tb send --wait` follows this turn instead) |
+| `user.message` | `text`, `images: ImageRef[]`, `answers?: AskAnswer[]` (the open card's asks it answers, as `threads.send` gave them: for showing, the agent only gets `text`), `origin?: "runner" \| "schedule" \| "phone"` (`runner` when the runner sent the message by itself, such as the resume after a restart, or one of its own tools did, such as `tb red-watch`'s news of CI on main (connection.md, `threads.send`); `schedule` when a schedule sent it, with `scheduleId`; `phone` when it came from the phone through the Convex mirror (Sync), and the agent then gets it after a line saying so and whether the user is at the Mac, though `text` keeps what was typed; absent for anything a person or client sent), `notOwner?: true` (sent with a thread's key or by an agent on another runner, not written by Mike: the turn it starts isn't his, and nothing reads it as his latest message; not on a thing he did himself that only isn't his writing, such as approving a plan), `wakeReason?: string` (only with `origin: "runner"`: what happened, in a few words, such as "The Threadbear GPUI app restarted onto daabd88f7"; a turn the runner's message started gets the same "14 h later" divider as one background work woke, saying this, or "Threadbear woke it" without one, unless a "Woke up" note already said so), `scheduleId?`, `editOf?: number` (the seq of the message this one replaced, see Editing a message), `sentAs?: string` (the `turnId` `threads.send` returned for a message that waited in the queue and then went into this running turn, as one sent while a cold thread compacts does; `tb send --wait` follows this turn instead) |
 | `assistant.text` | `itemId`, `text` (complete markdown for that block), `summary?: true` (the turn's summary, written by the runner from `end_turn`; see "Needs you"), `givesWay?: true` (on a summary, with bullet replies off: see "The summary"), `narration?: true` (Claude sent this as a narration block, whose text reaches the runner only as a short summary of what the agent wrote, not its words: see Transient events), `final?: true` (with one reply, the agent's message after `end_turn`, the turn's reply: see "Needs you", One reply), `part?: number` (queued CLI part index 1, 2, … after an earlier CLI part rolled over with queued messages left). A later `assistant.text` with the same `itemId` replaces the earlier one where it stands |
 | `reasoning` | `itemId`, `text` (summary) |
 | `tool.call` | `itemId`, `name` (raw tool name), `kind` (`command` \| `read` \| `edit` \| `write` \| `search` \| `web` \| `mcp` \| `task` \| `todo` \| `image` \| `other`; `image` is image generation), `title` (one line, e.g. "npm test" or "Edit src/a.ts"), `input` (object, large strings truncated to 16 KB) |
@@ -522,8 +522,8 @@ Persisted event types (stored in `events.ndjson`, returned by `threads.events`):
 | `plan.resolved` | `itemId`, `decision` (`go` \| `revise`): it was approved, or sent back for another go |
 | `turn.started` | `turnId`, `wokeBy?: {kind, description}[]`. A turn the agent starts by itself (a background task finished) has no `user.message` before it. `wokeBy` is on such a turn when background work finishing started it: each task that had finished since the last turn, `kind` as in `BackgroundTask` (`agent` \| `shell` \| `monitor` \| `other`), its `description` possibly empty. Clients mark the time between that turn and the one before it in the transcript (a "6 min later" divider, Mike 3 Nov). A `user.message` after `turn.started` was sent while the turn ran and went into it |
 | `turn.completed` | `turnId`, `outcome` (`completed` \| `interrupted` \| `failed`), `durationMs`, `costUsd?` (Codex turns have none), `usage?` (Claude: `{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens}`; Codex: `{inputTokens, cachedInputTokens, cacheWriteTokens?, outputTokens, reasoningTokens}`), `error?`, `errorKind?` (`usageLimit` \| `contextWindow` \| `auth` \| `network`, when a failed turn's cause is known, so a client can offer the fix without reading `error`), `needs?` (`you` \| `nothing`), `asks?: Ask[]`, `next?: string[]` (with `nothing`: suggested follow-ups), `needsFrom?` (`tool` \| `text`): what a completed turn said it needs from Mike (Needs you), `review?: LabReviewLedger` (on the turn that answered a review by another lab's findings: see that) |
-| `asks.ticked` | `asksSeq`, `ticked: number[]` (indexes into that turn's `asks`, the whole set now ticked) and optional `resolved: number[]` (asks retired by the coordinator's task board, or rule asks settled by an Add or Skip or in Librarian: needs-you.md, "Rule asks"). Outside any turn. The latest event for an `asksSeq` gives that card's ticks. Resolved indexes stay resolved for that card |
-| `system.note` | `text` (e.g. "Resumed session", "Compacted the conversation", "Patch reseed added: action Reseed dev DB."), `wake?: true` on a background task's notification that went into the running turn, which the agent reads at its next step (see "Once a turn, or once a message"), `login?: true` on a note about the thread's login running out: its move to another one, its wait for room, or that wait being called off (Pools, "Moves in the transcript"), `savedMessage?: true` when an early Stop saved a message for the next send, `boxLost?: true` when a replacement cloud box had nothing to restore from its last machine, `outside?: true` on the notes that outside content holds the thread back and that Mike's message lifted it (outside.md, "Outside content"), `folder?: true` on the note that the thread's folder had gone, so it moved to the default folder ("Moved to the default folder, …"), `queuedUserInput?: boolean` on the note listing queued messages a restart stopped, `true` when any was someone's own (Updates, "Handovers"). Login, folder, saved-message, box-lost and outside notes, and the lines for a move to or from Hibernating or the archive, go up to the backend (Sync, "Messages"), so other Macs, the phone and the website show them |
+| `asks.ticked` | `asksSeq`, `ticked: number[]` (indexes into that turn's `asks`, the whole set now ticked) and optional `resolved: number[]` (asks retired by the coordinator's task board, rule asks settled by an Add or Skip or in Librarian: needs-you.md, "Rule asks", or asks Mike already settled in another thread: needs-you.md, "Asks settled elsewhere"). Outside any turn. The latest event for an `asksSeq` gives that card's ticks. Resolved indexes stay resolved for that card |
+| `system.note` | `text` (e.g. "Resumed session", "Compacted the conversation", "Patch reseed added: action Reseed dev DB."), `wake?: true` on a background task's notification that went into the running turn, which the agent reads at its next step (see "Once a turn, or once a message"), `login?: true` on a note about the thread's login running out: its move to another one, its wait for room, or that wait being called off (Pools, "Moves in the transcript"), `savedMessage?: true` when an early Stop saved a message for the next send, `boxLost?: true` when a replacement cloud box had nothing to restore from its last machine, `outside?: true` on the notes that outside content holds the thread back and that Mike's message lifted it (outside.md, "Outside content"), `folder?: true` on the note that the thread's folder had gone, so it moved to the default folder ("Moved to the default folder, …"), `elsewhere?: true` on the note that an ask was ticked off the card because Mike settled it in another thread (needs-you.md, "Asks settled elsewhere"), `queuedUserInput?: boolean` on the note listing queued messages a restart stopped, `true` when any was someone's own (Updates, "Handovers"). Login, folder, saved-message, box-lost, outside and elsewhere notes, and the lines for a move to or from Hibernating or the archive, go up to the backend (Sync, "Messages"), so other Macs, the phone and the website show them |
 | `error` | `message` |
 | `action.run` | `actionId`, `patch`, `title`, `command`, `ok`, `exitCode?`, `text` (what it printed, truncated to 64 KB), `truncated`, `durationMs`, `trigger?` (`"turn.end"` when a hook ran it, `"worktree.setup"` for a new worktree's `setup`, `"worktree.teardown"` for an archived thread's worktree `teardown` (see Worktrees); absent for a chip or `tb run`). A command that `actions.run` or a hook ran; outside any turn unless one was running, in which case it carries that `turnId` |
 | `thread.rewound` | `fromSeq`, `toSeq`, `files: { undone: string[], failed: { path, reason }[], how: "checkpoint" \| "diffs" \| "none" }`. Mike edited the message at `fromSeq` (see Editing a message): every event from `fromSeq` to `toSeq` (inclusive, always this event's `seq` - 1) is gone from the conversation, and clients hide them. Outside any turn. The edited message comes next, as a `user.message` with `editOf: fromSeq` |
@@ -570,3 +570,48 @@ the runner keeps that text, which it otherwise drops after an accepted
 thread's messages keep only the last `assistant.text` of an `itemId`.
 The Convex mirror keys messages by seq, so the phone and website show
 the summary and then the reply.
+
+## Long threads
+
+Every model call in a thread re-reads its whole conversation, so a long
+one costs more each turn and keeps track of early details less well. The
+CLIs only compact near the window's end, so the runner says when a thread
+has got long: `contextLong` on its summary is `"gentle"` from
+`contextNudge.gentle` context tokens (150,000) and `"firm"` from
+`contextNudge.firm` (250,000), both in runner.json; `"contextNudge": false`
+turns it off. The Mac app shows a card by the composer between turns,
+with three choices:
+
+- **Compact** sends `/compact` (Claude and Codex both have it). When a
+  `/compact` turn completes and no newer context count came in during it,
+  the runner drops `contextTokens` until the next model call reports one,
+  so the card goes.
+- **Continue in a new thread** is `threads.continueFresh`. The runner
+  sends the thread a message (no `origin`, as Mike asked for it) asking
+  for a short handoff: what's done, decisions, open items and key files.
+  When that turn completes with a reply, it starts a new thread in the
+  same folder (the repo's main checkout for a thread with a live worktree,
+  so the new one gets its own, and the message names the old branch), on
+  the same pool (or pinned login), model, effort, permission mode and
+  projects, with the handoff as its first message and `startedBy`
+  `{ kind: "thread", label: "Continued", threadId, threadTitle }`. The old
+  thread gets `continuedIn` and a `system.note`, and is left where it is.
+  A turn that fails, is stopped or says nothing gets a `system.note` and
+  no new thread. `continuing` is set while the handoff turn runs.
+- **Not now** is the app's own: it hides the card for that thread until it
+  reaches the next level, or its context drops (a compact) and grows back.
+
+The agent is asked too, when a job ends: end_turn refuses a card from a
+turn whose `update_project` went through (`updatedProjectThisTurn`) in a
+thread at 200,000 context tokens or more (`LONG_THREAD_TOKENS`), with
+an error result starting `Not ended: this thread has grown long, and you
+saved where its work stands this turn` (`longThreadNudge`). It asks the agent
+to offer a fresh thread in `next` or an ask, and to write a handoff and
+`create_thread` if the user takes it. Once a job: not again within three
+cards (`LONG_THREAD_EVERY`), once a turn in memory for a Codex sub-agent. A card
+that already offers one (a fresh or new thread, or a handoff), archives,
+snoozes or waits on threads is taken at once, as is one in a thread another thread started or already `continuedIn`.
+The same card sent again (needs, asks and next unchanged) is refused again (`SAME_CARD_LONG_THREAD`) until it changes.
+Since 1 Dec 2026, in David Clark's fork: a thread chained seven jobs, saved
+its project's state eight times and reached ~485K tokens without the offer
+his CLAUDE.md asks for.

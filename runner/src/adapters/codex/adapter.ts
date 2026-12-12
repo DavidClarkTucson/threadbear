@@ -26,14 +26,13 @@ import {
   withShortLivedProcess,
   type AppServerOptions,
   type AppServerTimings,
-  type OversizedLine,
 } from './appserver.ts';
 import { runsAsCodeByName } from '../../code-writes.ts';
 import { exposure } from '../../patch-exposure.ts';
 import { hookTrust, sameHome, shareCodexHome, type MainHook } from '../../codex-home-share.ts';
 import { CodexApprovals, type OpenMcpCall, type TrackedFileChange } from './approvals.ts';
 import { CodexTools, dynamicToolSpecs, toolGuidance, type ToolDefinition } from './tools.ts';
-import { CodexNormalizer, errorKind, limitsFromAccount, limitsFromRateLimits } from './normalize.ts';
+import { CodexNormalizer, errorKind, isCodexAuthError, limitsFromAccount, limitsFromRateLimits } from './normalize.ts';
 import { placePictures } from '../../pictures.ts';
 import { parseCommand, type SlashCommand } from '../../slash-commands.ts';
 import { ARCHIVE_READ_TOOL_NAMES } from '../../coordinator-policy.ts';
@@ -336,10 +335,23 @@ export class CodexAdapter implements AgentAdapter {
         const deadline = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('account/rateLimits/read took too long')), READ_LIMITS_TIMEOUT_MS);
         });
+        const read = () => p.request<GetAccountRateLimitsResponse>('account/rateLimits/read', null);
+        // An expired access token: this read doesn't renew it (a turn does),
+        // and a login held out of room runs no turns (THREADBEAR-3T), so ask
+        // Codex to refresh it and read once more. A refresh that fails throws
+        // its own error: a spent refresh token's says so (limit-recheck counts
+        // the login signed out, for a day), and one from being offline doesn't.
+        // Refused again after a refresh, the second read's 401 does the same.
+        const readRenewing = () =>
+          read().catch(async (e: unknown) => {
+            if (!isCodexAuthError(String(e))) throw e;
+            await p.request('account/read', { refreshToken: true });
+            return read();
+          });
         try {
           const [rateLimits, acct] = await Promise.race([
             Promise.all([
-              p.request<GetAccountRateLimitsResponse>('account/rateLimits/read', null),
+              readRenewing(),
               p.request<GetAccountResponse>('account/read', {}).catch(() => null),
             ]),
             deadline,
@@ -664,6 +676,8 @@ export class CodexSession implements AgentSession {
   // or with turn/steer in flight), mapped to how many end_turn calls were
   // refused for each (capped at UNREAD_REFUSALS, like ClaudeSession).
   private notDelivered = new Map<UserInput, number>();
+  // What Stop dropped from a turn ended by closing the process (turnCompleted).
+  private droppedAtExit: string[] = [];
   // The input a turn is starting with, until Codex answers its turn/start:
   // it may wait for the folder's skills first (Codex's fifth review).
   private starting?: UserInput;
@@ -1013,7 +1027,9 @@ export class CodexSession implements AgentSession {
     if (method === 'account/rateLimits/updated') return this.toNormalizer(method, this.rateLimits.update(p));
     if (method === 'configWarning') {
       const text = [p.summary, p.details].filter((x) => typeof x === 'string' && x).join(': ');
-      if (text) this.hooks.notice(`Codex config: ${text}`);
+      // Codex 0.172 emits this deprecation as configWarning; keep it as a
+      // session note rather than a runner-wide warning banner.
+      if (text && !text.startsWith('`[features].multi_agent` is deprecated.')) this.hooks.notice(`Codex config: ${text}`);
     }
     this.toNormalizer(method, p);
   }
@@ -1654,6 +1670,8 @@ export class CodexSession implements AgentSession {
       // The runner's turn ends with the session (as interrupted, since Stop
       // was pressed), and the next message resumes in a fresh process.
       this.deps.log.warn('could not stop a command after an interrupt; ending the codex process', { threadId: this.opts.threadId });
+      // Its result isn't sent: the exit names what Stop dropped instead.
+      this.droppedAtExit = turn.dropped;
       this.state = 'closing';
       await this.finish();
       return;
@@ -1867,6 +1885,12 @@ export class CodexSession implements AgentSession {
   private exited(error?: Error, failedStart = false): void {
     if (this.exitedCalled) return;
     this.exitedCalled = true;
+    // Messages it never took, and those Stop dropped, saved for the next
+    // one (SessionSink.exited). Not the one whose turn/start is still out:
+    // Codex may have taken it (turn/started, even a finished turn, can come
+    // before the answer: Codex's reviews), and replaying it would be worse.
+    const starting = this.starting?.id;
+    const unreceived = [...new Set([...this.unstarted(), ...(this.turn?.dropped ?? this.droppedAtExit)])].filter((id) => id !== starting);
     this.endTurnWindow();
     this.endSessionWindow();
     this.state = 'closed';
@@ -1887,7 +1911,7 @@ export class CodexSession implements AgentSession {
       if (tail && !error.message.includes(tail)) error = new Error(`${error.message}\n${tail}`);
     }
     this.resolveExit();
-    this.sink.exited(error);
+    this.sink.exited(error, unreceived.length ? unreceived : undefined);
   }
 
   // For tests and E: the binary this session's process runs.
@@ -1923,7 +1947,6 @@ function sleep(ms: number): Promise<void> {
 }
 
 // Re-exported for the runner's wiring and the tests.
-export type { OversizedLine };
 
 // Whether a reply to an approval lets something write outside Codex's
 // sandbox: an accept of a command or file change, or more filesystem access.

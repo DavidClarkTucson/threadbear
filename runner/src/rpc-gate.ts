@@ -149,6 +149,7 @@ export class CallerGate {
   check(threadId: string, method: string, p: Params): Params {
     if (method === 'artifacts.manage') throw new RpcError(ErrorCode.notAllowed, 'Use Publish in the HTML preview in Threadbear.');
     if (method === 'artifacts.data' || method === 'artifacts.watchData') throw new RpcError(ErrorCode.notAllowed, 'Open the page\'s Data view in Threadbear.');
+    if (method === 'artifacts.accessRequests' || method === 'artifacts.resolveAccessRequest') throw new RpcError(ErrorCode.notAllowed, 'Page access requests are answered in Threadbear.');
     // Pausing a coordinator and answering its helpers' questions are the
     // user's, from the project home. Starting one and handing it a charter
     // and to-dos is open to an ordinary thread on Full access (below it,
@@ -189,6 +190,10 @@ export class CallerGate {
     // Sharing this Mac's logins puts its tokens on another machine: only the
     // user's switch in the Runners panel, Full access or not.
     if (method === 'runners.shareLogins') throw new RpcError(ErrorCode.notAllowed, "Sharing this Mac's logins with another runner is the user's to do: Use this Mac's Claude logins in the app's Runners panel.");
+    // A runner's screen (screen.ts) shows and drives that Mac, and its
+    // sign-in opens it: only the user's switch and buttons in the Runners
+    // panel, Full access or not.
+    if (method.startsWith('screen.')) throw new RpcError(ErrorCode.notAllowed, "A runner's screen is the user's to switch on and open, from the app's Runners panel.");
     // Approving or dismissing Tier-1 Memory Vault rule proposals is strictly
     // the user's click in the Memory panel, Full access or not.
     if (method === 'memoryVault.approveProposal' || method === 'memoryVault.dismissProposal') {

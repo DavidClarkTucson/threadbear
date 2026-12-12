@@ -1,4 +1,6 @@
 import './private-home.ts';
+import fs from 'node:fs';
+import path from 'node:path';
 
 // Loaded before every unit test file (`--import`, in package.json's test
 // script and deploy-steps.mjs's rerun). Setup and deploys are often started
@@ -37,3 +39,27 @@ process.env.THREADBEAR_CLICKS_ONLY = '0';
 // that started the tests named, nor runs fresh because that run did.
 delete process.env.THREADBEAR_CHECK_PASSES;
 delete process.env.THREADBEAR_CHECK_FRESH;
+
+// A folder on PATH whose gh or git is a script, not the program: a shim that
+// wraps it, such as an allowlist for agent shells (David's ~/bin/shims, 2 Dec
+// 2026). Patch trust follows a script standing in for gh or git and refuses
+// it when its own folder is on PATH, so the tests that check which patch
+// commands go through failed on that Mac alone. They run with the real gh
+// and git, as on a check host.
+const wrapsGitOrGh = (dir: string): boolean =>
+  ['gh', 'git'].some((name) => {
+    try {
+      const fd = fs.openSync(path.join(dir, name), 'r');
+      try {
+        const head = Buffer.alloc(2);
+        return fs.readSync(fd, head, 0, 2, 0) === 2 && head.toString() === '#!';
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return false;
+    }
+  });
+if (process.platform !== 'win32') {
+  process.env.PATH = (process.env.PATH ?? '').split(path.delimiter).filter((p) => !p || !path.isAbsolute(p) || !wrapsGitOrGh(p)).join(path.delimiter);
+}

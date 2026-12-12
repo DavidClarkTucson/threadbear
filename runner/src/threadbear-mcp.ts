@@ -33,9 +33,9 @@ import { SAID_MAX } from './wake-when.ts';
 import { MAX_NAMED_RUNS, namedRun } from './ci-runs.ts';
 import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } from './memory-vault.ts';
 
-export { parseWhen, relativeFuture, relativeTime };
+export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, PLAIN_CARD_EVERY, LONG_THREAD_CONTEXT_TOKENS, LONG_THREAD_EVERY, offersFreshThread, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardLongThreadNudge, longThreadNudge, longThreadNudged } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, PLAIN_CARD_EVERY, LONG_THREAD_TOKENS, LONG_THREAD_EVERY, longThreadNudge, longThreadNudged, offersHandoff, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardLongThreadNudge } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -56,7 +56,7 @@ import { SECRET_TIMEOUT_DEFAULT_MIN, SECRET_TIMEOUT_MAX_MIN } from './secrets.ts
 import { cutSafely, firstLineSafely } from './safe-cut.ts';
 import { pickRunner } from './moves.ts';
 import { above, ceilingMode, higherMode, LEAST, leavesPlan, LOWERED_SINCE, PLAN_EXIT_REFUSED, raises, type Authority } from './access.ts';
-import { TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
+import { TASK_KINDS, TASK_PRIORITIES, TASK_STATES, TASK_TITLE_MAX, TASK_TYPES, type ProjectTask, type TaskControl, type TaskOwner } from './project-tasks-store.ts';
 export { above, LEAST, raises, type Authority };
 import { FINDINGS_REFUSALS, FINDINGS_REFUSED, MAX_FINDINGS, findingsProblem, refusalsThisTurn } from './runner/lab-review.ts';
 
@@ -496,7 +496,7 @@ export function buildThreadbearTools(
       const sketch = defersPicture(asks);
       if (!(sketch || wantsPlainCard(asks)) || opts.coordinators?.()?.carriedAsks(selfId, asks)) return;
       markNoted('plainCard', events);
-      throw new Error(plainCardNudge(sketch ? 'sketch' : 'asks'));
+      throw new Error(plainCardNudge(sketch ? 'sketch' : picksFromSeveral(asks) ? 'pick' : 'asks'));
     }
     if (wantsPlainCard([], next)) {
       markNoted('plainCard', events);
@@ -538,7 +538,7 @@ export function buildThreadbearTools(
 
   // The note to a card that closes a job in a long thread (needs.ts,
   // longThreadNudge): this turn saved the project's state, the context is past
-  // LONG_THREAD_CONTEXT_TOKENS, the card doesn't offer a fresh thread already,
+  // LONG_THREAD_TOKENS, the card doesn't offer a fresh thread already,
   // and the note hasn't gone out within the last LONG_THREAD_EVERY cards. Not
   // when the card archives, sleeps or waits on other threads, nor in a
   // thread another one started, nor in one already carried on elsewhere.
@@ -547,18 +547,17 @@ export function buildThreadbearTools(
   const longThreadNote = async (input: { archive?: unknown; snooze?: unknown; waitFor?: unknown }, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): Promise<string | undefined> => {
     if (opts.longThreadNote === false) return undefined;
     if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length)) return undefined;
-    if (!updatedProjectThisTurn(events, SERVER_NAME) || offersFreshThread(asks, next)) return undefined;
-    if (sameCardAgain(events, 'longThread', input, SERVER_NAME)) return sameCardLongThreadNudge();
-    if (alreadyNoted('longThread', events, false)) return undefined;
+    if (!updatedProjectThisTurn(events, SERVER_NAME) || offersHandoff(asks, next)) return undefined;
+    if (sameCardAgain(events, 'handoff', input, SERVER_NAME)) return sameCardLongThreadNudge();
+    if (alreadyNoted('handoff', events, false)) return undefined;
     const me = await inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined);
     const tokens = me?.contextTokens ?? 0;
-    if (!me || me.startedBy?.kind === 'thread' || me.continuedIn || tokens < LONG_THREAD_CONTEXT_TOKENS) return undefined;
+    if (!me || me.startedBy?.kind === 'thread' || me.continuedIn || tokens < LONG_THREAD_TOKENS) return undefined;
     if (!codex && !(await replied()).landed) return undefined;
     if (longThreadNudged(await recentEvents(LONG_THREAD_EVERY))) return undefined;
-    markNoted('longThread', events);
+    markNoted('handoff', events);
     return longThreadNudge(tokens);
   };
-
   // The threads this one sent a message to here, and its last seq then, for the
   // once-a-turn notes on work another open thread has (needs.ts,
   // HANDOFF_NUDGE). Kept in memory, as code mode's calls never show up
@@ -1178,14 +1177,10 @@ export function buildThreadbearTools(
       },
       handle(async (input) => {
         if (!control.pin) throw new Error("This runner doesn't keep highlights yet.");
-        const { id, scriptsOff, shown } = await control.pin(selfId, input);
+        const { id, shown } = await control.pin(selfId, input);
         // Older runners (a handover) don't say whether it showed.
         const where = !input.show ? '' : shown === false ? ". It opens in the side pane when the user next looks at this thread in the desktop app; they aren't right now (it waits until then, or until their next message)" : ', and open in the side pane in front of the user now';
-        const pinned = `Pinned (${id})${where}.`;
-        // Older runners (a handover) don't say; then nothing's added.
-        return scriptsOff
-          ? `${pinned} This page has scripts. The side pane opens it with them off, and the user has to choose Run them there before anything it draws with JavaScript shows (and again whenever the file changes), so mention that.`
-          : pinned;
+        return `Pinned (${id})${where}.`;
       }),
     ),
     tool(
@@ -2460,6 +2455,7 @@ export function buildThreadbearTools(
   const ownerArg = z.string().describe('"you" (the user), "agent", or a person\'s name.');
   const ownerOf = (o: string | null | undefined): TaskOwner | null | undefined => (o === undefined || o === null ? o : o === 'you' || o === 'agent' ? { kind: o } : { kind: 'person', name: o });
   const optionsArg = z.array(z.object({ label: z.string(), does: z.string().optional() })).describe("A question's choices.");
+  const taskLinksArg = z.array(z.object({ title: z.string().optional(), url: z.string() })).describe('Reference links (up to 8).');
   const taskFields = {
     state: z.enum(TASK_STATES).optional().describe('A question is open in todo and solved in done. dropped drops its subtasks too.'),
     owner: ownerArg.nullable().optional(),
@@ -2467,6 +2463,10 @@ export function buildThreadbearTools(
     details: z.string().nullable().optional().describe('Markdown: what done looks like, context, links.'),
     options: optionsArg.nullable().optional(),
     due: z.string().nullable().optional().describe('ISO date or time.'),
+    list: z.string().nullable().optional().describe('Group name inside the project (e.g. Backlog, Milestone 1, Ideas).'),
+    priority: z.enum(TASK_PRIORITIES).nullable().optional(),
+    kind: z.enum(TASK_KINDS).nullable().optional().describe('Task kind: feature, bug or chore.'),
+    links: taskLinksArg.nullable().optional(),
   };
   const taskTools = taskStore?.on()
     ? [
@@ -2512,7 +2512,7 @@ export function buildThreadbearTools(
             };
             const lines: string[] = [];
             for (const a of add ?? []) {
-              const t = await taskStore.create({ projectId: p.id, title: a.title, type: a.type, state: a.state, owner: ownerOf(a.owner), parentId: await ref(a.parent), details: a.details, options: a.options, due: a.due, threadId: selfId, by: 'agent' });
+              const t = await taskStore.create({ projectId: p.id, title: a.title, type: a.type, state: a.state, owner: ownerOf(a.owner), parentId: await ref(a.parent), details: a.details, options: a.options, due: a.due, list: a.list, priority: a.priority, kind: a.kind, links: a.links, threadId: selfId, by: 'agent' });
               made.push(t);
               lines.push(`Added #${t.number} ${t.title}`);
             }
@@ -2520,7 +2520,7 @@ export function buildThreadbearTools(
               const id = (await ref(e.task))!;
               const t = await taskStore.update(id, {
                 title: e.title, type: e.type, state: e.state, owner: ownerOf(e.owner), parentId: e.parent === undefined ? undefined : await ref(e.parent),
-                details: e.details, answer: e.answer, options: e.options, due: e.due,
+                details: e.details, answer: e.answer, options: e.options, due: e.due, list: e.list, priority: e.priority, kind: e.kind, links: e.links,
                 ...(e.state === 'doing' ? { addThread: selfId } : {}),
               });
               lines.push(`#${t.number} ${t.title}: ${t.state}`);
@@ -2976,8 +2976,11 @@ export function buildThreadbearTools(
         await sameCaller(sender);
         const remote = opts.remote?.();
         if (hit.other && remote) {
-          // A send command for that runner, as the Mac app's (relay.ts).
-          const r = (await remote.call(id, 'threads.send', { threadId: id, text: head + text, sender: { threadId: selfId, mode: sender?.mode ?? 'full' } })) as { queued?: boolean } | undefined;
+          // A send command for that runner, as the Mac app's (relay.ts),
+          // said to be an agent's, with its ceiling and what holds this
+          // thread back, as the send below says them here: this call
+          // doesn't pass the RPC gate, which marks a thread's own send.
+          const r = (await remote.call(id, 'threads.send', { threadId: id, text: head + text, notOwner: true, ceiling, ...(mark ? { outside: mark } : {}), sender: { threadId: selfId, mode: sender?.mode ?? 'full' } })) as { queued?: boolean } | undefined;
           if (r?.queued) return `Queued for ${id.slice(0, 8)} "${hit.other.t.title}" on ${hit.other.runner}, which hasn't picked it up yet (it may be busy restarting or asleep). It gets it when it next checks in.`;
           return `Sent to ${id.slice(0, 8)} "${hit.other.t.title}" on ${hit.other.runner}.`;
         }
@@ -3410,7 +3413,7 @@ export function taskLines(tasks: ProjectTask[], title: string, all = false): str
   const out: string[] = [];
   const line = (t: ProjectTask, depth: number) => {
     const owner = t.owner ? (t.owner.kind === 'person' ? t.owner.name : t.owner.kind) : '';
-    const bits = [t.type === 'question' ? 'question' : '', t.state, owner, t.due ? `due ${t.due}` : '', t.threadIds.length ? `threads ${t.threadIds.map((id) => id.slice(0, 8)).join(' ')}` : ''].filter(Boolean);
+    const bits = [t.type === 'question' ? 'question' : t.kind ?? '', t.list ?? '', t.priority ?? '', t.state, owner, t.due ? `due ${t.due}` : '', t.threadIds.length ? `threads ${t.threadIds.map((id) => id.slice(0, 8)).join(' ')}` : ''].filter(Boolean);
     out.push(`${'  '.repeat(depth)}#${t.number} ${t.title} (${bits.join(' · ')})`);
     if (t.details) out.push(`${'  '.repeat(depth + 1)}${t.details.replace(/\s+/g, ' ').slice(0, 300)}`);
     if (t.options?.length) out.push(`${'  '.repeat(depth + 1)}Options: ${t.options.map((o) => o.label).join(' | ')}`);

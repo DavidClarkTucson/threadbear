@@ -9,13 +9,14 @@ import type { WorktreeRecord } from './worktrees.ts';
 import type { LateChecks, WakeWhen } from './wake-when.ts';
 import type { RuleAsk } from './rule-cards.ts';
 import type { ThreadMoving } from './moves.ts';
+import type { SiblingNote } from './cross-thread.ts';
 
 // Review by another lab's ledger as the runner keeps it: what goes on the
 // card (LabReviewLedger), plus where it is. delivered: the latest round's
 // findings went to the agent; answered: the round whose answers the
 // agent's turn gave (and the card showed).
-// baseLines: how many lines the change round 1 reviewed came to; fixLines:
-// how many the fixes since have (lab-review.ts, fixLimit).
+// baseLines, fixLines: a fix-size cap's counts, gone since 7 Dec 2026; kept
+// in the type so ledgerCard still strips them from older records.
 // cause: the reviewer's word on whether the change caused a finding or it
 // was there before. The runner's own: the card and the backend don't get it.
 export type LedgerFinding = ReviewFinding & { cause?: 'change' | 'before' };
@@ -23,7 +24,9 @@ export type LabLedger = Omit<LabReviewLedger, 'findings'> & { findings: LedgerFi
 // A reviewer's verdict: its findings, none when nothing holds up.
 export type ReviewVerdict = { findings: Pick<LedgerFinding, 'severity' | 'claim' | 'where' | 'case' | 'cause'>[] };
 
-export type QueuedSend = { helperRunId?: string; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true };
+// `notOwner`: sent with a key or by an agent, not written by Mike
+// (runner/messages.ts fromMike), kept so it still isn't his once queued.
+export type QueuedSend = { helperRunId?: string; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true; notOwner?: true };
 
 // What thread.json holds: the public summary fields plus a few internal ones.
 // A report held for a thread from one it started (runner/nested.ts).
@@ -160,6 +163,7 @@ export function normaliseRecord(rec: Record<string, unknown>, trackChanged = tru
   }
   // What it said last, which a wait on it carries.
   if (isObject(rec.finished) && rec.finished.reply !== undefined && typeof rec.finished.reply !== 'string') delete rec.finished.reply;
+  if (isObject(rec.finished) && rec.finished.outside !== undefined && typeof rec.finished.outside !== 'string') delete rec.finished.outside;
   if (isObject(rec.reviewVerdict) && !Array.isArray(rec.reviewVerdict.findings)) delete rec.reviewVerdict;
   if (rec.presses !== undefined) {
     const presses = cleanPresses(rec.presses);
@@ -325,7 +329,7 @@ export type ThreadRecord = {
   // turn's reply, for threads waiting on it, including on a runner it
   // moves to (runner/hibernation.ts, reconcileWaits). Cleared by any new
   // work (a message, a turn its CLI opens), so no clock is compared.
-  finished?: { at: string; reply?: string };
+  finished?: { at: string; reply?: string; outside?: string };
   // Review by another lab (runner/lab-review.ts): reviewOf is set on a
   // review thread (the thread whose change it checks), which never gets a
   // review of its own; labReviews counts the reviews since Mike last wrote.
@@ -352,7 +356,7 @@ export type ThreadRecord = {
   // A review a draining, restarting or stopping runner couldn't start (it
   // makes no threads), for the runner that adopts or loads this one to start.
   // `seq`: where that turn's events end, which its diff is read back from.
-  labReviewOwed?: { turnId: string; seq?: number; reply?: string };
+  labReviewOwed?: { turnId: string; seq?: number; reply?: string; outside?: string };
   // The turn the review under way checks, as labReviewOwed keeps one: a
   // reviewer whose login turns out to be out of usage hands the same round
   // to the next one with room, and its brief is built again from this
@@ -505,6 +509,19 @@ export type ThreadRecord = {
   // a move); `told` once a message carried it, `inFlight` until that turn
   // completes, and `seq` so an edit back past that message tells it again.
   presses?: PressNote[];
+  // Related recent threads handed to a fresh thread with its first message
+  // (cross-thread.ts, crossThreadSharing experiment). `inFlight` until that
+  // turn completes; `text`/`ceiling` kept only while inFlight for session retry.
+  siblingsTold?: { seq: number; inFlight?: true; text?: string; ceiling?: PermissionMode };
+  // Passive cross-thread updates queued by the librarian for this thread's
+  // next message (cross-thread.ts, crossThreadSharing experiment).
+  siblingNotes?: SiblingNote[];
+  // Highest event seq of a direct user message from Mike, for anti-ping-pong
+  // checks in cross-thread relays (cross-thread.ts).
+  lastMikeSeq?: number;
+  // Thread previously ran in a private folder (cross-thread.ts): stays set
+  // after moving out so earlier private messages are never shared.
+  wasPrivate?: true;
   // Highlights (highlights.ts): what's been found and pinned, and the
   // event it had read up to. Brought up to date when a client asks.
   highlights?: HighlightState;

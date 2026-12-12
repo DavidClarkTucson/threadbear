@@ -16,16 +16,20 @@ import { takeUpload } from './uploads';
 import { safeDecode, withCard } from './shareCard';
 import { promoteRoute } from './boxImage';
 import { cappedJson } from './httpJson';
+import { READ_SAMPLE } from './artifacts';
 import { validateRowData } from '../runner/src/artifact-tables';
 import {
   ARTIFACT_AUTH_PATH,
   ARTIFACT_PATH,
   ARTIFACT_SLUG,
+  artifactAccessRequestSlug,
+  artifactAccessStatusSlug,
   artifactDataSlug,
   artifactPage,
   artifactSlug,
   artifactTicketCookie,
   clearArtifactTicketCookie,
+  DATA_BRIDGE_LIMITS,
   privateArtifactGate,
   readArtifactTicket,
 } from './artifactPage';
@@ -50,7 +54,10 @@ http.route({
     if (body === 'tooBig') return deny(413);
     const slug = typeof body?.slug === 'string' && ARTIFACT_SLUG.test(body.slug) ? body.slug : null;
     if (!slug) return deny(400);
-    const issued = await ctx.runMutation(internal.sync.issueArtifactView, { token, slug });
+    const issued = await ctx.runMutation(internal.sync.issueArtifactView, { token, slug, source: requestSource(request) });
+    if (!issued.ok && issued.status === 429) {
+      return new Response(null, { status: 429, headers: { 'Cache-Control': 'no-store', 'Retry-After': String(Math.max(1, Math.ceil(issued.retryAfterMs / 1000))) } });
+    }
     if (!issued.ok) return deny(issued.status);
     const url = new URL(request.url);
     return new Response(null, {
@@ -68,6 +75,20 @@ http.route({
   method: 'GET',
   handler: httpAction(async (ctx, request) => {
     const url = new URL(request.url);
+    const statusSlug = artifactAccessStatusSlug(url.pathname);
+    if (statusSlug) {
+      const status = await ctx.runQuery(internal.sync.artifactAccessStatus, { slug: statusSlug });
+      if (!status.exists) {
+        return new Response(JSON.stringify({ ok: false }), {
+          status: 404,
+          headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true, public: status.isPublic }), {
+        status: 200,
+        headers: { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
+      });
+    }
     const slug = artifactSlug(url.pathname);
     if (!slug) return artifactPage(null);
     const artifact = await ctx.runQuery(internal.sync.hostedArtifact, { slug });
@@ -118,7 +139,7 @@ const ARTIFACT_DATA_CORS = {
   'Access-Control-Max-Age': '600',
   'Cache-Control': 'no-store',
 } as const;
-const ARTIFACT_DATA_MAX_BODY = 32 * 1024;
+const ARTIFACT_DATA_MAX_BODY = DATA_BRIDGE_LIMITS.maxBytes;
 
 function artifactDataJson(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -220,7 +241,46 @@ http.route({
   pathPrefix: ARTIFACT_PATH,
   method: 'POST',
   handler: httpAction(async (ctx, request) => {
-    const slug = artifactDataSlug(new URL(request.url).pathname);
+    const reqUrl = new URL(request.url);
+    const pathname = reqUrl.pathname;
+    const accessSlug = artifactAccessRequestSlug(pathname);
+    if (accessSlug) {
+      const accessHeaders = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' };
+      const contentType = (request.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+      if (contentType !== 'application/json') {
+        return new Response(JSON.stringify({ ok: false, error: 'Unsupported media type.' }), { status: 415, headers: accessHeaders });
+      }
+      const fetchSite = (request.headers.get('sec-fetch-site') ?? '').trim().toLowerCase();
+      if (fetchSite && fetchSite !== 'same-origin') {
+        return new Response(JSON.stringify({ ok: false, error: 'Cross-site requests are not allowed.' }), { status: 403, headers: accessHeaders });
+      }
+      const origin = request.headers.get('origin');
+      if (origin !== null) {
+        let originHost: string | null = null;
+        try { originHost = new URL(origin).host; } catch {}
+        if (!originHost || originHost !== reqUrl.host) {
+          return new Response(JSON.stringify({ ok: false, error: 'Cross-origin requests are not allowed.' }), { status: 403, headers: accessHeaders });
+        }
+      }
+      const body = await cappedJson(request, 512);
+      if (body === 'tooBig') {
+        return new Response(JSON.stringify({ ok: false, error: 'Request is too large.' }), { status: 413, headers: accessHeaders });
+      }
+      if (body === null) {
+        return new Response(JSON.stringify({ ok: false, error: 'Invalid JSON request.' }), { status: 400, headers: accessHeaders });
+      }
+      const name = typeof body.name === 'string' ? body.name : undefined;
+      const res = await ctx.runMutation(internal.sync.requestArtifactAccess, {
+        slug: accessSlug,
+        ...(name !== undefined ? { name } : {}),
+        source: requestSource(request),
+      });
+      if (!res.ok) {
+        return new Response(JSON.stringify({ ok: false, error: res.error }), { status: res.status, headers: accessHeaders });
+      }
+      return new Response(JSON.stringify({ ok: true, status: res.state }), { status: 200, headers: accessHeaders });
+    }
+    const slug = artifactDataSlug(pathname);
     if (!slug) return artifactDataJson(404, { ok: false, error: 'Not found.' });
     const auth = request.headers.get('authorization');
     let token: string | undefined;
@@ -236,11 +296,21 @@ http.route({
     if (rowCheck && !rowCheck.ok) return artifactDataJson(400, { ok: false, error: rowCheck.error });
     const req = body ? parseArtifactDataRequest(body) : null;
     if (!req) return artifactDataJson(400, { ok: false, error: 'Invalid request.' });
-    const args = { slug, req, ...(token !== undefined ? { token } : {}) };
+    const args = { slug, req, source: requestSource(request), ...(token !== undefined ? { token } : {}) };
     try {
-      const res = req.op === 'tables' || req.op === 'list'
-        ? await ctx.runQuery(internal.sync.artifactDataHttpRead, args)
-        : await ctx.runMutation(internal.sync.artifactDataHttp, { ...args, source: requestSource(request) });
+      let res;
+      if (req.op === 'tables' || req.op === 'list') {
+        res = await ctx.runQuery(internal.sync.artifactDataHttpRead, args);
+        // Reads are counted one in READ_SAMPLE (artifacts.ts), so most cost no write.
+        if (res.counted && Math.random() * READ_SAMPLE < 1) {
+          // A count lost to a busy moment only undercounts; the read stands.
+          try {
+            await ctx.runMutation(internal.sync.countArtifactRead, { slug, source: args.source, counted: res.counted });
+          } catch {}
+        }
+      } else {
+        res = await ctx.runMutation(internal.sync.artifactDataHttp, args);
+      }
       return artifactDataJson(res.status, res.ok ? { ok: true, result: res.result } : { ok: false, error: res.error });
     } catch {
       return artifactDataJson(500, { ok: false, error: 'Something went wrong. Try again.' });

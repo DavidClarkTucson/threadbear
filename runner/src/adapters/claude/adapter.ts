@@ -762,7 +762,9 @@ class ClaudeSession implements AgentSession {
       if (report.changes.length) deps.log.info('claude login shared with ~/.claude', { account: opts.account.id, changes: report.changes });
       if (report.skipped.length) deps.log.debug('claude login: left as it was', { account: opts.account.id, skipped: report.skipped });
     }
+    const env = cliEnv(opts.account);
     this.oneReply = deps.oneReply?.() === true;
+    const untrusted = opts.untrustedProjectSettings;
     // Claude's native sandbox confines Ask/Auto shells on macOS and Linux.
     // On Windows it isn't available yet, and Mike chose (1 Dec 2026) to keep
     // Ask/Auto shells there behind the text guard alone until it is, rather
@@ -779,7 +781,16 @@ class ClaudeSession implements AgentSession {
     this.planOther = planOtherMatcher((opts.allowRules ?? []).filter((r) => !isTbPrefixRule(r)));
     this.planOtherRe = new RegExp(`^(?:${this.planOther})$`);
     const options: Options = {
-      ...sessionOptions(opts, deps, this.oneReply),
+      cwd: opts.cwd,
+      pathToClaudeCodeExecutable: deps.claudePath,
+      env: {
+        ...env,
+        CLAUDE_CODE_TERMINAL_MCP_TOOLS: terminalMcpTools(env.CLAUDE_CODE_TERMINAL_MCP_TOOLS, this.oneReply),
+        ...(deps.autoMemoryOff?.() ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
+        ...opts.env,
+        ...(untrusted || isHome(opts.cwd) ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {}),
+      },
+      ...(untrusted ? untrustedSettings(opts.cwd, untrusted) : trustedSettings(opts.cwd)),
       ...(this.secretsSandbox ? { sandbox: this.sandboxSettings() } : {}),
       systemPrompt: { type: 'preset', preset: 'claude_code', ...(opts.instructions ? { append: opts.instructions } : {}) },
       includePartialMessages: true,
@@ -1430,6 +1441,14 @@ class ClaudeSession implements AgentSession {
   // (Session.unstarted). From the first message, before any frame says.
   unstarted(): string[] {
     return [...this.notStarted.keys()];
+  }
+
+  // Full only once the CLI acked it with its sandbox off (setPermissionMode
+  // turns it off first), so a raise it refused, one a lower overtook, or a
+  // plan approved at Full while the sandbox couldn't be opened never reads
+  // as Full here (Session.fullNow).
+  fullNow(): boolean {
+    return !this.exited && this.mode === 'full' && !this.secretsSandbox;
   }
 
   // Whether a message was sent that the agent can't have read: the call

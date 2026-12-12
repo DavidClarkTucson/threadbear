@@ -309,6 +309,13 @@ let pools = [
   { id: 'personal', title: 'Personal', accountIds: ['codex-main', 'claude-3'], icon: 'hammer' },
   { id: 'weekends', title: 'Weekends', accountIds: ['claude-4'], icon: 'moon' },
 ];
+// TB_MOCK_REVIEWERS's Grok and OpenCode logins get their built-in pools too,
+// one per provider, as the runner works them out.
+if (process.env.TB_MOCK_REVIEWERS) {
+  pools.splice(3, 0,
+    { id: 'grok', title: 'Grok', accountIds: ['grok-main'], builtIn: true },
+    { id: 'opencode', title: 'OpenCode', accountIds: ['opencode-main'], builtIn: true });
+}
 const poolOf = (id) => pools.find((pool) => pool.id === id);
 // The room a login has: the tighter of its 5-hour and weekly windows; none
 // when it's blocked. Unknown usage counts as room.
@@ -468,6 +475,19 @@ let yearTokenFlow;
 // mac-mini's switch, and its send held by mock.holdShares until
 // mock.releaseShares, so the spinner can be looked at.
 let loginShare;
+// Experiment runnerScreens (RunnerInfo.screen): each runner's shared screen.
+// This Mac's is off; mac-mini's waits for macOS's permission (and keeps its
+// hand-written address, which wins: runners.list gives it without its
+// sign-in, screen.open whole). screen.set answers starting and stays
+// there until mock.screen moves it on, as Voxl's download takes a while.
+const runnerScreens = new Map([
+  ['runner_mock', { state: 'off' }],
+  ['runner_mini', { state: 'needs-permission', needs: ['screen', 'input'], host: 'mac-mini.example.ts.net' }],
+]);
+// mac-mini's hand-written screen address, as this Mac's runner.json has it.
+const MINI_SCREEN_URL = 'https://mac-mini.example.ts.net:6901/?token=handwritten';
+// The demo thread screen.approve answers as the one it started.
+const SCREEN_APPROVE_THREAD = 'demo_settings_tabs';
 let shareHold;
 // Files on mac-mini's Mac that its threads name (docs/protocol/runners.md, "Other
 // runners' threads"): the picture is a real PNG, the rest text. None of
@@ -536,8 +556,6 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_COORDINATORS ? ['coordinators'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
-    // A review opens beside its thread (features/review-pane.feature).
-    ...(process.env.TB_MOCK_REVIEW_PANE ? ['reviewPane'] : []),
   ];
 }
 
@@ -1005,6 +1023,7 @@ async function handle(client, { id, method, params = {} }) {
 }
 
 let mockArtifacts;
+let mockAccessRequests = [];
 
 async function dispatch(client, method, p) {
   if (coordinatorRequest && (method.startsWith('coordinators.') || ['mock.coordinatorFinish', 'mock.coordinatorVerify', 'mock.coordinatorNotesChanged', 'mock.coordinatorAsk', 'mock.coordinatorTaskBoard'].includes(method))) {
@@ -1014,7 +1033,43 @@ async function dispatch(client, method, p) {
   switch (method) {
     case 'mock.artifacts':
       mockArtifacts = new Map();
+      mockAccessRequests = [];
+      broadcast('artifacts.accessRequests', { requests: [] });
       return {};
+    case 'mock.accessRequest': {
+      const req = {
+        id: typeof p.id === 'string' ? p.id : `req_${mockAccessRequests.length + 1}`,
+        slug: typeof p.slug === 'string' ? p.slug : 'mock-artifact',
+        title: typeof p.title === 'string' ? p.title : 'Trip plan',
+        ...(typeof p.requesterName === 'string' && p.requesterName ? { requesterName: p.requesterName } : {}),
+        requestedAt: Date.now(),
+      };
+      mockAccessRequests = [req, ...mockAccessRequests.filter((r) => r.id !== req.id)];
+      broadcast('artifacts.accessRequests', { requests: mockAccessRequests });
+      return { request: req };
+    }
+    case 'artifacts.accessRequests':
+      return { requests: mockAccessRequests };
+    case 'artifacts.resolveAccessRequest': {
+      const req = mockAccessRequests.find((r) => r.id === p.id);
+      if (!req) return { ok: false, changed: false, error: 'Access request not found.' };
+      if (p.action === 'makePublic') {
+        mockAccessRequests = mockAccessRequests.filter((r) => r.slug !== req.slug);
+        if (mockArtifacts) {
+          for (const [k, entry] of mockArtifacts.entries()) {
+            if (entry.url.endsWith(`/a/${req.slug}`)) {
+              mockArtifacts.set(k, { ...entry, visibility: 'public' });
+            }
+          }
+        }
+        broadcast('artifacts.accessRequests', { requests: mockAccessRequests });
+        broadcast('artifacts.visibilityChanged', { slug: req.slug, visibility: 'public' });
+        return { ok: true, slug: req.slug, visibility: 'public', changed: true };
+      }
+      mockAccessRequests = mockAccessRequests.filter((r) => r.id !== req.id);
+      broadcast('artifacts.accessRequests', { requests: mockAccessRequests });
+      return { ok: true, slug: req.slug, changed: true };
+    }
     case 'artifacts.manage': {
       if (!mockArtifacts) return { available: false };
       let entry = mockArtifacts.get(p.path) ?? null;
@@ -1444,6 +1499,11 @@ async function dispatch(client, method, p) {
         s.effort = defaults.efforts[s.provider];
       }
       for (const key of ['title', 'cwd', 'accountId', 'permissionMode']) if (p[key] !== undefined) s[key] = p[key];
+      if (p.permissionMode === 'full' && s.outside) {
+        delete s.outside;
+      } else if (p.permissionMode !== undefined && s.outside) {
+        delete s.outside.savedMode;
+      }
       // A login named pins the thread; null pins it where it is; a pool id
       // puts it in that pool, moving it onto one of the pool's logins if
       // its own isn't in it.
@@ -2176,10 +2236,43 @@ async function dispatch(client, method, p) {
           id: r.id, name: r.name, icon: r.icon, online: true, lastSeenAt: iso(), self: r.self,
           ...(r.self
             ? { version: '0.1.0+20261105T064853Z-c4d90ca', release: '20261105T064853Z-c4d90ca', startedAt: iso(-16 * 60_000) }
-            : { version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-26 * 3_600_000) }),
+            : { version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-26 * 3_600_000),
+              // Experiment runnerScreens: its screen's address, from runner.json.
+              ...(r.name === 'mac-mini' ? { screenUrl: MINI_SCREEN_URL.split('?')[0] } : {}) }),
+          ...(runnerScreens.has(r.id) ? { screen: runnerScreens.get(r.id) } : {}),
         })).concat(MORE_RUNNERS.map((r) => ({ id: r.id, name: r.name, icon: r.icon, online: true, lastSeenAt: iso(), self: false,
           version: '0.1.0+20261104T221010Z-51ae514', release: '20261104T221010Z-51ae514', startedAt: iso(-3 * 3_600_000) }))),
       };
+    // Experiment runnerScreens (docs/protocol/types.md RunnerInfo.screen).
+    case 'screen.set': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, "That runner can't share its screen.");
+      if (typeof p.on !== 'boolean') throw rpcError(-32602, 'on must be true or false');
+      const screen = p.on ? { state: 'starting' } : { state: 'off' };
+      runnerScreens.set(p.runnerId, screen);
+      return { screen };
+    }
+    case 'screen.open': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (runners.find((r) => r.id === p.runnerId)?.name === 'mac-mini') return { url: MINI_SCREEN_URL };
+      const screen = runnerScreens.get(p.runnerId);
+      if (screen?.state !== 'on') throw rpcError(-32602, "That runner's screen isn't on.");
+      const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;
+      return { url: `https://${screen.host ?? `${name}.example.ts.net`}:6901/?token=mock-screen-password` };
+    }
+    case 'screen.approve': {
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, "That runner can't share its screen.");
+      if (p.runnerId === SELF_RUNNER.id) return { opened: 'settings' };
+      return { threadId: SCREEN_APPROVE_THREAD };
+    }
+    case 'mock.screen': {
+      // A runner's screen as its next heartbeat would say: { runnerId, state, needs?, host? }.
+      if (!runnerScreens.has(p.runnerId)) throw rpcError(-32602, `No screen for ${p.runnerId}`);
+      const name = runners.find((r) => r.id === p.runnerId)?.name ?? p.runnerId;
+      runnerScreens.set(p.runnerId, { state: p.state, ...(p.needs ? { needs: p.needs } : {}), host: p.host ?? `${name}.example.ts.net` });
+      return { ok: true };
+    }
     case 'runners.stats': {
       // Each runner's machine figures, a little different each ask.
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
@@ -2310,6 +2403,46 @@ async function dispatch(client, method, p) {
       return { files: mockPr.files };
     case 'github.prStates':
       return { states: Object.fromEntries((p.urls ?? []).filter((u) => String(u).startsWith(MOCK_PR_URL)).map((u) => [u, mockPr.state])) };
+    case 'github.repoPrs': {
+      const folders = Array.isArray(p.folders) ? p.folders : [];
+      if (!folders.length) return { prs: [], repos: [] };
+      const all = [
+        {
+          url: MOCK_PR_URL,
+          owner: mockPr.owner,
+          repo: mockPr.repo,
+          number: mockPr.number,
+          title: mockPr.title,
+          author: mockPr.author,
+          state: mockPr.state,
+          head: mockPr.head,
+          base: mockPr.base,
+          additions: mockPr.additions,
+          deletions: mockPr.deletions,
+          review: mockPr.review,
+          ci: 'passed',
+          updatedAt: iso(),
+        },
+        {
+          url: `https://github.com/${mockPr.owner}/${mockPr.repo}/pull/${mockPr.number - 1}`,
+          owner: mockPr.owner,
+          repo: mockPr.repo,
+          number: mockPr.number - 1,
+          title: 'Add Watch Tower board across projects',
+          author: 'mikecann',
+          state: 'merged',
+          head: 'feat/watch-tower',
+          base: 'main',
+          additions: 214,
+          deletions: 19,
+          review: 'approved',
+          ci: 'passed',
+          updatedAt: iso(-3600_000),
+        },
+      ];
+      const prs = p.state === 'all' ? all : all.filter((x) => x.state === 'open' || x.state === 'draft');
+      return { prs, repos: [`${mockPr.owner}/${mockPr.repo}`] };
+    }
     case 'github.prAct': {
       await new Promise((resolve) => setTimeout(resolve, 400));
       if (p.action === 'close') mockPr.state = 'closed';
@@ -2820,6 +2953,20 @@ async function dispatch(client, method, p) {
       setStatus(t.summary.id, p.status ?? t.summary.status, p.needsYou);
       return { thread: t.summary };
     }
+    case 'mock.outside': {
+      const t = need(p.threadId);
+      if (p.source) {
+        const saved = t.summary.permissionMode || 'full';
+        t.summary.outside = { source: String(p.source), since: iso(), ...(saved === 'full' ? { savedMode: 'full' } : {}) };
+        if (saved === 'full') t.summary.permissionMode = 'auto';
+      } else {
+        const saved = t.summary.outside?.savedMode;
+        delete t.summary.outside;
+        if (saved) t.summary.permissionMode = saved;
+      }
+      broadcastSummary(t.summary.id);
+      return { thread: t.summary };
+    }
     // A thread with the id and title given, idle with nothing in it, for a
     // spec that needs one an agent can name by its id (a thread chip): the
     // demo threads' ids aren't the shape the runner's are.
@@ -3115,7 +3262,7 @@ function scriptedTurns() {
 /**
  * MOCK_SCRIPTED_TURNS's `threads`: { <thread id>: { title, preview, ask (its first message's text),
  * review ({ title, note, options: [{ id, title, note, image: { path, width, height } }] }, image
- * paths relative to the file), panels (added to the thread's), asks (its last turn's card) } }, so a
+ * paths relative to the file), cwd (its folder), panels (added to the thread's), asks (its last turn's card) } }, so a
  * clip shows made-up content
  * of its own rather than the demo's.
  */
@@ -3126,6 +3273,8 @@ function applyScriptedThreads() {
     if (!t) continue;
     if (o.title) t.summary.title = o.title;
     if (o.preview) t.summary.preview = o.preview;
+    // A real folder on the filming Mac, so the Files pane has something to list.
+    if (o.cwd) t.summary.cwd = o.cwd;
     if (o.ask) {
       const first = t.events.find((e) => e.type === 'user.message');
       if (first) first.text = o.ask;
@@ -4189,13 +4338,13 @@ function demoTasks() {
     threadIds: [], order: n, by: 'agent', rev: 1, createdAt: iso(), updatedAt: iso(), ...extra,
   });
   return [
-    t(1, 'Pick a sidebar layout for tasks', 'todo', { type: 'question', by: 'librarian', options: [{ label: 'A' }, { label: 'B' }] }),
-    t(2, 'Make uploads resume after a crash', 'doing', { threadIds: ['demo_upload_resume'] }),
-    t(3, 'Resume from the last good chunk', 'done', { parentId: 't_demo0002', closedAt: iso() }),
-    t(4, 'Retry with backoff', 'todo', { parentId: 't_demo0002' }),
-    t(5, 'Relay keys', 'waiting', { owner: { kind: 'person', name: 'Wayne' } }),
-    t(6, 'Compare SQLite and plain files', 'todo', { threadIds: ['demo_sqlite_vs_files'] }),
-    t(7, 'Ship the release notes', 'done', { closedAt: iso() }),
+    t(1, 'Pick a sidebar layout for tasks', 'todo', { type: 'question', by: 'librarian', list: 'Milestone 1', priority: 'high', options: [{ label: 'A' }, { label: 'B' }] }),
+    t(2, 'Make uploads resume after a crash', 'doing', { list: 'Milestone 1', priority: 'high', kind: 'feature', details: 'Resume chunked uploads from the last acknowledged byte offset.', links: [{ title: 'Upload spec', url: 'https://example.com/upload-spec' }], threadIds: ['demo_upload_resume'] }),
+    t(3, 'Resume from the last good chunk', 'done', { parentId: 't_demo0002', list: 'Milestone 1', closedAt: iso() }),
+    t(4, 'Retry with backoff', 'todo', { parentId: 't_demo0002', list: 'Milestone 1', kind: 'bug' }),
+    t(5, 'Relay keys', 'waiting', { list: 'Backlog', priority: 'medium', kind: 'chore', owner: { kind: 'person', name: 'Wayne' } }),
+    t(6, 'Compare SQLite and plain files', 'todo', { list: 'Backlog', priority: 'low', threadIds: ['demo_sqlite_vs_files'] }),
+    t(7, 'Ship the release notes', 'done', { list: 'Milestone 1', closedAt: iso() }),
   ];
 }
 function tasksOf(projectId) {
@@ -4216,13 +4365,16 @@ function taskRequest(method, p) {
     needProject(p.projectId);
     const n = Math.max(0, ...tasksOf(p.projectId).map((x) => x.number)) + 1;
     task = { id: 't_' + crypto.randomBytes(5).toString('hex'), number: n, projectId: p.projectId, type: p.type ?? 'task', title: String(p.title ?? '').trim(), state: p.state ?? 'todo', threadIds: [], order: n, by: 'you', rev: 1, createdAt: iso(), updatedAt: iso() };
+    for (const key of ['owner', 'parentId', 'details', 'due', 'list', 'priority', 'kind', 'links']) {
+      if (p[key] !== undefined && p[key] !== null) task[key] = p[key];
+    }
     if (!task.title) throw rpcError(-32602, 'A task needs a title.');
     projectTasks.push(task);
   } else {
     task = projectTasks.find((x) => x.id === p.taskId);
     if (!task) throw rpcError(-32602, `No task ${p.taskId}.`);
     if (p.rev !== undefined && p.rev !== task.rev) throw rpcError(-32000, `Task #${task.number} changed meanwhile. Load it again.`);
-    for (const key of ['title', 'type', 'state', 'details', 'answer']) {
+    for (const key of ['title', 'type', 'state', 'owner', 'parentId', 'details', 'answer', 'due', 'list', 'priority', 'kind', 'links']) {
       if (p[key] === null) delete task[key];
       else if (p[key] !== undefined) task[key] = p[key];
     }
@@ -4914,8 +5066,8 @@ The new hero is shorter, and every page now leads with what the app does.
     file('recordings/standup-note.wav', toneWav());
     // And a one-page PDF, for a PDF in the pane.
     file('docs/launch-brief.pdf', onePagePdf('Launch brief: the new hero ships Friday', 'https://example.com/launch-brief'));
-    // A page that draws itself, for a local page in the pane with its
-    // scripts off, then Run them (features/file-previews.feature): its
+    // A page that draws itself, for a local page in the pane whose scripts run
+    // automatically while sealed (features/file-previews.feature): its
     // script says in the title what it could fetch. The logo it names may
     // be read; the picture beside it, which it doesn't name, and the dotfile
     // may not, and nothing goes out.

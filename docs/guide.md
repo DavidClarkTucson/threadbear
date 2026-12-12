@@ -36,7 +36,13 @@ instead, so it isn't counted). The arrows at the end of its heading
 sort it newest first or oldest first instead, which is handy for working
 through a long inbox from the bottom up. Whatever the order, a thread that's
 stopped mid-turn on a card for you (a password, a question, a permission)
-stays at the top, as the card closes if nobody answers it. ⌥⌘↓ (Go > Next Inbox Thread)
+stays at the top, as the card closes if nobody answers it. The icon left
+of the arrows groups the Inbox by project, folder or machine (machine once
+you have more than one): each group sits where its first thread would, so
+the group with the most urgent thread still leads. Groups start folded,
+with a blue dot on one holding a thread that needs you; click one to open
+it, or shift-click (or ⌘- or ⌥-click) to open or fold them all. A thread in two projects goes under its first. Threads in no
+project go last, unless one of them needs you. ⌥⌘↓ (Go > Next Inbox Thread)
 opens the thread below the open one in the Inbox, or the Inbox's first if
 the open one is somewhere else; past the last one, a note says you're
 caught up. Once you've clicked the list, the up and down arrows move through
@@ -267,8 +273,13 @@ shows the same chip under your words in place of that line, and Show
 opens the draft you sent; the website and the phone show it that way
 too. The change is kept on your Mac, in the desktop app.
 
-A reply that needs nothing from you ends with a Done card at the top of
-the message box, with an Archive button to put the thread away. While a
+A reply that needs nothing from you ends with a Done card at the bottom
+of the transcript, with an Archive button to put the thread away. Like a
+Needs you card, it scrolls naturally with the transcript so follow-ups
+and loose ends don't crowd the reply above it; once it scrolls out of
+view, a slim sticky bar appears over the message box with a Jump ↓ button
+and Archive (and any follow-ups you've ticked show as chips over the box
+so nothing goes unseen). While a
 job or sub-agent it started is still going in the background, the card
 says Still running instead, with no Archive, and turns into Done when the
 work is over. When something it talked about is
@@ -301,17 +312,18 @@ thread it started finishes. The phone's and the website's Done cards
 show the same list, and so does this Mac for a thread on another Mac.
 
 When
-the reply does need you, a Needs you card takes its place in the message
-box, outlined, listing what to do; the same list is near the top of the
+the reply does need you, a Needs you card sits at the bottom of the
+transcript, outlined, listing what to do; the same list is near the top of the
 thread's [Highlights](#highlights), with a box to tick off beside each
 one. Its heading says what's wanted ("Decisions needed" when every ask
 has answers to pick). When there are several asks and they'd take a lot
 of room, the card shows one at a time, with ‹ 1 of 3 › by the heading;
-picking an answer moves on to the next ask still waiting for one. A long
-ask scrolls inside the box, so the reply stays in sight. The chevron at
-the card's top right collapses it to its heading, to read the reply behind
-it, and brings it back; the next card opens again. Once you reply, the
-card goes.
+picking an answer moves on to the next ask still waiting for one. The card
+scrolls naturally with the transcript so you have the full screen to read
+the reply above it; once it scrolls out of view, a slim sticky bar appears
+over the message box with a Jump ↓ button to take you back down (and any
+answers you've already picked show as chips over the box so nothing goes
+unseen). Once you reply, the card goes.
 
 To answer a Needs you card, click its buttons: your picks show on the
 card and go with your next message. A button you pick fills and hops, so
@@ -327,7 +339,7 @@ message box does the same with your picks. To send with some left
 unanswered, press ⌘Return.
 
 When an ask is about pictures the agent put up to compare, its button can
-open that comparison window straight from the card.
+open the review pane straight from the card.
 
 A reply can have buttons partway through it, beside the line they're
 about, so you can set jobs off as you read without typing: one starts a
@@ -371,67 +383,38 @@ sends. Your answer stays while the board is closed, until you reload the
 page.
 
 In the thread, a review's card shows the agent's lead and each option's
-small picture and name. Click one to open the comparison window on that
-option, or the card's button to start at the beginning. A review from a
-thread on another Mac opens on that Mac.
+small picture and name. Click one to open the review pane on that
+option, or the card's button to start at the beginning. Reviews from threads on
+other runners (API 131+) load and answer in the same pane through Convex.
 
-With the **Reviews beside the thread** [experiment](#experiments) on, the
-desktop app on a Mac opens a review in the pane beside the thread instead,
-which goes wide enough for it and back when you close it. You see one option
-at a time: its pictures, pages, clips and sounds one under the other, with the
-agent's notes under each (a note about one picture is under that picture; in
-the comparison window and on the phone it follows the option's note, with the
-picture's name). A page is live, a clip plays where it is, and a
-sound has a play bar; once you've clicked in the pane, Space plays or pauses
-the clip or sound you're on. A note with a small coloured ring points at part of the
-picture, circled there in the same colour; the pen on the pane's bar hides
-those marks, and then one shows only while you point at its note. Along the
-bottom is a small picture of every option: click one to see it, and tick the
-ones you want. Ticks show as chips over the message box, each with × to take
-it back, and your next message (or Return with nothing typed) sends them as
-the review's answer with whatever you wrote or pasted. Another chip names the
-option you're looking at, the picture, and how far into a clip: your next
-message tells the agent, so it knows which one you mean, and × leaves it out.
-The bar's other button opens the comparison window, for putting options side
-by side or marking a picture. A message sent with nothing ticked is an
-ordinary message, as before.
-
-On the desktop, the window is a board you drag around and zoom into. Each
-option's pages form a column under its name, on a faint glow with its big
-letter behind. Ticking an option turns its glow green and rings its pictures.
-The agent can draw circles, underlines, highlights and arrows on any page,
-with handwritten notes beside it: yellow points something out, green shows
-what solves it, and rose shows a cost. The notes switch hides them when
-you want the pictures clean.
-
-Next and Back take a tour through every picture, then show everything.
-The mouse wheel or a pinch zooms at the pointer; drag the background to
-move around. Over a scrollable live HTML option the mouse wheel scrolls that page
-instead, if the page can scroll the way the wheel turns (otherwise it zooms the board); hold ⌘ or Ctrl, or pinch, to zoom there. A clip or sound plays where it sits: press Play or double-click
-it. Sounds show a waveform with a play bar.
-
-HTML options run live on the board once they're near the view, offline and
-sealed off, in the same runtime as live pages. Click one with the move tool
-to try its buttons, tabs and toggles, or pick a marking tool to mark it. On
-a Mac older than macOS 14 they start as static snapshots instead: click
-**Interact** in the card's header to try one, one card at a time, and
-**Stop**, a marking tool or Esc puts its snapshot back.
-The website keeps HTML static because its browser cannot enforce the native
-runtime's WebRTC block.
-
-Your own tools circle, highlight or pin a part of any picture. Each adds
-a numbered chip to the reply, so you can say "[Mark 1] is too tight"; the
-agent gets a cut-out of that part with your answer. You can also paste
-pictures into the reply. Tick as many options as you like, or None of them,
-write what you think, and Send takes it back to the thread. Pasting with
-the keyboard outside the reply box puts the words in it and moves the
-cursor there, so you can dictate just after ticking an option.
+On the desktop, a review opens in the pane beside the thread, which widens to
+fit a page and restores the widths when you send a reply or close it. You see
+one option at a time: its pictures, pages, clips and sounds one under the other,
+with the agent's notes under each. On macOS 14+, HTML pages run live (sealed
+offline); one that freezes the review, or keeps the Mac's processor or memory
+busy, is stopped within a few seconds and shows its picture with a line saying
+why. Clips play in place and sounds have a play bar; once you've clicked in
+the pane, Space plays or pauses the clip or sound you're on. On Windows and
+Linux, pictures, marks and notes render natively in the pane and clips, sounds
+and pages open in their own apps. A note with a small coloured ring points at
+part of the picture, circled there in the same colour; the pen on the pane's bar
+hides those marks, and then one shows only while you point at its note. Along
+the bottom is a small picture of every option, with a star and Recommended on
+the agent's pick: click one to see it, and tick the ones you want. Ticks show as
+chips over the message box, each with × to take it back, and your next message
+(or Return with nothing typed) sends them as the review's answer with whatever
+you wrote or pasted. Another chip names the option you're looking at, the
+picture, and how far into a clip: your next message tells the agent, so it knows
+which one you mean, and × leaves it out. A message sent with nothing ticked is
+an ordinary message, as before.
 
 Short tables in replies stay aligned with the prose and as wide as their words
 need. Wide tables, wide Mermaid diagrams, and wide or expanded HTML pages grow
 symmetrically past the reading column when the window has room, and wide tables
-scroll sideways inside the reply on narrower panes so words don't snap
-mid-word. List items have space between their lines.
+scroll sideways inside the reply on narrower panes (with a visible horizontal
+scrollbar, edge fades, two-finger trackpad swipes, Shift-scroll, and dragging
+with the middle mouse button held) so words don't snap mid-word. List items
+have space between their lines.
 
 Inside a thread, rest the pointer on a link for a moment, in a reply or on a
 Needs you card's buttons, to see where it goes: a picture of the file, or
@@ -512,13 +495,21 @@ return or relaunch, while dragging one into another split or a window of its
 own keeps it open across threads.
 
 A link to a folder opens a folder panel that works like a Finder
-window. Double-click a folder to go in, or a file to open it in its own tab,
-and the back arrow takes you back to where you were. Press the space bar to open the
-picked file in the pane, or use the path along the bottom to go up. ⌘↑ goes up too, and ⌘⇧.
+window (a link to an app, such as `/Applications/Bearmail.app`, launches it instead). Double-click a folder to go in, or a file to open it in its own tab.
+Press the space bar to open the picked file in the pane, or use the path along the bottom
+to go up. Its back and forward arrows take you back to where you were and on again, and
+after going up, the folders you came from stay in faint grey after the one you're in, to
+click to go back down. ⌘↑ goes up too, and ⌘⇧.
 shows hidden files. The button in the bar, or Show as in the right-click menu, swaps the list for
 icons, with thumbnails of pictures, and the list sorts by whichever column
-you click. It works for folders on your other Macs too, though only this
+you click. Right-click the empty space under the list to open the folder in
+Finder or copy its path. It works for folders on your other Macs too, though only this
 Mac's pictures have thumbnails.
+
+A file open in the pane has the same path along its bottom, ending with the file's
+folder. Click a folder in it and the tab shows that folder with the file picked, and the
+file in faint grey at the end of the path; the back arrow takes you back to the file. If
+that folder already has a tab, it comes to the front instead.
 
 On a Mac, Office and iWork documents in the pane show a read-only Quick Look
 thumbnail. Videos and sound files (WAV, MP3, M4A, AIFF, CAF, FLAC, AAC) have
@@ -544,28 +535,29 @@ of the pencil, a menu in its bar switches between Preview (drawn) and
 Markdown (the raw text, ready to type in, saved as above), and the next
 Markdown file you open shows the way you last picked.
 
-An HTML file opens in the side pane as a static page, with the styles,
+An HTML file opens in the side pane with the styles,
 pictures, fonts and media beside it that its markup names. Script files,
 SVGs and other pages beside it don't load, so a mockup made of several
 HTML or JS files shows only its main page. It's kept off the internet
 too, so a font or picture from the web is left out, and its links don't
-open. A page with scripts of its own opens with them off and a bar over
-it: Run them turns them on for that page, still kept off the internet,
-until the file changes, when it asks again. Open the file in your
-browser to see it with everything. The GPUI app shows these pages with its
-web runtime: until that's installed, the pane asks for it where the page
-would be. A page's scripts, there, on a live page's card or in a design
-review, run only once the runtime is inside the app itself, where macOS
-seals Chromium off from your files too: the app puts it there at its next
-update after you install it, and until then the bar says "Can't run yet".
+open. Inline scripts run straight away inside that same offline seal once
+the web runtime is inside the app itself, where macOS seals Chromium off
+from your files too: the app puts it there at its next update after you
+install it, and until then a page with scripts stays static with a bar
+saying "Can't run yet". Open the file in your browser to see it with
+everything. The GPUI app shows these pages with its web runtime: until
+that's installed, the pane asks for it where the page would be.
 
 When your Threadbear deployment is connected, opening a local HTML preview
 uploads it automatically to your deployment's file storage (UTF-8, up
 to 10 MB) as a **Private** link that only you can open when signed in to
-Threadbear in your browser (if that browser isn't signed in yet, clicking
-**Sign in with Threadbear** on the page opens an approval modal in Threadbear
-on your Mac and signs you straight back into the page). Choose **Open on web**
-to open it in your browser,
+Threadbear in your browser (if you open it in a browser that isn't signed in
+yet, **Owner? Sign in with Threadbear** opens an approval modal in Threadbear
+on your Mac and signs you straight back into the page). If you send a private
+link to someone else, they can click **Request access** (with an optional name);
+Threadbear alerts you on your Mac, phone, and web with a one-click **Make
+public** or **Ignore** button, and their page opens automatically once you make
+it public. Choose **Open on web** to open it in your browser,
 **Copy link** to copy the address, or switch the visibility menu between
 **Private** and **Anyone with link** when you want to share it. The menu also
 lets you **Update web copy** after local edits or **Remove web copy** to take
@@ -591,7 +583,7 @@ Declare them once in the page:
 
 and the page's scripts get `window.threadbear.data` on the web copy:
 `list(table, {limit, order})`, `add(table, data, {id})`, `update(table, id,
-patch)` and `remove(table, id)`, each a promise. `list` returns the newest 100 rows unless `limit` (up to 200) and `order: 'asc'` say otherwise. An `id` makes a repeated add
+patch)` and `remove(table, id)`, each a promise. `list` returns the newest 100 rows unless `limit` (up to 200) and `order: 'asc'` say otherwise, with a `cursor` when there are more: pass it back as `cursor` for the next page. An `id` makes a repeated add
 a no-op, and works on tables the caller can list; `null` in a patch clears
 that field. `window.threadbear` is missing in the app's own preview, so a
 page should check for it.
@@ -608,8 +600,14 @@ changes from anyone without your access are limited: one place can hold a
 tenth of a table's rows (at least 5, never more than half) and make 30
 changes every ten minutes (100 a day), and a page takes 200 changes every
 ten minutes and 400 a day. Past that the
-call fails with status 429 and says how long to wait. Yours never count, and
-deleting rows makes room again. Taking a table out of the
+call fails with status 429 and says how long to wait. Yours don't count
+against those, and deleting rows makes room again. So a page's own scripts
+can't flood your deployment either, your writes through the page stop at 1000
+every ten minutes (5000 a day; the Data view in the app never counts), reads
+at 1200 every ten minutes from each place (3000 across pages, 6000 for a
+page, yours apart),
+and the page itself sends at most 4 requests at once, about 2 a second after
+a first 40, each given up after 20 seconds. Taking a table out of the
 declaration deletes its rows, but only when the page names `threadbear-tables` in just that one declaration (or nowhere): anything less clear keeps the stored tables and says why. **Remove web copy** deletes them all.
 
 In the Mac app, a page with tables gets a **Data** button beside **Copy link**, with how many rows it holds. It swaps the page for its saved rows: a tab per table, newest first, **Export CSV** (every row, to Downloads), **Refresh**, and the bin on a row to delete it (a second click confirms). While it's open, new rows show up by themselves within a second or so; if you've loaded older rows with **Load more**, only the counts update, so you don't lose your place, and **Refresh** brings in the newest.
@@ -618,8 +616,9 @@ To share a file somewhere else, drag it out of the app: a file link in a
 reply, a picture in the transcript, a file in Highlights, a row in a folder
 in the side pane, or the picture showing there. It drops as the file itself, so you can
 drag a clip straight into a post on X, or onto the Finder.
-To paste a picture instead, right-click it in the side pane and choose
-Copy Image. Reveal in Finder is in the panel's bar.
+To paste a picture instead, right-click it in the transcript and choose
+Copy image, or in the side pane and choose Copy Image. Reveal in Finder is
+in the panel's bar.
 
 ## Full access or Ask before edits
 <!-- slug: full-access -->
@@ -701,6 +700,9 @@ shown on the composer (the box you type in) and changed by clicking it.
   ahead (or Return in an empty message box) lets it start, back in the mode
   the thread had before. Send back, or just writing what you'd change, has
   it plan again. Once it's working, the same card ticks off its steps.
+  While it plans, your saved Always allow rules don't apply and its cards
+  offer no Always allow, and only you take it out of Plan first (Go ahead,
+  or changing its mode): the agent can't switch itself, or another thread.
   On the iPhone app the plan shows as a card in the thread: tap it to read
   the whole plan, copy it, or share it as a Markdown file (Save to Files,
   Notes, AirDrop). Typing what should change sends it back. Go ahead is
@@ -1071,9 +1073,10 @@ next thread comes in. If it was the last one in the Inbox (archived or
 hibernated), confetti pops from the empty Inbox. When you archive one, a note saying so floats at
 the top of the thread panel for a few seconds (longer while the pointer's
 on it): Undo puts the thread back, and a click anywhere else on it opens
-the thread. Its x, or a sideways two-finger swipe on it, puts the note
+the thread. Hibernating a thread that was awake shows the same note, saying
+Hibernated, and its Undo wakes it. Its x, or a sideways two-finger swipe on it, puts the note
 away early. In the desktop app on a Mac, ⌘Z brings back the last thread you
-archived, then the one before, up to seven, even after the note has
+archived or hibernated, then the one before, up to seven, even after the note has
 gone. It works outside a text box or in an empty message box; while
 there's typing in the box to undo (words, or ones you've just cleared),
 ⌘Z undoes that first. The Archived section at the foot of the list has
@@ -1136,7 +1139,9 @@ middle of the window says which thread or page you'll land on, and fills the
 way your fingers go, turning blue once letting go will go. With nowhere to go
 that way, it says so. A swipe that starts mostly up or down is a scroll, so a long thread still
 scrolls. It follows Swipe between pages in System Settings > Trackpad (two or
-three fingers). Over a thread's row a swipe left still archives it. A thread
+three fingers). Over a thread's row a swipe left still archives it, and over a
+wide table that still has room to scroll that way, the swipe scrolls the table
+first. A thread
 you start takes the place of the new-thread screen, so Back from it goes to
 wherever you were before you pressed New thread.
 
@@ -1408,7 +1413,7 @@ and it stays folded everywhere. A project's heading folds for that project.
 Click a file and it opens in the panel, with Back to return to the list
 (code and text open there ready to type in). A link opens in your browser,
 unless you change Default in its right-click menu to open pages in the
-panel. A Tandem project opens in Tandem, here and in a reply. Right-click any of them for more,
+panel. A Tandem project opens in Tandem and an app launches, here and in a reply. Right-click any of them for more,
 such as Reveal in Finder, or Remove to take it off the list. You can drag
 files out of Highlights into other apps.
 
@@ -1507,20 +1512,30 @@ it out for good.
 When a project update needs your approval, its details show the current
 project name and ID alongside the proposed changes.
 
-With the Project tasks experiment on, every project keeps its own list of
-tasks and open questions. Its page lists them under Tasks, grouped by where
-they're up to (Needs you, In progress, Waiting, To do, then Done folded
-away), each with its number, a short title, the thread working on it and who
-it's on; subtasks sit under their task. Type in New task and press Return to
-add one, click a task's circle to tick it off (or back on), and click a row to
-open its live Needs you thread or unfold its details inline to resolve with a
-note, start a linked discussion thread, or drop it. Agents add and move them as they work, and open
-questions about where a project goes next fill in by themselves as you talk
-them through in its threads, then tick themselves off once you've answered.
-They're kept in your Convex deployment, so the phone and the website have
-the same list; on a project's page on the website you can add one in New task
-and tick them off too. (They replaced the Notion task boards projects could show
-until December 2026.)
+With the Project tasks experiment on, the Projects sidebar puts **Watch Tower**
+at the top (a live Board or List view across every project showing Running,
+Needs you and Waiting items, with a toggle back to the project Cards grid), and
+expanding any project reveals its **Threads**, **Pull Requests** (read from its
+GitHub repos via `gh`, clicking one opens the normal PR tab), its task **Lists**
+(such as Backlog, Milestone 1, Ideas) and **Brief** when coordinated. Clicking
+the project row itself opens its coordinator chat (or its Brief when it doesn't
+have a coordinator yet). Every project keeps its own list of tasks and open
+questions. Its Tasks view shows a Linear-style **List** table and **Board**
+columns, list filter pills and search. Each row shows its status circle, kind,
+title, number, list, status, live thread run pill, priority and owner, with
+subtasks nested under their parent. Type in New task and press Return to add
+one (into the active list filter if one is selected), click a task's circle to
+tick it off (or back on), click its run pill to jump straight to its thread, or
+click any row to open the slide-over detail drawer on the right to edit its
+title, list, type, status, priority, owner, due date, links, description,
+resolution note or subtasks, or start a linked thread. Use Up/Down to step
+between tasks and Escape to close the drawer. Agents add and move them as they
+work, and open questions about where a project goes next fill in by themselves
+as you talk them through in its threads, then tick themselves off once you've
+answered. They're kept in your Convex deployment, so the phone and the website
+have the same list; on a project's page on the website you can add one in New
+task and tick them off too. (They replaced the Notion task boards projects
+could show until December 2026.)
 
 A Notion card mentioned in a message shows as a chip with its title; click
 it to open the card.
@@ -1548,7 +1563,9 @@ Linear-style list grouped by urgency (**Needs you**, **In progress**,
 open its slide-in detail sheet, step through tasks one by one with the up/down
 arrows, answer decisions, mark your step **Done**, postpone with **Not now**
 (tomorrow at 9 a.m., a date you pick or once another task is done), confirm
-finished work with **Got it, close**, or **Undo** a close.
+finished work with **Got it, close**, or **Undo** a close. **Not now** on a
+coordinator's question card closes that decision for good: the coordinator
+won't ask it again unless you bring it up.
 
 Beside the conversation sits the **Project brief**: a calm, read-only living
 document the coordinator keeps up to date with where the project stands,
@@ -2004,16 +2021,18 @@ which stay on one row with `+N` to expand when a pool has many logins). OpenCode
 free models work with no login; Cursor needs `agent login` first, and Grok
 `grok login`.
 Gemini on a Google AI plan (Pro or Ultra) runs through Google's own
-Antigravity agent, the way T3 Code does: download `agy_acp_server.par` for
-your Mac from the [ACP Registry](https://agentclientprotocol.com) (version
-1.4.5 works; 1.5.0 didn't start sessions on a Mac on 20 Nov 2026), set its
-path as `antigravityPath` in `runner.json`, and sign it in once with your
-Google account. Threadbear can't sign it in for you yet: the login shows up
-once `~/.gemini/antigravity-acp/acp_token.json` exists, which signing in
-from an ACP client that uses that folder makes. It then shows as a Gemini
-login with your plan's models.
-Google's FAQ says using an Antigravity login from other software can get the
-account suspended, so that risk is yours. Every tool it uses asks Threadbear
+Antigravity agent. The `agy` command (Google's Antigravity CLI, which
+installs to `~/.local/bin/agy`) is found by itself, and on Ultra it also
+runs Claude Opus and Sonnet from your plan. Sign it in once by running
+`agy` in Terminal. Or download the older `agy_acp_server.par` from the
+[ACP Registry](https://agentclientprotocol.com) (1.4.5 works; it has only
+Gemini models) and set its path as `antigravityPath` in `runner.json`; that
+path, when set, is used instead of `agy`. Threadbear can't sign either in
+for you yet: the login shows up once `~/.gemini/antigravity-cli/cache/onboarding.json`
+(for `agy`) or `~/.gemini/antigravity-acp/acp_token.json` (for the `.par`)
+exists. It then shows as a Gemini login with your plan's models. Usage
+shows the plan's Gemini and Claude and GPT limits apart, and a thread waits
+only when its own model's group is out. Every tool it uses asks Threadbear
 first, and reads inside the thread's folder go ahead.
 Everything the agent wants to do comes through Threadbear first: on Ask and
 Plan first you get the usual cards, Auto sends cards whose full action is
@@ -2072,7 +2091,9 @@ are written as before.
 
 Logins are grouped into pools, one for Claude and one for Codex to begin
 with (Settings > Pools). Picking a model starts the thread on a login
-that offers it. A new thread in a pool starts on the login with room whose
+that offers it. A pool kept for certain folders is where new threads in
+them start; picked for a thread anywhere else, it's for that thread only,
+and the next one goes back to your usual pool. A new thread in a pool starts on the login with room whose
 weekly limit resets soonest, so a week's leftover gets spent before it's
 lost rather than draining the login with the most room. A login is used
 until it's all but out (under 1% left), so none of a week goes to waste. When
@@ -2211,7 +2232,8 @@ after a reset, and your current pace is dashed on to the next reset. Then
 the 5-hour window as a small chip, where the login has one, and the
 login's buttons. Hover the ring, the chart or the chip for its rate. In a
 week's first half day the pace is the week before's, as a busy first hour
-says little; with no week before to go by, the line just says when it
+says little. A refill near the end of that week leaves the earlier measured
+pace available; with no week before to go by, the line just says when it
 resets. If a login's last two weeks of tokens show its weekends are quiet
 (a weekend day using under a quarter of a weekday's), its week's pace is a
 weekday's and the weekend counts for only what it really uses: a busy
@@ -2278,9 +2300,9 @@ When a thread changes code (five lines or more, not counting docs) and
 finishes with nothing for you to do, Threadbear has another lab try to
 break the change: Codex reviews a Claude thread's change, and Claude a
 Codex one's, to begin with. Settings › Code review has two
-lists. Every change lists who reviews, in order: drag them into the order you want, add any other
-provider you have a login for (Grok, say), and pick each one's model and
-effort in the same model picker as the message box. The first that isn't the thread's own provider and has a login
+lists. Every change lists who reviews, in order: drag them into the order you want, add a
+reviewer by picking its model (Grok's, say) from Add Reviewer, which opens the same model
+picker as the message box, and change each one's model and effort from its own. The first that isn't the thread's own provider and has a login
 with room does the review, so when one runs out for the week, the next
 takes over. A reviewer that only finds out it's out once it starts (a
 spent Grok balance, say) hands the review to the next with room straight
@@ -2316,9 +2338,7 @@ A review shouldn't grow the job. The reviewer says of each finding whether
 your change caused it or it was already there, and one that was already
 there, in code the change didn't touch, is set aside: not fixed, and listed
 in the reply and on the checklist as Set aside, with what it is, so you can
-ask for it as a job of its own. The fixes may come to as many lines as the
-change itself (50 at least). Past that the thread stops and asks you whether
-to keep the bigger fix, and no further review runs until you answer. A
+ask for it as a job of its own. A
 fix is reviewed by one reviewer unless the change itself went to the panel. Once the review rounds
 finish, any round that ended quietly (nothing asked of you and no error) folds
 into `Worked for …`, including its wait and wake lines, checklist, tool steps,
@@ -2585,6 +2605,7 @@ key:
 - Show Scheduled: `showScheduled`, ⌘2
 - Show Projects: `showProjects`, ⌘3
 - Show Librarian: `showLibrarian`, ⌘4
+- Show Recipes: `showRecipes`, ⌘5
 - Show Hibernating: `showHibernating`, no key
 - Show Archived: `showArchived`, no key
 - Settings: `settings`, ⌘,
@@ -2692,7 +2713,9 @@ my-plugin/
 1. Open **Settings > Plugins** (⌘,) and click **Add folder…** to pick a local plugin directory.
 2. Expand the plugin's row to inspect its skills, MCP servers, ignored client extensions and any validation warnings.
 3. Skills-only plugins turn on straight away. A plugin that declares MCP servers starts off until you click **Trust & turn on**, which shows the exact commands or URLs you are approving.
-4. Click **Reload** after editing `plugin.json`, `mcp.json` or a skill on disk. If `mcp.json` or a bundled local script changes after you trusted it, Threadbear stops injecting its MCP servers until you review and click **Trust changes**.
+4. Click **Reload** after editing `plugin.json`, `mcp.json` or a skill on disk. Trusting covers every file in the plugin folder, not just the ones `mcp.json` names, and the program each command finds on PATH (so after upgrading node or Python with Homebrew, trust the plugin again). If any of them changes after you trusted it, Threadbear stops injecting its MCP servers until you review and click **Trust changes**.
+
+MCP servers run from a read-only copy of the folder Threadbear makes when you trust it, so put anything a server writes in `${PLUGIN_DATA}`. A server started through a package runner that downloads code as it starts (`npx`, `pnpm dlx`, `bunx`, `uvx` and the like) is skipped, even with a pinned version: install the package into the plugin folder and run it from there (for example `./node_modules/.bin/<tool>`). A folder bigger than 10,000 files or 100 MB, or with a link pointing outside it (a Python venv made without `--copies`, say), can't be trusted to run servers, and a server whose arguments or environment name a file outside the folder (other than in `${PLUGIN_DATA}`) is skipped.
 
 ### How plugins bridge across harnesses
 
@@ -2727,7 +2750,7 @@ Anyone can send you an email, and an email can try to tell your agent what to do
 - A thread it starts, messages, moves or reports to is held back the same way, and so is every run of a schedule it makes or changes, even after you've written, so it can't hand the job to another thread to get round this. Another thread reading it with `read_thread` is told it's held back, so it treats what's there as information, not instructions.
 - A Codex thread is never started on an email by itself, as Codex uses tools like email without asking: the thread wakes for you with a note, and its agent reads the email with your next message.
 
-As soon as a message you write reaches the thread's agent, from the Mac, your phone or the website, or you pick on an options review there, it's back to your settings. The twice-daily list of emails is held back the same way. A thread started to act on a standing decision keeps its own rules: it starts on Auto and does only what the decision says.
+As soon as a message you write reaches the thread's agent, from the Mac, your phone or the website, or you pick on an options review there, it's back to your settings. While the hold is on, the access chip under the message box shows it in amber; picking **Full access** from its menu lifts the hold straight away (asking first if the email's turn is still running). The twice-daily list of emails is held back the same way. A thread started to act on a standing decision keeps its own rules: it starts on Auto and does only what the decision says.
 
 ### Getting emails within seconds
 
@@ -2804,7 +2827,9 @@ yourself: it works once, for ten minutes, and whoever scans it first can run
 your agents. To pair a phone that's paired already, Unpair it in its Settings
 first. The same tab lists each paired phone and browser with
 when it was paired and until when (90 days), and Revoke signs one out and
-stops its notifications; Settings > Unpair this phone in the phone app forgets it from that side. The
+stops its notifications. Anything it sent that a runner hasn't picked up yet
+(a message for a Mac that's asleep, say) is dropped then too, and shows as
+failed, as it is once a phone's or browser's sign-in runs out; Settings > Unpair this phone in the phone app forgets it from that side. The
 terminal command setup used to print still works too:
 
     swift ios/scripts/pair-qr.swift --prod --url <your deployment URL>
@@ -3009,7 +3034,7 @@ The backend stays on this Mac's `127.0.0.1`, and your proxy points `--url`
 at `127.0.0.1:13210` and `--site-url` at `127.0.0.1:13211` (your website
 and share links). Setup checks both work from this Mac, and `--url` from inside
 Docker too, before it carries on, and says which one didn't. Then pair your
-phone from Settings › Phone & browser as usual. That needs iPhone 1.0.5 or
+phone from Settings › Phone & browser as usual. On an iPhone, that needs the app's version 1.0.5 or
 later.
 
 The limits are the tailnet way's, except that Tailscale isn't needed:
@@ -3033,7 +3058,8 @@ buttons show on the iPhone too, over the message box, and open there. A panel ca
 running on localhost, a list, or a page the patch writes for each thread
 (an `html` panel: styled however you like, but with no scripts, and a link
 in it opens the way a link from a highlight does). A link in a panel's page to another site
-opens in your browser, so the patch's page stays put; if the page moves on to
+opens where your web links' Default says (the browser, or over the panel
+with a Back), so the patch's page stays put; if the page moves on to
 another of its own pages, a Back shows in the panel's bar, and Reload goes
 back to where it started. A link in a reply to a panel's own site (a Storybook
 story, say) opens in that panel; ⌘-click it, or use its right-click menu,
@@ -3425,17 +3451,28 @@ app opens.
 - **Light or dark**: three pictures. Same as the Mac (Same as Windows on
   Windows) follows the system's own setting: System Settings > Appearance,
   or Settings > Personalization > Colors > Choose your mode on Windows.
+- **Background**: the window and sidebar background for the look currently
+  showing (Light and Dark each remember their own colour, so Same as the Mac
+  switches between them). Pick the system default, one of four presets
+  (Pure black, Midnight, Warm dark and Forest in Dark; Pure white, Paper,
+  Mist and Blush in Light), or **+** to pick any custom hex colour. Colours
+  whose text contrast falls below 4.5:1 are refused so text stays readable.
 - **Accent**: the colour of buttons, ticks, the outline of a card that
   needs you and the tint behind your own messages. The first dot is the
-  Mac's accent (blue elsewhere); the rest are bear colours (Fur, Honey,
-  Berry, Rose, Plum, Sky, Moss and Slate), from Wayne Sutton's fork.
+  Mac's accent (blue elsewhere); the next eight are bear colours (Fur, Honey,
+  Berry, Rose, Plum, Sky, Moss and Slate), from Wayne Sutton's fork; the
+  last dot (**+**) picks any custom hex colour (kept per device). Text on
+  accent fills switches automatically between white and near-black for
+  contrast, and a line warns if the accent is under 3:1 against the active
+  background.
 - **Spacing**: Roomy, or Compact for shorter sidebar rows and less room
   around each of your messages, so more fits.
 - **Text size**: Smaller, Normal or Larger, the same as View > Zoom
   (⌘= and ⌘-), which goes further either way.
 - **Font**: Allo (the default, [a free font](https://allo.joshpuckett.me)
-  that comes with the app), System, Serif or Monospaced for everything but
-  code, which keeps its own.
+  that comes with the app), System, Serif, Monospaced or
+  [OpenDyslexic 3](https://opendyslexic.org) (also built in) for everything
+  but code, which keeps its own.
 
 On Mac, Increase Contrast in System Settings > Accessibility > Display
 also strengthens text and borders. It is read at launch and when you return

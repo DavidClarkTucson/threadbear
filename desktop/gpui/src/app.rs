@@ -49,6 +49,8 @@ pub struct Threadbear {
     /// (pane_cache.rs).
     pub(crate) kept: crate::pane_cache::PaneCache,
     pub(crate) search: Entity<InputState>,
+    /// Last placeholder pushed into `search`, so changing shortcuts.json updates it.
+    pub(crate) shown_search_placeholder: SharedString,
     /// The sections folded away under their headings, by key.
     pub(crate) folded: HashSet<&'static str>,
     /// The runner's accounts, pools and defaults, from its `hello`, for the
@@ -125,7 +127,7 @@ pub struct Threadbear {
     sections_cache: std::cell::RefCell<Option<SectionsCache>>,
     pub(crate) last_window_title: String,
     pub(crate) archived_note: Option<ArchivedNote>,
-    /// The last few threads archived here, newest last, for ⌘Z
+    /// The last few threads archived or hibernated here, newest last, for ⌘Z
     /// (`shell::ARCHIVE_UNDO_DEPTH`). Kept after the note goes.
     pub(crate) archive_history: Vec<ArchivedNote>,
     /// How far a swipe has carried the archived note so far, while a
@@ -143,6 +145,10 @@ pub struct Threadbear {
     pub(crate) toast_hovered: bool,
     /// The error bar's text (`errorMessage`).
     pub(crate) error_message: Option<String>,
+    /// Pending visitor access requests on private hosted HTML pages (API 129).
+    pub(crate) artifact_access_requests: Vec<ArtifactAccessRequest>,
+    /// Request ids currently being answered (`"makePublic"` or `"ignore"`).
+    pub(crate) resolving_access_requests: HashMap<String, &'static str>,
     /// The error bar's text when it's about not being connected, so it goes
     /// once the app is again (`connectionErrorMessage`).
     pub(crate) connection_error: Option<String>,
@@ -365,9 +371,46 @@ impl Threadbear {
             cx,
         );
         settings.apply_arrows_reach_ends(cx);
-        // The rest of Appearance: accent, spacing and font.
+        // The rest of Appearance: backgrounds, accent, spacing and font.
+        // Restore custom colours before applying the active accent/theme.
+        let custom_accent = settings
+            .saved
+            .accent_custom
+            .as_deref()
+            .and_then(threadbear_core::accent::parse_hex);
+        crate::style::remember_custom_accent(custom_accent);
+        let dark_bg_custom = settings
+            .saved
+            .background_dark_custom
+            .as_deref()
+            .and_then(threadbear_core::accent::parse_hex);
+        let light_bg_custom = settings
+            .saved
+            .background_light_custom
+            .as_deref()
+            .and_then(threadbear_core::accent::parse_hex);
+        crate::style::remember_custom_background(true, dark_bg_custom);
+        crate::style::remember_custom_background(false, light_bg_custom);
+        let dark_bg = settings
+            .saved
+            .background_dark
+            .as_deref()
+            .and_then(threadbear_core::accent::parse_hex);
+        let light_bg = settings
+            .saved
+            .background_light
+            .as_deref()
+            .and_then(threadbear_core::accent::parse_hex);
+        let _ = crate::style::set_background_override(true, dark_bg, cx);
+        let _ = crate::style::set_background_override(false, light_bg, cx);
+        let accent =
+            crate::style::Accent::from_name(settings.saved.accent.as_deref().unwrap_or("system"));
         crate::style::set_accent_choice(
-            crate::style::Accent::from_name(settings.saved.accent.as_deref().unwrap_or("system")),
+            if accent == crate::style::Accent::Custom && custom_accent.is_none() {
+                crate::style::Accent::System
+            } else {
+                accent
+            },
             cx,
         );
         crate::style::set_compact(settings.saved.compact.unwrap_or(false));
@@ -428,7 +471,9 @@ impl Threadbear {
         crate::terminal::install(&cx.entity(), cx);
         // A key with ⌘ held puts the keys shown beside the buttons away.
         crate::key_hints::install(cx.entity().downgrade(), cx);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search threads (⌘P)"));
+        let initial_search_placeholder: SharedString = "Search threads (⌘P)".into();
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(initial_search_placeholder.clone()));
         // The filter is worked out at render, so a change only needs a redraw.
         let searching = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -518,6 +563,24 @@ impl Threadbear {
                 cx,
             );
         });
+        // The element with the keyboard went from the window while its focus
+        // handle lived on (Back from a thread to the new-thread page leaves
+        // its message box focused in the kept pane, pane_cache.rs): GPUI then
+        // sends every key to the window's root, past the shell's actions, so
+        // ⌘], ⌥⌘↓ and ⌘K did nothing until a click (night of 5 Dec). The
+        // nearest focusable place still drawn has it instead, else the shell.
+        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
+            let to = window
+                .focus_lost_restore_target(cx)
+                .unwrap_or_else(|| this.root_focus.clone());
+            // Leaves AppKit's keyboard where it is: a drawing's fallback, not a request.
+            window.focus(&to, cx);
+            // GPUI draws no frame for a focus moved from this listener, so
+            // the frame on screen would still have none and a second loss
+            // (⌘L into a box behind a page, Codex's and Gemini's reviews)
+            // would go unnoticed: one more frame records it.
+            window.defer(cx, |window, _| window.refresh());
+        });
         // A pin an agent asked to show may only be in Highlights once they've
         // been fetched: their coming is a moment to try it again.
         let side_changed = cx.observe(&side, |this: &mut Threadbear, _, cx| {
@@ -542,6 +605,14 @@ impl Threadbear {
 
         let mut sidebar = crate::sidebar::SidebarState::new(cx);
         sidebar.order = settings.inbox_order();
+        sidebar.group = settings.inbox_group();
+        sidebar.open_groups = settings
+            .saved
+            .expanded_inbox_groups
+            .iter()
+            .flatten()
+            .cloned()
+            .collect();
         sidebar.section_order = settings.section_order();
         let scheduled = crate::scheduled::ScheduledState::new(
             settings.saved.collapsed_schedule_sections.as_deref(),
@@ -572,6 +643,7 @@ impl Threadbear {
             pane_events: None,
             kept: Default::default(),
             search,
+            shown_search_placeholder: initial_search_placeholder,
             archive: Default::default(),
             coordinators: Default::default(),
             sign_in_modal: None,
@@ -622,6 +694,8 @@ impl Threadbear {
             archived_task: None,
             toast_hovered: false,
             error_message: None,
+            artifact_access_requests: Vec::new(),
+            resolving_access_requests: HashMap::new(),
             connection_error: None,
             busy_notes: Vec::new(),
             done_note: None,
@@ -712,6 +786,7 @@ impl Threadbear {
                 side_changed,
                 main_context,
                 browser_watch,
+                focus_lost,
             ],
         };
         // Records nothing unless it's switched on in Settings (activity.rs).
@@ -1107,6 +1182,7 @@ impl Threadbear {
                     self.load_connectors(cx);
                     self.load_recipes(cx);
                     self.load_memory_vault(cx);
+                    self.load_artifact_access_requests(cx);
                     self.load_setup_devices(cx);
                     self.on_usage_connected(cx);
                     self.side.update(cx, |side, cx| side.connected(cx));
@@ -1220,6 +1296,7 @@ impl Threadbear {
                         self.kept.forget(id, cx);
                         // Its panel of its own goes with it (`forget`).
                         self.close_thread_panel(id, cx);
+                        self.close_review_pane(id, cx);
                         self.threads.remove(id);
                         self.failed_on_account.remove(id);
                         self.remote.recent.forget(id);
@@ -1255,6 +1332,20 @@ impl Threadbear {
                         let path = path.to_owned();
                         self.side
                             .update(cx, |side, cx| side.page_data_changed(&path, cx));
+                    }
+                }
+                "artifacts.accessRequests" => {
+                    self.apply_artifact_access_requests(&params["requests"]);
+                }
+                "artifacts.visibilityChanged" => {
+                    if let (Some(slug), Some(vis)) =
+                        (params["slug"].as_str(), params["visibility"].as_str())
+                    {
+                        let slug = slug.to_owned();
+                        let public = vis == "public";
+                        self.side.update(cx, |side, cx| {
+                            side.page_visibility_changed(&slug, public, cx);
+                        });
                     }
                 }
                 "memoryVault.updated" => self.load_memory_vault(cx),
@@ -1344,10 +1435,8 @@ impl Threadbear {
                 "runner.updates" => self.runner_updates_changed(&params),
                 "connectors.updated" => self.connectors_updated(&params),
                 "thread.event" => {
-                    // An open review window hears its review change whichever
-                    // thread is open here (review_window.rs).
-                    crate::review_window::receive_event(&params, cx);
-                    // And its tab beside its thread (review_window/pane.rs).
+                    // A review tab beside its thread hears its review change
+                    // whichever thread is open here (review_window/pane.rs).
                     crate::review_window::review_pane_event(&params, cx);
                     // Each pane takes its own thread's events only: the open
                     // ones, and those kept loaded, which stay subscribed.
@@ -1773,17 +1862,19 @@ impl Threadbear {
 
     fn local_user_prefs_patch(&self) -> threadbear_core::user_prefs::UserPrefsPatch {
         use threadbear_core::user_prefs::{LastPickerPrefs, UserPrefsPatch};
-        let last_picker = LastPickerPrefs::from_remembered(&self.new_thread.prefs.remembered);
+        let last_picker =
+            LastPickerPrefs::from_remembered_for_pools(&self.new_thread.prefs.remembered, |id| {
+                self.logins.pool(id).is_some_and(|p| !p.folders.is_empty())
+            });
+        let synced_accent = match self.settings.saved.accent.as_deref() {
+            Some("custom") => None,
+            Some(other) => Some(other.to_owned()),
+            None => Some("system".to_owned()),
+        };
         UserPrefsPatch {
             recent_slash: Some(self.new_thread.prefs.recent_slash.clone()),
             last_picker: (!last_picker.is_empty()).then_some(last_picker),
-            accent: Some(
-                self.settings
-                    .saved
-                    .accent
-                    .clone()
-                    .unwrap_or_else(|| "system".to_owned()),
-            ),
+            accent: synced_accent,
             dictation_words: None,
         }
     }
@@ -1824,7 +1915,10 @@ impl Threadbear {
             self.new_thread.save();
             cx.notify();
         }
-        if let Some(accent_name) = patch.accent {
+        if let Some(accent_name) = patch
+            .accent
+            .filter(|_| crate::style::accent_choice() != crate::style::Accent::Custom)
+        {
             let accent = crate::style::Accent::from_name(&accent_name);
             let saved_val =
                 (accent != crate::style::Accent::System).then(|| accent.name().to_owned());
@@ -2032,27 +2126,72 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) {
         use threadbear_core::user_prefs::UserPrefsPatch;
-        let before = self
-            .settings
-            .saved
-            .accent
-            .clone()
-            .unwrap_or_else(|| "system".to_owned());
+        let before = match self.settings.saved.accent.as_deref() {
+            Some("custom") | None => "system".to_owned(),
+            Some(other) => other.to_owned(),
+        };
         crate::style::set_accent_choice(accent, cx);
         self.settings.saved.accent =
             (accent != crate::style::Accent::System).then(|| accent.name().to_owned());
         self.look_changed(window, cx);
-        self.save_user_prefs(
-            UserPrefsPatch {
-                accent: Some(accent.name().to_owned()),
-                ..Default::default()
-            },
-            UserPrefsPatch {
-                accent: Some(before),
-                ..Default::default()
-            },
-            cx,
-        );
+        if accent != crate::style::Accent::Custom {
+            self.save_user_prefs(
+                UserPrefsPatch {
+                    accent: Some(accent.name().to_owned()),
+                    ..Default::default()
+                },
+                UserPrefsPatch {
+                    accent: Some(before),
+                    ..Default::default()
+                },
+                cx,
+            );
+        }
+    }
+
+    /// Appearance's Custom accent hex (`0xrrggbb`), per-device.
+    pub(crate) fn set_custom_accent(
+        &mut self,
+        colour: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::style::set_custom_accent(colour, cx);
+        self.settings.saved.accent = Some(crate::style::Accent::Custom.name().to_owned());
+        self.settings.saved.accent_custom = Some(threadbear_core::accent::format_hex(colour));
+        self.look_changed(window, cx);
+    }
+
+    /// Appearance's Background colour for the Dark (`dark = true`) or Light
+    /// (`dark = false`) look. `None` restores the system window background.
+    /// Returns `false` if `Some(colour)` fails the 4.5:1 text-readability guard.
+    pub(crate) fn set_background(
+        &mut self,
+        dark: bool,
+        colour: Option<u32>,
+        remember_as_custom: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !crate::style::set_background_override(dark, colour, cx) {
+            return false;
+        }
+        let hex = colour.map(threadbear_core::accent::format_hex);
+        if dark {
+            self.settings.saved.background_dark = hex.clone();
+            if remember_as_custom {
+                crate::style::remember_custom_background(true, colour);
+                self.settings.saved.background_dark_custom = hex;
+            }
+        } else {
+            self.settings.saved.background_light = hex.clone();
+            if remember_as_custom {
+                crate::style::remember_custom_background(false, colour);
+                self.settings.saved.background_light_custom = hex;
+            }
+        }
+        self.look_changed(window, cx);
+        true
     }
 
     /// Appearance's Spacing: Compact or Roomy.
@@ -2537,8 +2676,6 @@ impl Threadbear {
             "scheduleEditor": self.schedule_editor.as_ref().map_or(Value::Null, |e| e.read(cx).dump(cx)),
             // The Settings window while it's open, and what it shows.
             "settingsWindow": self.settings_window.as_ref().map_or(Value::Null, |(_, view)| view.read(cx).dump(cx)),
-            // The review windows open, and where each has got to.
-            "reviewWindows": crate::review_window::dump(cx),
             // The page in the main panel in place of a thread (`showsHomePage`).
             "homePage": match self.home_page() {
                 Some(SidebarMode::Scheduled) => self.scheduled_home_dump(),
@@ -2557,6 +2694,7 @@ impl Threadbear {
             "project": self.project_page_dump(),
             "coordinator": self.coordinator_dump(cx),
             "projectCards": self.project_cards_dump(),
+            "watchTower": self.watch_tower_dump(),
             "banner": self.banner_dump(),
             "limit": self.limit_dump(cx),
             "error": self.error_message.clone(),
@@ -2590,6 +2728,8 @@ impl Threadbear {
             "terminal": crate::terminal::dump(self, cx),
         });
         dump["coordinatedProjects"] = json!(coordinated_projects);
+        // Whether the archived note is a hibernate's, outside the macro too.
+        dump["archivedNoteHibernated"] = json!(self.archived_note.as_ref().map(|n| n.hibernated));
         // An archived session in the thread's place (archive_search.rs),
         // outside the macro, which is at its recursion limit.
         dump["archivePage"] = self.archive_page_dump(cx);
@@ -2608,6 +2748,18 @@ impl Threadbear {
         dump["prPanels"] = self.pr_panels_dump(cx);
         // File and folder panels open in the dock (files.rs, folders.rs).
         dump["filePanels"] = self.file_panels_dump(cx);
+        dump["artifactAccessRequests"] = json!(self
+            .artifact_access_requests
+            .iter()
+            .map(|r| json!({
+                "id": r.id,
+                "slug": r.slug,
+                "title": r.title,
+                "requesterName": r.requester_name,
+                "requestedAt": r.requested_at,
+                "resolving": self.resolving_access_requests.get(&r.id),
+            }))
+            .collect::<Vec<_>>());
         // The open thread's review beside it (review_window/pane.rs).
         dump["reviewPane"] = self.review_pane_dump(cx);
         // The # thread picker over the box, while it's open (thread_palette.rs).
@@ -2702,6 +2854,7 @@ impl Threadbear {
                 } else {
                     t.permission_mode.as_str()
                 });
+                out["outside"] = json!(t.outside.as_ref().map(|o| o.source.as_str()));
             }
             if let Some(away) = &data.away {
                 out["runner"] = json!(away.name);
@@ -2754,7 +2907,11 @@ impl Threadbear {
             if let Some(card) = composer.card_lines(cx) {
                 out["card"] = json!(card);
             }
-            // The picks shown as chips under a folded card (composer_answers.rs).
+            if let Some(sticky) = composer.sticky_bar_line(cx) {
+                out["stickyCard"] = json!(sticky);
+            }
+            // The picks shown as chips while the open card is scrolled out of
+            // view (composer_answers.rs).
             if let Some(answers) = composer.answer_chip_lines(cx) {
                 out["answers"] = json!(answers);
             }
@@ -2810,6 +2967,7 @@ impl Threadbear {
                 && c.outbox == outbox
                 && c.query == query
                 && c.order == self.sidebar.order
+                && c.group == self.sidebar.group
                 && c.section_order == self.sidebar.section_order
                 && c.wakes == wakes
                 && c.nested == nested
@@ -2845,10 +3003,40 @@ impl Threadbear {
             None => inbox::sections_ordered(shown, now, self.sidebar.order, &wakes),
         };
         let _ = coordinators_on;
-        let sections = Rc::new(threadbear_core::section_drag::reorder_sections(
-            sections,
-            &self.sidebar.section_order,
-        ));
+        let mut sections =
+            threadbear_core::section_drag::reorder_sections(sections, &self.sidebar.section_order);
+        // The Inbox's rows gathered into groups (not while searching: a search
+        // lists what it found), so the arrow keys walk them as drawn.
+        let mut groups = Vec::new();
+        if query.is_empty() && self.sidebar.group != inbox::InboxGroup::None {
+            if let Some(section) = sections.iter_mut().find(|s| s.key == "inbox") {
+                let urgent =
+                    |t: &Arc<ThreadSummary>| match nesting.as_ref().and_then(|n| n.group(&t.id)) {
+                        Some(g) => g.needs_you > 0 || g.card,
+                        None => t.wants_you(),
+                    };
+                let (rows, spans) = match self.sidebar.group {
+                    inbox::InboxGroup::Project => inbox::group_rows(
+                        std::mem::take(&mut section.rows),
+                        inbox::project_group,
+                        urgent,
+                    ),
+                    inbox::InboxGroup::Folder => inbox::group_rows(
+                        std::mem::take(&mut section.rows),
+                        inbox::folder_group,
+                        urgent,
+                    ),
+                    _ => inbox::group_rows(
+                        std::mem::take(&mut section.rows),
+                        |t| self.machine_group(t),
+                        urgent,
+                    ),
+                };
+                section.rows = rows;
+                groups = spans;
+            }
+        }
+        let sections = Rc::new(sections);
         // Until the next snooze runs out, when a thread moves out of
         // Hibernating; nothing else in the sorting goes by the clock.
         let until = self
@@ -2864,6 +3052,8 @@ impl Threadbear {
             outbox,
             query,
             order: self.sidebar.order,
+            group: self.sidebar.group,
+            groups: Rc::new(groups),
             section_order: self.sidebar.section_order.clone(),
             wakes,
             nested,
@@ -2874,6 +3064,28 @@ impl Threadbear {
             nesting,
         });
         sections
+    }
+
+    /// The Inbox's groups, as the sections were last worked out: none while
+    /// it isn't grouped or a search is showing.
+    pub(crate) fn shown_inbox_groups(&self, cx: &App, now: i64) -> Rc<Vec<inbox::GroupSpan>> {
+        self.shown_sections(cx, now);
+        self.sections_cache
+            .borrow()
+            .as_ref()
+            .map(|c| c.groups.clone())
+            .unwrap_or_default()
+    }
+
+    /// A thread's machine group: the runner it's on, this Mac's by name.
+    fn machine_group(&self, t: &ThreadSummary) -> (String, String) {
+        let title = self
+            .runner_label(t)
+            .unwrap_or_else(|| "This Mac".to_owned());
+        (
+            t.runner_id.clone().unwrap_or_else(|| "self".to_owned()),
+            title,
+        )
     }
 
     /// Which threads nest under which, as the sections were last worked out:
@@ -3041,12 +3253,13 @@ impl Render for Threadbear {
         if std::mem::take(&mut self.menus_stale) {
             self.sync_menus(cx);
         }
-        // Whether a review opens beside its thread (review_window/pane.rs):
-        // said here, as the message box can't ask the app mid-draw.
-        crate::review_window::set_review_pane_on(
-            self.experiment_on(crate::review_window::REVIEW_PANE),
-            cx,
-        );
+        let search_placeholder: SharedString = self.search_placeholder().into();
+        if self.shown_search_placeholder != search_placeholder {
+            self.shown_search_placeholder = search_placeholder.clone();
+            self.search.update(cx, |s, cx| {
+                s.set_placeholder(search_placeholder, window, cx)
+            });
+        }
         let open_menu = self.render_open_menu();
         #[cfg(feature = "frame-stats")]
         let open_menu = open_menu
@@ -3091,6 +3304,164 @@ impl Render for Threadbear {
     }
 }
 
+/// One pending visitor access request group on a private hosted HTML page (API 129).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ArtifactAccessRequest {
+    pub(crate) id: String,
+    pub(crate) slug: String,
+    pub(crate) title: String,
+    pub(crate) count: u64,
+    pub(crate) requester_name: Option<String>,
+    pub(crate) requested_at: u64,
+    pub(crate) artifact_updated_at: Option<u64>,
+}
+
+impl ArtifactAccessRequest {
+    fn decode_list(value: &Value) -> Vec<Self> {
+        let Some(items) = value.as_array() else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|item| {
+                let id = item["id"].as_str()?.to_owned();
+                let slug = item["slug"].as_str()?.to_owned();
+                let title = item["title"].as_str()?.to_owned();
+                let count = item["count"].as_u64().unwrap_or(1).max(1);
+                let requested_at = item["requestedAt"].as_u64().unwrap_or(0);
+                let artifact_updated_at = item["artifactUpdatedAt"].as_u64();
+                let requester_name = item["requesterName"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                Some(Self {
+                    id,
+                    slug,
+                    title,
+                    count,
+                    requester_name,
+                    requested_at,
+                    artifact_updated_at,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn headline(&self) -> String {
+        let more = self.count.saturating_sub(1);
+        match (self.requester_name.as_deref(), more) {
+            (Some(who), 0) => format!(
+                "\u{201c}{who}\u{201d} asked to view \u{201c}{}\u{201d}",
+                self.title
+            ),
+            (Some(who), 1) => format!(
+                "\u{201c}{who}\u{201d} and 1 other asked to view \u{201c}{}\u{201d}",
+                self.title
+            ),
+            (Some(who), n) => format!(
+                "\u{201c}{who}\u{201d} and {n} others asked to view \u{201c}{}\u{201d}",
+                self.title
+            ),
+            (None, 0) => format!("Someone asked to view \u{201c}{}\u{201d}", self.title),
+            (None, _) => format!(
+                "{} people asked to view \u{201c}{}\u{201d}",
+                self.count, self.title
+            ),
+        }
+    }
+}
+
+impl Threadbear {
+    pub(crate) fn load_artifact_access_requests(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(v) = crate::call(client, "artifacts.accessRequests", json!({})).await {
+                this.update(cx, |this, cx| {
+                    this.apply_artifact_access_requests(&v["requests"]);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn apply_artifact_access_requests(&mut self, value: &Value) {
+        self.artifact_access_requests = ArtifactAccessRequest::decode_list(value);
+        let live: HashSet<&str> = self
+            .artifact_access_requests
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        self.resolving_access_requests
+            .retain(|id, _| live.contains(id.as_str()));
+    }
+
+    pub(crate) fn resolve_artifact_access_request(
+        &mut self,
+        id: String,
+        action: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.resolving_access_requests.contains_key(&id) {
+            return;
+        }
+        let expected_updated_at = self
+            .artifact_access_requests
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.artifact_updated_at);
+        self.resolving_access_requests.insert(id.clone(), action);
+        cx.notify();
+        let client = self.client.clone();
+        let req_id = id.clone();
+        cx.spawn(async move |this, cx| {
+            let mut params = json!({ "id": req_id, "action": action });
+            if action == "makePublic" {
+                if let Some(ts) = expected_updated_at {
+                    params["expectedUpdatedAt"] = json!(ts);
+                }
+            }
+            let res = crate::call_action(client, "artifacts.resolveAccessRequest", params).await;
+            this.update(cx, |this, cx| {
+                this.resolving_access_requests.remove(&id);
+                match res {
+                    Ok(v) if v["ok"] == true => {
+                        let slug = v["slug"].as_str().map(str::to_owned);
+                        let now_public = v["visibility"].as_str() == Some("public");
+                        if now_public {
+                            if let Some(slug) = slug {
+                                this.artifact_access_requests.retain(|r| r.slug != slug);
+                                this.side.update(cx, |side, cx| {
+                                    side.page_visibility_changed(&slug, true, cx);
+                                });
+                            } else {
+                                this.artifact_access_requests.retain(|r| r.id != id);
+                            }
+                        } else {
+                            this.artifact_access_requests.retain(|r| r.id != id);
+                        }
+                    }
+                    Ok(v) => {
+                        let msg = v["error"]
+                            .as_str()
+                            .unwrap_or("Could not update page access.")
+                            .to_owned();
+                        this.show_error(msg, cx);
+                    }
+                    Err(e) => {
+                        this.show_error(e.message, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
 /// What `shown_sections` last worked out, and from what.
 struct SectionsCache {
     changes: u64,
@@ -3098,6 +3469,9 @@ struct SectionsCache {
     outbox: u64,
     query: String,
     order: inbox::InboxOrder,
+    group: inbox::InboxGroup,
+    /// The Inbox's groups over its rows, in `sections`.
+    groups: Rc<Vec<inbox::GroupSpan>>,
     section_order: Vec<&'static str>,
     wakes: HashMap<String, inbox::Wake>,
     /// The clock it was worked out at, and when it next needs to be again.

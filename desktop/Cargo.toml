@@ -53,6 +53,11 @@ large_enum_variant = "allow" # Boxing to even out variants costs an allocation f
 # snapshot's `visible_bounds`, what's drawn of an element inside its clips,
 # so scripted clicks land on it rather than its whole middle, which for one
 # scrolled half out of a pane is over its neighbour (13 Nov).
+# And an opt-in `ArrowsReachEnds` global (input/base/movement.rs): Up on a
+# multi-line box's first row goes to the start and Down on its last row to
+# the end, as Mac text views do; the kit leaves the caret there. The app sets
+# it from Settings > General > Typing (David, 18 Nov: "why doesn't the up
+# arrow bring you to the start of text box ... but it does in other apps?").
 # And links in a SelectableText (`links`), drawn in a colour and followed on a
 # click that isn't a drag, for the web addresses in Mike's bubble (16 Nov).
 # And a paste longer than a textarea scrolled to its end: `scroll_to` clamped
@@ -74,16 +79,18 @@ large_enum_variant = "allow" # Boxing to even out variants costs an allocation f
 # went on to a dock panel's menu, which opened with the input's own and took
 # its focus, so nothing picked from the Mac's menu reached the box (Wayne,
 # 25 Nov; mikecann/threadbear#94).
-# And TextViewStyle's `reading_width` / `table_column_min_width` plus
-# `MarkdownNode::wide` (30 Nov): wide tables and wide Mermaid diagrams break
-# out symmetrically past the 780 pt reading column on wide windows while prose
+# And TextViewStyle's `reading_width` / `table_column_min_width` /
+# `table_scrollbar_mode` / `table_overflow_fade` plus `MarkdownNode::wide`
+# (30 Nov, 7 Dec): wide tables and wide Mermaid diagrams break out
+# symmetrically past the 780 pt reading column on wide windows while prose
 # and short tables stay centred in it, falling back to horizontal scrolling
-# with a horizontal scrollbar when the pane is narrower.
+# with an always-visible horizontal scrollbar strip below the rows, subtle
+# edge fades, Shift+wheel scrolling, and `horizontal_scroll_room` so page
+# swipes yield to overflowing tables first.
 # And an `ArrowsReachEnds` global (input/base/movement.rs), off unless an app
 # sets it: Up on a multi-line box's first row goes to the start of the text
 # and Down on its last row to the end, as Mac text views do, where the kit
-# leaves the caret. The app sets it on a Mac (gpui/src/main.rs), then from
-# Settings > General > Typing (settings.rs; David Clark,
+# leaves the caret. The app sets it on a Mac (gpui/src/main.rs; David Clark,
 # 18 Nov: "why doesn't the up arrow bring you to the start of text box ...
 # but it does in other apps?").
 [patch.crates-io]

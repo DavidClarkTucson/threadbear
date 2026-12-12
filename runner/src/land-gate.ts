@@ -211,23 +211,6 @@ const memoKey = (r: Run): string => `${r.databaseId}@${r.updatedAt ?? ''}`;
 // long as the workflow's timeouts are now: a fix that raises one would
 // otherwise pass over the run it timed out in, and the older green run
 // behind it would count (Codex's review).
-// origin's github.com/owner/name, or undefined with no origin.
-function originRepo(root: string): string | undefined {
-  // Through safe-git.ts, which finds git by absolute path on Windows rather
-  // than in the repo's folder (Gemini's break-it review of 187/188).
-  const r = untrustedGitRunSync(root, ['remote', 'get-url', 'origin']);
-  return r.ok && r.stdout.trim() ? repoKey(r.stdout) : undefined;
-}
-
-// gh's -R for origin's GitHub repo. A fork's checkout often has gh's default
-// (gh repo set-default) on the repo it was forked from, for everything else
-// gh is asked; the gate still goes by the fork's own runs, not upstream's.
-// None when origin isn't on GitHub, which leaves gh to pick as it would.
-export function originRepoArgs(root: string): string[] {
-  const repo = originRepo(root);
-  return repo?.startsWith('github.com/') ? ['-R', repo.slice('github.com/'.length)] : [];
-}
-
 async function timedOutJobs(root: string, r: Run, run: Gh): Promise<string[] | undefined> {
   const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\//.exec(r.url)?.[1];
   if (!repo) return undefined;
@@ -306,6 +289,23 @@ export async function lastVerdict(root: string, file: string, run: Gh = gh, memo
   }
   // A whole page of cancelled runs says nothing about the one before them.
   return runs.length >= RUNS_LOOKED_AT ? { state: 'unknown', why: `none of its last ${RUNS_LOOKED_AT} runs on main finished` } : { state: 'none' };
+}
+
+// origin's github.com/owner/name, or undefined with no origin.
+function originRepo(root: string): string | undefined {
+  // Through safe-git.ts, which finds git by absolute path on Windows rather
+  // than in the repo's folder (Gemini's break-it review of 187/188).
+  const r = untrustedGitRunSync(root, ['remote', 'get-url', 'origin']);
+  return r.ok && r.stdout.trim() ? repoKey(r.stdout) : undefined;
+}
+
+// gh's -R for origin's GitHub repo. A fork's checkout often has gh's default
+// (gh repo set-default) on the repo it was forked from, for everything else
+// gh is asked; the gate still goes by the fork's own runs, not upstream's.
+// None when origin isn't on GitHub, which leaves gh to pick as it would.
+function originRepoArgs(root: string): string[] {
+  const repo = originRepo(root);
+  return repo?.startsWith('github.com/') ? ['-R', repo.slice('github.com/'.length)] : [];
 }
 
 const firstLine = (s: string): string => s.trim().split('\n')[0] ?? '';

@@ -4,6 +4,9 @@ import type { ArtifactTableSpec } from '../runner/src/artifact-tables.ts';
 export const ARTIFACT_PATH = '/a/';
 export const ARTIFACT_AUTH_PATH = '/a/auth';
 export const ARTIFACT_DATA_SUFFIX = '/data';
+export const ARTIFACT_ACCESS_REQUEST_SUFFIX = '/access-request';
+export const ARTIFACT_ACCESS_STATUS_SUFFIX = '/access-status';
+export const ARTIFACT_REQUESTER_NAME_MAX = 40;
 export const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
 export const ARTIFACT_SLUG = /^[a-f0-9]{32}$/;
 export const ARTIFACT_TICKET_COOKIE = 'tb_a';
@@ -18,6 +21,30 @@ export function artifactDataSlug(path: string): string | null {
   if (!path.startsWith(ARTIFACT_PATH) || !path.endsWith(ARTIFACT_DATA_SUFFIX)) return null;
   const slug = path.slice(ARTIFACT_PATH.length, -ARTIFACT_DATA_SUFFIX.length);
   return ARTIFACT_SLUG.test(slug) ? slug : null;
+}
+
+export function artifactAccessRequestSlug(path: string): string | null {
+  if (!path.startsWith(ARTIFACT_PATH) || !path.endsWith(ARTIFACT_ACCESS_REQUEST_SUFFIX)) return null;
+  const slug = path.slice(ARTIFACT_PATH.length, -ARTIFACT_ACCESS_REQUEST_SUFFIX.length);
+  return ARTIFACT_SLUG.test(slug) ? slug : null;
+}
+
+export function artifactAccessStatusSlug(path: string): string | null {
+  if (!path.startsWith(ARTIFACT_PATH) || !path.endsWith(ARTIFACT_ACCESS_STATUS_SUFFIX)) return null;
+  const slug = path.slice(ARTIFACT_PATH.length, -ARTIFACT_ACCESS_STATUS_SUFFIX.length);
+  return ARTIFACT_SLUG.test(slug) ? slug : null;
+}
+
+export function sanitizeRequesterName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const stripped = raw
+    // Strip Unicode format/bidi/zero-width characters and combining marks to prevent text spoofing.
+    .replace(/[\p{Cf}\p{Mn}\p{Me}]/gu, '')
+    // Replace C0, DEL, and C1 control characters with spaces.
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+  const normalized = stripped.replace(/\s+/g, ' ').trim();
+  if (!normalized) return undefined;
+  return Array.from(normalized).slice(0, ARTIFACT_REQUESTER_NAME_MAX).join('').trim() || undefined;
 }
 
 export function slugFromUrl(value: string): string | null {
@@ -120,7 +147,20 @@ export type ArtifactDataConfig = {
   tables: readonly ArtifactTableSpec[];
   ownerToken?: string;
   ownerSignInUrl?: string;
+  // Tests only: tighter bridge limits than DATA_BRIDGE_LIMITS.
+  bridgeLimits?: Partial<DataBridgeLimits>;
 };
+
+// What one page's scripts may ask of its data URL (Daybreak 244). The frame
+// runs authored code, which can post requests to the viewer itself, past the
+// helper, so the viewer holds the limits: so many requests going at once,
+// a queue behind them (past it a request fails at once with 429), a budget
+// that refills (`burst` straight away, then `perSecond`), a time limit on
+// each, and a size check before anything goes out (the data URL's own cap).
+// A new document in the frame (a reload) cancels what the old one asked for,
+// but the budget carries on.
+export const DATA_BRIDGE_LIMITS = { inFlight: 4, queue: 64, burst: 40, perSecond: 2, timeoutMs: 20_000, maxBytes: 32 * 1024 };
+export type DataBridgeLimits = typeof DATA_BRIDGE_LIMITS;
 
 // The bridge goes first, straight after a leading doctype so the page stays
 // in standards mode, and before any authored markup: a search for <head>
@@ -249,7 +289,7 @@ function buildIframeBridge(dataConfig?: ArtifactDataConfig): string {
     mode: dataConfig.mode,
     tables: dataConfig.tables,
   }).replace(/</g, '\\u003c');
-  const dataBridge = `(()=>{const pending=new Map();let seq=0;const meta=${meta};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='threadbear.artifact.data.result')return;const entry=pending.get(e.data.reqId);if(!entry)return;pending.delete(e.data.reqId);if(e.data.ok)entry.resolve(e.data.result);else{const err=new Error(e.data.error||'Request failed');err.status=e.data.status;entry.reject(err);}});const call=(req)=>new Promise((resolve,reject)=>{const reqId='tb_'+String(++seq);pending.set(reqId,{resolve,reject});parent.postMessage({type:'threadbear.artifact.data',reqId,req},'*');});const api=Object.freeze({mode:meta.mode,tables:Object.freeze(meta.tables),list:(table,opts)=>call({op:'list',table,...(opts&&typeof opts==='object'?{limit:opts.limit,order:opts.order}:{})}),add:(table,data,opts)=>call({op:'add',table,data,...(opts&&typeof opts==='object'&&opts.id!==undefined?{id:opts.id}:{})}),update:(table,id,patch)=>call({op:'update',table,id,patch}),remove:(table,id)=>call({op:'remove',table,id})});Object.defineProperty(window,'threadbear',{value:Object.freeze({data:api}),configurable:false,writable:false});})();`;
+  const dataBridge = `(()=>{parent.postMessage({type:'threadbear.artifact.data.reset'},'*');const pending=new Map();let seq=0;const doc=Math.random().toString(36).slice(2,12);const meta=${meta};addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='threadbear.artifact.data.result')return;const entry=pending.get(e.data.reqId);if(!entry)return;pending.delete(e.data.reqId);if(e.data.ok)entry.resolve(e.data.result);else{const err=new Error(e.data.error||'Request failed');err.status=e.data.status;entry.reject(err);}});const call=(req)=>new Promise((resolve,reject)=>{const reqId='tb_'+doc+'_'+String(++seq);pending.set(reqId,{resolve,reject});parent.postMessage({type:'threadbear.artifact.data',reqId,req},'*');});const api=Object.freeze({mode:meta.mode,tables:Object.freeze(meta.tables),list:(table,opts)=>call({op:'list',table,...(opts&&typeof opts==='object'?{limit:opts.limit,order:opts.order,...(typeof opts.cursor==='string'?{cursor:opts.cursor}:{})}:{})}),add:(table,data,opts)=>call({op:'add',table,data,...(opts&&typeof opts==='object'&&opts.id!==undefined?{id:opts.id}:{})}),update:(table,id,patch)=>call({op:'update',table,id,patch}),remove:(table,id)=>call({op:'remove',table,id})});Object.defineProperty(window,'threadbear',{value:Object.freeze({data:api}),configurable:false,writable:false});})();`;
   return `<base href="about:srcdoc">${FRAME_OFFLINE}<script>${FRAME_GUARD}</script><script>${linkBridge}${dataBridge}</script>`;
 }
 
@@ -286,22 +326,84 @@ export function artifactPage(
   </style></head><body>${header}<div id="link" hidden><span id="destination"></span> <a id="open" target="_blank" rel="noopener noreferrer">Open link</a> <button id="dismiss">Dismiss</button></div><iframe title="Page content" sandbox="allow-scripts allow-forms allow-downloads"></iframe><script>const parts=[];</script>`;
 
   const bridgeLit = JSON.stringify(buildIframeBridge(activeData)).replace(/</g, '\\u003c');
+  const bridgeLimits: DataBridgeLimits = { ...DATA_BRIDGE_LIMITS };
+  for (const [k, n] of Object.entries(activeData?.bridgeLimits ?? {})) {
+    if (k in bridgeLimits && Number.isFinite(n) && n > 0) bridgeLimits[k as keyof DataBridgeLimits] = n;
+  }
   const dataHandler = activeData
     ? `const dataEndpoint=${JSON.stringify(activeData.endpoint).replace(/</g, '\\u003c')};
     const ownerToken=${JSON.stringify(activeData.ownerToken ?? '').replace(/</g, '\\u003c')};
+    const L=${JSON.stringify(bridgeLimits)};
+    const headers={'Content-Type':'application/json'};
+    if(ownerToken)headers.Authorization='Bearer '+ownerToken;
+    // DATA_BRIDGE_LIMITS: each document in the frame is a generation; a reset
+    // aborts the last one's requests and drops their answers.
+    const active=new Set();const queue=[];let gen=0,tokens=L.burst,last=Date.now(),timer=0;
+    const reply=(job,ok,status,result,error)=>{if(job.gen===gen)frame.contentWindow?.postMessage({type:'threadbear.artifact.data.result',reqId:job.reqId,ok,status,result,error},'*')};
+    const refill=()=>{const now=Date.now();tokens=Math.min(L.burst,tokens+Math.max(0,now-last)*L.perSecond/1000);last=now};
+    const pump=()=>{
+      refill();
+      while(queue.length&&active.size<L.inFlight&&tokens>=1){tokens--;start(queue.shift())}
+      if(queue.length&&active.size<L.inFlight&&!timer)timer=setTimeout(()=>{timer=0;pump()},Math.max(1,Math.ceil((1-tokens)*1000/L.perSecond)));
+    };
+    const start=job=>{
+      const ctl=new AbortController();job.ctl=ctl;active.add(job);
+      const limit=setTimeout(()=>{job.timedOut=true;ctl.abort()},L.timeoutMs);
+      fetch(dataEndpoint,{method:'POST',credentials:'omit',headers,body:job.body,signal:ctl.signal}).then(async res=>{
+        let body=null;try{body=await res.json()}catch{}
+        if(job.timedOut)throw new Error('timeout');
+        const ok=Boolean(res.ok&&body&&body.ok);
+        reply(job,ok,res.status,body?.result,body?.error||(ok?undefined:'Request failed'));
+      }).catch(()=>{
+        reply(job,false,job.timedOut?408:0,undefined,job.timedOut?'The data service took too long. Try again.':'Could not reach Threadbear data service.');
+      }).finally(()=>{clearTimeout(limit);if(active.delete(job))pump()});
+    };
+    // Request ids are the document's own (the helper numbers them after a
+    // random prefix), so an answer the old document missed can't settle a
+    // new one's call. What a reset drops goes unanswered: the document that
+    // asked is gone.
+    const dropped=job=>reply(job,false,0,undefined,'Could not reach Threadbear data service.');
+    const reset=()=>{gen++;queue.length=0;for(const job of active)job.ctl.abort();active.clear()};
+    // Leaving the page stops its requests; each still answers (an error), so
+    // a page brought back from the back-forward cache isn't left waiting.
+    addEventListener('pagehide',()=>{for(const job of queue.splice(0))dropped(job);for(const job of active)job.ctl.abort()});
+    let encoder;
+    // Before JSON.stringify: a small message can share one value many times
+    // over, which stringify writes out each time. This walks it the same way
+    // but stops once it's past the cap, and takes only plain objects, arrays
+    // and JSON's own values: true, 'big', or false for anything else.
+    const fits=req=>{
+      let left=L.maxBytes;
+      const walk=(v,depth)=>{
+        if(depth>64||left<0)return left<0?'big':false;
+        if(v===undefined){left-=1;return true}
+        if(v===null||typeof v==='boolean'){left-=String(v).length;return true}
+        if(typeof v==='number'){if(!Number.isFinite(v))return false;left-=String(v).length;return true}
+        if(typeof v==='string'){left-=v.length+2;return true}
+        if(typeof v!=='object')return false;
+        if(Array.isArray(v)){left-=2;if(v.length>left)return 'big';for(let i=0;i<v.length;i++){left-=1;const r=walk(v[i],depth+1);if(r!==true)return r}return true}
+        if(Object.getPrototypeOf(v)!==Object.prototype)return false;
+        left-=2;
+        for(const k in v){left-=k.length+4;const r=walk(v[k],depth+1);if(r!==true)return r}
+        return true;
+      };
+      const r=walk(req,0);
+      return left<0?'big':r;
+    };
     addEventListener('message',e=>{
-      if(e.source!==frame.contentWindow||e.data?.type!=='threadbear.artifact.data')return;
+      if(e.source!==frame.contentWindow)return;
+      if(e.data?.type==='threadbear.artifact.data.reset'){reset();return}
+      if(e.data?.type!=='threadbear.artifact.data')return;
       const reqId=e.data.reqId;const req=e.data.req;
       if(typeof reqId!=='string'||!reqId||reqId.length>64||!req||typeof req!=='object')return;
-      const headers={'Content-Type':'application/json'};
-      if(ownerToken)headers.Authorization='Bearer '+ownerToken;
-      fetch(dataEndpoint,{method:'POST',credentials:'omit',headers,body:JSON.stringify(req)}).then(async res=>{
-        let body=null;try{body=await res.json()}catch{}
-        const ok=Boolean(res.ok&&body&&body.ok);
-        frame.contentWindow?.postMessage({type:'threadbear.artifact.data.result',reqId,ok,status:res.status,result:body?.result,error:body?.error||(ok?undefined:'Request failed')},'*');
-      }).catch(()=>{
-        frame.contentWindow?.postMessage({type:'threadbear.artifact.data.result',reqId,ok:false,status:0,error:'Could not reach Threadbear data service.'},'*');
-      });
+      const job={reqId,gen};
+      if(queue.length>=L.queue){reply(job,false,429,undefined,'Too many requests from this page at once. Wait for some to finish.');return}
+      const size=fits(req);
+      if(size==='big'){reply(job,false,413,undefined,'Request is too large.');return}
+      let body;if(size)try{body=JSON.stringify(req)}catch{}
+      if(typeof body!=='string'){reply(job,false,400,undefined,'Invalid request.');return}
+      if(body.length>L.maxBytes||(encoder??=new TextEncoder()).encode(body).length>L.maxBytes){reply(job,false,413,undefined,'Request is too large.');return}
+      job.body=body;queue.push(job);pump();
     });`
     : '';
 
@@ -395,6 +497,8 @@ export function privateArtifactGate(
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
   const safeSlug = escapeHtml(slug);
   const fallback = opts?.publicFallbackUrl ?? null;
+  const requestPath = `${ARTIFACT_PATH}${slug}${ARTIFACT_ACCESS_REQUEST_SUFFIX}`;
+  const statusPath = `${ARTIFACT_PATH}${slug}${ARTIFACT_ACCESS_STATUS_SUFFIX}`;
   const policy = [
     "default-src 'none'",
     `script-src 'nonce-${nonce}'`,
@@ -407,20 +511,46 @@ export function privateArtifactGate(
   const script = `(() => {
   const slug = ${JSON.stringify(slug)};
   const fallbackUrl = ${JSON.stringify(fallback)};
+  const requestPath = ${JSON.stringify(requestPath)};
+  const statusPath = ${JSON.stringify(statusPath)};
   const signInUrl = 'threadbear://sign-in?page=' + slug + (fallbackUrl ? '&owner=1' : '');
   const titleEl = document.getElementById('title');
   const noteEl = document.getElementById('note');
+  const actionsEl = document.getElementById('actions');
   const actionEl = document.getElementById('action');
   const secondaryEl = document.getElementById('secondary');
+  const reqForm = document.getElementById('req-form');
+  const reqName = document.getElementById('req-name');
+  const reqSubmit = document.getElementById('req-submit');
+  const reqError = document.getElementById('req-error');
+  const reqWait = document.getElementById('req-wait');
+  const ownerFooter = document.getElementById('owner-footer');
+  const ownerSignIn = document.getElementById('owner-signin');
   const otherBtn = document.getElementById('other');
+  const otherPrimaryBtn = document.getElementById('other-primary');
   const helpEl = document.getElementById('help');
-  otherBtn.addEventListener('click', () => {
+  const toggleHelp = (btn) => {
     helpEl.hidden = !helpEl.hidden;
     otherBtn.setAttribute('aria-expanded', String(!helpEl.hidden));
-  });
+    otherPrimaryBtn.setAttribute('aria-expanded', String(!helpEl.hidden));
+    if (btn) btn.setAttribute('aria-expanded', String(!helpEl.hidden));
+  };
+  otherBtn.addEventListener('click', () => toggleHelp(otherBtn));
+  otherPrimaryBtn.addEventListener('click', () => toggleHelp(otherPrimaryBtn));
+  ownerSignIn.href = signInUrl;
+  let pollTimer = null;
+  let pollUntil = 0;
+  const stopPolling = () => {
+    if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
+  };
   const show = (title, note, linkLabel, linkHref, showOther) => {
+    stopPolling();
     titleEl.textContent = title;
     noteEl.textContent = note;
+    reqForm.hidden = true;
+    reqError.hidden = true;
+    reqWait.hidden = true;
+    ownerFooter.hidden = true;
     if (linkLabel && linkHref) {
       actionEl.textContent = linkLabel;
       actionEl.href = linkHref;
@@ -431,13 +561,120 @@ export function privateArtifactGate(
     if (fallbackUrl) {
       secondaryEl.href = fallbackUrl;
       secondaryEl.hidden = false;
+    } else {
+      secondaryEl.hidden = true;
     }
-    otherBtn.hidden = !showOther;
+    otherPrimaryBtn.hidden = !showOther;
+    actionsEl.hidden = actionEl.hidden && secondaryEl.hidden && otherPrimaryBtn.hidden;
     if (!showOther) {
       helpEl.hidden = true;
       otherBtn.setAttribute('aria-expanded', 'false');
+      otherPrimaryBtn.setAttribute('aria-expanded', 'false');
     }
   };
+  const showRequestGate = (note) => {
+    stopPolling();
+    titleEl.textContent = 'This page is private';
+    noteEl.textContent = note;
+    actionsEl.hidden = true;
+    reqWait.hidden = true;
+    reqError.hidden = true;
+    reqForm.hidden = false;
+    reqName.disabled = false;
+    reqSubmit.disabled = false;
+    reqSubmit.textContent = 'Request access';
+    ownerFooter.hidden = false;
+  };
+  const checkPublic = (finalCheck = false) => {
+    const expired = Date.now() > pollUntil;
+    if (!finalCheck && document.visibilityState === 'hidden') return;
+    fetch(statusPath, { credentials: 'omit', cache: 'no-store' })
+      .then((res) => {
+        if (res.status === 404) {
+          stopPolling();
+          show('This page is unavailable', 'It may have been removed by its owner.', 'Open Threadbear', '/', false);
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
+      .then((body) => {
+        if (body && body.public === true) {
+          stopPolling();
+          location.reload();
+          return;
+        }
+        if (expired) {
+          stopPolling();
+          show('Still waiting', 'The owner has not made this page public yet.', 'Reload', location.href, false);
+        }
+      })
+      .catch(() => {
+        if (expired) {
+          stopPolling();
+          show('Still waiting', 'The owner has not made this page public yet.', 'Reload', location.href, false);
+        }
+      });
+  };
+  const startWaiting = (who) => {
+    titleEl.textContent = 'Request sent';
+    noteEl.textContent = who ? 'Asked as ' + who + '.' : 'Waiting for the owner.';
+    reqForm.hidden = true;
+    reqError.hidden = true;
+    actionsEl.hidden = true;
+    reqWait.hidden = false;
+    ownerFooter.hidden = false;
+    stopPolling();
+    pollUntil = Date.now() + 15 * 60 * 1000;
+    pollTimer = setInterval(() => checkPublic(false), 3000);
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (pollTimer !== null && document.visibilityState === 'visible') checkPublic(true);
+  });
+  let sending = false;
+  reqForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (sending) return;
+    sending = true;
+    reqError.hidden = true;
+    const who = (reqName.value || '').trim().slice(0, ${ARTIFACT_REQUESTER_NAME_MAX});
+    reqName.disabled = true;
+    reqSubmit.disabled = true;
+    reqSubmit.textContent = 'Sending…';
+    fetch(requestPath, {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(who ? { name: who } : {}),
+    }).then(async (res) => {
+      sending = false;
+      let body = null;
+      try { body = await res.json(); } catch {}
+      if (res.ok && body && body.ok) {
+        if (body.status === 'public') {
+          location.reload();
+          return;
+        }
+        startWaiting(who);
+        return;
+      }
+      if (res.status === 404) {
+        show('This page is unavailable', 'It may have been removed by its owner.', 'Open Threadbear', '/', false);
+        return;
+      }
+      reqName.disabled = false;
+      reqSubmit.disabled = false;
+      reqSubmit.textContent = 'Request access';
+      reqError.textContent = (body && body.error) || 'Could not send request. Try again.';
+      reqError.hidden = false;
+    }).catch(() => {
+      sending = false;
+      reqName.disabled = false;
+      reqSubmit.disabled = false;
+      reqSubmit.textContent = 'Request access';
+      reqError.textContent = 'Check your connection and try again.';
+      reqError.hidden = false;
+    });
+  });
   let checking = false;
   let retry = false;
   const tryAuth = () => {
@@ -446,15 +683,17 @@ export function privateArtifactGate(
     let token = '';
     try { token = localStorage.getItem('threadbear.token') || ''; } catch {}
     if (!token) {
-      show(
-        fallbackUrl ? 'Owner sign-in required' : 'This page is private',
-        fallbackUrl
-          ? 'Sign in to Threadbear in this browser for owner access, or return to the public page.'
-          : 'Sign in to Threadbear in this browser to view it.',
-        'Sign in with Threadbear',
-        signInUrl,
-        true,
-      );
+      if (fallbackUrl) {
+        show(
+          'Owner sign-in required',
+          'Sign in to Threadbear in this browser for owner access, or return to the public page.',
+          'Sign in with Threadbear',
+          signInUrl,
+          true,
+        );
+      } else {
+        showRequestGate('Ask the owner to make it viewable.');
+      }
       return;
     }
     const probeName = 'tb_a_probe';
@@ -502,11 +741,24 @@ export function privateArtifactGate(
             if (localStorage.getItem('threadbear.token') === token) localStorage.removeItem('threadbear.token');
           } catch {}
         }
-        show('Sign in to Threadbear', 'Your sign-in on this browser has expired.', 'Sign in with Threadbear', signInUrl, true);
+        if (fallbackUrl) {
+          show('Sign in to Threadbear', 'Your sign-in on this browser has expired.', 'Sign in with Threadbear', signInUrl, true);
+        } else {
+          showRequestGate('Ask the owner to make it viewable, or sign in again below.');
+        }
         return;
       }
       if (res.status === 404) {
         show('This page is unavailable', 'It may have been removed by its owner.', 'Open Threadbear', '/', false);
+        return;
+      }
+      if (res.status === 429) {
+        // Not a cookie problem: Try again shouldn't count toward that message.
+        try { sessionStorage.removeItem(loopKey); } catch {}
+        const mins = Math.max(1, Math.ceil(Number(res.headers.get('Retry-After') || 60) / 60));
+        const wait = mins === 1 ? 'a minute' : mins <= 60 ? mins + ' minutes' : Math.ceil(mins / 60) === 1 ? 'an hour' : Math.ceil(mins / 60) + ' hours';
+        // Without the fragment, so the link loads the page again rather than jumping within it.
+        show('Too many sign-ins', 'This page was opened too many times in a short while. Try again in ' + wait + '.', 'Try again', location.href.split('#')[0], false);
         return;
       }
       show('Could not open this page', 'Something went wrong while checking access. Try reloading.', 'Try again', location.href, false);
@@ -535,31 +787,73 @@ export function privateArtifactGate(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${fallback ? 'Owner sign-in' : 'Private page'} · Threadbear</title>
 <style>
+  * { box-sizing: border-box; }
   :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f6f5f1; color: #191d25; }
   .card { max-width: 420px; width: 100%; padding: 24px; border-radius: 14px; background: #fff; border: 1px solid #d7d9dc; }
   h1 { margin: 0 0 8px; font-size: 18px; font-weight: 650; }
   p { margin: 0; font-size: 14px; line-height: 1.5; color: #545b69; }
   .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; }
-  a { display: inline-block; padding: 8px 14px; border-radius: 8px; background: #2d6cdf; color: #fff; text-decoration: none; font-size: 14px; font-weight: 600; }
-  .secondary { background: transparent; color: #191d25; border: 1px solid #d7d9dc; }
-  .ghost { font: inherit; font-size: 13px; font-weight: 500; padding: 8px 6px; border: 0; background: none; color: #545b69; cursor: pointer; }
-  .ghost:hover { color: #191d25; }
+  .btn, a.primary { display: inline-block; height: 36px; line-height: 36px; padding: 0 14px; border-radius: 8px; background: #2d6cdf; color: #fff; text-decoration: none; font: inherit; font-size: 14px; font-weight: 600; border: 0; cursor: pointer; white-space: nowrap; }
+  .btn:hover, a.primary:hover { background: #3776e8; }
+  .btn:disabled { opacity: .6; cursor: default; }
+  a.secondary { display: inline-block; height: 36px; line-height: 34px; padding: 0 14px; border-radius: 8px; background: transparent; color: #191d25; border: 1px solid #d7d9dc; text-decoration: none; font-size: 14px; font-weight: 600; }
+  .form { display: flex; gap: 8px; margin-top: 16px; }
+  input { flex: 1; min-width: 0; height: 36px; padding: 0 11px; border-radius: 8px; border: 1px solid #d0d3d8; background: #f9f9fa; color: #191d25; font: inherit; font-size: 14px; outline: none; }
+  input:focus { border-color: #2d6cdf; }
+  input:disabled { opacity: .6; }
+  .err { margin-top: 10px; font-size: 13px; color: #c43d3d; }
+  .wait { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 11px 13px; border-radius: 9px; background: #f3f4f6; border: 1px solid #e1e3e8; font-size: 13.5px; color: #3d434f; }
+  .spin { width: 14px; height: 14px; border: 2px solid #cbd0d8; border-top-color: #2d6cdf; border-radius: 50%; animation: tbspin .9s linear infinite; flex: none; }
+  @keyframes tbspin { to { transform: rotate(360deg); } }
+  .footer { margin-top: 18px; padding-top: 14px; border-top: 1px solid #e6e7ea; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 13px; color: #6b7280; }
+  .link, .ghost { font: inherit; font-size: 13px; font-weight: 500; padding: 0; border: 0; background: none; color: #545b69; cursor: pointer; text-decoration: none; }
+  .ghost { padding: 8px 6px; }
+  .link:hover, .ghost:hover { color: #191d25; }
   .help { margin-top: 14px; padding-top: 14px; border-top: 1px solid #e6e7ea; font-size: 13px; line-height: 1.5; color: #545b69; }
   .help strong { color: #191d25; font-weight: 600; }
-  a[hidden], button[hidden], .help[hidden] { display: none; }
+  [hidden] { display: none !important; }
   /* After the light rules, so the dark ones win in dark mode. */
-  @media (prefers-color-scheme: dark) { body { background: #16181a; color: #eff1ee; } .card { background: #202326; border-color: #32373c; } p, .help { color: #a7afb8; } .secondary { color: #eff1ee; border-color: #32373c; } .ghost { color: #96a0ac; } .ghost:hover { color: #eff1ee; } .help { border-top-color: #2c3035; } .help strong { color: #eff1ee; } }
+  @media (prefers-color-scheme: dark) {
+    body { background: #16181a; color: #eff1ee; }
+    .card { background: #202326; border-color: #32373c; }
+    p, .help { color: #a7afb8; }
+    a.secondary { color: #eff1ee; border-color: #32373c; }
+    input { border-color: #353b42; background: #16181a; color: #eff1ee; }
+    input::placeholder { color: #717b86; }
+    .err { color: #f08a8a; }
+    .wait { background: #181b1e; border-color: #2d3238; color: #c7ced6; }
+    .spin { border-color: #394048; border-top-color: #2d6cdf; }
+    .footer { border-top-color: #2c3035; color: #8c96a2; }
+    .link, .ghost { color: #96a0ac; }
+    .link:hover, .ghost:hover { color: #eff1ee; }
+    .help { border-top-color: #2c3035; }
+    .help strong { color: #eff1ee; }
+  }
 </style>
 </head>
 <body data-slug="${safeSlug}">
   <main class="card">
     <h1 id="title">${fallback ? 'Checking owner access…' : 'Opening private page…'}</h1>
     <p id="note">Checking your Threadbear sign-in in this browser.</p>
-    <div class="actions">
-      <a id="action" href="/" hidden>Sign in with Threadbear</a>
+    <form id="req-form" class="form" hidden>
+      <input id="req-name" type="text" placeholder="Your name (optional)" maxlength="${ARTIFACT_REQUESTER_NAME_MAX}" autocomplete="name">
+      <button id="req-submit" type="submit" class="btn">Request access</button>
+    </form>
+    <p id="req-error" class="err" hidden></p>
+    <div id="req-wait" class="wait" hidden>
+      <span class="spin"></span>
+      <span>This page opens automatically once it’s made public.</span>
+    </div>
+    <div id="actions" class="actions" hidden>
+      <a id="action" class="primary" href="/" hidden>Sign in with Threadbear</a>
       <a id="secondary" class="secondary" href="/" hidden>Back to public page</a>
-      <button id="other" type="button" class="ghost" aria-expanded="false" hidden>Other browser?</button>
+      <button id="other-primary" type="button" class="ghost" aria-expanded="false" hidden>Other browser?</button>
+    </div>
+    <div id="owner-footer" class="footer" hidden>
+      <span>Owner?</span>
+      <a id="owner-signin" class="link" href="/">Sign in with Threadbear</a>
+      <button id="other" type="button" class="link" aria-expanded="false">Other browser?</button>
     </div>
     <div id="help" class="help" hidden>Open <strong>Threadbear › Settings › Phone &amp; browser</strong> on your Mac, or click <strong>Copy link</strong> in the approval dialog and paste it here.</div>
   </main>

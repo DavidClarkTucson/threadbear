@@ -14,7 +14,6 @@ const box = (d: Dump) => d.composer as { reviewPicks?: string[]; reviewAt?: stri
 // The bar's tooltips (review_window/pane.rs).
 const MARKS_ON = "Hide the agent's marks. One still shows while you point at its note";
 const MARKS_OFF = "Show the agent's marks on the pictures";
-const WINDOW = 'Open in the comparison window, to see them side by side or mark them up';
 
 Then('the review is beside the thread on option {string}', async function (this: ThreadbearWorld, id: string) {
   await this.until(`the review beside the thread on ${id}, its page in sight`, (d) => pane(d)?.option === id && pane(d)?.showing === true, 20_000);
@@ -77,10 +76,58 @@ When('I press the pen on the review\'s bar', async function (this: ThreadbearWor
   await this.app.do({ cmd: 'click', tip: on ? MARKS_ON : MARKS_OFF });
 });
 
-When('I open the comparison window from the review\'s bar', async function (this: ThreadbearWorld) {
-  await this.app.do({ cmd: 'click', tip: WINDOW });
-});
-
 Then('{string} is marked recommended in the review beside the thread', async function (this: ThreadbearWorld, id: string) {
   await this.until(`${id} marked recommended on the strip`, (d) => pane(d)?.recommended === id);
+});
+
+Then('the review beside the thread is closed', async function (this: ThreadbearWorld) {
+  await this.until('the review beside the thread closed', (d) => pane(d) === null);
+});
+
+const dockWidths = (d: Dump): { threads: number; side: number } | null => {
+  const summary = (d as { dock?: string }).dock ?? '';
+  const threads = summary.match(/threads(?:\s+\(no title\))?\s+(\d+)%/);
+  const side = summary.match(/\|\s+[^|]+\s+(\d+)%\]$/);
+  if (!threads || !side) return null;
+  return { threads: Number(threads[1]), side: Number(side[1]) };
+};
+
+const savedWidths = new WeakMap<ThreadbearWorld, { threads: number; side: number }>();
+
+When('I note the dock widths before opening the review', async function (this: ThreadbearWorld) {
+  const before = await this.until('dock widths before opening the review', (d) => dockWidths(d) ?? undefined);
+  savedWidths.set(this, before);
+});
+
+Then('the review beside the thread widened the sidebar and narrowed the threads list', async function (this: ThreadbearWorld) {
+  const before = savedWidths.get(this);
+  assert.ok(before, 'note the dock widths first');
+  let last: { threads: number; side: number } | null = null;
+  try {
+    await this.until(
+      `sidebar wider than ${before.side}% and threads narrower than ${before.threads}%`,
+      (d) => {
+        if (pane(d)?.showing !== true) return false;
+        last = dockWidths(d);
+        return last !== null && last.side > before.side && last.threads < before.threads;
+      },
+      20_000,
+    );
+  } catch (error) {
+    assert.fail(`${(error as Error).message.split('\n')[0]}; before=${JSON.stringify(before)}, last=${JSON.stringify(last)}`);
+  }
+});
+
+Then('the dock widths are back to how they were', async function (this: ThreadbearWorld) {
+  const before = savedWidths.get(this);
+  assert.ok(before, 'note the dock widths first');
+  let last: { threads: number; side: number } | null = null;
+  try {
+    await this.until(`dock widths back to ${JSON.stringify(before)}`, (d) => {
+      last = dockWidths(d);
+      return last !== null && last.side === before.side && last.threads === before.threads;
+    });
+  } catch (error) {
+    assert.fail(`${(error as Error).message.split('\n')[0]}; before=${JSON.stringify(before)}, last=${JSON.stringify(last)}`);
+  }
 });

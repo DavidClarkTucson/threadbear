@@ -63,7 +63,7 @@ import {
   type UserMark,
 } from './review-model';
 
-export type CanvasPicture = {
+type CanvasPicture = {
   url: string;
   width?: number;
   height?: number;
@@ -75,7 +75,6 @@ export type ShotKey = `${number}:${number}`;
 export const shotKey = (o: number, s: number): ShotKey => `${o}:${s}`;
 
 export type PlaybackKind = 'clip' | 'sound' | 'page';
-export type CanvasPlayback = { kind: PlaybackKind; option: number; shot: number };
 
 export type CanvasSnapshot = {
   stop: number;
@@ -1399,8 +1398,10 @@ function Still({ url, preview, isPage, onSize }: { url?: string; preview: boolea
     return isPage ? <span className="spinner rb-still-spin" /> : <div className="rb-still-note">The preview is on its way from the Mac.</div>;
   }
   if (failed) return <div className="rb-still-note">Couldn’t load this picture.</div>;
-  // Native stills are captured and bounded by the native host before its
-  // private scheme serves them. Web storage, including legacy files, is checked here.
+  // The native host's private scheme serves only stills it decoded within the
+  // desktop's picture budget and remade as bounded PNGs, held in its books
+  // while the review is open (html_canvas.rs, still_for_webkit; Daybreak 236).
+  // Web storage, including legacy files, is checked here.
   const Picture = url.startsWith('tb-canvas:') ? 'img' : BudgetedPicture;
   return (
     <>

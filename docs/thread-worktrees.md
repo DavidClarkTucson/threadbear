@@ -78,6 +78,20 @@ its `node_modules` to the main checkout's. Changing a `package.json`?
 Replace the link first: `rm runner/node_modules` (no trailing slash, so only
 the link goes), then `npm ci` there.
 
+So the main checkout's installs follow main: after `tb land` (for every
+linked lock it's behind) and `scripts/sync-main.sh` move it, and when a worktree is
+set up or borrowed, each one behind its `package-lock.json` is rebuilt
+(`runner/src/main-installs.ts`; `node runner/src/main-installs.ts <main>`
+does it by hand): `npm ci` of main's commit in the runner's data dir, from
+what that commit has alone, renamed in, and only for a commit a landing, a
+fetch from GitHub or `tb updates approve` vouched for (a main moved any
+other way, such as sync-main's rebase, waits for the next landing; worktree
+setup meanwhile gives a new worktree an install of its own). npm never runs in the checkout, so
+nothing uncommitted there (or hidden from git status) reaches it, and
+uncommitted changes don't stop it. On 8 Dec a landing added a package, an
+uncommitted doc in the main checkout stopped the only refresh there was,
+and typecheck and lint broke in every worktree.
+
 ## Landing
 
 `tb land`, run in the thread's worktree (an agent's Bash, or Mike's Land
@@ -396,20 +410,30 @@ their own.
 - Once a holder has put it in a check (`inCheckAt` in its entry), a
   landing stays in the line after its tb has gone, and each holder after
   carries it, until a check with it passes and it lands, it's refused or
-  set aside to be checked alone, its branch drops those commits, or 12
-  hours go by. So a passing check that still doesn't land (GitHub went
-  red, main's checkout was busy, another's branch was rewritten) never
-  loses it: on 23 Nov one killed by its agent's two-hour limit was in a
-  group that passed and was then held for red, and the next holder landed
-  the rest without it. Its branch's next `tb land` takes its place in the
-  line (one entry per branch), carried as it was, unless it's in the
-  check running then, which decides it. Halved to one, it's still checked
-  with one holder, having no tb to check it alone. Commits count as the same across a rebase
-  only with the same author, message and change (not git's patch id,
-  which ignores whitespace), and a moved branch with a commit made empty
-  on purpose counts as rewritten, as its next rebase would land that
-  commit again. One that leaves the line after a holder stacked it, before
-  the check starts, is left out and the rest stacked again. Older `tb`s
+  set aside to be checked alone, its branch drops those commits (or adds new
+  commits on top after a group failure), a newer live `tb land` joins for
+  the same branch, it fails two group checks without being cleared
+  (`CARRIED_MAX_FAILS`), or 2 hours go by (`CARRY_MS`, `runner/src/land-machine.ts`).
+  So a passing check that still doesn't land (GitHub went red, main's
+  checkout was busy, another's branch was rewritten) never loses it, while
+  an abandoned or broken dead entry cannot haunt the line all day. Its
+  branch's next `tb land` takes its place in the line (one entry per branch),
+  carried as it was, unless it's in the check running then, which decides it
+  (and once that check ends, the live entry supersedes the dead one on the
+  next read). Halved to one, it's still checked with one holder, having no
+  tb to check it alone. Commits count as the same across a rebase only with
+  the same author, message and change (not git's patch id, which ignores
+  whitespace), and a moved branch with a commit made empty on purpose counts
+  as rewritten, as its next rebase would land that commit again. One that
+  leaves the line after a holder stacked it, before the check starts, is
+  left out and the rest stacked again.
+- When configured check hosts are temporarily unreachable during `tb land`
+  (offline travel or waking from laptop sleep), `check.sh` exits
+  `CHECK_HOSTS_OFFLINE` (68) instead of falling back onto this Mac, and the
+  holder enters `waiting_hosts` with bounded backoff up to 15 minutes of
+  active awake time (sleep gaps clamped via `ActiveClock`). Every active
+  check (`checkMaxMs`, 45 min active), lock wait (`waitMaxMs`, 3 h active),
+  and check loop (`maxRounds`, 12) has an explicit timeout or cap. Older `tb`s
   (before 23 Nov) don't know `inCheckAt` and drop such an entry when they
   read the line, so until every queued landing runs this version, one may
   still be lost that way.

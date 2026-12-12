@@ -117,9 +117,15 @@ hash with them: the frame's `<base href="about:srcdoc">` (CSP `base-uri
 about:`) makes them native jumps within the frame, and the viewer follows each
 hash with `replaceState`, adding no history of its own. The public
 route is `GET /a/<slug>`; it returns 404 for an unknown or removed link, a
-sign-in gate for private links, and its responses are never cached. Only the
-owner runner and deployment admins can upload, change visibility or remove
-artifacts.
+private gate for private links, and its responses are never cached. On a
+private link, visitors can click **Request access** (`POST /a/<slug>/access-request`,
+rate-limited per IP and per page; API 129) with an optional name, then wait
+while the page polls `GET /a/<slug>/access-status` and reloads automatically
+once the owner flips it to **Anyone with link** from Mac, phone, or web (phones
+get a push when away, throttled per page, using an opaque push id so the page slug never leaves the deployment). Only the
+owner runner, deployment admins, and signed-in owner phones/browsers answering
+an access request can change visibility; only the owner runner and deployment
+admins can upload or remove artifacts.
 
 A page can declare tables of its own (API 121; the guide's "Pages with
 data"), parsed from its `<script id="threadbear-tables">` block by the runner
@@ -133,7 +139,15 @@ itself a sandboxed, opaque origin) and never reads cookies: a visitor gets
 only what each table's `access` allows on an **Anyone with link** page, and the
 owner, after the same sign-in gate (`?owner=1` on a public page), gets a
 two-hour bearer token that opens that one page's data (`artifactDataTokens`).
-Removing the web copy deletes its rows and tokens. Writes from anyone without
+Removing the web copy deletes its rows and tokens. Each load's sign-in
+(`POST /a/auth`) is counted before it writes anything, per phone or browser
+sign-in, per sign-in and page, per source, per page and deployment-wide
+(`VIEW_LIMITS` in `convex/artifacts.ts`, Daybreak 247; past one, a 429 and
+"Too many sign-ins"), and a sign-in keeps at most 8 live tickets and, of
+owner tokens, 8 for one page and 32 in all, the oldest going so the newest
+load always gets one that works. Revoking a sign-in, or its running out,
+deletes its tickets and owner tokens a batch at a time
+(`artifacts:dropSignInViews`). Writes from anyone without
 the owner's token are limited per source (the `X-Forwarded-For`
 address, hashed with the slug and keyed with `RUNNER_KEY`): a share of each
 table's rows (kept on the row as `source`, never returned) and a rate; and

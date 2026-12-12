@@ -71,9 +71,6 @@ export const FILES = [
       'Secrets',
     ],
   },
-  // David Clark's fork: the long thread card, its own file so threads.md
-  // stays under 1,000 lines with Mike's sections.
-  { file: 'long-threads', title: 'Long threads', sections: ['Long threads'] },
   { file: 'patches', title: 'Patches', sections: ['Patches', 'The Convex panel'] },
   { file: 'trust', title: "Trusting a repo's patches and a folder's hooks", sections: ["Trusting a repo's patches", "Trusting a folder's Claude Code hooks"] },
   { file: 'panels', title: 'Highlights, panels and connectors', sections: ['Highlights', 'Worktrees', 'Showing panels', 'The Browser panel', 'Pull requests', 'Connectors'] },

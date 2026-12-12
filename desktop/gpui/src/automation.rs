@@ -11,6 +11,7 @@
 // spec presses what a person would press.
 use crate::app::Threadbear;
 use crate::{call, RT};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::*;
 use serde_json::{json, Value};
@@ -276,10 +277,6 @@ async fn run(
     if cmd["cmd"] == "file-drag" {
         return crate::file_drag::file_drag_command(&weak, window, cmd, cx).await;
     }
-    // A design review's window (review_window.rs), as the Swift command.
-    if cmd["cmd"] == "review" {
-        return crate::review_window::automation(&weak, window, cmd, cx).await;
-    }
     // Send's right-click menu (composer_send.rs), read the same way.
     // The slash palette's right-click menu (slash_resize.rs), the same way.
     if cmd["cmd"] == "palette-menu" {
@@ -302,11 +299,8 @@ async fn run(
     };
     let main = window;
     // `"settings": true`: in the Settings window, as the Swift app's `click`
-    // and `shot --settings` reach it; `"review": id`, in that review's.
-    let window = if let Some(id) = cmd["review"].as_str() {
-        cx.update(|cx| crate::review_window::window_for(id, cx))
-            .ok_or("that review isn't open")?
-    } else if cmd["den"].as_bool() == Some(true) && cmd["cmd"] != "den" {
+    // and `shot --settings` reach it.
+    let window = if cmd["den"].as_bool() == Some(true) && cmd["cmd"] != "den" {
         // `"den": true`: in the About window (a `screenshot` of it).
         cx.update(crate::about_window::handle)
             .ok_or("the About window isn't open")?
@@ -472,7 +466,9 @@ async fn run(
                 crate::thread::scripted_input(|| {
                     let x = cmd["toX"].as_f64().or(cmd["x"].as_f64()).unwrap_or(0.);
                     let y = cmd["toY"].as_f64().or(cmd["y"].as_f64()).unwrap_or(0.);
-                    window.pointer_up(point(px(x as f32), px(y as f32)), MouseButton::Left, cx);
+                    let button =
+                        crate::automation_compat::point_button(cmd).unwrap_or(MouseButton::Left);
+                    window.pointer_up(point(px(x as f32), px(y as f32)), button, cx);
                     window.render_frame(cx);
                 })
             })
@@ -711,7 +707,7 @@ fn step(
         // The sidebar's commands (sidebar.rs). Guarded ones only take the forms
         // that name a section, a row or a tip; the others fall through below.
         "hover" | "sort" | "archive-more" | "should-have-shown" | "star" | "unstar"
-        | "unarchive" | "realMenu" | "menu-popover" | "group" => {
+        | "unarchive" | "realMenu" | "menu-popover" | "group" | "inbox-group" => {
             crate::sidebar::automation(app, cmd, window, cx)
         }
         "new" | "options" => crate::new_thread::automation(app, cmd, window, cx),
@@ -923,6 +919,40 @@ fn step(
         | "open-archived" | "error" | "mouse-button" | "copy-thread-id" | "menus" | "menu-item"
         | "app-menu" | "data-dir" | "share" | "signin" | "edit-message" | "message-words"
         | "refusal" | "appearance" | "resize" => shell_step(app, cmd, window, cx),
+        // Appearance's Custom accent and Custom background from scripts.
+        "accent-hex" => {
+            if let Some(colour) = threadbear_core::accent::parse_hex(text(cmd, "hex")) {
+                app.update(cx, |t, cx| t.set_custom_accent(colour, window, cx));
+            }
+            Ok(json!("ok"))
+        }
+        "background-hex" => {
+            let dark = cmd["dark"]
+                .as_bool()
+                .unwrap_or_else(|| cx.theme().is_dark());
+            let raw = text(cmd, "hex").trim();
+            if raw.eq_ignore_ascii_case("system") {
+                app.update(cx, |t, cx| {
+                    t.set_background(dark, None, false, window, cx);
+                });
+            } else if let Some(colour) = threadbear_core::accent::parse_hex(raw) {
+                let settings_view = app
+                    .read(cx)
+                    .settings_window
+                    .as_ref()
+                    .map(|(_, v)| v.clone());
+                if let Some(view) = settings_view {
+                    view.update(cx, |this, cx| {
+                        this.apply_custom_background(dark, colour, window, cx);
+                    });
+                } else {
+                    app.update(cx, |t, cx| {
+                        t.set_background(dark, Some(colour), true, window, cx);
+                    });
+                }
+            }
+            Ok(json!("ok"))
+        }
         "search" => {
             let words = text(cmd, "text").to_string();
             let search = app.read(cx).search.clone();
@@ -1433,6 +1463,18 @@ fn step(
             let before = dialogs_up(window);
             click_at(window, at, button, count, cx);
             Ok(json!(clicked("click-at ok", &before, window, cx)))
+        }
+        // The pointer moves to (x, y) with no click, as a person's would
+        // (hovers and tooltips follow it): for clips, so a click's tooltip
+        // goes when the pointer moves on.
+        "pointer-move" => {
+            let (Some(x), Some(y)) = (cmd["x"].as_f64(), cmd["y"].as_f64()) else {
+                return Err("needs x and y".into());
+            };
+            window.render_frame(cx);
+            window.pointer_move(point(px(x as f32), px(y as f32)), None, cx);
+            window.refresh();
+            Ok(json!("pointer-move ok"))
         }
         "expand" | "collapse" => {
             let open = text(cmd, "cmd") == "expand";

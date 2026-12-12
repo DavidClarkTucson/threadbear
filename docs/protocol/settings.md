@@ -9,20 +9,24 @@ Agents that speak the [Agent Client Protocol](https://agentclientprotocol.com)
 Where one's CLI isn't installed and logged in, no account or pool of its
 appears. `runner.json`'s `cursorPath`,
 `opencodePath`, `grokPath` and `antigravityPath` set a binary by hand; otherwise each is found
-where it installs (Antigravity: an `agy_acp_server.par` on the PATH).
+where it installs (Antigravity: `~/.local/bin/agy`, `agy` on the PATH on a Mac, or an `agy_acp_server.par` on the PATH, the first signed in, as the file a link leads to).
 
 - **One login each**, per machine, ids `opencode-main`, `cursor-main`,
   `grok-main` (signed in: `~/.grok/auth.json` exists, never opened) and
-  `antigravity-main` (signed in: `$GEMINI_HOME/antigravity-acp/acp_token.json`,
-  `~/.gemini` by default, exists, never opened). No
+  `antigravity-main` (signed in: `$GEMINI_HOME/antigravity-acp/acp_token.json`
+  for a `.par`, or `$GEMINI_HOME/antigravity-cli/cache/onboarding.json`
+  for `agy`, `~/.gemini` by default, exists, never opened; `agy` keeps its
+  token in the Keychain, so a turn or `agy usage --json` refused for its
+  sign-in counts it signed out, as a refused Codex one does). No
   usage readings, so a pool can't move a thread by room.
 - **Which program.** The process must say it's that agent in `initialize`, or
   the thread doesn't start. `agent` is a generic name: a file only counts as
   Cursor's by where it really lives (`~/.local/share/cursor-agent/...`), and
   only as Grok's when that's named `grok` or `grok-<version>...`. Antigravity's
-  `agy_acp_server.par` and the `localharness_external` beside it must both be
-  signed by Google (team `EQHXZ8M8AV`, checked with `codesign` on a Mac), and
-  it must call itself `antigravity-acp`.
+  `agy_acp_server.par` (with the `localharness_external` beside it) or the
+  Antigravity CLI `agy` (run as `agy acp`) must be signed by Google (team
+  `EQHXZ8M8AV`, checked with `codesign` on a Mac), and it must call itself
+  `antigravity-acp` or `Antigravity ACP Server`.
 - **Asking.** Every tool comes to the runner first. OpenCode gets `*: ask` as
   inline config, with `OPENCODE_DISABLE_PROJECT_CONFIG=1` (and 2's
   `OPENCODE_CONFIG_PROJECT_DISABLE=1`), `OPENCODE_CONFIG` blanked, a config
@@ -91,39 +95,66 @@ where it installs (Antigravity: an `agy_acp_server.par` on the PATH).
   `use_tool` naming `<server>__<tool>`: one of the session's own
   `threadbear__` tools is allowed as it comes, as the MCP server gates it. A
   rejected call ends Grok's turn (`stopReason: "cancelled"`).
-- **Antigravity** (Google's `antigravity-acp`, shown as Gemini) asks before
+- **Antigravity** (Google's `agy` CLI running `agy acp` as `Antigravity ACP
+  Server`, or legacy `antigravity-acp`, shown as Gemini) asks before
   every tool in its `default` mode, so it's never moved off it (`auto_edit`
   and `yolo` would approve by themselves), and each request is answered from
   the thread's mode. A read whose files are all inside the thread's folder
-  (as the disk has them, links followed) goes ahead without a card. It writes
-  `skills/system/run-workflow/SKILL.md` into the folder its session opens in,
-  so each session (new or resumed) opens in an empty temp folder of its own,
-  removed when the session ends, with the thread's folder in
-  `additionalDirectories`, and the first message says where the work is. Its
-  shell tool's `CommandLine` and `Cwd` are read as `command` and `cwd`, and
-  its MCP calls say `_meta.mcp: { server, tool }`. Keys for Google's API in
-  the runner's environment are blanked, so its Google sign-in is what's used.
-  It has no updater, so Update does nothing for it.
+  (as the disk has them, links followed) goes ahead without a card. Legacy
+  `agy_acp_server.par` writes `skills/system/run-workflow/SKILL.md` into the
+  folder its session opens in, so each session (new or resumed) opens in an
+  empty temp folder of its own, removed when the session ends, with the
+  thread's folder in `additionalDirectories`, and the first message says
+  where the work is. Its shell tool's `CommandLine` and `Cwd` are read as
+  `command` and `cwd`. Its MCP calls say `_meta.mcp: { server, tool }`
+  (`antigravity-acp`) or run through `call_mcp_tool` with `rawInput: {
+  ServerName, ToolName, Arguments }` (`agy acp`), which the normalizer
+  unwraps to `mcp__<ServerName>__<ToolName>`. Keys for Google's API in the
+  runner's environment are blanked, so its Google sign-in is what's used. It
+  has no updater, so Update does nothing for it.
 - **Gemini's plan usage** (since 23 Nov 2026). Antigravity's turns carry no
-  usage reading, so the runner reads the Google plan's quota itself with the
-  server's own `/usage` command, which it answers in its ACP layer with no
-  model turn and no quota spent: a short-lived process in an empty temp folder
-  (`session/new`, then `session/prompt` with the text `/usage` only if the
-  session's `available_commands_update` lists `usage`, then `session/close`).
+  usage reading, so the runner reads the Google plan's quota itself, with no
+  model turn and no quota spent, in an empty temp folder. With `agy`, it runs
+  `agy usage --json` (since 8 Dec 2026): `command.data.groups`, each with
+  `buckets` of `window` `"weekly"` or `"5h"`, `remaining_fraction` (0 to 1)
+  and `reset_time` (missing, or `1970-01-01T00:00:00Z`, for one not used
+  yet: no reset). A `.par` is asked its own `/usage` command, which it
+  answers in its ACP layer: a short-lived process (`session/new`, then
+  `session/prompt` with the text `/usage` only if the session's
+  `available_commands_update` lists `usage`, then `session/close`), whose
+  markdown is read only where it reads as expected (resets only when they
+  say UTC). A signed-out `agy usage --json` counts the login signed out.
   It's read a minute after the runner starts, whenever its last reading or
   try is 10 minutes old (`LIMITS_POLL_MS`), and 5 seconds after a Gemini turn
-  ends, at most every 2 minutes (`runner/src/limit-recheck.ts`). The answer
-  is markdown, not a contract (`runner/src/adapters/acp/agy-usage.ts`): the
-  "Gemini Models" group's weekly and 5-hour lines become the login's
-  `weekly` and `five_hour` windows (remaining percent, resets read only when
-  they say UTC), which decide its room as Claude's and Codex's do, with
-  `blocked` when either is under 1%. Any other group ("Claude and GPT
-  models") adds a `weekly_model` window, `Weekly <group>`, and an `other`
-  one, `5-hour <group>`, which never decide it: nor when a block ends, nor
-  whether a login a turn ran dry is back. `plan` is session/new's
-  `_meta.antigravity.tier.name` ("Google AI Ultra"), sent only with a reading. An answer that doesn't
-  read, or no Gemini group (or two), is no reading: nothing is recorded and
-  nothing is shown as an error. The login's token is never read.
+  ends, at most every 2 minutes (`runner/src/limit-recheck.ts`). Either way
+  (`runner/src/adapters/acp/agy-usage.ts`) the "Gemini Models" group's weekly
+  and 5-hour become the login's `weekly` and `five_hour` windows, and any
+  other group ("Claude and GPT models") adds a `weekly_model` window,
+  `Weekly <group>`, and an `other` one, `5-hour <group>`. On a `.par`, which
+  runs only Gemini, the Gemini windows decide the login's room as Claude's
+  and Codex's do, `blocked` when either is under 1%, and the others never
+  decide it: nor when a block ends, nor whether a login a turn ran dry is
+  back. On `agy`, once its model list shows Claude models, each group decides
+  for its own models (`viewForModel` in `runner/src/runner/models.ts`): the
+  login is `blocked` only when every group is out (until the first that says
+  when resets), a turn that runs out marks only its own group's window at 0%,
+  held there until its reset (a reading that shows any of the group's
+  windows out gives it, the last of their resets, earlier or later than
+  the one it had, and a pinned thread's wait shortens with it) or a
+  reading with more room in that group than the last real reading had (a
+  reading showing it out sets that; a turn's group is the model the agent
+  says its prompt went on), and pools, waits, schedules and coordinators
+  judge each login by the group of the model a turn there would run (on
+  another provider, the one a move or a new thread gives it; a schedule's
+  fallback waits for whichever group is back first). Either group coming
+  back counts a login a turn ran dry back. A model list that couldn't be
+  read is tried again 5 minutes on, and read again when the install
+  changes (an `agy` signed in where a `.par` ran, or updated in place).
+  Remaining fractions are rounded down. `plan` is session/new's `_meta.antigravity.tier.name`
+  ("Google AI Ultra"), sent only with a reading (for `agy`, the one its last
+  model list saw). An answer that doesn't read, or no Gemini group (or two),
+  is no reading: nothing is recorded and nothing is shown as an error. The
+  login's token is never read.
 - **Cursor's plan usage** (since 29 Nov 2026). With a Cursor user API key in
   `<data dir>/secrets/cursor-api-key` (or `CURSOR_API_KEY`), the runner trades
   it for a token at api2.cursor.sh and asks the dashboard's usage, plan and
@@ -506,7 +537,12 @@ thread to another login when the one it's on runs out of room.
   `poolId` if given, else the pool whose `folders` holds `cwd` (the
   longest match), else `defaults.poolId` (`runner.json`'s, the pool last
   named in a `threads.create`; failing that, the pool holding
-  `defaults.accountId`). When a `model` is named, the runner looks for
+  `defaults.accountId`). A pool with `folders` is never that default, and
+  naming it isn't saved as `defaults.poolId` (nor a login only such pools
+  hold as `defaults.accountId`, nor picked as the default login): it's
+  for its folders' threads and the one it was named for, and a named
+  `model` doesn't spill over into it from another folder. The Mac app
+  keeps the same rule for its own last pool, its synced `lastPicker` and for Unpin. Runner heartbeats carry `folderKept: true` on `usagePools` entries with `folders` (backend API 130) so phones skip them when falling back and never remember them as `lastPicker.poolId` either. When a `model` is named, the runner looks for
   logins listing that model. With a named pool it looks inside that pool,
   using `provider` if given. Otherwise it tries the preferred pool first,
   then the other pools in order, looking for a matching login with room.
@@ -834,6 +870,14 @@ thread to another login when the one it's on runs out of room.
   refused), or when Grok says a prepaid or on-demand balance is carrying it.
   Signed-out and plan-ended logins aren't read. A login with no reading at
   all is read once, so a Grok login shows its room before its first turn.
+  A Codex read refused with a sign-in error (an expired access token, which
+  this read doesn't renew) asks Codex to refresh it (`account/read` with
+  `refreshToken`) and reads once more. A refresh refused for a spent
+  refresh token, or a read refused again, counts the login signed out, as
+  after a refused turn, with no warning (since 8 Dec 2026). Not when the
+  refresh failed another way (offline), when a turn's reading landed while
+  the read was out, or when `codex login` wrote auth.json since the read
+  started.
 - **Grok's readings** (`runner/src/adapters/acp/grok-billing.ts`). Grok's
   `_x.ai/billing` gives the share of the plan's period used
   (`creditUsagePercent`) and the period (`USAGE_PERIOD_TYPE_WEEKLY`, its
@@ -858,20 +902,24 @@ thread to another login when the one it's on runs out of room.
 - **A turn that lost the network.** Not only pool threads: any turn
   that ends `failed` with `errorKind: "network"` (the CLI couldn't reach
   the API at all, after its own retries: DNS, no route, a dropped or
-  refused connection) waits, with a `system.note` ("Lost the connection
-  to the API partway through that turn. This thread carries on by itself
-  once it's back."). The runner probes the provider's API host (a TCP
-  connection to api.anthropic.com or chatgpt.com on 443, or a CONNECT
-  through `HTTPS_PROXY`, over TLS with its certificate checked when that's
-  an `https://` URL; each probe gets 5 seconds in all and reads at most
-  1 KB of the proxy's answer) 5, 10, 20, 40 seconds apart and then every
-  minute, and once it answers sends a runner-origin message: "The
-  connection to the API dropped partway through that turn and is back
-  now. Carry on from where you left off." A carry-on that can't get
-  through either waits again, with no new note; after five carry-ons, or
-  six hours from the first failure, it stops with a note saying to send
-  a message. A message already queued goes instead of a carry-on, and
-  any turn ends the wait. The thread's summary has
+  refused connection, a TLS/captive-portal failure, or an ACP turn whose
+  silence watchdog fired while offline or after laptop sleep) waits, with
+  a `system.note` ("Lost the connection to the API partway through that
+  turn. This thread carries on by itself once it's back."). The runner
+  probes the provider's API host (a verified TLS handshake to the host on
+  443 — for OpenCode, the selected model vendor's API host when known,
+  otherwise `opencode.ai` — or a CONNECT through `HTTPS_PROXY`, over TLS
+  with its certificate checked when that's an `https://` URL; each probe
+  gets 5 seconds in all and reads at most 1 KB of the proxy's answer) 5,
+  10, 20, 40 seconds apart and then every minute (resetting to 5 seconds
+  when the Mac wakes from sleep), and once it answers sends a
+  runner-origin message: "The connection to the API dropped partway
+  through that turn and is back now. Carry on from where you left off."
+  A carry-on that can't get through either waits again, with no new note;
+  after five carry-ons, or 24 hours from the first failure, it stops with
+  a note saying to send a message. A message already queued goes instead
+  of a carry-on, saved unread messages stay for the user's next message,
+  and any turn ends the wait. The thread's summary has
   `waitingForNetwork: { since }` while it waits, kept in `thread.json`
   so it survives a restart. Other failures never
   retry by themselves.

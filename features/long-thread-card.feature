@@ -7,8 +7,7 @@ Feature: The long thread card
     Given the app is connected to a runner with the demo threads
 
   # The mock grows a thread past the runner's contextNudge levels when it's
-  # sent "mock long thread" (firm) or "mock gentle thread". The Swift app has
-  # this card (LongThreadOffer) but its dump doesn't say what's over the box.
+  # sent "mock long thread" (firm) or "mock gentle thread".
   @card.longthread
   Scenario: A long thread offers Compact and Continue in a new thread
     When I open the thread "Morning brief"

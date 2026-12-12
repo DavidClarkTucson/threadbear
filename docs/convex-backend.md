@@ -75,7 +75,11 @@ dashboard panel.
   kind (`phone` or `browser`). Since API 6 the Mac app issues them through
   the runner instead: `sync:issueToken`, `sync:listTokens` and
   `sync:revokeToken` take the runner key (docs/protocol/moves.md "Devices"), so
-  pairing needs no Convex CLI.
+  pairing needs no Convex CLI. A command a token queued keeps it
+  (`issuerTokenId`), and its runner is handed it and may take it only while
+  that token is good (`commandSender.ts senderGone`, Daybreak 242); revoking a token
+  fails what it left waiting (`sync:dropSenderCommands`), as an hourly cron
+  does for tokens that ran out (`sync:dropExpiredSenders`).
 - `runner/src/sync.ts`: the mirror, documented in docs/protocol/moves.md
   ("Sync"): on with `sync.url` in `runner.json` and `secrets/convex-key`;
   threads, messages (all of them, backfilled once), the pending
@@ -174,6 +178,16 @@ all meet. So:
   update to main (cut to fit from a runner key, dropped from a box's), which
   the main key reads the same way and fixes on the main Mac
   (docs/dev-tools.md).
+- Since API 132 it also takes `screen`, `{ state, needs?, message?, host? }`,
+  the runner's own screen (experiment runnerScreens, runner/src/screen.ts;
+  docs/protocol/types.md, `RunnerScreen`): a state it doesn't know drops the
+  whole field, `needs` keeps only `screen` and `input`, `message` is cut to
+  200 bytes, `host` kept only as a DNS name of at most 253 bytes and (from
+  API 133) `port` only as a whole number from 1 to 65535. Never
+  refused, like the rest of a runner key's heartbeat. `sync:runnersList` and
+  `sync:otherRunnersList` return it, and `relay:queueCommand` takes the
+  `screen.set` and `screen.token` calls (docs/protocol/runners.md, "A
+  runner's screen").
 - `convex/version.ts` has `API_VERSION`, returned by `sync:heartbeat` and
   `phone:me`. Bump it when a client starts relying on something new, along
   with `BACKEND_API_VERSION` in `runner/src/sync.ts` (a unit test keeps them
@@ -315,7 +329,11 @@ Queries:
 - `phone:cancel({ token, commandId })` (API 57) → `true` if the send was
   still pending and is now `failed` with note "Cancelled" (its photos
   deleted), `false` once the runner has taken it. `sync:takeCommand` checks
-  `pending` in its own transaction, so only one of the two wins.
+  `pending` in its own transaction, so only one of the two wins. Only the
+  token that sent it may: every command a token queues keeps it
+  (`issuerTokenId`, 7 Dec 2026, Daybreak 240), and any other token, or any
+  token on a row from before that, gets `ConvexError({ kind: "forbidden" })`
+  and the send and its files stay. `phone:waiting` still lists every token's.
 
 Since API 16, `phone:search({ token, text })` returns up to 30 archived
 thread rows whose title or last reply has those words (Convex full-text
@@ -338,8 +356,17 @@ Mutations, each returning a `commandId`. The owning runner takes it
 within a second or two while it's online (state `taken`, then `done` or
 `failed` with a `note`); while it's offline the command waits as
 `pending`, for up to 14 days (then `failed`, `sync:pruneFiles`). At most
-200 commands, or 8 MB of them, wait for one runner; past that the next is
-refused with `{ kind: "tooMany" }` until it takes some. A `runnerId` the
+200 commands, or 8 MB of them, wait for one runner, and at most half of
+either from one sign-in; past that the next is refused with
+`{ kind: "tooMany" }` until it takes some. And each sign-in
+may send 200 every ten minutes and 2,000 a day, every kind counting (a send
+later cancelled included, a markSeen already covered not), and the deployment
+takes 600 and 6,000 in all (`SEND_LIMITS` in `convex/phone.ts`, Daybreak 247's
+follow-up); past one it's `{ kind: "rateLimited" }`, "Too many sent for now.
+Try again in N minutes", and nothing is written. Photo upload URLs also have
+a deployment-wide ceiling (180 an hour, 900 a day) beside each sign-in's, and
+a sign-in registers at most 20 new push addresses a day (100 for the
+deployment; refreshing its own is free). A `runnerId` the
 phone names must be one that has heartbeated (or `"any"`), else
 `{ kind: "notFound" }`:
 
@@ -427,6 +454,18 @@ phone names must be one that has heartbeated (or `"any"`), else
   `phone:webPushKey({ token })` → `{ vapid }`, made once and kept in
   `webPushVapid`. An iPhone sends no platform. A phone token
   keeps at most 5 registrations; a new one past that replaces its oldest.
+  A push address another live token registered moves to this token only
+  when `pushKey` matches the one it was registered with (proof it's the same
+  install: its keychain key survives a reinstall and a re-pair) and this
+  token was paired after that one (a late registration from an older pairing
+  can't move it back); otherwise `{ kind: "forbidden" }` and the row stays as
+  it was. A row whose token is revoked, expired or gone, or that has none,
+  gets no pushes and counts as no registration: a new one replaces it and
+  keeps nothing of it. Apple tokens are kept in lower case and UnifiedPush
+  endpoints as the URL parser writes them (no fragment), so the same phone
+  can't be registered twice by writing its address differently.
+  `phone:setNotifications` and `phone:setViewing` only change this token's
+  own row: another's is treated as unregistered (Daybreak 241, 7 Dec 2026).
   Revoking a token takes effect in that one small write (its phones get no
   more pushes at once, `devices:targets`); their rows are deleted after, 100
   a run (`tokens:dropDevices`). A push arrives when a thread starts needing Mike,
@@ -618,7 +657,9 @@ what it can count: the bytes of every mutation it sends, by day, kept for 30 day
 `convex-use.json`. On Mike's deployment (13 Nov, 15 minutes of prod logs) all reads
 and writes came to 1.7 times what runners wrote, so the I/O estimate is twice what
 was sent; stored tool output is what full sync sent in 30 days, plus a third. A first
-month is scaled up from the days it has. `tb status` shows both, and past 70% of
+month is scaled up from the days it has, except the first day, which counts once:
+it holds a new Mac's initial upload of existing threads, and scaling that up warned
+of gigabytes a month from a one-time upload. `tb status` shows both, and past 70% of
 Free's 1 GB of I/O or 0.5 GB of storage it warns (and says so to the app when it
 connects), suggesting `"sync": { "full": false }` (if full sync is on; if it's
 off, that what it sent before still counts for 30 days) or a paid plan, and
@@ -838,6 +879,15 @@ Confirmed live on 5 Nov: `phone:threadsSince` costs 2.4 KB a run against
 `phone:threadsAt`'s 37.5 KB. Next: `sync:schedules`, 160 KB a run, as each
 schedule write makes every runner read all 113 rows, 61 of them finished
 one-offs. It could follow only what changed, as the inbox does.
+
+On 6 Dec `sync:sharedUsage` was the biggest steady cost left, 44 MB a day on
+Mike's four runners: each 5-minute poll read every other runner's `accounts`
+rows, 58 KB of which 48 KB was model lists and 5 KB the readings it wanted. It
+now reads `usageReadings`, a copy of each row's reading alone that
+`setAccounts` and `upsertAccounts` keep in step. The first of those on a
+deployment fills it from `accounts` and marks it in `backendMarks`
+(`usage-readings-filled`); until then it reads `accounts` as before. A runner
+with no other runner (a free account's usual case) read next to nothing either way.
 
 Not urgent: messages are kept forever, so storage grows about 10 MB a month
 for a typical user. Dropping the messages of threads archived more than a

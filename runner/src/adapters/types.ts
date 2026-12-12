@@ -135,6 +135,9 @@ export type AdapterOutput =
   // session (not the one that created it) when it says one: Antigravity
   // doesn't, and a start that never says it got going counts as failed.
   | { kind: 'cliVersion'; version?: string }
+  // The model a turn's prompt went to the agent on, as the agent had it
+  // then (an ACP agent's model option), for which quota a limit spends.
+  | { kind: 'promptModel'; model?: string }
   // The CLI started a turn of its own; `note` says why, when it's known.
   | { kind: 'cliTurn'; note?: string }
   // The Stop hook sent a turn back to call end_turn, as its message is the
@@ -255,8 +258,11 @@ export interface SessionSink {
   output(o: AdapterOutput): void;
   requestApproval(req: ToolApprovalRequest): Promise<ToolApprovalAnswer>;
   requestQuestion(req: QuestionRequest): Promise<QuestionAnswer>;
-  // The CLI process is gone (input ended, crashed or killed).
-  exited(error?: Error): void;
+  // The CLI process is gone (input ended, crashed or killed). unreceived:
+  // the messages sent to it that it never took (held for its next turn,
+  // or the turn's own before its prompt went), which the runner saves for
+  // the next message as it does after Stop (Runner.onExited).
+  exited(error?: Error, unreceived?: string[]): void;
 }
 
 // id is the runner's turnId; the CLI echoes it so its turns can be told
@@ -278,11 +284,20 @@ export class SessionUsageLimitError extends Error {
   override name = 'SessionUsageLimitError';
 }
 
+// A CLI that exits before returning a TurnResult (or is stopped after a
+// network- or sleep-caused stall) can still report a lost connection.
+export class SessionNetworkError extends Error {
+  override name = 'SessionNetworkError';
+}
+
 export interface AgentSession {
   // Starts a turn, or, sent while one runs, goes into it (steering): the
   // CLI then lists it in TurnResult.answered or counts it in queuedTurns.
   send(input: UserInput): void;
   interrupt(): Promise<void>;
+  // The Mac woke from sleep (ClockJumpWatch): active turns can treat the
+  // jump as a network disruption rather than a normal silence stall.
+  onClockJump?(gapMs: number): void;
   setModel(model: string | undefined): Promise<void>;
   setEffort(effort: EffortLevel | undefined): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
@@ -310,6 +325,13 @@ export interface AgentSession {
   // doesn't raise the thread above such a message's ceiling meanwhile
   // (runner/ceiling.ts).
   unstarted?(): string[];
+  // Whether Full is in effect for what its agent does now, in the turn it's
+  // running: the CLI took the mode (a Claude CLI once the change is acked,
+  // an ACP agent once it's in its Full session mode). None on a CLI whose
+  // turn keeps what it started with (Codex's sandbox). False while a switch
+  // is still going. For a raise to Full mid-turn ending the carry ceiling
+  // (runner/ceiling.ts, raiseEndsCarry).
+  fullNow?(): boolean;
   // Moves the session to another folder from its next turn, in the same
   // native session. Only on adapters with movesFolders.
   setCwd?(cwd: string): Promise<void>;
@@ -372,6 +394,9 @@ export type UseResetOutcome = 'reset' | 'nothingToReset' | 'noCredit' | 'already
 export type UseResetResult = { outcome: UseResetOutcome; limits?: Extract<AdapterOutput, { kind: 'limits' }> };
 
 export const MODEL_LIST_TIMEOUT_MS = 25_000;
+// After a model list that couldn't be read, how long before it's tried
+// again (Runner.rescanAccounts).
+export const MODEL_LIST_RETRY_MS = 5 * 60_000;
 
 export interface AgentAdapter {
   readonly provider: Provider;
@@ -383,6 +408,10 @@ export interface AgentAdapter {
   // What the account's CLI offers as models, without starting a turn.
   // Optional: a provider without a picker leaves it out.
   models?(account: Account, signal?: AbortSignal): Promise<ModelChoice[]>;
+  // Which install its turns and model list come from now (an ACP agent's
+  // binary, with the file's identity, as one can update in place): when it
+  // changes, the runner reads the list again.
+  binaryKey?(): string | undefined;
   // Codex: spends one of the login's usage-limit resets (Mike's click on
   // the limit box, never by itself) and reads its limits after.
   useReset?(account: Account): Promise<UseResetResult>;
