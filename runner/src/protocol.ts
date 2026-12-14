@@ -671,7 +671,7 @@ export type PatchChanges = {
 
 // A panel a patch gives a thread (docs/protocol/patches.md, "Patches"). The runner
 // works them out from the thread's folder; nothing is persisted.
-export type PanelKind = 'url' | 'image' | 'list' | 'html';
+type PanelKind = 'url' | 'image' | 'list' | 'html';
 export type Panel = {
   id: string; // unique within the thread, e.g. "convex.dashboard"
   title: string; // the tab's label

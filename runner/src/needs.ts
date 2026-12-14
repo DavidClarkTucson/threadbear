@@ -1102,7 +1102,7 @@ export function sameCardAgain(events: PersistedEvent[], kind: 'project' | 'hando
   return true;
 }
 
-export const REVIEW_NUDGE = 'Not ended: a helper finished and its task is still in review:';
+const REVIEW_NUDGE = 'Not ended: a helper finished and its task is still in review:';
 export function reviewNudge(tasks: { title: string }[]): string {
   return `${REVIEW_NUDGE} ${tasks.map((task) => JSON.stringify(task.title)).join(', ')}. Check the result against doneWhen. If the user needs to decide or do something, put it to them now with options and a recommendation. Offer to get it ready or do it for them where your charter allows. If the work needs their sign-off, leave it ready to close. If it should stay in review, call end_turn again. This note comes once per helper run.`;
 }
