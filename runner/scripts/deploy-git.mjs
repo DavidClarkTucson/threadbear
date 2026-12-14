@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { untrustedGitRunSync, untrustedGitEnv, gitProgram, verifyGitObjectsSync, movesMainByHand, NOT_ON_MAIN } from '../src/safe-git.ts';
+import { untrustedGitRunSync, untrustedGitEnv, gitProgram, verifyGitObjectsSync, verifyGitObjectsWithSync, movesMainByHand, NOT_ON_MAIN } from '../src/safe-git.ts';
 
 // GIT_CONFIG_GLOBAL is the literal /dev/null, which git maps to its own empty
 // file on every system: Git for Windows can't open Node's os.devNull
@@ -18,6 +18,19 @@ export function isolatedGit(home, args, input, extraEnv = {}) {
 }
 
 export const verifyRepositoryObjects = verifyGitObjectsSync;
+
+// The same checks in a throwaway bare repo (merge-preview.sh's) that reads
+// no config at all and borrows the checkout's objects: nothing of the
+// checkout's config is copied, so it runs where the runner's data folder
+// can't be reached (a Claude Auto thread's sandbox). The commit-graph is off,
+// as in the preview's merge, so parents come from the commits themselves.
+export function verifyIsolatedObjects(home, bare, roots) {
+  verifyGitObjectsWithSync((args, { input }) => {
+    const r = isolatedGit(home, ['-C', bare, '-c', 'core.commitGraph=false', ...args], input === undefined ? undefined : Buffer.from(input));
+    const bytes = r.stdout ?? Buffer.alloc(0);
+    return { ok: r.status === 0, code: r.status ?? 1, stdout: bytes.toString('utf8'), stderr: (r.stderr ?? Buffer.alloc(0)).toString('utf8') || (r.error?.message ?? ''), bytes, ...(r.error?.code === 'ETIMEDOUT' ? { timedOut: true } : {}) };
+  }, roots, true);
+}
 
 export function gitResult(cwd, args, opts = {}) {
   return untrustedGitRunSync(cwd, args, { timeoutMs: 30_000, ...opts });
@@ -353,6 +366,7 @@ export function checkLists(root, changedOut, filesOut) {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   if (process.argv[2] === '--verify-objects') { try { verifyRepositoryObjects(process.argv[3], process.argv.slice(4).length ? process.argv.slice(4) : ['HEAD'], process.argv.slice(4).length > 1); process.exit(0); } catch (e) { console.error(e.message); process.exit(1); } }
+  if (process.argv[2] === '--verify-isolated') { try { verifyIsolatedObjects(process.argv[3], process.argv[4], process.argv.slice(5)); process.exit(0); } catch (e) { console.error(e.message); process.exit(1); } }
   if (process.argv[2] === '--isolated') { const r = isolatedGit(process.argv[3], process.argv.slice(4)); process.stdout.write(r.stdout ?? ''); process.stderr.write(r.stderr ?? ''); process.exit(r.status ?? 1); }
   if (process.argv[2] === '--save-preview') { try { savePreview(...process.argv.slice(3)); process.exit(0); } catch (e) { console.error(e.message); process.exit(1); } }
   if (process.argv[2] === '--copy-launcher') { try { copyVerifiedLauncher(process.argv[3], process.argv[4]); process.exit(0); } catch (e) { console.error(e.message); process.exit(1); } }
