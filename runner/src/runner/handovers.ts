@@ -20,7 +20,7 @@ import { runningSession } from '../cli-session.ts';
 // how long it reads before giving up: the primary has stopped waiting by
 // then (handover.ts OPEN_CARDS_DEADLINE_MS, 5 s).
 const OPEN_CARDS_CHUNK = 1_000;
-export const OPEN_CARDS_SCAN_MS = 6_000;
+const OPEN_CARDS_SCAN_MS = 6_000;
 
 // How long a handover waits for an archive's worktree cleanup (letGo).
 // Removing a big worktree can take a while, and a git change still running
@@ -29,7 +29,7 @@ export const OPEN_CARDS_SCAN_MS = 6_000;
 const CLEANUP_WAIT_MS = 10 * 60_000;
 
 // What the agent is told on the new runner when its cards lapsed (lapseCards).
-export function lapsedCardsMessage(titles: string[]): string {
+function lapsedCardsMessage(titles: string[]): string {
   const one = titles.length === 1;
   return [
     `Threadbear updated while ${one ? 'this request of yours' : 'these requests of yours'} waited for an answer, so ${one ? 'it' : 'they'} lapsed unanswered and your turn was stopped:`,
@@ -377,6 +377,14 @@ export const handoversPart = {
     if (movingFreezes(rec.moving)) st.rt.moving = { ...rec.moving! };
     this.threads.set(rec.id, st);
     this.promoteLegacyReview(st);
+    // Held on the old runner, with holds switched off here (runner/outside.ts).
+    if (rec.outside) {
+      try {
+        this.dropOutsideHold(st);
+      } catch (e) {
+        this.log.warn('kept a hold the setting would drop', { threadId: rec.id, error: String(e) });
+      }
+    }
     // A thread that was busy on the old runner comes across here, not at
     // start, so it learns its "You: ..." line here too.
     // As at start, one record that trips recovery costs that thread its

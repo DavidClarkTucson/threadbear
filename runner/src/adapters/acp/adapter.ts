@@ -39,7 +39,7 @@ import { AcpMcpServer } from './mcp-http.ts';
 import { AcpNormalizer, absolutePath, canonicalToolName, childSessionOf, diffsAgreeWithInput, hasEditContent, hasOddPatchHeader, isPlainEdit, isPlainObject, requestPaths, writesFiles, type AcpBackgroundShell, type AcpOutput, type AcpSubagent, type AcpToolCall, type OpenAcpTool, type OpencodeChildSession } from './normalize.ts';
 import { antigravityMcpCall } from './agy-mcp-call.ts';
 import { ACP_LOCAL_TOOL_STALL_MS, ACP_LOOK_MS, ACP_NET_CHECK_MS, ACP_OPEN_WORK_SILENCE_MS, ACP_SLEEP_GRACE_MS, ACP_STOP_GRACE_MS, ACP_TURN_SILENCE_MS, EXECUTOR_DIAGNOSTIC_GRACE_MS, stallText, TurnWatch, UNSOLICITED_TOOL_STALL_MS, type Wait, type WatchFacts, type WatchOut, type WatchTimings } from './turn-watch.ts';
-import { defaultOpencodeDb, isOpencodeSubagentIdle, probeOpencodeSubagents, subagentStatusFromOutcome, type IdleGate, type OpencodeSubagentProbe } from './opencode-subagents.ts';
+import { defaultOpencodeDb, isOpencodeSubagentIdle, opencodeSessionBusy, probeOpencodeSubagents, subagentStatusFromOutcome, type IdleGate, type OpencodeSubagentProbe } from './opencode-subagents.ts';
 
 // Where an execute call can say it runs (OpenCode's bash tool: workdir).
 const FOLDER_KEYS = ['workdir', 'cwd', 'workingDirectory', 'directory', 'dir'];
@@ -160,6 +160,8 @@ export type AcpAdapterDeps = {
   // Test overrides for background liveness polling and unsolicited turn settle windows.
   shellPidAlive?: (pid: number) => boolean;
   probeSubagents?: (ids: string[]) => OpencodeSubagentProbe;
+  // Whether OpenCode's own session row says its loop runs (opencodeSessionBusy).
+  sessionBusy?: (id: string) => boolean | 'unsure' | undefined;
   opencodeDbPath?: string;
   backgroundShellPollMs?: number;
   unsolicitedSettleMs?: { endTurn?: number; endTurnWaitText?: number; text?: number; idle?: number; toolStall?: number };
@@ -213,7 +215,7 @@ function thoughtLevelInfo(options: ConfigOption[] | null | undefined): { levels:
 // The effort levels each model lists, those that are Threadbear's own, and
 // the one it marks as its default: Grok's `_meta.reasoningEfforts`, or
 // Antigravity's `<modelId>-<level>` entries in `models.availableModels`.
-export function modelEfforts(
+function modelEfforts(
   models: ModelState | undefined,
   options?: ConfigOption[] | null,
   includeCurrentAsDefault = true,
@@ -296,10 +298,10 @@ function notFound(e: unknown): boolean {
 type Limits = Extract<AdapterOutput, { kind: 'limits' }>;
 
 // How long a read of a login's limits on a thread's own process may take.
-export const TURN_LIMITS_MS = 5_000;
+const TURN_LIMITS_MS = 5_000;
 // A completed turn reads the login's limits at most this often per process;
 // one that ran out of usage always does.
-export const LIMITS_EVERY_MS = 5 * 60_000;
+const LIMITS_EVERY_MS = 5 * 60_000;
 
 // What an ACP agent says when its API couldn't be reached: a DNS miss, no
 // route, a dropped, reset or refused connection, a TLS/captive-portal error,
@@ -598,7 +600,7 @@ export const ANTIGRAVITY_QUOTA_GRACE_MS = 30_000;
 // the executor died and will never send another update for it.
 export const ANTIGRAVITY_QUOTA_TOOL_GRACE_MS = 30 * 60_000;
 // How often background shells reported by OpenCode are probed for liveness.
-export const BACKGROUND_SHELL_POLL_MS = 1_000;
+const BACKGROUND_SHELL_POLL_MS = 1_000;
 // How long the runner waits for OpenCode's own turn after a background shell
 // ends (AgentAdapter.wakeGraceMs). That turn opens only when the model's first
 // words arrive: 12 s for Gemini on 28 Nov 2026, and over the runner's usual 15 s
@@ -610,10 +612,10 @@ export const ACP_WAKE_GRACE_MS = 90_000;
 // open tools are watched as a prompted turn's are (turn-watch.ts): a shell
 // can run silently past OpenCode's 600 s foreground timeout, so it gets the
 // 20-minute window and a process look, never the settle (3 Dec 2026, e4828320).
-export const UNSOLICITED_END_TURN_SETTLE_MS = 5_000;
-export const UNSOLICITED_END_TURN_WAIT_TEXT_MS = 15_000;
-export const UNSOLICITED_TEXT_SETTLE_MS = 30_000;
-export const UNSOLICITED_IDLE_SETTLE_MS = 60_000;
+const UNSOLICITED_END_TURN_SETTLE_MS = 5_000;
+const UNSOLICITED_END_TURN_WAIT_TEXT_MS = 15_000;
+const UNSOLICITED_TEXT_SETTLE_MS = 30_000;
+const UNSOLICITED_IDLE_SETTLE_MS = 60_000;
 // What ends a quiet turn, every move in turn-watch.ts: nothing open for 20
 // minutes, or only local tools for 5, fails it; foreground shells after 20
 // minutes, and other open work (an MCP tool, a fetch, a sub-agent's tool)
@@ -825,6 +827,7 @@ export class AcpSession implements AgentSession {
   private shellPollTimer?: NodeJS.Timeout;
   private isShellPidAlive: (pid: number) => boolean;
   private probeSubagentsFn: (ids: string[]) => OpencodeSubagentProbe;
+  private sessionBusyFn: (id: string) => boolean | 'unsure' | undefined;
   private exitPromise: Promise<void>;
   private resolveExit!: () => void;
 
@@ -836,6 +839,7 @@ export class AcpSession implements AgentSession {
     this.isShellPidAlive = deps.shellPidAlive ?? ownPidAlive;
     const dbPath = deps.opencodeDbPath ?? defaultOpencodeDb(deps.env ?? process.env);
     this.probeSubagentsFn = deps.probeSubagents ?? ((ids) => probeOpencodeSubagents(ids, dbPath));
+    this.sessionBusyFn = deps.sessionBusy ?? ((id) => opencodeSessionBusy(id, dbPath));
     this.mode = opts.permissionMode;
     this.model = opts.model;
     this.effort = opts.effort;
@@ -905,6 +909,12 @@ export class AcpSession implements AgentSession {
     // Antigravity can take >30 s just to initialize on a busy Mac; give its
     // interactive startup the session-opening budget.
     const initializeTimeoutMs = deps.agent.provider === 'antigravity' ? (deps.timings?.sessionMs ?? DEFAULT_ACP_TIMINGS.sessionMs) : undefined;
+    // Before the agent starts: reading them also unlinks the skills of an
+    // agent plugin changed since it was trusted (agent-plugins.ts). Read
+    // again below for the session, as the owner may have turned one off
+    // while the agent initialized.
+    const coordinator = opts.coordinator?.role === 'coordinator';
+    deps.mcpServers?.({ coordinator });
     this.init = await this.proc.start(initializeTimeoutMs);
     if (this.state !== 'starting') return void (await this.proc.close());
     if (!deps.agent.identifies(this.init)) {
@@ -960,7 +970,6 @@ export class AcpSession implements AgentSession {
       this.ownShadowed = configFiles().some((f) => configShadowsServer(f, 'threadbear', scan));
     }
     if (deps.agent.takesMcpServers) {
-      const coordinator = opts.coordinator?.role === 'coordinator';
       for (const [name, s] of Object.entries(deps.mcpServers?.({ coordinator }) ?? {})) {
         // The agent's own config names a server the same: that one could
         // answer instead, so ours isn't added, nor its calls trusted.
@@ -1407,7 +1416,20 @@ export class AcpSession implements AgentSession {
     now: () => this.now(),
     timings: () => this.watchTimings(),
     refused: (state, event) => this.deps.log.info('acp turn watch refused a move', { threadId: this.opts.threadId, state: state.kind, event: event.kind }),
+    busy: () => this.ownTurnBusy(),
   });
+
+  // Whether OpenCode's session row says its loop still runs: it marks the
+  // session busy when a turn starts (a wake too) and idle when it ends. A
+  // settling wake reads it before calling the turn over. A locked database
+  // counts as busy (one more window, inside the same 20-minute cap: the
+  // reviews). undefined: no row, no database, or not OpenCode, so it
+  // settles as it always did.
+  private ownTurnBusy(): boolean | undefined {
+    if (!this.deps.agent.wakesAfterTasks || !this.sessionId) return undefined;
+    const busy = this.sessionBusyFn(this.sessionId);
+    return busy === 'unsure' ? true : busy;
+  }
 
   private checkNetworkForStall(sinceMs: number): Promise<boolean> | undefined {
     if (!this.deps.hadNetworkDisruptionSince && !this.deps.reachable) return undefined;

@@ -64,6 +64,8 @@ export const GATED_READS: ReadonlySet<string> = new Set([
   'media.import',
 ]);
 
+export const OUTSIDE_HOLD_SETTING_REFUSED = "Whether an email holds a thread back is the user's to change: Settings > General > Emails in the app.";
+
 type ThreadLike = { permissionMode?: PermissionMode; title: string; status?: string; outside?: { source: string } };
 
 export type CallerGateDeps = {
@@ -116,6 +118,20 @@ export class CallerGate {
     return t ? { mode: remote?.authorityMode?.(threadId) ?? 'ask' } : undefined;
   }
 
+  // Whether outside content holds this caller back (runner/outside.ts). One
+  // a draining runner still has is asked of that runner's summary, which
+  // carries the mark: during a handover its key works here too, and until
+  // 10 Dec 2026 only this runner's own threads were looked at, so a held
+  // thread whose turn outlived the handover had its mode's calls here, not
+  // the reads alone. A summary that's behind errs to held (Mike's message
+  // lifts the hold there first), or lets through what the old runner has
+  // only just marked: the same gap its mode has.
+  private heldByOutside(threadId: string): boolean {
+    const { runner, remote } = this.deps;
+    if (runner.has(threadId)) return Boolean(runner.get(threadId).outside);
+    return Boolean(remote?.owns(threadId) && remote.summaries([...ALL]).find((x) => x.id === threadId)?.outside);
+  }
+
   // What another thread's agent has, for anything that reaches it. One this
   // runner can't read counts as full, as threadbear-mcp.ts's accessOf does.
   private targetAccess(threadId: string): Authority {
@@ -150,6 +166,7 @@ export class CallerGate {
     if (method === 'artifacts.manage') throw new RpcError(ErrorCode.notAllowed, 'Use Publish in the HTML preview in Threadbear.');
     if (method === 'artifacts.data' || method === 'artifacts.watchData') throw new RpcError(ErrorCode.notAllowed, 'Open the page\'s Data view in Threadbear.');
     if (method === 'artifacts.accessRequests' || method === 'artifacts.resolveAccessRequest') throw new RpcError(ErrorCode.notAllowed, 'Page access requests are answered in Threadbear.');
+    if (method === 'artifacts.list' || method === 'artifacts.recordOpen' || method === 'artifacts.forget') throw new RpcError(ErrorCode.notAllowed, 'The Live pages list is kept in Threadbear.');
     // Pausing a coordinator and answering its helpers' questions are the
     // user's, from the project home. Starting one and handing it a charter
     // and to-dos is open to an ordinary thread on Full access (below it,
@@ -175,25 +192,34 @@ export class CallerGate {
     // A CLI started ahead of a new thread is for the app's new-thread page
     // (runner/warm-start.ts): a thread neither starts one nor takes the app's.
     if (method === 'threads.warm') throw new RpcError(ErrorCode.notAllowed, "Starting a CLI ahead of a new thread is the app's to do.");
+    // His pick in a design review is his writing in that thread: it lifts
+    // outside content's hold there and reads as his latest word, on this
+    // runner or another (runner/reviews.ts, byOwner). Never a thread's,
+    // Full access or not (Codex's review, 9 Dec 2026).
+    if (method === 'reviews.respond') throw new RpcError(ErrorCode.notAllowed, "Answering a design review is the user's to do, in the review beside the thread.");
     if (method === 'threads.create' && p.warmId !== undefined) {
       const { warmId: _w, ...rest } = p;
       p = rest;
     }
     // Reinstalling stops every thread's runner; an agent hands that to the
     // user (install-runner.sh refuses from a thread too), Full access or not.
+    // Whether outside content (an email) holds a thread back is the user's
+    // alone, from Settings: a thread on Full could otherwise switch it off
+    // for every thread, and one an email reached would ask to.
+    if (method === 'settings.update' && p.outsideHold !== undefined) throw new RpcError(ErrorCode.notAllowed, OUTSIDE_HOLD_SETTING_REFUSED);
     if (method === 'runner.reinstall') throw new RpcError(ErrorCode.notAllowed, "Reinstalling the runner stops every thread's turn, so it's the user's to do: Reinstall now in the app's Updates panel.");
     // A year-long token changes which Claude account a login (on any of
     // the user's runners) runs as: a thread could approve the page with an
     // account of its own choosing. Only the user's click in the app, Full
     // access or not (Codex's review, 19 Nov).
-    if (method === 'accounts.yearToken') throw new RpcError(ErrorCode.notAllowed, "Making a year-long token is the user's to do: Year-long token… in the app's Usage or Runners panel.");
+    if (method === 'accounts.yearToken') throw new RpcError(ErrorCode.notAllowed, "Making a year-long token is the user's to do: Year-long token… in the app's Usage panel or Settings > Runners.");
     // Sharing this Mac's logins puts its tokens on another machine: only the
-    // user's switch in the Runners panel, Full access or not.
-    if (method === 'runners.shareLogins') throw new RpcError(ErrorCode.notAllowed, "Sharing this Mac's logins with another runner is the user's to do: Use this Mac's Claude logins in the app's Runners panel.");
+    // user's switch in Settings > Runners, Full access or not.
+    if (method === 'runners.shareLogins') throw new RpcError(ErrorCode.notAllowed, "Sharing this Mac's logins with another runner is the user's to do: Use this Mac's Claude logins in the app's Settings > Runners.");
     // A runner's screen (screen.ts) shows and drives that Mac, and its
     // sign-in opens it: only the user's switch and buttons in the Runners
     // panel, Full access or not.
-    if (method.startsWith('screen.')) throw new RpcError(ErrorCode.notAllowed, "A runner's screen is the user's to switch on and open, from the app's Runners panel.");
+    if (method.startsWith('screen.')) throw new RpcError(ErrorCode.notAllowed, "A runner's screen is the user's to switch on and open, from the app's Settings > Runners.");
     // Approving or dismissing Tier-1 Memory Vault rule proposals is strictly
     // the user's click in the Memory panel, Full access or not.
     if (method === 'memoryVault.approveProposal' || method === 'memoryVault.dismissProposal') {
@@ -262,7 +288,7 @@ export class CallerGate {
     // other threads ask the user (the Claude adapter's outsideAsks), and a
     // shell command can't hold a card open.
     if (GATED_READS.has(method)) return p;
-    if (this.deps.runner.has(threadId) && this.deps.runner.get(threadId).outside) throw new RpcError(ErrorCode.notAllowed, OUTSIDE_KEY_REFUSED);
+    if (this.heldByOutside(threadId)) throw new RpcError(ErrorCode.notAllowed, OUTSIDE_KEY_REFUSED);
     if (known?.mode === 'full') return method === 'threads.send' ? coordinatorInput(p) : p;
     if (!known) throw new RpcError(ErrorCode.notAllowed, "This thread isn't one the runner knows now, so it can only read. Ask the user to do it in the app.");
     const caller = known;
@@ -290,12 +316,12 @@ export class CallerGate {
         // on its way, so a lowering meanwhile couldn't stop it: above Ask, it
         // asks (Daybreak finding 222).
         if (typeof p.runnerId === 'string' && raises(mode, 'ask')) throw needs(`starting a thread with ${MODE_NAMES[mode] ?? mode} on another runner`, 'create_thread');
-        const given = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as Params) : {};
+        const given = p.startedBy && typeof p.startedBy === 'object' ? (p.startedBy as Params) : {}; // mutate: skip(logical) startedBy was made an object above, for every caller
         // `unconfine` is only ever the user's: an older runner across a
         // handover still reads it (the sandbox taken out 16 Nov 2026).
         const { unconfine: _u, ...rest } = p;
         // `tool` stays: the thread it names came from outside (memory-vault.ts threadTaint).
-        return takeImages({ ...rest, permissionMode: mode, startedBy: { ...given, kind: given.kind === 'tool' ? 'tool' : 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } });
+        return takeImages({ ...rest, permissionMode: mode, startedBy: { ...given, kind: given.kind === 'tool' ? 'tool' : 'thread', threadId, label: typeof given.label === 'string' && given.label ? given.label : 'Agent' } }); // mutate: skip(logical) the label was made a string with something in it above, for every caller
       }
       case 'threads.send': {
         const id = str(p, 'threadId');
@@ -340,7 +366,7 @@ export class CallerGate {
         return p;
       }
       case 'threads.land': {
-        if (str(p, 'threadId') !== threadId) throw needs("landing another thread's worktree");
+        if (str(p, 'threadId') !== threadId) throw needs("landing another thread's worktree"); // mutate: skip(early-exit) another thread's landing was refused above, for every caller, before the reads
         return p;
       }
       case 'schedules.create':
@@ -381,7 +407,7 @@ export class CallerGate {
     if (p.title !== undefined) {
       // Its words reach that thread's agent and others' (update_thread asks
       // the same; Daybreak finding 111).
-      if (!self && above(this.targetAccess(id), caller)) throw needs(`renaming ${this.title(id)}`, 'update_thread');
+      if (!self && above(this.targetAccess(id), caller)) throw needs(`renaming ${this.title(id)}`, 'update_thread'); // mutate: skip(early-exit) any change to a thread above the caller was refused whole, just above
       out.titleBy = 'agent';
     }
     if (p.archived === true) out.archivedBy = 'agent';
@@ -394,13 +420,13 @@ export class CallerGate {
       // what Mike set up, and would make that thread's schedules look no
       // higher than the caller, so schedules.delete let them through (Daybreak
       // finding 138, OpenCode's review of the fix).
-      if (!self && to !== t && above(this.targetAccess(id), caller)) throw needs(`switching ${this.title(id)} to ${MODE_NAMES[to] ?? to}`, 'update_thread');
+      if (!self && to !== t && above(this.targetAccess(id), caller)) throw needs(`switching ${this.title(id)} to ${MODE_NAMES[to] ?? to}`, 'update_thread'); // mutate: skip(comparison, early-exit) any change to a thread above the caller was refused whole, further up, so above() is never true here
       // The mode it already has is left out, so this write can't raise it
       // back if it lands after someone else lowers it.
       if (to === t) delete out.permissionMode;
     }
     if (p.cwd !== undefined || p.accountId !== undefined || p.poolId !== undefined) {
-      if (!self && above(this.targetAccess(id), caller)) throw needs(`moving ${this.title(id)}`, 'move_thread');
+      if (!self && above(this.targetAccess(id), caller)) throw needs(`moving ${this.title(id)}`, 'move_thread'); // mutate: skip(early-exit) any change to a thread above the caller was refused whole, further up
       // A schedule's check runs in its thread's folder, as the user.
       if (this.deps.schedules?.list(id).some((sc) => sc.threadId === id && sc.check?.trim())) throw needs(`moving ${self ? 'this thread' : this.title(id)}, whose folder a schedule's check runs in`, 'move_thread');
       // Said to an older runner across a handover, which still reads it as
@@ -489,7 +515,7 @@ export class CallerGate {
   private findSchedule(p: Params, needs: (what: string, tool?: string) => RpcError, tool = 'update_schedule') {
     const id = str(p, 'scheduleId');
     const s = this.deps.schedules;
-    if (!id || !s) throw needs('changing a schedule', tool);
+    if (!id || !s) throw needs('changing a schedule', tool); // mutate: skip(logical, early-exit) without it find throws, for no id as for no scheduler, and that is refused just below with the same tool
     try {
       return s.find(id);
     } catch {

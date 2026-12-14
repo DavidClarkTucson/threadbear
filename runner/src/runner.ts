@@ -7,6 +7,7 @@ import { HELD_EXTRA } from './schedule-check.ts';
 import type { ReinstallStatus } from './reinstall.ts';
 import { RELEASE } from './release.ts';
 import { Exposure } from './patch-exposure.ts';
+import { mailPins } from './mail-pins.ts';
 import type { StartSessionOptions, UserInput } from './adapters/types.ts';
 import { INSTRUCTIONS_CLEARED, INSTRUCTIONS_REWOUND } from './instructions.ts';
 import { reachable, type Reachable } from './net-probe.ts';
@@ -68,7 +69,7 @@ import type {
   ToolApprovalAnswer,
   TurnResult,
 } from './adapters/types.ts';
-import { MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
+import { MODEL_LIST_REFRESH_MS, MODEL_LIST_RETRY_MS, MODEL_LIST_TIMEOUT_MS, SessionNetworkError, SessionNotFoundError, SessionUsageLimitError } from './adapters/types.ts';
 import type { UseResetOutcome } from './adapters/types.ts';
 import type { EventLog, HeldMail, ThreadRecord, ThreadStore, QueuedSend, SubagentRecord } from './store.ts';
 import { cutOut } from './store.ts';
@@ -88,7 +89,7 @@ import { decidingWindows, MIN_ROOM_PERCENT, pickAccount as pickByRoom, type Usag
 import { FUNDED_DETAIL } from './adapters/acp/grok-billing.ts';
 import { outOfUsage } from './adapters/acp/connection.ts';
 import { RUNNER_VERSION, expandHome, paths, peekRunnerJson, type Config } from './config.ts';
-import { UNKNOWN_WAIT_MS, limitWhy, nextLogin, pickInPool, poolAccounts } from './pools.ts';
+import { UNKNOWN_WAIT_MS, limitWhy, nextLogin, pickInPool, poolAccounts, type SpendLimitWait } from './pools.ts';
 import { copyImageInto, copyVideoInto, imageRefFor, importImageInto, placeVideoPaths, type PhoneVideoInput } from './media.ts';
 import { ImportQuota } from './media-quota.ts';
 import { isDirectory } from './fsutil.ts';
@@ -168,7 +169,7 @@ import { isInside, withThreadId } from './patches.ts';
 import { highlightsPart, type HighlightsPart } from './runner/highlights.ts';
 import { ciRunsPart, type CiRunsPart, type CiShell } from './runner/ci-runs.ts';
 import { prWatchPart, type PrWatchPart } from './runner/pr-watch.ts';
-import type { PrWatchState } from './pr-watch.ts';
+import type { Looked, PrWatchState } from './pr-watch.ts';
 import type { Gh } from './land-gate.ts';
 import { titlesPart, type TitlesPart } from './runner/titles.ts';
 import { keepWarmPart, type KeepWarmPart } from './runner/keep-warm.ts';
@@ -189,7 +190,7 @@ import { nestedPart, senderPrefix, type NestedPart } from './runner/nested.ts';
 import { FAR_REPORT } from './far-reports.ts';
 import { ceilingPart, type CeilingPart } from './runner/ceiling.ts';
 import { HELD_MAIL_MAX, mailPart, type MailPart } from './runner/mail.ts';
-import { heldMode, OUTSIDE_LIFTED_BY_MODE, outsidePart, type OutsidePart } from './runner/outside.ts';
+import { heldMode, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, type OutsidePart } from './runner/outside.ts';
 import { coldCompactPart, compactionResult, type ColdCompactPart, type Precompact } from './runner/cold-compact.ts';
 import { COPIED_REFUSAL, neutraliseCopied, realCopy } from './real-copy.ts';
 import type { YearTokenAnswer, YearTokenParams } from './year-token-maker.ts';
@@ -226,6 +227,7 @@ export type Notification =
   | { method: 'artifacts.dataChanged'; params: { path: string } }
   | { method: 'artifacts.accessRequests'; params: { requests: import('./sync.ts').ArtifactAccessRequest[] } }
   | { method: 'artifacts.visibilityChanged'; params: { slug: string; visibility: 'public' | 'private' } }
+  | { method: 'artifacts.updated'; params: { pages: import('./live-pages-store.ts').LivePage[] } }
   | { method: 'recipes.updated'; params: Record<string, never> }
   | { method: 'memoryVault.updated'; params: Record<string, never> }
   | { method: 'plugins.updated'; params: import('./agent-plugins.ts').PluginsListResponse }
@@ -289,6 +291,8 @@ export type UsageSink = {
   record(accountId: string, reading: UsageReading): void;
   // When a live timed block expires, if still active (UsageStore.blockedUntil).
   blockedUntil?(accountId: string): number | undefined;
+  // Whether that block is a Claude spend limit's (UsageStore.spendLimitHeld).
+  spendLimitHeld?(accountId: string): boolean;
   // Fired when what it knows changes enough to tell clients (UsageStore's
   // onChange). The runner then sends accounts.updated through its throttle.
   onChange?(fn: (accountIds: string[]) => void): () => void;
@@ -338,7 +342,12 @@ export type PendingApproval =
   // title: what it's asking, for telling the agent about a subagent's.
   // itemId and queued: the agent's call and the calls waiting behind it
   // on the same card (docs/protocol/threads.md, "Queued calls"), by itemId.
-  | { approvalId: string; kind: 'tool'; main: boolean; title?: string; plan?: string; macOnly?: boolean; itemId?: string; queued?: Set<string>; fullAllows?: boolean; resolve: (a: ToolApprovalAnswer) => void }
+  // holdOnly: Full would have let it through only as Mike's own pick was
+  // Full, the hold alone asking it.
+  // holdPass: the tool it's for, on a card only outside content's hold asked
+  // (ToolApprovalRequest.outsideHold): Mike's Allow lets that call's own card
+  // through too (runner/outside.ts, holdPass).
+  | { approvalId: string; kind: 'tool'; main: boolean; title?: string; plan?: string; macOnly?: boolean; itemId?: string; queued?: Set<string>; fullAllows?: boolean; holdOnly?: true; outsideHold?: true; holdPass?: string; resolve: (a: ToolApprovalAnswer) => void }
   | { approvalId: string; kind: 'question'; main: boolean; title?: string; questions: Question[]; macOnly?: boolean; resolve: (a: QuestionAnswer) => void }
   // An agent's ask_secret (docs/protocol/threads.md, "Secrets"). The value never
   // passes through here: secrets.answer writes the file and hands this the
@@ -394,6 +403,10 @@ export type Turn = {
   // accepted result still clears pre-call shells even if steer() cleared
   // endTurnCall before the result arrived (Codex's review, round 3).
   endTurnShells?: Map<string, Set<string>>;
+  // Calls Mike allowed on a card outside content's hold put up, by itemId,
+  // with the tool's name, till their results come (runner/outside.ts,
+  // holdPass).
+  holdPasses?: Map<string, string>;
   // A message in it was more than the runner carrying an earlier turn on
   // (isCarryOn): new work, from Mike, a schedule, another thread or the
   // runner's own reports (settleInstructionsNews).
@@ -731,7 +744,7 @@ export type Runtime = {
   // it would a card. `main`: the agent's own call, not a subagent's.
   // `stale`: a subagent's, which Mike wrote during: its verdict was made
   // without his message, so it goes to him as a card.
-  reviews?: Map<string, { main: boolean; fullAllows?: boolean; cancel: (a: ToolApprovalAnswer) => void; stale?: boolean }>;
+  reviews?: Map<string, { main: boolean; fullAllows?: boolean; cancel: (a: ToolApprovalAnswer) => void; stale?: boolean; agentRaised?: boolean }>;
   idleTimer?: TimerHandle;
   releaseWhenIdle: boolean;
   inProgress: Map<string, InProgressItem>;
@@ -790,6 +803,8 @@ export type Runtime = {
   ciCalls?: Set<string>;
   ciTimer?: TimerHandle;
   ciChecking?: boolean;
+  // `gh pr create` commands whose result is awaited, by itemId (runner/pr-watch.ts).
+  prCalls?: Map<string, string>;
 };
 
 export type ThreadState = { rec: ThreadRecord; rt: Runtime };
@@ -1010,6 +1025,9 @@ export class Runner {
   // The schedule checks this runner runs by itself, and where (main.ts sets
   // it from the Scheduler), for writeRunsAsCode.
   scheduleChecks?: () => { command: string; cwd: string }[] & { unknown?: boolean };
+  // Every added agent plugin's folder (main.ts sets it from AgentPluginsStore),
+  // for writeRunsAsCode: its skills and MCP servers are code (Daybreak 249).
+  pluginFolders?: () => string[];
   // The release this runner runs (none from a source checkout), for
   // threads hibernating until a new one (snoozedUntil "release"). Tests set it.
   release: string | undefined = RELEASE.release;
@@ -1030,6 +1048,12 @@ export class Runner {
   prWatchTimer?: TimerHandle;
   prWatchBusy?: boolean;
   prWatchGh?: Gh;
+  // When each watched PR was last looked at (pr-watch.ts, `due`), and the
+  // login gh is signed in as, once a look has said: whose repos are "mine".
+  prWatchLooked?: Looked;
+  prWatchMe?: string;
+  prWatchAsks?: number;
+  prWatchAsking?: Set<string>;
   // Runs `gh` and `git` for GitHub Actions runs (runner/ci-runs.ts); tests
   // set a fake.
   ciShell?: CiShell;
@@ -1127,6 +1151,8 @@ export class Runner {
   // when a list that couldn't be read is tried again (rescanAccounts).
   private probedWith = new Map<string, string | undefined>();
   private probeRetryAt = new Map<string, number>();
+  // When each login's model list was last asked for (MODEL_LIST_REFRESH_MS).
+  private probedAt = new Map<string, number>();
   private modelProbes = new Map<string, Promise<void>>();
   rescanTimer?: TimerHandle;
   landRecheckAt = 0;
@@ -1154,6 +1180,9 @@ export class Runner {
   // runner.json's or the built-in ones.
   sharedPools?: SharedPools;
   ranDry = new Map<string, number>();
+  // Each login's last wait on a spend limit that named no reset, so the
+  // next one in a row is longer (pools.ts nextSpendLimitWait).
+  spendLimitWaits = new Map<string, SpendLimitWait>();
   // The `agy` groups turns ran out of, held at 0% until their reset or a
   // reading with more room in them (recordAntigravityGroupDry).
   groupDry = new Map<string, Map<AntigravityModelGroup, { window: UsageWindow; until: number; room: number }>>();
@@ -1175,6 +1204,7 @@ export class Runner {
   reachable: Reachable;
   lastNetworkDisruptionAt?: number;
   checkClockJump?: () => void;
+  onPinnedPage?: (threadId: string, page: { path: string; title?: string }) => void;
   appRestartAsked?: (threadId: string) => void;
   awaitingAppRestart?: (threadId: string) => boolean;
   appRestartWant?: (threadId: string) => { commit?: string; short?: string } | undefined;
@@ -1427,6 +1457,7 @@ export class Runner {
     const models = adapter?.models?.bind(adapter);
     if (this.stopping || !models) return Promise.resolve();
     this.probedWith.set(account.id, adapter?.binaryKey?.());
+    this.probedAt.set(account.id, this.clock.now());
     this.probeRetryAt.delete(account.id);
 
     const probe = Promise.resolve().then(async () => {
@@ -1629,7 +1660,7 @@ export class Runner {
   }
 
   // accounts.yearToken (docs/protocol.md): Year-long token… for one of this
-  // runner's Claude logins, asked from a Mac's Runners panel.
+  // runner's Claude logins, asked from a Mac's Settings > Runners.
   async yearToken(accountId: string, p: YearTokenParams): Promise<YearTokenAnswer> {
     if (!this.tokenMaker) throw new RpcError(ErrorCode.methodNotFound, "This runner can't make tokens.");
     const account = this.safeAccounts().find((a) => a.id === accountId);
@@ -1650,11 +1681,13 @@ export class Runner {
     const list = listed ?? [];
     if (listed) this.renewTokens(listed);
     // New logins, ones whose list couldn't be read once it's time to try
-    // again, and ones whose install changed (an `agy` signed in where a
-    // .par ran, which offers other models) are read.
+    // again, ones whose install changed (an `agy` signed in where a
+    // .par ran, which offers other models) and ones read over an hour ago
+    // (a model added on the lab's side) are read.
     const now = this.clock.now();
     const moved = (a: Account) => this.probedWith.has(a.id) && this.adapters[a.provider]?.binaryKey?.() !== this.probedWith.get(a.id);
-    const fresh = new Set(list.filter((a) => (!this.probed.has(a.id) && !((this.probeRetryAt.get(a.id) ?? 0) > now)) || moved(a)).map((a) => a.id));
+    const stale = (a: Account) => this.probed.has(a.id) && !this.modelProbes.has(a.id) && now - (this.probedAt.get(a.id) ?? now) >= MODEL_LIST_REFRESH_MS;
+    const fresh = new Set(list.filter((a) => (!this.probed.has(a.id) && !((this.probeRetryAt.get(a.id) ?? 0) > now)) || moved(a) || stale(a)).map((a) => a.id));
     if (fresh.size) void this.probeModels((a) => fresh.has(a.id), true);
     if (accountsKey(list) !== this.accountsShown) this.accountsChanged();
   }
@@ -3409,7 +3442,8 @@ export class Runner {
     rt.ranWith = undefined;
     if (msg.byOwner) rt.turn.byOwner = true;
     if (msg.outside) rt.turn.outside = msg.outside;
-    if (msg.outside || rec.outside) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
+    // Holds switched off: nothing this turn passes on is held (runner/outside.ts).
+    if ((msg.outside || rec.outside) && this.outsideHoldOn()) rt.turn.hadOutside = msg.outside ?? rec.outside!.source;
     rt.turn.skipIdleCompaction = /^\/(compact|clear)(?:\s|$)/i.test(msg.text.trimStart());
     rt.turn.inputs = new Map([[msg.turnId, messageSeq]]);
     if (!isCarryOn(msg)) rt.turn.newWork = true;
@@ -3911,7 +3945,9 @@ export class Runner {
     // and this CLI is the fresh one anything asked for: a release asked of
     // the last one doesn't carry over to it (thread 8a971407).
     this.cli(st, { kind: 'begin', resume });
-    if (rec.permissionMode !== 'full' && !rt.restrictedWindow) {
+    // As held: a thread an email holds back runs below Full whatever he
+    // picked (Gemini's review of the email watcher's pins, 11 Dec 2026).
+    if (this.modeOf(rec) !== 'full' && !rt.restrictedWindow) {
       rt.restrictedWindow = this.restrictedExposure.begin();
     }
     const gen = rt.generation;
@@ -4035,6 +4071,7 @@ export class Runner {
           }
           let wasOwnEndTurn = false;
           if (ev.type === 'tool.result') {
+            rt.turn.holdPasses?.delete(ev.itemId);
             const preShells = rt.turn.endTurnShells?.get(ev.itemId);
             if (preShells !== undefined) {
               wasOwnEndTurn = true;
@@ -4072,6 +4109,10 @@ export class Runner {
             }
           }
         }
+        // A Full access call that names the email watcher's scripts or
+        // decisions is when a change there is its (mail-pins.ts).
+        if (ev.type === 'tool.call' && this.modeOf(rec) === 'full' && !rt.restrictedWindow) mailPins()?.fullCall(`${rec.id}:${ev.itemId}`, ev.input, ev.kind);
+        else if (ev.type === 'tool.result') mailPins()?.fullResult(`${rec.id}:${ev.itemId}`);
         const part = rt.turn?.part ? { part: rt.turn.part } : {};
         if (ev.type === 'assistant.text' && rt.turn?.part) ev = { ...ev, part: rt.turn.part };
         this.emit(st, ev, rt.turn?.turnId);
@@ -4149,8 +4190,10 @@ export class Runner {
         // usage switched on, a limit lifted early): back. Nothing rechecks
         // it, so nothing else would lift an end markRanDry took, which can be
         // a reset days off. Not Grok's: its CLI can read room while billing
-        // refuses (a 402), so its block holds until its own end.
-        if (dry && provider === 'claude' && o.blocked === false) {
+        // refuses (a 402), so its block holds until its own end. Nor a
+        // spend limit's: the reading is of the plan's windows, which that
+        // cap isn't one of, so another session's "allowed" says nothing.
+        if (dry && provider === 'claude' && o.blocked === false && !this.usage?.spendLimitHeld?.(id)) {
           this.ranDry.delete(id);
           this.dryRoom.delete(id);
           this.dryEmail?.delete(id);
@@ -5633,7 +5676,7 @@ export class Runner {
     noted?: boolean;
     // Why, for that line, when the caller knows and hasn't said it.
     why?: string;
-  }, internal?: { thenPark?: PlaceEvent[] }): { thread: ThreadSummary; parked?: boolean } {
+  }, internal?: { thenPark?: PlaceEvent[]; liftNote?: string }): { thread: ThreadSummary; parked?: boolean } {
     const st = this.mustGet(params.threadId);
     this.checkControlCeiling(params.threadId, params.controlCeiling);
     const { rec, rt } = st;
@@ -5844,7 +5887,7 @@ export class Runner {
       // Emit the lift note before mutating in-memory state so a failed log
       // append leaves `rec.outside` and `rec.permissionMode` intact.
       if (liftsOutside) {
-        this.emit(st, { type: 'system.note', text: OUTSIDE_LIFTED_BY_MODE, outside: true }, rt.turn?.turnId);
+        this.emit(st, { type: 'system.note', text: internal?.liftNote ?? OUTSIDE_LIFTED_BY_MODE, outside: true }, rt.turn?.turnId);
         delete rec.outside;
       }
       // What approving a plan goes back to.
@@ -5869,6 +5912,10 @@ export class Runner {
       // What its agent gets: held to Auto while outside content holds it
       // back, unless Mike just lifted the hold above (runner/outside.ts).
       const held = this.modeOf(rec);
+      // Mike's change, told to its agent with his next message (modeNewsLine).
+      if (!params.byAgent && held !== wasHeld) rec.modeNews = held;
+      // An agent's change since makes what Mike picked stale news.
+      else if (params.byAgent && held !== wasHeld) delete rec.modeNews;
       // The turn counts as having had the most access it was given: a
       // Claude CLI takes a raise now, and a lowered Codex turn carries on
       // as it started.
@@ -5909,14 +5956,25 @@ export class Runner {
       // The cards showing that Full wouldn't have asked: allowed now, and
       // said so on the card, rather than left waiting under a composer that
       // says Full (Ian, 13 Nov).
-      if (held === 'full') {
+      // Only Mike's own pick: an agent raising a thread (another Full thread
+      // can, without a card) doesn't answer the cards waiting on him. A card
+      // only the hold asked (holdOnly) goes only while his own pick was Full
+      // throughout: lowered meanwhile, it asks for more than his pick.
+      if (held === 'full' && !params.byAgent) {
         for (const p of [...rt.approvals.values()]) {
-          if (p.kind === 'tool' && p.fullAllows) this.respondApproval({ threadId: rec.id, approvalId: p.approvalId, decision: 'allow', message: 'Allowed by Full access' });
+          // The hold's own cards only as it's lifted: one left from a
+          // subagent after Mike's message lifted it isn't his to answer so.
+          if (p.kind === 'tool' && p.fullAllows && (!p.holdOnly || wasMode === 'full') && (!p.outsideHold || liftsOutside)) this.respondApproval({ threadId: rec.id, approvalId: p.approvalId, decision: 'allow', message: 'Allowed by Full access' });
         }
         for (const r of [...(rt.reviews?.values() ?? [])]) {
           if (r.fullAllows) r.cancel({ decision: 'allow', message: 'Allowed by Full access' });
         }
       }
+      // An agent's raise: a review finishing on Full still shows its card.
+      if (held === 'full' && params.byAgent) for (const r of rt.reviews?.values() ?? []) r.agentRaised = true;
+      // Passes are for cards Mike answered himself, under the hold that put
+      // them up: none outlives it (runner/outside.ts, holdPass).
+      if (liftsOutside && rt.turn) delete rt.turn.holdPasses;
     }
     if (nextTurn.length) {
       this.emit(
@@ -6941,6 +6999,7 @@ export class Runner {
     }
     this.markDirty(st);
     this.ciRunsEvent(st, body);
+    this.prWatchEvent(st, body);
     if (!st.rec.coordinatorHelperFor) {
       const projectWaitPending = body.type === 'turn.completed' && body.outcome === 'completed' && body.needs !== 'you' && st.rt.turn?.projectReport?.toPrimary;
       this.notify({ method: 'thread.event', params: { threadId: st.rec.id, event }, ...(projectWaitPending && { projectWaitPending }) });
@@ -7987,7 +8046,9 @@ export class Runner {
     const ruleNews = rec.ruleNews;
     const rules = ruleNews?.length ? ruleNewsLine(ruleNews) : '';
     delete rec.ruleNews;
-    const lead = [standing, this.coordinators?.context(rec.id), woke, pressed, turnStartSiblings?.text, siblingNotes?.text, nextNote, rules].filter(Boolean).join('\n\n');
+    const modeNews = rec.modeNews;
+    delete rec.modeNews;
+    const lead = [standing, this.coordinators?.context(rec.id), woke, pressed, turnStartSiblings?.text, siblingNotes?.text, nextNote, rules, modeNews ? modeNewsLine(modeNews) : ''].filter(Boolean).join('\n\n');
     try {
       this.sendWithVaultNews(st, message, (m) => rt.session!.send(lead ? { ...m, text: `${lead}\n\n${m.text}` } : m));
     } catch (e) {
@@ -8010,6 +8071,7 @@ export class Runner {
       }
       if (nextNote && rt.turn) delete rt.turn.nextReminded;
       if (ruleNews) rec.ruleNews = ruleNews;
+      if (modeNews) rec.modeNews = modeNews;
       throw e;
     }
     if (!standing) return;

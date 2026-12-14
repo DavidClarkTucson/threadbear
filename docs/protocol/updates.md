@@ -476,8 +476,8 @@ own restarts.
   and the asks ended up in the reply's text.
 - When an app says `hello` with a `tree` other than the one a thread
   remembered for that app, that thread gets a `system.note` "Threadbear app
-  restarted: <old short> to <new short>" ("Threadbear GPUI app" for the
-  GPUI app's) and a message with `origin: "runner"`: "The
+  restarted: <old short> to <new short>" (the desktop app's said
+  "Threadbear GPUI app" until 11 Dec 2026) and a message with `origin: "runner"`: "The
   Threadbear app has restarted onto <short> (<commit>), as you asked to
   hear." and its `text`, or "Check your change in the running app.". Then
   it's off the list. The same build again (the app reconnecting to a
@@ -671,7 +671,10 @@ restart wait for busy threads. It hands over instead:
   removing its drain file, sweeping `run/children-<pid>.json`, and taking its
   threads as after a crash (a turn in flight ends as `stopped`). If the process
   still hasn't exited after the `SIGKILL` wait, the primary keeps its drain file
-  untouched and retries until it exits before adopting its threads. On its own
+  untouched and retries until it exits before adopting its threads. A runner
+  that finished removes its own drain file, so when the file is already gone
+  the threads are taken in the same way but nothing is reported as a crash:
+  it handed them over and only the `drain.handedOver` was lost. On its own
   side, a draining runner stops primary-only background timers (PR watches, CI
   timers, snooze timer, recipes, clock-jump watch), keeps live patch polling
   updating summaries only (never `thread.json`) for threads it still owns, and

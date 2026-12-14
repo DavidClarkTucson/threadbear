@@ -21,7 +21,7 @@ import type { UsageHistory } from './usage-history.ts';
 // room or its block (Gemini's Claude and GPT group): a block never waits on
 // their reset, and a recheck finding them out isn't one still out
 // (Runner.recordReading).
-export type UsageReading = { windows: UsageWindow[]; full?: boolean; blocked?: boolean; blockedUntil?: number; email?: string; plan?: string; resets?: UsageResets; aside?: string[] };
+export type UsageReading = { windows: UsageWindow[]; full?: boolean; spendLimit?: boolean; blocked?: boolean; blockedUntil?: number; email?: string; plan?: string; resets?: UsageResets; aside?: string[] };
 
 // The windows of a reading that can decide its room or block.
 export function decidingWindows(reading: { windows: UsageWindow[]; aside?: string[] }): UsageWindow[] {
@@ -40,16 +40,16 @@ export function decidingWindows(reading: { windows: UsageWindow[]; aside?: strin
 export type SharedReading = { runnerId?: string; provider: Provider; email: string; usage: AccountUsage; byOwnerKey?: boolean };
 
 // Token Stats hasn't written limits.json for this long: its numbers are old.
-export const STALE_MS = 15 * 60_000;
+const STALE_MS = 15 * 60_000;
 // limits.json is replaced by rename and watched; this catches a missed event.
-export const POLL_MS = 60_000;
+const POLL_MS = 60_000;
 // The longest delay setTimeout takes (scheduleWake).
-export const MAX_TIMER_MS = 2 ** 31 - 1;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 // How long another runner's block with no window at its limit to end it
 // counts here after its reading: the 30 minutes a turn's own gets
 // (pools.ts UNKNOWN_WAIT_MS). That runner's row can say blocked for good
 // once it's away (asleep, say).
-export const SHARED_BLOCK_MS = 30 * 60_000;
+const SHARED_BLOCK_MS = 30 * 60_000;
 
 const WINDOW_KINDS: readonly UsageWindowKind[] = ['five_hour', 'weekly', 'weekly_model', 'daily', 'monthly', 'allowance', 'other'];
 // Kinds an account has at most one of. The rest (per-model weeks,
@@ -171,6 +171,7 @@ type LiveAccount = {
   at: number; // the newest reading
   windows: LiveWindow[];
   blocked?: boolean;
+  spendLimit?: boolean;
   blockedUntil?: number; // a block ends when the windows that caused it reset
   email?: string;
   plan?: string;
@@ -293,7 +294,14 @@ export class UsageStore {
       if (i >= 0) next.windows[i] = lw;
       else next.windows.push(lw);
     }
-    if (reading.blocked !== undefined) {
+    // A spend limit's hold still on (markRanDry's, for the same email). No
+    // reading ends it or cuts it short: they measure the plan's windows,
+    // which that cap isn't one of, so "allowed" from another session, or a
+    // window resetting sooner, says nothing about it. Its own end does.
+    const held = !switched && have?.spendLimit && have.blocked && have.blockedUntil !== undefined && have.blockedUntil > now ? have.blockedUntil : undefined;
+    if (reading.blocked !== undefined && !(held !== undefined && !reading.blocked)) {
+      if (reading.spendLimit) next.spendLimit = true;
+      else if (held === undefined) delete next.spendLimit;
       next.blocked = reading.blocked;
       delete next.blockedUntil;
       if (reading.blocked) {
@@ -302,6 +310,7 @@ export class UsageStore {
         const ends = decidingWindows(reading).filter((w) => w.remainingPercent < 1 && w.resetsAt).map((w) => Date.parse(w.resetsAt!));
         if (ends.length) next.blockedUntil = Math.max(...ends);
         else if (reading.blockedUntil !== undefined && Number.isFinite(reading.blockedUntil)) next.blockedUntil = reading.blockedUntil;
+        if (held !== undefined) next.blockedUntil = Math.max(held, next.blockedUntil ?? 0);
       } else delete next.blocked;
     }
     const identityChanged = Boolean(
@@ -366,6 +375,11 @@ export class UsageStore {
     const live = this.live.get(accountId);
     if (!live?.blocked || live.blockedUntil === undefined) return undefined;
     return live.blockedUntil > this.clock.now() ? live.blockedUntil : undefined;
+  }
+
+  // Whether the live block is a Claude spend limit's (markRanDry), still on.
+  spendLimitHeld(accountId: string): boolean {
+    return !!this.live.get(accountId)?.spendLimit && this.blockedUntil(accountId) !== undefined;
   }
 
   usageFor(account: KnownAccount): AccountUsage | undefined {
@@ -436,6 +450,12 @@ export class UsageStore {
     if (base && this.baseline && now - this.baseline.generatedAt > STALE_MS && !(live && now - live.at <= STALE_MS) && !(shared && now - shared.at <= STALE_MS)) usage.stale = true;
     if (blocked) usage.blocked = true;
     if (base?.notice) usage.notice = base.notice;
+    // Another machine's block for the spend limit says so here too, or this
+    // one would name a window's reset the login isn't waiting on.
+    const sharedSpendLimit = sharedBlocked && !!shared?.usage.notice?.startsWith(SPEND_LIMIT_NOTICE);
+    if ((live?.spendLimit && live.blockedUntil && live.blockedUntil > now && blocked) || sharedSpendLimit) {
+      usage.notice = [SPEND_LIMIT_NOTICE, usage.notice].filter(Boolean).join(' · ');
+    }
     // The newest read of the login's resets, this runner's or another's
     // (one subscription wherever it's signed in), so a reset used on one
     // machine counts on all of them. A reset that has expired since the
@@ -630,8 +650,18 @@ function mainWindows(u: AccountUsage): UsageWindow[] {
   return u.windows.filter((w) => w.kind === 'five_hour' || w.kind === 'weekly');
 }
 
+// The notice on a Claude login refused for its individual spend limit
+// (UsageStore.usageFor): a cap no window measures, so while it's there a
+// window with room left doesn't say when the login is back.
+const SPEND_LIMIT_NOTICE = 'Individual spend limit reached';
+export function spendLimited(u: AccountUsage | undefined): boolean {
+  return !!u?.blocked && !!u.notice?.startsWith(SPEND_LIMIT_NOTICE);
+}
+
 // "5-hour 89% left, weekly 78% left, resets Thu 1 pm", for list_accounts
-// and tb. The reset is the tighter window's.
+// and tb. The reset is the tighter window's. A blocked login with no window
+// out (the provider refused before the reading caught up) still names the
+// tighter window's reset, except under a spend limit.
 export function usageLine(u: AccountUsage | undefined, now: number = Date.now()): string {
   if (!u) return 'usage unknown';
   const main = mainWindows(u);
@@ -639,7 +669,7 @@ export function usageLine(u: AccountUsage | undefined, now: number = Date.now())
   const tight = [...shown].sort((a, b) => a.remainingPercent - b.remainingPercent)[0];
   let line: string;
   if (u.blocked) {
-    const at = shown.filter((w) => w.remainingPercent < 1 && w.resetsAt).sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0] ?? tight;
+    const at = shown.filter((w) => w.remainingPercent < 1 && w.resetsAt).sort((a, b) => Date.parse(b.resetsAt!) - Date.parse(a.resetsAt!))[0] ?? (spendLimited(u) ? undefined : tight);
     line = at?.resetsAt ? `limit reached, resets ${resetTime(at.resetsAt, now)}` : 'limit reached';
   } else if (!shown.length) {
     line = 'usage unknown';

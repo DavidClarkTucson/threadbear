@@ -1418,11 +1418,91 @@ function storeHarness() {
       const usage = store?.usageFor(a);
       return usage ? { ...a, usage } : a;
     });
-  const usage: UsageSink = { record: (id, r) => store!.record(id, r), blockedUntil: (id) => store!.blockedUntil(id) };
+  const usage: UsageSink = { record: (id, r) => store!.record(id, r), blockedUntil: (id) => store!.blockedUntil(id), spendLimitHeld: (id) => store!.spendLimitHeld(id) };
   const h = makeHarness(tmpDir(), {}, { accounts: fake, usage });
   store = new UsageStore({ limitsFile: path.join(dataDir, 'limits.json'), dataDir, clock: h.clock, log: nullLogger });
   return { h, store, fake, blocked: (id: string) => store.usageFor(fake.get(id)!)?.blocked };
 }
+
+test('Claude individual spend limit with a full week retries after the unknown wait', async () => {
+  const { h, store, fake } = storeHarness();
+  const id = 'claude-3';
+  const week = { kind: 'weekly' as const, title: 'Weekly', remainingPercent: 100, resetsAt: new Date(START + 7 * 86400000).toISOString() };
+  store.record(id, { windows: [week] });
+  const { thread } = h.runner.create({ text: 'x', accountId: id });
+  const session = h.adapter.last;
+  session.init();
+  session.result('failed', undefined, "You've hit your individual spend limit", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(store.blockedUntil(id), START + 30 * MIN);
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(START + 31 * MIN).toISOString());
+  assert.equal(store.usageFor(fake.get(id)!)?.notice, 'Individual spend limit reached');
+  h.clock.advance(32 * MIN);
+  await tick();
+  assert.equal(store.usageFor(fake.get(id)!)?.notice, undefined);
+  assert.equal(h.adapter.last.sent.at(-1)?.text, CARRY_ON_BACK);
+  // Refused again on that try: the next wait is an hour, not another half.
+  const again = h.clock.now();
+  h.adapter.last.result('failed', undefined, "You've hit your individual spend limit", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(store.blockedUntil(id), again + 60 * MIN);
+  assert.equal(h.runner.get(thread.id).waitingForRoom?.until, new Date(again + 61 * MIN).toISOString());
+  // A reset the refusal names stands, even 30 minutes after a longer wait.
+  h.clock.advance(62 * MIN);
+  await tick();
+  const named = h.clock.now();
+  h.adapter.last.result('failed', undefined, "You've hit your individual spend limit. Your limit resets in 30 minutes.", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(store.blockedUntil(id), named + 30 * MIN);
+});
+
+// Codex's review of the spend-limit backoff, 10 Dec 2026: three ways the
+// wait ended early or never started.
+test("a Claude spend limit's wait holds through another session's allowed reading and a window resetting sooner", async () => {
+  const { h, store, fake } = storeHarness();
+  const id = 'claude-3';
+  const week = { kind: 'weekly' as const, title: 'Weekly', remainingPercent: 100, resetsAt: new Date(START + 7 * 86400000).toISOString() };
+  store.record(id, { windows: [week] });
+  h.runner.create({ text: 'x', accountId: id });
+  const refused = h.adapter.last;
+  refused.init();
+  h.runner.create({ text: 'y', accountId: id });
+  const other = h.adapter.last;
+  other.init();
+  refused.result('failed', undefined, "You've hit your individual spend limit", { errorKind: 'usageLimit' });
+  await tick();
+  assert.equal(store.blockedUntil(id), START + 30 * MIN);
+  // The other session's reading is of the plan's windows, not the cap.
+  other.out({ kind: 'limits', windows: [week], blocked: false });
+  await tick();
+  assert.equal(store.blockedUntil(id), START + 30 * MIN);
+  assert.equal(store.usageFor(fake.get(id)!)?.notice, 'Individual spend limit reached');
+  // Nor does a 5-hour window out for ten minutes cut it to those ten.
+  other.out({ kind: 'limits', windows: [{ kind: 'five_hour', title: '5-hour', remainingPercent: 0, resetsAt: new Date(START + 10 * MIN).toISOString() }], blocked: true });
+  await tick();
+  assert.equal(store.blockedUntil(id), START + 30 * MIN);
+  h.clock.advance(11 * MIN);
+  assert.equal(store.usageFor(fake.get(id)!)?.notice, 'Individual spend limit reached');
+});
+
+test('a Claude spend limit takes the whole login out, even with the turn\'s model window at its limit', async () => {
+  for (const pooled of [false, true]) {
+    const accounts = [listedLogin('first', 'claude', [modelChoice('opus')]), listedLogin('second', 'claude', [modelChoice('opus')])];
+    const h = poolHarness({ accounts, pools: [{ id: 'main', title: 'Main', accountIds: ['first', 'second'] }] });
+    const { thread } = h.runner.create({ text: 'x', model: 'opus', ...(pooled ? { poolId: 'main', modelFallback: true, origin: 'schedule' as const } : { accountId: 'first' }) });
+    const on = h.runner.get(thread.id).accountId;
+    assert.equal(Boolean(h.runner.get(thread.id).poolId), pooled);
+    const s = h.adapter.last;
+    s.init();
+    // Weekly Opus read as out since the turn started; the week has room.
+    h.setUsage(on, opusLimit());
+    s.result('failed', undefined, "You've hit your individual spend limit", { errorKind: 'usageLimit' });
+    await tick();
+    assert.equal(h.runner.dryUntil(on), START + 30 * MIN, pooled ? 'pool thread' : 'pinned thread');
+    // A pool thread still moves on to the login with room.
+    assert.equal(h.runner.get(thread.id).accountId, pooled ? 'second' : 'first');
+  }
+});
 
 // F1 in spec/notes/login-pools.md: a rejection with no window stored a block
 // with no end, markRanDry skipped a login already blocked, and a reading
