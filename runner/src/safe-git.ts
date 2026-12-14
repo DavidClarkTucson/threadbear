@@ -1745,13 +1745,18 @@ export async function verifyGitObjects(dir: string, roots: readonly string[] = [
   }
 }
 export function verifyGitObjectsSync(dir: string, roots: readonly string[] = ['HEAD'], history = false, timeoutMs?: number): void {
+  verifyGitObjectsWithSync((args, opts) => untrustedGitRunSync(dir, args, { ...opts, ...(timeoutMs ? { timeoutMs } : {}) }), roots, history);
+}
+// The same checks through a git of the caller's: merge-preview.sh's, in a
+// throwaway repo with no config at all, which needs no config copy in the
+// runner's data folder (a Claude Auto thread's sandbox can't reach it).
+export function verifyGitObjectsWithSync(run: (args: string[], opts: { input?: string; bytes: true }) => UntrustedGitResult, roots: readonly string[] = ['HEAD'], history = false): void {
   const checks = objectChecks(roots, history);
   let step = checks.next();
   while (!step.done) {
     const args = step.value, input = args[0] === 'cat-file' ? args.pop() : undefined;
-    const opts = { input, bytes: true, ...(timeoutMs ? { timeoutMs } : {}) };
-    let r = untrustedGitRunSync(dir, args, opts);
-    if (r.timedOut) r = untrustedGitRunSync(dir, args, opts);
+    let r = run(args, { input, bytes: true });
+    if (r.timedOut) r = run(args, { input, bytes: true });
     step = checks.next(r);
   }
 }

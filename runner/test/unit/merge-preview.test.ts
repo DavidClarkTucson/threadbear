@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { tmpDir } from '../helpers/tmp.ts';
 import { SHELL, shPath } from '../helpers/platform.ts';
 
@@ -282,4 +283,43 @@ test('a prepared merge removes a clashing file deleted during conflict settlemen
   assert.equal(fs.existsSync(path.join(repo, 'gone.txt')), false);
   assert.equal(fs.readFileSync(path.join(repo, 'keep.txt'), 'utf8'), 'updated\n');
   assert.equal(git(repo, 'status', '--porcelain'), '');
+});
+
+// Daily retro, 13 Dec 2026: a bring-in thread on Claude's Auto mode runs its
+// shell in macOS's Seatbelt sandbox, which keeps it out of the runner's data
+// folder, so git through safe-git.ts (whose config copy lives there) failed
+// and the preview stopped at "Cannot list the release history for
+// verification." It checks the release's objects in its own throwaway repo
+// instead, which reads no config at all, and still refuses one that doesn't
+// hash to its id.
+test("the merge preview needs none of the runner's data folder, and still refuses a release object that isn't what its id says", () => {
+  const root = tmpDir('tb-preview-sandbox-');
+  const repo = path.join(root, 'r');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'base\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'base');
+  git(repo, 'checkout', '-q', '-b', 'release');
+  fs.writeFileSync(path.join(repo, 'b.txt'), 'signed\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'signed');
+  const release = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  // A data folder no folder can be made in, as the sandbox's is.
+  const blocked = path.join(root, 'not-a-folder');
+  fs.writeFileSync(blocked, '');
+  const env = { ...ENV, THREADBEAR_HOME: path.join(blocked, 'home'), THREADBEAR_DATA_DIR: path.join(blocked, 'home') };
+  const run = () => spawnSync(SHELL[0], [shPath(SCRIPT), '--prepare', shPath(path.join(root, 'prep')), release], { cwd: repo, encoding: 'utf8', env });
+  const ok = run();
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /merges cleanly/);
+  // The release's new file swapped for other bytes under the same id.
+  const blob = git(repo, 'rev-parse', `${release}:b.txt`);
+  const file = path.join(repo, '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+  fs.chmodSync(file, 0o644);
+  fs.writeFileSync(file, zlib.deflateSync(Buffer.from('blob 5\0evil\n')));
+  const bad = run();
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /does not hash to its ID/);
 });
