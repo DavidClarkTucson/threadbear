@@ -127,7 +127,7 @@ function refused(call: () => unknown, says: RegExp | string, what = ''): void {
 
 const READS = [
   'auth', 'auth.whoami', 'hello', 'threads.list', 'threads.search', 'threads.events', 'threads.subscribe', 'threads.unsubscribe', 'threads.subagent',
-  'threads.highlights', 'prWatch.list', 'threads.commands', 'threads.contextUsage', 'buttons.list', 'reviews.list', 'reviews.get', 'pools.list',
+  'threads.highlights', 'prWatch.list', 'threads.commands', 'folders.commands', 'threads.contextUsage', 'buttons.list', 'reviews.list', 'reviews.get', 'pools.list',
   'schedules.list', 'schedules.preview', 'runners.list', 'runners.stats', 'remoteThreads.list', 'projects.list', 'projects.get', 'coordinators.list',
   'coordinators.get', 'instructions.get', 'librarian.status', 'settings.get', 'starredModels.get', 'userPrefs.get', 'runner.status', 'upstream.status',
   'clis.list', 'connectors.status', 'plugins.list', 'usage.stats', 'media.import',
