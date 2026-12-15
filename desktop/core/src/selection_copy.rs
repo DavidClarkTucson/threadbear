@@ -54,7 +54,9 @@ impl Tags {
 pub fn selection_html(markdown_source: &str) -> String {
     let mut parts: Vec<HtmlPart> = Vec::new();
     if let Ok(tree) = markdown::to_mdast(markdown_source, &markdown::ParseOptions::gfm()) {
-        collect_blocks(&tree, &mut parts);
+        for block in selected_blocks(&tree) {
+            collect_blocks(block, &mut parts);
+        }
     }
     let body = join_html_parts(&parts);
     format!("<meta charset=\"utf-8\">{body}")
@@ -65,9 +67,47 @@ pub fn selection_html(markdown_source: &str) -> String {
 pub fn selection_plain(markdown_source: &str) -> String {
     let mut blocks: Vec<String> = Vec::new();
     if let Ok(tree) = markdown::to_mdast(markdown_source, &markdown::ParseOptions::gfm()) {
-        collect_plain_blocks(&tree, 0, &mut blocks);
+        for block in selected_blocks(&tree) {
+            collect_plain_blocks(block, 0, &mut blocks);
+        }
     }
     blocks.join("\n\n")
+}
+
+/// What to copy from the parsed selection. The kit gives any selection in a
+/// list as list source, so a word picked out of one item arrives as "- word";
+/// copied as it came, that pasted as "• word" (or a one-item list in Slack).
+/// A selection inside a single item is that item's words alone, however deep
+/// it's nested; one that reaches across items keeps its markers.
+fn selected_blocks(tree: &Node) -> Vec<&Node> {
+    let mut blocks: Vec<&Node> = vec![tree];
+    if let [only @ Node::List(_)] = tree.children().map(Vec::as_slice).unwrap_or_default() {
+        let mut list = only;
+        loop {
+            let items = list.children().map(Vec::as_slice).unwrap_or_default();
+            let [item @ Node::ListItem(_)] = items else {
+                break;
+            };
+            // A parent item the selection doesn't touch comes back as an
+            // empty marker line above the nested list.
+            let content: Vec<&Node> = item
+                .children()
+                .into_iter()
+                .flatten()
+                .filter(|child| !matches!(child, Node::Paragraph(p) if p.children.is_empty()))
+                .collect();
+            match content.as_slice() {
+                [nested @ Node::List(_)] => list = nested,
+                // Its own words and a nested item: two items, markers stay.
+                content if content.iter().any(|c| matches!(c, Node::List(_))) => break,
+                _ => {
+                    blocks = content;
+                    break;
+                }
+            }
+        }
+    }
+    blocks
 }
 
 enum HtmlPart {
@@ -574,6 +614,34 @@ mod tests {
             r#"<meta charset="utf-8"><code>let a = 1;</code><br><code>let b = 2;</code>"#
         );
         assert_eq!(selection_html("a  \nb"), r#"<meta charset="utf-8">a<br>b"#);
+    }
+
+    #[test]
+    fn words_inside_one_list_item_copy_without_its_marker() {
+        assert_eq!(selection_plain("- word"), "word");
+        assert_eq!(selection_html("- word"), r#"<meta charset="utf-8">word"#);
+        assert_eq!(selection_plain("3. some **words**"), "some words");
+        assert_eq!(
+            selection_html("3. some **words**"),
+            r#"<meta charset="utf-8">some <b>words</b>"#
+        );
+        assert_eq!(selection_plain("- [ ] task"), "task");
+        // Nested one deep, with or without the parent's marker line.
+        assert_eq!(
+            selection_plain("- parent\n  - child"),
+            "• parent\n  • child"
+        );
+        assert_eq!(selection_plain("-\n  - child"), "child");
+        assert_eq!(selection_plain("- \n  1. child"), "child");
+        assert_eq!(
+            selection_html("-\n  - child"),
+            r#"<meta charset="utf-8">child"#
+        );
+        // Two items keep their markers.
+        assert_eq!(selection_plain("- a\n- b"), "• a\n• b");
+        assert_eq!(selection_plain("1. a\n2. b"), "1. a\n2. b");
+        // Past the list's end: still a list.
+        assert_eq!(selection_plain("- a\n\nAfter"), "• a\n\nAfter");
     }
 
     #[test]
