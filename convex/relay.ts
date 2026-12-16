@@ -258,7 +258,7 @@ export const remoteThread = query({
 // The modes a new thread can start on (runner/src/protocol.ts, PERMISSION_MODES).
 const PERMISSION_MODES = ['full', 'ask', 'auto', 'plan'] as const;
 // The effort levels a thread update may set (runner/src/protocol.ts, EFFORT_LEVELS).
-const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 // press and slashCommands (API 68): a reply button and the slash command
 // list, as the phone sends them (phone.ts press, slashCommands).
 // designReviews and respondReview (API 131): design reviews on another runner
@@ -342,6 +342,18 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         }
         if (typeof a.outside === 'string' && a.outside) out.outside = a.outside.slice(0, 40);
       }
+      // A note from the main Mac's own tools (origin "runner", API 138): that
+      // runner takes it as its own note, with why it woke the thread, not as
+      // Mike's words. Never with answers to a card.
+      if (a.by === 'runner') {
+        out = { text: a.text, by: 'runner' };
+        if (typeof a.wakeReason === 'string' && a.wakeReason) out.wakeReason = a.wakeReason.slice(0, 200);
+        if (a.ceiling !== undefined) {
+          if (!PERMISSION_MODES.includes(a.ceiling as never)) throw bad(`ceiling must be one of ${PERMISSION_MODES.join(', ')}`);
+          out.ceiling = a.ceiling;
+        }
+        if (typeof a.outside === 'string' && a.outside) out.outside = a.outside.slice(0, 40);
+      }
       break;
     case 'respond':
       if (!str(a.approvalId) || !['allow', 'allowAlways', 'deny', 'answered'].includes(String(a.decision))) throw bad('a respond needs approvalId and decision');
@@ -403,6 +415,21 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         if (a.plan !== true || a.permissionMode !== 'ask') throw bad('plan: true goes with permissionMode "ask"');
         out.plan = true;
       }
+      // An agent's thread on the main Mac asked for it, not Mike (API 136):
+      // `starter` is that thread, so that runner records the new one as
+      // started by a thread. One that names nobody is refused: it would
+      // start as his own.
+      if (a.by === 'agent') {
+        if (typeof a.starter !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(a.starter)) throw bad("an agent's new thread names the thread that asked for it");
+        out.by = 'agent';
+        out.starter = a.starter;
+        // Its replies come back to that thread (API 138, the main Mac's
+        // far-reports): that runner puts it away once it's finished.
+        if (a.passedBack === true) out.passedBack = true;
+      }
+      // The thread on the main Mac that asked for it is held back by outside
+      // content (API 135): that runner starts this one held back too.
+      if (typeof a.outside === 'string' && a.outside) out.outside = a.outside.slice(0, 40);
       break;
     case 'interrupt':
       out = a.by === 'agent' ? { by: 'agent' } : {};
@@ -763,6 +790,10 @@ const requestFields = {
   effort: v.optional(v.string()),
   permissionMode: v.optional(v.string()),
   why: v.optional(v.string()),
+  // What holds the asking thread back, if outside content does (API 135,
+  // runner/src/runner/outside.ts): said by its runner, and the thread the
+  // main Mac starts for it starts held back too.
+  outside: v.optional(v.string()),
 };
 
 const requestOut = v.object({
@@ -801,6 +832,7 @@ export const fileRequest = mutation({
     for (const f of ['title', 'cwd', 'model', 'effort', 'permissionMode', 'why'] as const) {
       if (request[f] !== undefined && docBytes(request[f]) > REQUEST_FIELD_MAX) throw bad(`${f} is too long`);
     }
+    if (request.outside !== undefined && (!request.outside || request.outside.length > 40)) throw bad('outside is a short source name');
     if (!target.trim() || docBytes(target) > 128) throw bad('name the runner to start it on');
     if (!isThreadId(threadId)) throw bad("that isn't a thread id");
     // Asked from one of its own threads, so the card and its answer are its own.

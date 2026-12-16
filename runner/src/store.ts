@@ -33,10 +33,10 @@ export type QueuedSend = { helperRunId?: string; beforeMessage?: true; retryAfte
 // `ceiling`: the most access the starter may have when it's passed on
 // (runner/ceiling.ts).
 // `outside`: written while its sender read an email (runner/outside.ts).
-export type HeldReport = { from: string; text: string; at: string; ceiling?: PermissionMode; outside?: string };
+type HeldReport = { from: string; text: string; at: string; ceiling?: PermissionMode; outside?: string };
 // An email kept for a thread's next turn (runner/mail.ts).
 export type HeldMail = { text: string; at: string };
-export type PressNote = { id: string; line: string; told?: { seq: number; inFlight?: boolean } };
+type PressNote = { id: string; line: string; told?: { seq: number; inFlight?: boolean } };
 
 // A thread's press notes as read from disk, where another runner may have
 // written them (a moved thread's thread.json is the old runner's word):
@@ -46,7 +46,7 @@ export type PressNote = { id: string; line: string; told?: { seq: number; inFlig
 // Nov 2026, finding 96).
 const MAX_PRESSES = 20 + 200;
 const MAX_PRESS_LINE = 2000;
-export function cleanPresses(raw: unknown): PressNote[] | undefined {
+function cleanPresses(raw: unknown): PressNote[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: PressNote[] = [];
   for (const p of raw.slice(-MAX_PRESSES)) {
@@ -102,7 +102,7 @@ function listOf(v: unknown, kind: 'object' | 'string' | 'number'): unknown[] | u
 export function normaliseRecord(rec: Record<string, unknown>, trackChanged = true): boolean {
   const before = trackChanged ? JSON.stringify(rec) : undefined;
   if (!rec.model || (rec.explicitModel !== 'pickerId' && rec.explicitModel !== 'modelId' && rec.explicitModel !== 'unresolved')) delete rec.explicitModel;
-  if (rec.modelFallback !== true || !rec.poolId) delete rec.modelFallback;
+  if (typeof rec.modelFallback !== 'boolean' || !rec.poolId) delete rec.modelFallback;
   for (const k of OBJECTS) if (rec[k] !== undefined && !isObject(rec[k])) delete rec[k];
   for (const [k, kind] of [...OBJECT_LISTS.map((k) => [k, 'object'] as const), ...STRING_LISTS.map((k) => [k, 'string'] as const), ...NUMBER_LISTS.map((k) => [k, 'number'] as const)]) {
     if (rec[k] === undefined) continue;
@@ -241,8 +241,9 @@ export type ThreadRecord = {
   // The requested model survived validation. Defaults and older records
   // that didn't save its origin keep the usual pool spillover.
   explicitModel?: 'pickerId' | 'modelId' | 'unresolved';
-  // The schedule accepts other models in its pool, including after a switch.
-  modelFallback?: true;
+  // Schedule opt-in (true: defer first prompt if pool is dry) or opt-out
+  // (false: wait for the exact model instead of falling back within the pool).
+  modelFallback?: boolean;
   // The most access it may have when its first message reaches its agent:
   // what the thread or schedule that started it had (new-threads.ts,
   // startCeiling). The name is from when only a schedule's had one.
@@ -499,6 +500,10 @@ export type ThreadRecord = {
   ruleAsks?: { seq: number; items: RuleAsk[] };
   // What came of them, for its agent with the next message.
   ruleNews?: string[];
+  // The access Mike switched the thread to since its agent last heard from
+  // him, told with its next message (Runner.update): lifted to Full after an
+  // email, its agent still thought the sandbox blocked it (10 Dec 2026).
+  modeNews?: PermissionMode;
   // The hash of Mike's standing instructions the native session was last
   // told, so it hears each change once; 'cleared' or 'rewound' (instructions.ts).
   // Absent while it has never held any.
@@ -575,7 +580,7 @@ export function cutOut(rec: Pick<ThreadRecord, 'rewinds' | 'withheldSeqs'>, seq:
   return (rec.rewinds?.some((r) => seq >= r.from && seq <= r.to) ?? false) || (rec.withheldSeqs?.includes(seq) ?? false);
 }
 
-export type ThreadProjectRecord = Omit<ThreadProject, 'title'>;
+type ThreadProjectRecord = Omit<ThreadProject, 'title'>;
 
 // A sub-agent as the summary shows it, plus where its transcript is: the
 // thread can change folder, account or session after it ran.

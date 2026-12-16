@@ -165,7 +165,7 @@ const QUESTIONS_ADDED = 2;
 export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'>;
 
 // A question's title cut to fit, at a word.
-export function shortTitle(text: string): string {
+function shortTitle(text: string): string {
   const t = text.replace(/\s+/g, ' ').trim();
   if (t.length <= TASK_TITLE_MAX) return t;
   const cut = t.slice(0, TASK_TITLE_MAX - 1);
@@ -183,9 +183,12 @@ const ICON_TRIES = 5;
 // A project's notes past NOTES_LONG get rewritten shorter, this long after
 // the project last changed, so a thread part-way through adding to them
 // has finished first.
-export const NOTES_SOON_MS = 60_000;
+const NOTES_SOON_MS = 60_000;
 // Old notes kept on disk per project, the newest first.
 const NOTES_KEPT = 5;
+// Notes past NOTES_LONG that come back shorter than this have lost most of
+// what they held, or aren't notes at all.
+const NOTES_LEAST = 1_000;
 // Threads with no search words yet (keywords.ts: from before they existed,
 // or never looked at) get them in batches of KEYWORD_BATCH, one model call
 // each, one batch every KEYWORD_SWEEP_MS, newest first. Mike's 714 threads
@@ -195,8 +198,8 @@ export const KEYWORD_BATCH = 15;
 // Background Memory Vault Dreamer (memoryVault experiment): extracts durable
 // lessons and prunes obsolete topics from recently active threads, one batch
 // every DREAM_SWEEP_MS, on the same small model and pool as Librarian looks.
-export const DREAM_SWEEP_MS = 30 * 60_000;
-export const DREAM_BATCH = 6;
+const DREAM_SWEEP_MS = 30 * 60_000;
+const DREAM_BATCH = 6;
 const DREAM_DAYS = 7;
 const DREAM_SEEN_CAP = 500;
 const DREAM_MAX_WRITES = 6;
@@ -1156,6 +1159,7 @@ export class Librarian {
         this.host.threadGist(receiverRec.id, { recent: 4, chars: 700 }),
         proposal,
         (p) => this.tilde(p),
+        this.relayed[relayPairKey(senderRec.id, receiverRec.id)],
       );
       const gateRes = await this.models.generate({
         feature: 'cross-thread',
@@ -1206,6 +1210,7 @@ export class Librarian {
         at,
         srcSeq: senderSeqBefore,
         tgtSeq: receiverAfter.lastSeq,
+        summary: summary.slice(0, 400),
       };
       this.relayed = pruneRelayedRecords(this.relayed, this.clock.now());
       const verb = outcome === 'steered' ? 'Steered' : outcome === 'settled' ? 'Notified' : 'Left a note for';
@@ -1977,10 +1982,12 @@ export class Librarian {
 
   // One project: the best picture in its folders, copied again when it's
   // a different file or the file has changed; with none, a symbol from the
-  // small model. Never one Mike or an agent chose.
+  // small model. Never another in place of one Mike or an agent chose, but
+  // their picture is copied again when its file changes.
   private async keepIcon(projectId: string): Promise<void> {
     const rec = this.projects.record(projectId);
-    if (!rec || (rec.icon && rec.icon.by !== 'librarian')) return;
+    if (!rec) return;
+    if (rec.icon && rec.icon.by !== 'librarian') return this.followChosenIcon(rec);
     // The best picture that can be copied here, trying the next when one
     // can't (no converter for it, or it can't be made small).
     const found = rec.folders.length ? (await findIcons(rec.folders, [rec.title])).slice(0, ICON_TRIES) : [];
@@ -2021,6 +2028,25 @@ export class Librarian {
       // Its picture's folder went and there's no symbol yet: the app's letter.
       this.projects.chooseIcon(rec.id, {}, 'librarian').catch(() => {});
     }
+  }
+
+  // A chosen picture whose file has changed since: copied again, so a
+  // repo's new icon shows without being chosen again. One whose file has
+  // gone keeps its last copy.
+  private async followChosenIcon(rec: ProjectRecord): Promise<void> {
+    const from = rec.icon?.from;
+    if (!rec.icon?.image || !from) return;
+    const hash = await fileHash(from);
+    if (!hash || (hash === rec.icon.hash && (await storedIconOk(rec.icon.image)))) return;
+    let image: ImageRef;
+    try {
+      image = await storeIcon(from, this.projects.iconDir, rec.id, hash);
+    } catch (e) {
+      this.log.warn('librarian could not copy a chosen icon again', { projectId: rec.id, from, error: String(e) });
+      return;
+    }
+    if (this.stopped) return;
+    if (this.projects.refreshChosenIcon(rec.id, from, { image, hash })) this.log.info('librarian followed a chosen icon', { projectId: rec.id, from });
   }
 
   // A symbol for a project with no picture, from SYMBOLS. Not while paused,
@@ -2387,9 +2413,10 @@ export class Librarian {
     // them, and the change that came with it brings it back here.
     if (this.projects.record(rec.id)?.notes !== before) return;
     const after = tidiedNotes(res.value);
-    if (after.length < 200 || after.length > Math.min(NOTES_LONG, before.length * 0.8)) {
+    const why = notTheNotes(before, after);
+    if (why) {
       this.notesTried.set(rec.id, before);
-      this.log.info('librarian could not shorten notes', { projectId: rec.id, before: before.length, after: after.length });
+      this.log.info('librarian could not shorten notes', { projectId: rec.id, before: before.length, after: after.length, why });
       return;
     }
     const kept = this.keepOldNotes(rec.id, before);
@@ -2607,7 +2634,7 @@ export function mainCheckout(dir: string): string {
 
 // The folder a .git file's first line names, resolved against the folder
 // it's in, or undefined when that line isn't `gitdir: <path>`.
-export function gitdirOf(text: string, dir: string): string | undefined {
+function gitdirOf(text: string, dir: string): string | undefined {
   const nl = text.indexOf('\n');
   const line = nl < 0 ? text : text.slice(0, nl);
   if (!line.startsWith('gitdir:')) return undefined;
@@ -2756,11 +2783,33 @@ Merge notes on the same subject. Keep names, paths, ids and numbers exactly as w
 Use three sections, "## Decisions", "## Facts and gotchas" and "## Open", with one short bullet per item. Stay under 6,000 characters. Reply with the notes only.`;
 
 // The model's notes without a code fence it may have put round them.
-export function tidiedNotes(text: string): string {
+function tidiedNotes(text: string): string {
   return text
     .trim()
     .replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, '$1')
     .trim();
+}
+
+const NOTES_SECTIONS = ['decisions', 'facts and gotchas', 'open'];
+
+// Why a tidy's answer can't replace the notes, or nothing when it can. It
+// has to be what NOTES_SYSTEM asks for and nothing else: the three
+// sections, starting with one, a list under them, shorter than the notes
+// but not next to nothing. On 11 Dec 2026 the answer was an apology ("I
+// can't reproduce that response, so I'm not sending a rewritten version of
+// the notes..."), and the only check then was its length: its 493
+// characters replaced a project's 12,397 characters of notes. Anything
+// that isn't plainly the notes leaves them as they are.
+function notTheNotes(before: string, after: string): string | undefined {
+  if (after.length < NOTES_LEAST) return 'too short';
+  if (after.length > Math.min(NOTES_LONG, before.length * 0.8)) return 'no shorter';
+  const lines = after.split('\n').map((l) => l.trim()).filter(Boolean);
+  const section = (l: string) => (/^##\s/.test(l) ? l.slice(2).trim().toLowerCase() : undefined);
+  const found = new Set(lines.map(section));
+  if (!NOTES_SECTIONS.includes(section(lines[0]) ?? '') || !NOTES_SECTIONS.every((s) => found.has(s))) return 'not its three sections';
+  const under = lines.filter((l) => section(l) === undefined);
+  if (under.filter((l) => /^[-*+]\s/.test(l)).length <= under.length / 2) return 'not a list';
+  return undefined;
 }
 
 function attached(images?: number): string {

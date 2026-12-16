@@ -613,6 +613,28 @@ test('a new thread there takes pictures, words or not', async () => {
   assert.deepEqual(h.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: '', cwd: '/Users/b/x', images: ['st1'] });
 });
 
+// 10 Dec 2026 (Codex's review of the gate's handover fix): a thread a
+// held-back one started on another runner started free there, where one it
+// started here starts held back.
+test('a new thread there for a thread outside content holds back says so, and is not sent through a backend that would drop it', async () => {
+  const h = harness({ apiVersion: 135 });
+  const made = h.relay.create('mac-mini', { text: 'brief', cwd: '/Users/b/x', permissionMode: 'auto', outside: 'e'.repeat(60) });
+  while (!h.subs.get('relay:commandState')?.length) await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'new1' });
+  assert.equal(((await made) as { thread: { id: string } }).thread.id, 'new1');
+  assert.deepEqual(h.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: 'brief', cwd: '/Users/b/x', permissionMode: 'auto', outside: 'e'.repeat(40) });
+  const old = harness({ apiVersion: 134 });
+  // Marked as not sent, so a request the main Mac claimed for it is handed back to try again.
+  await assert.rejects(old.relay.create('mac-mini', { text: 'brief', outside: 'email' }), (e: Error & { notSent?: boolean }) => /backend is updated/.test(e.message) && e.notSent === true);
+  assert.equal(old.calls.length, 0);
+  // One that isn't held back goes through either as before.
+  const plain = old.relay.create('mac-mini', { text: 'brief' });
+  while (!old.subs.get('relay:commandState')?.length) await new Promise((r) => setImmediate(r));
+  old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'new2' });
+  await plain;
+  assert.deepEqual(old.calls.find((c) => c.fn === 'relay:queueCommand')!.args.args, { text: 'brief' });
+});
+
 // 9 Dec 2026 (Codex's review of the asks settled elsewhere change): the
 // gate's marks (rpc-gate.ts: notOwner, ceiling, outside) were dropped here,
 // so an agent's send_message to a thread on another runner arrived there
@@ -628,6 +650,79 @@ test("an agent's message to another runner's thread goes as an agent's, with its
   // the words as his: said, rather than sent.
   const old = harness({ apiVersion: 133 });
   await assert.rejects(old.relay.call(T, 'threads.send', { threadId: T, text: 'x', notOwner: true, ceiling: 'ask' }), /backend is updated/);
+  assert.equal(old.calls.length, 0);
+});
+
+// 10 Dec 2026: a thread an agent started on another runner arrived there as
+// one the user started. The command says a thread asked, and which: that
+// runner can't tell from the words (the gate's startedBy for a key,
+// cross-runner.ts for the tool).
+test("a thread started for another says which thread asked, and never through a backend that would drop it", async () => {
+  const h = harness({ apiVersion: 136 });
+  const made = h.relay.create('mac-mini', { text: 'Start', permissionMode: 'ask', outside: 'email', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc"]123' } });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh' });
+  await made;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', permissionMode: 'ask', by: 'agent', starter: 'abc123', outside: 'email' });
+  // A backend from before API 136 would drop who asked and that runner
+  // take it as the user's own: said, not started.
+  const old = harness({ apiVersion: 135 });
+  await assert.rejects(old.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }), /An agent's new thread on .* backend is updated/);
+  assert.equal(old.calls.length, 0);
+  // The user's own still starts through an older backend, naming nobody.
+  const plain = old.relay.create('mac-mini', { text: 'Start' });
+  await new Promise((r) => setImmediate(r));
+  old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh2' });
+  await plain;
+  assert.deepEqual(old.calls.at(-1)!.args.args, { text: 'Start' });
+});
+
+// 13 Dec 2026: a thread started on another runner for one here never put
+// itself away there, though its replies come back here (far-reports.ts).
+// The command says so; through a backend that would drop it, it goes
+// without, and stays out as before.
+test("a thread started there whose replies come back here says so", async () => {
+  const h = harness({ apiVersion: 138 });
+  const made = h.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }, undefined, { passedBack: true });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh' });
+  await made;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', by: 'agent', starter: 'abc123', passedBack: true });
+  // Only this runner's own word (main.ts createThere), never a caller's
+  // startedBy: a thread's key naming it would have its thread put away
+  // there with nothing passing its replies back (reviews, 13 Dec 2026).
+  const forged = h.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123', passedBack: true }, passedBack: true });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')!.at(-1)!.onUpdate({ state: 'done', threadId: 'fresh3' });
+  await forged;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'Start', by: 'agent', starter: 'abc123' });
+  const old = harness({ apiVersion: 137 });
+  const was = old.relay.create('mac-mini', { text: 'Start', startedBy: { kind: 'thread', label: 'Agent', threadId: 'abc123' } }, undefined, { passedBack: true });
+  await new Promise((r) => setImmediate(r));
+  old.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done', threadId: 'fresh2' });
+  await was;
+  assert.deepEqual(old.calls.at(-1)!.args.args, { text: 'Start', by: 'agent', starter: 'abc123' });
+});
+
+// 13 Dec 2026: a note from Threadbear's own tools (origin "runner": a red
+// CI watch, a check-in) to another runner's thread lost its origin here and
+// arrived there as the user's own words.
+test("a note from this runner's tools to another runner's thread goes as the runner's, never as the user's", async () => {
+  const h = harness({ apiVersion: 138 });
+  const send = h.relay.call(T, 'threads.send', { threadId: T, text: 'CI is red', origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email', answers: [{ action: 'a', answer: 'b' }] });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'taken' });
+  assert.deepEqual(await send, { turnId: '' });
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'CI is red', by: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email' });
+  // An agent's mark wins over an origin it couldn't have set.
+  const agent = h.relay.call(T, 'threads.send', { threadId: T, text: 'x', origin: 'runner', notOwner: true });
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')!.at(-1)!.onUpdate({ state: 'taken' });
+  await agent;
+  assert.deepEqual(h.calls.at(-1)!.args.args, { text: 'x', by: 'agent' });
+  // A backend from before would drop the mark: said, rather than sent.
+  const old = harness({ apiVersion: 137 });
+  await assert.rejects(old.relay.call(T, 'threads.send', { threadId: T, text: 'x', origin: 'runner' }), /backend is updated/);
   assert.equal(old.calls.length, 0);
 });
 

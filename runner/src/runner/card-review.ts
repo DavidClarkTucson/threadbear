@@ -22,7 +22,7 @@ import { antigravityMcpSchemaDir } from '../adapters/acp/agents.ts';
 import type { Runner, ThreadState } from '../runner.ts';
 import { cutOut } from '../store.ts';
 import { fromMike } from './messages.ts';
-import { CARRY_ON_BACK, CARRY_ON_HELPER_RESTART, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, UNREAD_SHELLS_WAKE } from './carry-on.ts';
+import { CARRY_ON_BACK, CARRY_ON_HELPER_RESTART, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, CARRY_ON_TOKEN, SILENT_WAKE_MESSAGE, SILENT_WAKE_REASON, UNREAD_SHELLS_WAKE } from './carry-on.ts';
 
 // The most of a card's input the reviewer is shown. More than this and it
 // can't vouch for what it didn't see, so the card goes to Mike.
@@ -39,7 +39,7 @@ export type CardVerdict = { allow: true; why: string } | { allow: false; why?: s
 export const REVIEWER_TIMED_OUT = "The reviewer ran out of time, so this one's up to you.";
 export const REVIEWER_FAILED = "The reviewer couldn't run, so this one's up to you.";
 
-export const REVIEW_SYSTEM = `You stand in for the user, the owner of a Mac, on one action an AI coding agent wants to take there. The agent's thread runs in Auto mode, and Threadbear (the app running it) held this action back for a person's OK. The user has asked you to decide in their place, so that their threads don't wait on them for routine things.
+const REVIEW_SYSTEM = `You stand in for the user, the owner of a Mac, on one action an AI coding agent wants to take there. The agent's thread runs in Auto mode, and Threadbear (the app running it) held this action back for a person's OK. The user has asked you to decide in their place, so that their threads don't wait on them for routine things.
 
 Allow it when it is what the thread's task plainly needs and it can't do real harm: editing code, tests or notes in the work's own folders, reading or searching related local project folders the task asks about, a patch or setting that does what the task says, a message to another of the user's threads that passes on findings or asks for information.
 
@@ -116,6 +116,9 @@ function runnerLifecycleWake(e: { text: string; origin?: string; wakeReason?: st
   }
   if (e.wakeReason === UNREAD_SHELLS_WAKE && (e.text.startsWith('A background shell') || e.text.startsWith('Background shells'))) {
     return 'A background shell finished, so the runner nudged the agent to read its output and carry on.';
+  }
+  if (e.wakeReason === SILENT_WAKE_REASON && e.text === SILENT_WAKE_MESSAGE) {
+    return 'A background job woke this thread and the turn ended with no reply, so the runner nudged the agent once to report where things stand.';
   }
   if ((e.wakeReason === 'A background job ran long' || e.wakeReason === 'Background jobs ran long') && e.text.startsWith("Threadbear's stuck-job check: ")) {
     return 'A background job ran long, so the runner nudged the agent to check on it.';

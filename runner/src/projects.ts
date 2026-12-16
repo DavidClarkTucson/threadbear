@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import type { Clock } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { Notification } from './runner.ts';
-import type { PermissionMode, Project, ProjectIcon, ProjectLink, ProjectMaker, ThreadProject, ThreadSummary } from './protocol.ts';
+import type { ImageRef, PermissionMode, Project, ProjectIcon, ProjectLink, ProjectMaker, ThreadProject, ThreadSummary } from './protocol.ts';
 import { ErrorCode, RpcError, isPermissionMode } from './protocol.ts';
 import { ceilingMode, lowerMode, raises } from './access.ts';
 import type { ThreadRecord } from './store.ts';
@@ -763,6 +763,15 @@ export class Projects {
     return this.putIcon(rec, { ...icon, by: 'librarian', updatedAt: this.iso() });
   }
 
+  // Mike's or an agent's chosen picture, copied again from the same file
+  // after it changed (librarian.ts): still theirs, and only while it's
+  // still the one they chose from.
+  refreshChosenIcon(projectId: string, from: string, update: { image: ImageRef; hash: string }): Project | undefined {
+    const rec = this.items.get(projectId);
+    if (!rec?.icon || rec.icon.by === 'librarian' || rec.icon.from !== from) return undefined;
+    return this.putIcon(rec, { ...rec.icon, ...update, updatedAt: this.iso() });
+  }
+
   // Mike's or an agent's choice: a picture file (copied in), an SF Symbol,
   // or neither for automatic again, which the librarian fills in soon.
   async chooseIcon(projectId: string, choice: IconChoice, by: ProjectMaker): Promise<Project> {
@@ -979,7 +988,7 @@ export function applyNoteEdits(notes: string, edits: unknown, append?: string): 
 
 // Each a web address with a title (the host when there's none), no two the
 // same, at most LINKS_MAX.
-export function checkLinks(links: unknown): ProjectLink[] {
+function checkLinks(links: unknown): ProjectLink[] {
   if (!Array.isArray(links)) throw bad('links must be a list of { title, url }');
   const out: ProjectLink[] = [];
   for (const l of links) {
@@ -1122,7 +1131,7 @@ function bool(p: Record<string, unknown>, k: string): boolean | undefined {
 
 // The Projects calls the agent tools make, which a draining runner's tools
 // make on the primary instead (projectRouter in handover.ts).
-export const DRAIN_PROJECT_OPS = ['list', 'get', 'find', 'create', 'update', 'editNotes', 'appendNote', 'addLinks', 'removeLinks', 'changeMembership', 'chooseIcon'] as const;
+const DRAIN_PROJECT_OPS = ['list', 'get', 'find', 'create', 'update', 'editNotes', 'appendNote', 'addLinks', 'removeLinks', 'changeMembership', 'chooseIcon'] as const;
 export type DrainProjectOp = (typeof DRAIN_PROJECT_OPS)[number];
 
 // drain.projects (docs/protocol/updates.md, "Handovers"): a kept thread's project

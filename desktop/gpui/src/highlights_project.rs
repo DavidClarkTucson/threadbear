@@ -68,10 +68,13 @@ pub(crate) fn project_icon(project: &ProjectInfo, cx: &App) -> AnyElement {
         .and_then(Value::as_str)
         .map(PathBuf::from);
     if let Some(path) = picture {
-        return img(crate::fit_picture::icon_source(&path.to_string_lossy()))
-            .size(px(16.))
-            .rounded(px(4.))
-            .into_any_element();
+        return img(crate::fit_picture::icon_source(
+            &path.to_string_lossy(),
+            Some(16.),
+        ))
+        .size(px(16.))
+        .rounded(px(4.))
+        .into_any_element();
     }
     if let Some(name) = project
         .icon
@@ -1586,6 +1589,13 @@ impl SidePane {
                 "Open in New Panel",
                 "rectangle.split.2x1",
                 MenuAction::OpenThreadInPanel {
+                    id: thread_id.to_owned(),
+                },
+            ),
+            MenuItem::action(
+                "Open in New Tab",
+                "plus.square.on.square",
+                MenuAction::OpenThreadInTab {
                     id: thread_id.to_owned(),
                 },
             ),

@@ -17,7 +17,17 @@ sandbox (to keep runner secrets and `.threadbear/` out of reach), and a
 command that fails inside that sandbox doesn't pop a Claude approval card:
 full local `./check.sh` runs fail fast there, and `tb land` instead checks
 conflicts locally and puts up a Threadbear approval card to run the landing
-check and move `main` outside the sandbox. If they say they don't want
+check and move `main` outside the sandbox. `scripts/merge-preview.sh`
+(section 2) works inside that sandbox: it checks the release's objects in
+its own throwaway repo, with no config. Its "Cannot list the release
+history for verification." came from an older copy; don't work around it
+with a git of your own, as that skips the checks. `scripts/merge-prepared.sh`
+and `replay-over-format.sh` (after go, section 4) still run git through the
+runner's wrapper, which copies the repo's config into the runner's data
+folder the sandbox keeps out, so they fail there with `EPERM ...
+git-snapshots`: say so and give them the exact command to run in a
+terminal, or ask them to switch the thread to Full access, rather than
+rebuilding the merge by hand. If they say they don't want
 these threads, or want them less often, change `releases.bringIn` in
 `runner.json` (a number of days, `"important"` or `"off"`).
 A thread started by Let's Discuss uses section 1 to talk the release
@@ -255,8 +265,10 @@ main takes the whole release back out in one go.
 `pushAfterLanding`), so their own copy on GitHub (`origin`) is still on
 the old main: if this Mac went, the merge and anything of theirs not yet
 pushed would go with it. Once it's landed, if `git log origin/main..main`
-lists anything, say so and ask whether to push it. Run `git push origin
-main` only when they say yes. GitHub refuses a push that changes
+lists anything, say so and ask whether to push it. Run
+`scripts/sync-main.sh` only when they say yes (it pushes the landed main; a
+plain `git push origin main` is refused by the repo's pre-push hook,
+docs/thread-worktrees.md, "A hand push of main is refused"). GitHub refuses a push that changes
 `.github/workflows/` (most releases do) from an HTTPS login without the
 `workflow` scope, which the GitHub CLI doesn't ask for by default. If
 `origin` pushes over HTTPS, look at `gh auth status` before you ask, and if

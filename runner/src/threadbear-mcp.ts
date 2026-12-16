@@ -18,7 +18,7 @@ import { resetTime, usageLine } from './usage.ts';
 import { resetHintWords } from './reset-hint.ts';
 import { signInWords } from './sign-in-state.ts';
 import { findPool, poolLine } from './pools.ts';
-import { AGENT_MESSAGE_PREFIX, EFFORT_LEVELS, ErrorCode, MOVE_MESSAGE_PREFIX, RpcError, sentByAgent } from './protocol.ts';
+import { AGENT_MESSAGE_PREFIX, EFFORT_LEVELS, ErrorCode, PERSISTENT_EFFORT, MOVE_MESSAGE_PREFIX, RpcError, sentByAgent } from './protocol.ts';
 import type { Scheduler } from './schedules.ts';
 import { scheduleAuthority } from './schedule-authority.ts';
 import { MAX_CHECK_TIMEOUT_SECS } from './schedule-check.ts';
@@ -35,7 +35,7 @@ import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } 
 
 export { parseWhen };
 import { RUNNER_VERSION, expandHome } from './config.ts';
-import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, PLAIN_CARD_EVERY, LONG_THREAD_TOKENS, LONG_THREAD_EVERY, longThreadNudge, longThreadNudged, offersHandoff, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardLongThreadNudge } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, reviewNudge, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, PLAIN_CARD_EVERY, LONG_THREAD_TOKENS, LONG_THREAD_EVERY, longThreadNudge, longThreadNudged, offersHandoff, updatedProjectThisTurn, sameCardAgain, sameCardProjectNudge, sameCardLongThreadNudge } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -147,7 +147,13 @@ export const SERVER_NAME = 'threadbear';
 // `review`: what the call changes, worked out by Threadbear itself (a project
 // brief's line diff), for the card reviewer (runner/card-review.ts) alone.
 // `noReview`: standing authority (a coordinator), so the user's own card, never Auto's reviewer.
-export type AgentApprovalRequest = { name: string; title: string; input: Record<string, unknown>; review?: string; signal?: AbortSignal; noReview?: true };
+// fullAllows: asked only because the calling thread is below Full access
+// (every `confirm` below), so Full would have let it through.
+// holdPassable: Mike's Allow on the hold's card for the same call may stand
+// in for it (runner/outside.ts, holdPass): never a card that shows what the
+// hold's card couldn't (a shell check to run as him, a project's brief, a
+// move whose schedules' checks then run elsewhere).
+export type AgentApprovalRequest = { name: string; title: string; input: Record<string, unknown>; review?: string; signal?: AbortSignal; noReview?: true; fullAllows?: true; holdPassable?: true };
 
 export const MODE_NAMES: Record<PermissionMode, string> = { full: 'Full access', auto: 'Auto', ask: 'Ask before edits', plan: 'Plan first' };
 const higherOf = (a: PermissionMode, b: PermissionMode): PermissionMode => (raises(a, b) ? a : b);
@@ -188,8 +194,9 @@ export const NEVER_ASK_TOOLS = new Set(
 type Result = { content: { type: 'text'; text: string }[]; isError?: boolean };
 
 // Every level, Codex's ultra included; the runner drops one the thread's
-// model doesn't offer, with a note.
-const effortEnum = z.enum(EFFORT_LEVELS as unknown as [EffortLevel, ...EffortLevel[]]);
+// model doesn't offer, with a note. Not Persistent mode, which can run a turn
+// for hours: Mike turns that on himself, in the model picker.
+const effortEnum = z.enum(EFFORT_LEVELS.filter((e) => e !== PERSISTENT_EFFORT) as [EffortLevel, ...EffortLevel[]]);
 
 const ok = (text: string): Result => ({ content: [{ type: 'text', text }] });
 const fail = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true });
@@ -229,7 +236,7 @@ export function approvalTitle(name: string, input: Record<string, unknown>, find
 
 // How long end_turn waits for its own call to reach the thread's events
 // before judging the turn (below).
-export const LAND_WAIT_MS = 1000;
+const LAND_WAIT_MS = 1000;
 // The most of one brief field's changed lines shown to the card reviewer
 // (briefChanges).
 const BRIEF_DIFF_MAX = 20_000;
@@ -627,7 +634,8 @@ export function buildThreadbearTools(
     if (!desk?.forThread(selfId)) return undefined;
     const reviews = needs === 'nothing' ? desk.reviewsToNote(selfId) : [];
     const gaps = desk.askProblems(selfId, needs === 'you' ? asks : [], needs === 'you', afterJobs);
-    if ((!reviews.length && !gaps.length) || (!codex && !(await replied()).landed)) return undefined;
+    if (!reviews.length && !gaps.length) return undefined;
+    if (!gaps.some((gap) => gap.includes(ANSWER_DESCRIPTION_REQUIRED)) && !codex && !(await replied()).landed) return undefined;
     if (gaps.length) return `Not ended: coordinator decisions belong on the Needs you card. ${gaps.join(' ')}`;
     if (!reviews.length) return undefined;
     desk.markReviewsNoted(selfId, reviews);
@@ -867,7 +875,11 @@ export function buildThreadbearTools(
     // (tools.ts, cardInput; Daybreak, 7 Nov 2026).
     const card = cardInput(input, 'all');
     if (card.tooLong) throw new Error(`${reasons.join('; ')}: that needs the user's OK. ${tooLongForCard(card.tooLong)}`);
-    const a = await ask(selfId, { name: `mcp__${SERVER_NAME}__${tool}`, title: reasons.join('; '), input: card.input, ...(review ? { review } : {}), ...(signal ? { signal } : {}), ...how });
+    // Every reason a card here gives is asked only of a caller below Full
+    // (restricted), so Full access would have let the call through.
+    const runsCheck = typeof input.check === 'string' && input.check.trim() !== '';
+    const passable = !runsCheck && !review && !how.noReview && tool !== 'move_thread' && tool !== 'join_project';
+    const a = await ask(selfId, { name: `mcp__${SERVER_NAME}__${tool}`, title: reasons.join('; '), input: card.input, ...(review ? { review } : {}), ...(signal ? { signal } : {}), ...how, fullAllows: true, ...(passable ? { holdPassable: true as const } : {}) });
     if (a.decision === 'allow' || a.decision === 'allowAlways') return;
     if (a.noApp) throw new Error(a.message ?? 'No card could be put up for this, so nothing changed.');
     if (a.decision === 'expired') throw new Error(`No answer from the user${a.message ? ` (${a.message})` : ''}, so nothing changed.`);
@@ -2072,6 +2084,13 @@ export function buildThreadbearTools(
     .optional()
     .describe('With nextPick "one": index into next of the direction you recommend.');
 
+  // A description belongs to each answer. Validate both tool forms before
+  // the once-per-turn nudges so retrying an incomplete card never accepts it.
+  const answerOptions = z.array(z.object({
+    label: z.string().trim().min(1).describe('Answer in 1 to 4 words.'),
+    does: z.string({ error: ANSWER_DESCRIPTION_REQUIRED }).trim().min(1, ANSWER_DESCRIPTION_REQUIRED).describe('What picking it does, up to 90 characters.'),
+  }, { error: ANSWER_DESCRIPTION_REQUIRED })).max(6).optional().describe('Give 2 to 4 answers per decision. The user can also write their own.');
+
   // end_turn with one reply (docs/protocol/needs-you.md, "One reply"): the card and
   // a headline; the reply is the message the agent writes next. Nothing to
   // check for a reply, as it comes after; only a second call, a sign-in no
@@ -2088,16 +2107,7 @@ export function buildThreadbearTools(
             z.object({
               ...(isCoordinator ? { taskId: z.string().max(100).optional().describe('The existing user-owned decision to put to the user.') } : {}),
               question: z.string().min(1).describe('One sentence, at most 160 characters: the question, or the step for them to take, naming the thing ("Deploy the billing-api fix to production?"). It shows right under your reply, so no background.'),
-              options: z
-                .array(
-                  z.object({
-                    label: z.string().min(1).describe('The answer, 1 to 4 words: "Deploy it".'),
-                    does: z.string().optional().describe('What happens if they pick it, at most 90 characters: "I deploy and watch the logs".'),
-                  }),
-                )
-                .max(6)
-                .optional()
-                .describe('For every decision or step: 2 to 4 answers. They can always write their own instead.'),
+              options: answerOptions,
               suggested: z.number().int().optional().describe('Index into options of the answer you would pick.'),
               links: z
                 .array(
@@ -2225,8 +2235,8 @@ export function buildThreadbearTools(
               ...(isCoordinator ? { taskId: z.string().max(100).optional().describe('The existing user-owned decision to put to the user.') } : {}),
               action: z.string().min(1).describe('The ask\'s first sentence: one concrete thing for the user to do, or the question, e.g. "Add your Claude login to the Claude pool in Settings › Pools." The card shows it with why as one paragraph; Highlights and notifications show it alone, so keep it to a sentence.'),
               reply: z.string().optional().describe('The exact words to send back when it is done, e.g. "done" or "key set". Leave it out when the reply is their own answer (a decision, a choice).'),
-              why: z.string().min(1).describe('The rest of the ask\'s paragraph, read straight after action: what this is about and what you want back, in a sentence or two, so it makes sense without your message: "Your Slack draft to Emily names the automation guy Hayden; he\'s Pete. Say if I should fix it and send it." Never just a place. When the ask is several questions, end it with them as a short markdown list, one per line; the card draws the list. Don\'t list the options here: they are the buttons, and suggested marks your pick.'),
-              options: z.array(z.string()).max(6).optional().describe('Likely answers to pick from, short: ["Merge", "Test locally first"]. Give them for every decision or yes/no question. They can always write their own instead.'),
+              why: z.string().min(1).describe('The rest of the ask\'s paragraph, read straight after action: what this is about and what you want back, in a sentence or two, so it makes sense without your message: "Your Slack draft to Emily names the automation guy Hayden; he\'s Pete. Say if I should fix it and send it." Never just a place. When the ask is several questions, end it with them as a short markdown list, one per line; the card draws the list. Don\'t list the options here: the card lists them and suggested marks your pick.'),
+              options: answerOptions,
               suggested: z.number().int().optional().describe('Index into options of the answer you would pick.'),
               links: z
                 .array(
@@ -2886,6 +2896,8 @@ export function buildThreadbearTools(
             ...(effort ? { effort } : {}),
             ...(permissionMode ? { permissionMode } : {}),
             ...(cleanWhy ? { why: cleanWhy } : {}),
+            // A thread of the user's own: not put away there once finished.
+            ...(nested === false ? { nested: false as const } : {}),
           });
           if (there !== undefined) return there;
           // That runner is this one: asked again for here, as the card said there.
@@ -3245,7 +3257,7 @@ function clip(text: string, max = 2000): string {
 // The app draws a picture at most this many pixels a side as it is (the
 // GPU's texture limit); a bigger one is shrunk to fit, so a full-page phone
 // shot 18,000 px tall loses detail (desktop/gpui/src/fit_picture.rs, 20 Nov).
-export const SHOT_MAX_SIDE = 16384;
+const SHOT_MAX_SIDE = 16384;
 
 // What show_options adds to its answer: each option's note is read in the
 // review window, under its pictures at reading size, so the reply needn't
@@ -3255,10 +3267,10 @@ export const SHOT_MAX_SIDE = 16384;
 // reviewPage experiment); on 21 Nov he went back to the window, with the
 // words under the picture. In the tool's answer, not its description, so it
 // costs nothing until used.
-export const REVIEW_NOTE = " The user reads each option's note under its pictures in the review window, and picks there, so don't list or describe the options again in your reply: say they're up and anything that isn't about one option. An ask that links the review needs no answers of its own.";
+const REVIEW_NOTE = " The user reads each option's note under its pictures in the review window, and picks there, so don't list or describe the options again in your reply: say they're up and anything that isn't about one option. An ask that links the review needs no answers of its own.";
 
 // A line for show_options' answer naming the shots over SHOT_MAX_SIDE.
-export function oversizeShotsNote(review: { options: { id: string; image: ImageRef; shots?: { image: ImageRef }[] }[] }): string {
+function oversizeShotsNote(review: { options: { id: string; image: ImageRef; shots?: { image: ImageRef }[] }[] }): string {
   const big = review.options.flatMap(option => (option.shots ?? [{ image: option.image }]).map((shot, i) => ({ option: option.id, i, image: shot.image })))
     .filter(({ image }) => (image.width ?? 0) > SHOT_MAX_SIDE || (image.height ?? 0) > SHOT_MAX_SIDE);
   if (!big.length) return '';

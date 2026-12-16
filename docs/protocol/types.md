@@ -89,7 +89,10 @@ type ResetHint = {
 }
 
 // "ultra" is Codex's multi-agent level. Claude never offers it.
-type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+// "persistent" is Codex's Persistent mode (GPT-6.3-Astra): a turn that keeps
+// working for hours, sent to Codex as turn/start's `effort`. Only a model
+// whose `effortLevels` list it takes it; apps that don't know it ignore it.
+type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
 
 type ModelChoice = {
   id: string            // what to send as `model` ("opus", "claude-fable-5-1[1m]", "gpt-6-luna")
@@ -241,8 +244,11 @@ type ThreadSummary = {
                         // there's no commit to look for. The Updates panel
                         // lists these threads with whether the running,
                         // ready or building app has the commit.
-  startedBy?: { kind, label, icon?, threadId?, threadTitle?, why? } // who
-                        // started it when Mike didn't (Who started a thread)
+  startedBy?: { kind, label, icon?, threadId?, threadTitle?, why?, passedBack? } // who
+                        // started it when Mike didn't (Who started a thread);
+                        // passedBack: true when another runner passes its
+                        // replies back to that thread (runners.md, New
+                        // threads there), dropped when it moves
   outside?: { source: string, since: string } // outside content (an email)
                         // started its agent's work without Mike since he last
                         // wrote: until he does, it runs on no more than Auto
@@ -456,13 +462,16 @@ type Panel = {
   patch: string         // the patch it came from: "convex", "xcode"
   projectId?: string    // as Action's
   note?: string         // one line about it: the deployment, the project
-  convex?: {            // the built-in Convex panel for a cloud deployment:
+  convex?: {            // the built-in Convex panel for a cloud deployment,
+                        // or a project's local one (`local:`):
     deployment: string  // its name, "happy-otter-123"
     deploymentUrl: string // "https://happy-otter-123.convex.cloud": only
                         // ever the deployment's own <name>[.<region>].convex.cloud,
                         // as it's handed a deploy key and comes from an env
                         // file a cloned repo writes; any other URL, a custom
-                        // domain included, gets no `convex`
+                        // domain included, gets no `convex`. A local
+                        // deployment's is "http://127.0.0.1:3210": only
+                        // ever that host over http, with a port
     team?: string       // "mike" and "walkies": what `convex dev` notes
     project?: string    // after CONVEX_DEPLOYMENT in .env.local, if it did
   }                     // a client that knows it shows Convex's embedded
@@ -724,7 +733,7 @@ type RunnerInfo = {
   online: boolean       // heard from in the last 3 minutes
   lastSeenAt?: string
   self: boolean         // the runner answering
-  // What its last heartbeat said, for the app's Runners panel. Absent from
+  // What its last heartbeat said, for the app's Settings > Runners. Absent from
   // an older runner.
   version?: string      // RUNNER_VERSION
   release?: string      // the release it runs (release.ts), when it runs one
@@ -816,6 +825,24 @@ type Settings = {
                         // (runner/src/runner/inbox-guess.ts); runner.json
                         // quietInbox, off unless true. Absent from an older
                         // runner: clients show no switch
+  prAutoFix?: boolean   // a pull request a thread opens is watched for it,
+                        // as if its auto-fix wand had been clicked
+                        // (runner/src/runner/pr-watch.ts); runner.json
+                        // prAutoFix, on unless false. Absent from an older
+                        // runner: clients show no switch
+  prAutoFixAlso?: string[]   // where that happens by itself, beyond the gh
+  prAutoFixNever?: string[]  // login's own repos: each entry an owner
+                        // ("acme"), a repo ("acme/api") or "*" for every
+                        // repo. Never wins over Also and over your own.
+                        // runner.json prAutoFixAlso and prAutoFixNever,
+                        // empty unless set. Absent from an older runner:
+                        // clients show no boxes
+  outsideHold?: boolean // outside content (an email) reaching a thread with
+                        // nobody watching holds it back (docs/protocol/
+                        // outside.md); runner.json outsideHold, on unless
+                        // false. Only the user changes it: a thread key's
+                        // settings.update with it is refused. Absent from an
+                        // older runner: clients show no switch
   fullSync: boolean     // full sync, as runner.json's sync.full says; it
                         // takes effect when the runner next starts
                         // (docs/convex-backend.md, "Full sync"; `tb settings full on|off`)

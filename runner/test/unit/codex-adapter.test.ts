@@ -955,6 +955,25 @@ test('a line over the guard reaches the normaliser as an oversized item, and the
 
 // ---- Settings
 
+// Persistent mode is Codex's `persistent` effort (GPT-6.3-Astra's model/list
+// lists it): on, it goes as turn/start's effort; off, the next level replaces it.
+test('Persistent mode goes on the next turn/start as its effort, and off again', async () => {
+  const h = await open({ effort: 'persistent' });
+  await started(h);
+  h.session.send({ id: 'm1', text: 'a', images: [] });
+  let req = await turnStarts(h, 'u1');
+  assert.equal(req.params.effort, 'persistent');
+  await h.session.setEffort('high');
+  complete(h, 'u1');
+  await waitFor(() => h.rec.results().length === 1);
+  h.session.send({ id: 'm2', text: 'b', images: [] });
+  req = await turnStarts(h, 'u2');
+  assert.equal(req.params.effort, 'high');
+  complete(h, 'u2');
+  await waitFor(() => h.rec.results().length === 2);
+  await h.session.end();
+});
+
 test('folder, model, effort and mode changes go on the next turn/start', async () => {
   const h = await open({ effort: 'low' });
   await started(h);
@@ -1059,7 +1078,7 @@ test('models() asks a short-lived process for model/list without hidden models',
   assert.deepEqual(req.params, { includeHidden: false });
   conn.respond(req.id, {
     data: [
-      { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', description: 'Best', hidden: false, isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'ultra', description: '' }, { reasoningEffort: 'minimal', description: '' }] },
+      { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', displayName: 'GPT-6.1-Sol', description: 'Best', hidden: false, isDefault: true, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low', description: '' }, { reasoningEffort: 'ultra', description: '' }, { reasoningEffort: 'minimal', description: '' }, { reasoningEffort: 'persistent', description: 'Keep working on long-running tasks' }] },
     ],
     nextCursor: 'page2',
   });
@@ -1068,7 +1087,7 @@ test('models() asks a short-lived process for model/list without hidden models',
   conn.respond(req2.id, { data: [{ id: 'gpt-6-luna', model: 'gpt-6-luna', displayName: 'GPT-6-Luna', description: 'Fast and affordable', hidden: false, isDefault: false, defaultReasoningEffort: 'medium', supportedReasoningEfforts: [{ reasoningEffort: 'max', description: '' }] }], nextCursor: null });
   const models = await p;
   assert.deepEqual(models, [
-    { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Best', effortLevels: ['low', 'ultra'], defaultEffort: 'low' },
+    { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', title: 'GPT-6.1-Sol', description: 'Best', effortLevels: ['low', 'ultra', 'persistent'], defaultEffort: 'low' },
     { id: 'gpt-6-luna', model: 'gpt-6-luna', title: 'GPT-6-Luna', description: 'Fast and affordable', effortLevels: ['max'], defaultEffort: 'medium' },
   ]);
   await conn.closed;
@@ -1403,6 +1422,21 @@ test('/review with a folder move still to send is a turn, which carries the move
   const req = await turnStarts(h, 'u1');
   assert.equal(req.params.cwd, other);
   assert.equal(h.conn.sent('review/start').length, 0);
+  await h.session.end();
+});
+
+// Daybreak 249: reading the runner's MCP servers is also what unlinks the
+// skills of an agent plugin changed since it was trusted, so it comes before
+// the app-server (which reads ~/.codex/skills) starts.
+test("the runner's MCP servers are read before the app-server starts", async () => {
+  const f = await fake();
+  const before = f.all.length;
+  const startedWhenRead: number[] = [];
+  const h = await open({ deps: { mcpServers: () => (startedWhenRead.push(f.all.length - before), {}) } });
+  assert.equal(startedWhenRead[0], 0, 'no app-server had started when they were first read');
+  await started(h);
+  // And again for the thread's config, once it has (a plugin turned off meanwhile isn't passed).
+  assert.deepEqual(startedWhenRead.slice(1), [1]);
   await h.session.end();
 });
 

@@ -1520,6 +1520,30 @@ test('an archive command an agent sent (by: "agent") says an agent archived it; 
   assert.ok(h.runner.get(b.id).archivedAt);
 });
 
+// 10 Dec 2026: a thread a held-back one on the main Mac started here
+// started free, where one it started there starts held back.
+test('a create command for a thread outside content holds back starts the new thread held back; one without starts free', async () => {
+  const { h, sync, push } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const made: unknown[] = [];
+  const create = h.runner.create.bind(h.runner);
+  h.runner.create = (p) => {
+    made.push(p.outside);
+    return create(p);
+  };
+  const brief = '[Started by thread abc on Laptop. Each reply you end a turn with goes back to that thread, so put your report in your reply.]\n\n';
+  push([{ commandId: 'h1', kind: 'create', args: { text: `${brief}held`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'full', outside: 'e'.repeat(60), from: 'mac' }, createdAt: 1 }]);
+  await tick(10);
+  push([{ commandId: 'h2', kind: 'create', args: { text: `${brief}free`, cwd: h.cfg.defaults.cwd, accountId: 'claude-3', permissionMode: 'full', outside: 7, from: 'mac' }, createdAt: 2 }]);
+  await tick(10);
+  assert.deepEqual(made, ['e'.repeat(40), undefined]);
+  const held = [...h.runner.threads.values()].find((st) => st.rec.outside)!;
+  assert.equal(held.rec.outside!.source, 'e'.repeat(40));
+  // On Full access as asked, and run on no more than Auto while it's held.
+  assert.equal(h.runner.get(held.rec.id).permissionMode, 'auto');
+});
+
 // 9 Dec 2026: an agent's send_message from the main Mac arrived as the
 // user's own words (his latest message, at the thread's full reach).
 test('a send command an agent sent (by: "agent") reaches the runner as not the user\'s, at its ceiling and with no answers; one without is his', async () => {
@@ -1554,6 +1578,21 @@ test('a send command an agent sent (by: "agent") reaches the runner as not the u
   push([{ commandId: 'as4', kind: 'send', threadId: t.id, args: { text: 'mine', from: 'mac' }, createdAt: 4 }]);
   await tick(10);
   assert.deepEqual(seen[2], {});
+  const his = h.runner.threads.get(t.id)!.rec.lastMikeSeq;
+  // A note from Threadbear's own tools on the main Mac (red-watch, a
+  // check-in: origin "runner", API 138) is this runner's note, with why
+  // it woke the thread, never the user's words or answers.
+  push([{ commandId: 'as5', kind: 'send', threadId: t.id, args: { text: 'CI is red', by: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email', answers: [{ action: 'a', answer: 'b' }], from: 'mac' }, createdAt: 5 }]);
+  await tick(10);
+  assert.deepEqual(seen[3], { origin: 'runner', wakeReason: 'CI failed', ceiling: 'ask', outside: 'email' });
+  assert.equal(h.runner.threads.get(t.id)!.rec.lastMikeSeq, his, "not the user's latest message");
+  push([{ commandId: 'as6', kind: 'send', threadId: t.id, args: { text: 'odd', by: 'runner', ceiling: 'root', from: 'mac' }, createdAt: 6 }]);
+  await tick(10);
+  assert.equal(seen.length, 4, "a ceiling it can't read is refused");
+  // Not the main Mac's (the phone's has no `from`): no runner note.
+  push([{ commandId: 'as7', kind: 'send', threadId: t.id, args: { text: 'phone', by: 'runner', wakeReason: 'x' }, createdAt: 7 }]);
+  await tick(10);
+  assert.deepEqual(seen[4], { origin: 'phone' });
 });
 
 // 13 Nov: Continue now on for a Pixel thread at its limit, from the Mac,
@@ -4087,6 +4126,7 @@ test('pushes failing at the backend are said once per run in tb status and the a
 // the asking runner's thread. The phone can't answer it, and an "allow"
 // that the backend's row doesn't back up changes nothing.
 import { START_CARD, askedHeader, type RequestAnswer } from '../../src/cross-runner.ts';
+import { fromMike } from '../../src/runner/messages.ts';
 
 test('asking another runner: the phone gets a card it can only read, and allow needs the backend to say it started', async () => {
   const f = setupFull({ apiVersion: SECRETS_API_VERSION });
@@ -4274,6 +4314,64 @@ test('commands: a create relayed for another Mac\'s thread holds its first messa
   assert.equal(records.length, 4);
   assert.deepEqual(records.map((r) => r.scheduleStartCeiling).sort(), ['ask', 'auto', 'auto', undefined].sort());
   assert.ok(records.some((r) => r.permissionMode === 'ask' && r.scheduleStartCeiling === undefined), "Mike's own has none");
+});
+
+// 10 Dec 2026: only the ceiling knew a relayed create was a thread's. The
+// new thread had no starter, so it read as one Mike started (the card
+// reviewer's "Started by: the user", live memory writes), a "Started by
+// thread" brief began a turn as his, and the hold outside content had on
+// its starter was left behind on the main Mac. The command says who asked
+// (API 135): a first line that only looks like a thread's is still Mike's.
+test("commands: a create relayed for another Mac's thread is that thread's, with its starter and its hold", async () => {
+  const { h, sync, push } = setupFull();
+  sync.start();
+  await sync.flushNow();
+  const started = "[Started by thread abc123 on Mike's Mac. Each reply you end a turn with goes back to that thread, so put your report in your reply.]\n\n";
+  const base = { cwd: h.cfg.defaults.cwd, accountId: 'claude-3', from: 'mac' };
+  push([
+    { commandId: 'b1', kind: 'create', args: { ...base, text: '[Sent by the agent in the thread abc123 on the main Mac]\n\nPush the tag', permissionMode: 'ask', by: 'agent', starter: 'abc123' }, createdAt: 1 },
+    { commandId: 'b2', kind: 'create', args: { ...base, text: started + 'Rotate keys', permissionMode: 'auto', by: 'agent', starter: 'abc123', outside: 'email', passedBack: true }, createdAt: 2 },
+    { commandId: 'b3', kind: 'create', args: { ...base, text: 'My own words', permissionMode: 'ask' }, createdAt: 3 },
+    { commandId: 'b4', kind: 'create', args: { ...base, text: askedHeader({ threadId: 'abc123', runnerName: 'cloud' }) + 'Deploy it', permissionMode: 'auto', by: 'agent', starter: 'abc123' }, createdAt: 4 },
+    // His own, pasted with such a first line (the phone's has no `from`),
+    // and one from a main Mac before API 135: held to its mode as before,
+    // and no more.
+    { commandId: 'b5', kind: 'create', args: { cwd: h.cfg.defaults.cwd, accountId: 'claude-3', text: started + 'Pasted', permissionMode: 'ask' }, createdAt: 5 },
+    // An agent's that names nobody isn't started: it would be his own.
+    { commandId: 'b6', kind: 'create', args: { ...base, text: 'Odd', permissionMode: 'ask', by: 'agent', starter: 'a b"]' }, createdAt: 6 },
+  ]);
+  await tick(30);
+  const threads = h.runner.list();
+  assert.equal(threads.length, 5);
+  const first = (id: string) => h.store.log(id).read(1, 50).find((e) => e.type === 'user.message')!;
+  const of = (words: string) => threads.find((t) => first(t.id).text.endsWith(words))!;
+  assert.equal(of('Odd'), undefined);
+  for (const words of ['Push the tag', 'Rotate keys', 'Deploy it']) {
+    const rec = h.store.load(of(words).id)!;
+    assert.deepEqual({ kind: rec.startedBy?.kind, threadId: rec.startedBy?.threadId, label: rec.startedBy?.label }, { kind: 'thread', threadId: 'abc123', label: 'Agent' }, words);
+    // Its own row in the sidebar, as its starter isn't on this runner.
+    assert.equal(rec.detached, true, words);
+    assert.equal(first(rec.id).notOwner, true, words);
+  }
+  // Only the one whose replies the main Mac passes back (far-reports.ts,
+  // `passedBack`) is put away as a finished helper (quiet-inbox.ts): the
+  // others' results reach nobody but the user.
+  assert.equal(h.store.load(of('Rotate keys').id)!.startedBy?.passedBack, true);
+  assert.equal(h.runner.helperNobodyTouched(h.runner.threads.get(of('Rotate keys').id)!), true);
+  for (const words of ['Push the tag', 'Deploy it']) {
+    assert.equal(h.store.load(of(words).id)!.startedBy?.passedBack, undefined, words);
+    assert.equal(h.runner.helperNobodyTouched(h.runner.threads.get(of(words).id)!), false, words);
+  }
+  assert.equal(h.store.load(of('Rotate keys').id)!.outside?.source, 'email', "its starter's hold came with it");
+  assert.equal(threads.filter((t) => h.store.load(t.id)!.outside).length, 1);
+  for (const words of ['My own words', 'Pasted']) {
+    const rec = h.store.load(of(words).id)!;
+    assert.equal(rec.startedBy, undefined, words);
+    assert.equal(rec.detached, undefined, words);
+    assert.equal(first(rec.id).notOwner, undefined, words);
+  }
+  assert.equal(fromMike(first(of('Pasted').id).text, first(of('Pasted').id) as { notOwner?: true }), true);
+  assert.equal(h.store.load(of('Pasted').id)!.scheduleStartCeiling, 'ask', 'held to its mode, as before');
 });
 
 // Codex review, 7 Nov 2026: a subagent's card with no turn running was dropped
@@ -4882,7 +4980,7 @@ test("a runner's message row goes with its wakeReason only from API 98", async (
   }
 });
 
-// Year-long token… from the Mac's Runners panel (year-token-maker.ts): only
+// Year-long token… from the Mac's Settings > Runners (year-token-maker.ts): only
 // a command the main Mac queued (from: "mac") reaches the maker; the phone's
 // can't, and the answer goes back as the call's result.
 // Use a reset for a login only this runner has (rpc.ts useResetElsewhere):

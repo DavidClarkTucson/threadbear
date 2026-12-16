@@ -476,8 +476,8 @@ own restarts.
   and the asks ended up in the reply's text.
 - When an app says `hello` with a `tree` other than the one a thread
   remembered for that app, that thread gets a `system.note` "Threadbear app
-  restarted: <old short> to <new short>" ("Threadbear GPUI app" for the
-  GPUI app's) and a message with `origin: "runner"`: "The
+  restarted: <old short> to <new short>" (the desktop app's said
+  "Threadbear GPUI app" until 11 Dec 2026) and a message with `origin: "runner"`: "The
   Threadbear app has restarted onto <short> (<commit>), as you asked to
   hear." and its `text`, or "Check your change in the running app.". Then
   it's off the list. The same build again (the app reconnecting to a
@@ -671,7 +671,10 @@ restart wait for busy threads. It hands over instead:
   removing its drain file, sweeping `run/children-<pid>.json`, and taking its
   threads as after a crash (a turn in flight ends as `stopped`). If the process
   still hasn't exited after the `SIGKILL` wait, the primary keeps its drain file
-  untouched and retries until it exits before adopting its threads. On its own
+  untouched and retries until it exits before adopting its threads. A runner
+  that finished removes its own drain file, so when the file is already gone
+  the threads are taken in the same way but nothing is reported as a crash:
+  it handed them over and only the `drain.handedOver` was lost. On its own
   side, a draining runner stops primary-only background timers (PR watches, CI
   timers, snooze timer, recipes, clock-jump watch), keeps live patch polling
   updating summaries only (never `thread.json`) for threads it still owns, and
@@ -820,6 +823,19 @@ is Mike's as usual. Shells from an earlier turn, or left after an
 `end_turn`, don't count. The incident: 28 Nov 2026, c2df7d18, where OpenCode
 stopped `tb land` at 30 minutes, its wake came after 15 s, the handover let
 the CLI go, and the thread sat in the Inbox with no card.
+
+Likewise, if a background job wakes a thread (`wokeBy`, a completion note, or
+taking back a queued unread-shell nudge) and that wake turn finishes with no
+reply and no `end_turn` — with no other shells, sub-agents, wake grace,
+approvals, queued messages, held `afterJobs` asks, Stop, or denied approval
+card — the runner sends a fixed one-time nudge (`Its background wake ended
+without a reply`, up to 3 per thread until someone other than the runner
+writes, separate from `stoppedWorkWakes`). A queued silent-wake nudge stays
+out of Needs you, is withdrawn if Mike writes, the thread is put away, or a
+new job or card opens before dispatch, and stays in `queue` across handover
+and restart recovery rather than converting to `stoppedWork`. If the nudged
+turn also ends wordless, it does not loop: a `system.note` replaces the
+stale preview so the Inbox shows why the thread is there.
 
 ### A thread's CLI
 
