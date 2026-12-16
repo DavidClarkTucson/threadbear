@@ -1,5 +1,6 @@
 import './private-home.ts';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 // Loaded before every unit test file (`--import`, in package.json's test
@@ -60,6 +61,17 @@ const wrapsGitOrGh = (dir: string): boolean =>
       return false;
     }
   });
+// Not a folder in the temp area: that's a test's own stand-in git, put
+// first on PATH on purpose (run-test-files.test.ts, 16 Dec 2026).
+const real = (p: string): string => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+const temps = [os.tmpdir(), '/tmp', '/var/folders'].map(real);
+const inTemp = (dir: string): boolean => temps.some((t) => (real(dir) + path.sep).startsWith(t + path.sep));
 if (process.platform !== 'win32') {
-  process.env.PATH = (process.env.PATH ?? '').split(path.delimiter).filter((p) => !p || !path.isAbsolute(p) || !wrapsGitOrGh(p)).join(path.delimiter);
+  process.env.PATH = (process.env.PATH ?? '').split(path.delimiter).filter((p) => !p || !path.isAbsolute(p) || inTemp(p) || !wrapsGitOrGh(p)).join(path.delimiter);
 }
