@@ -43,22 +43,19 @@ top=$("$node_bin" "$helper" "$PWD" rev-parse --show-toplevel)
 # too (a protocol's own setting in the repo's config beats protocol.allow).
 export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
 unset GIT_GRAFT_FILE GIT_REPLACE_REF_BASE
-# Only rev-parse on the checkout itself: safe-git.ts runs every other git
-# command on a copy of its config in the runner's data folder, which a
-# Claude Auto thread's sandbox can't reach (daily retro, 13 Dec 2026). The
-# rest is done in the throwaway repo below, which reads no config at all.
 here() { "$node_bin" "$helper" "$top" "$@"; }
 common=$(here rev-parse --path-format=absolute --git-common-dir)
-# (--glob matches across slashes, and lists packed refs and ones naming no
-# object too.)
-if [ -n "$(here rev-parse --glob='refs/replace/*')" ] || [ -e "$common/info/grafts" ]; then
+# Use only rev-parse in the checkout. It needs no private config snapshot.
+# Check the exit status separately so a failed listing stops the preview.
+replacements=$(here rev-parse --glob='refs/replace/*')
+if [ -n "$replacements" ] || [ -e "$common/info/grafts" ]; then
   echo "This checkout has git replacement refs (refs/replace/) or grafts ($common/info/grafts), which could have git read other objects in place of the release's: remove them (git replace -d, or that file) first." >&2
   exit 1
 fi
 objects=$(here rev-parse --path-format=absolute --git-path objects)
 format=$(here rev-parse --show-object-format 2>/dev/null || echo sha1)
-base_id=$(here rev-parse --verify "$base^{commit}")
-commit_id=$(here rev-parse --verify "$commit^{commit}")
+base_id=$(here rev-parse --verify --end-of-options "$base^{commit}")
+commit_id=$(here rev-parse --verify --end-of-options "$commit^{commit}")
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tb-merge-preview.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
 # Nothing of anyone's config: not this repo's, the user's or the system's.
@@ -67,9 +64,8 @@ bare() { "$node_bin" "$helper" --isolated "$tmp" "$@"; }
 # config and info/attributes naming a driver (Codex's third look).
 bare init -q --bare --template= "--object-format=$format" "$tmp/r"
 printf '%s\n' "$objects" > "$tmp/r/objects/info/alternates"
-# Every object the merge reads, and the history up to both, hashed against
-# its id before anything is merged or written (safe-git.ts objectChecks).
-"$node_bin" "$helper" --verify-isolated "$tmp" "$tmp/r" "$base_id" "$commit_id"
+# Check the exact commits used below before touching any prepared files.
+"$node_bin" "$helper" --verify-preview "$tmp/r" "$base_id" "$commit_id"
 if [ -n "$prepare" ]; then
   real_top=$(cd "$top" && pwd -P)
   inside() {
