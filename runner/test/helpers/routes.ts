@@ -12,6 +12,7 @@
 // rebuild of a card) shows as the routes disagreeing, not as a bug on Alex's
 // backend. Nothing here touches the network or a model, so it's as quick and
 // steady as a unit test.
+import { SILENT_MS, asleepText, silentText } from '../../src/silent-turns.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeHarness, tmpDir } from './fakes.ts';
@@ -100,6 +101,8 @@ export type Play = {
   loginMoved(): void;
   /** The thread's folder was deleted, so it moves to the default folder (runner.ts leaveMissingFolder). */
   folderDeleted(): void;
+  /** The machine slept mid-turn and woke (runner/stopped-work.ts machineWoke), then the turn heard nothing for 10 minutes (silent-turns.ts). */
+  sleptThenSilent(): void;
   /** The email watcher passes the idle thread an email (runner/mail.ts passMail), which holds it back until Alex writes (runner/outside.ts). */
   emailPassed(email: string): void;
   /** The quiet inbox archives the finished thread, as Opus guessed it a skip (runner/inbox-guess.ts quietArchive, Settings.quietInbox). */
@@ -303,6 +306,11 @@ export async function playInto(post: Post, runner: { key: string; runnerId: stri
         const st = h.runner.threads.get(thread.id)!;
         st.rec.cwd = path.join(tmpDir('tb-folder-deleted-'), 'gone');
         h.runner.leaveMissingFolder(st);
+      },
+      sleptThenSilent: () => {
+        h.runner.machineWoke(asleepText('Alex-MacBook', 20 * 3_600_000));
+        const st = h.runner.mustGet(thread.id);
+        h.runner.turnSilent(thread.id, st.rt.turn!.turnId, silentText('claude', SILENT_MS));
       },
       emailPassed: (email) => {
         if (!h.runner.passMail(thread.id, email, {})) throw new Error('emailPassed: the runner would not pass it');

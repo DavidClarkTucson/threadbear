@@ -17,12 +17,30 @@ import { ErrorCode, RpcError, type PermissionMode } from './protocol.ts';
 import { ceilingMode, LOWERED_SINCE, raises } from './access.ts';
 import type { RunnerRequestInput, RunnerRequestRow } from './sync.ts';
 import { wasNotSent } from './relay.ts';
+import { START_UNANSWERED } from './needs.ts';
 
 // The card's name in approval.requested, which the Mac app draws as a
 // request rather than a tool's approval.
 export const START_CARD = 'threadbear.start_thread';
 // How long the asking agent waits for Mike before the card expires.
 const REQUEST_WAIT_MIN = 60;
+
+// What the asking agent is told when its card closes unanswered (the hour
+// ran out, or the runner restarted under it). On 3 and 7 Dec 2026 raven's
+// threads asked to start work on the main Mac, David didn't see the card
+// within the hour, and each ended its turn with "nothing was started" and
+// needs "nothing", so the work sat for days. The card can't simply wait for
+// days: it lives in a tool call that a restart ends, and only the main Mac's
+// app may start the thread, so a phone answer can't stand in for it. So the
+// agent puts the request on the user's card as an ask instead (end_turn holds
+// it to that once a turn, needs.ts startUnansweredNudge), and asks again when
+// they say so, which brings the card back while they're there.
+function unansweredStart(runner: string, request: RunnerRequestInput, why?: string): string {
+  const what = request.title?.trim() || request.text.trim().split('\n')[0]!.slice(0, 80);
+  const where = request.cwd ? ` in ${request.cwd}` : '';
+  const how = why ? ` before it closed (${why})` : ` in ${REQUEST_WAIT_MIN} minutes`;
+  return `${START_UNANSWERED}${how}, so the user probably hasn't seen it. Don't end with needs "nothing": end your turn with needs "you" and an ask like "Start a thread on ${runner}${where}: ${what}?", with options "Ask again" (you call create_thread again with the same arguments, and the start card comes back for them to answer in the Threadbear app on the main Mac) and "Drop it". Put the brief in your reply so they can judge it there.`;
+}
 
 // `askerMode`: the asking thread's mode as its card was shown, for the
 // ceiling of the replies (ceilingFor); never sent on.
@@ -260,9 +278,7 @@ export class CrossRunner {
     // A reason with it (the main Mac's runner couldn't start it, or Mike
     // wrote one) is the agent's to act on; a plain no is final.
     if (answer.status === 'declined') return answer.message ? `It wasn't started: ${answer.message}` : "The user said no. Don't ask again unless they say so.";
-    return answer.message && answer.message !== 'No answer in time.'
-      ? `The request closed before it was accepted. ${answer.message}`
-      : `Nobody answered in ${REQUEST_WAIT_MIN} minutes, so nothing was started.`;
+    return unansweredStart(runner, request, answer.message && answer.message !== 'No answer in time.' ? answer.message : undefined);
   }
 
   /** requests.get, on the main Mac: the request as it was filed, and where it would start. */

@@ -45,6 +45,7 @@ import { findTour, type ReleaseTour } from './whats-new-tour.ts';
 import { Scheduler, scheduleMethods } from './schedules.ts';
 import { StuckJobs } from './stuck-jobs.ts';
 import { FrozenClis } from './frozen-cli.ts';
+import { SilentTurns, WAKE_NOTE_MS, asleepText } from './silent-turns.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
@@ -995,6 +996,8 @@ async function main(): Promise<void> {
   const stuckJobs = new StuckJobs({ host: runner, clock: realClock, log, home: cfg.home });
   // A CLI frozen on something only a person can answer says so in its thread.
   const frozenClis = new FrozenClis({ host: runner, clock: realClock, log, machine: cfg.sync.name ?? defaultRunnerName() });
+  // A turn that hears nothing from its CLI for 10 minutes says so (a dead network).
+  const silentTurns = new SilentTurns({ host: runner, clock: realClock, log });
   // Keeps the Mac out of idle sleep while threads work, unless Settings
   // turns it off (read each sweep, so the switch needs no restart).
   const keepAwake = new KeepAwake({ busy: () => runner.workingThreads(), on: () => cfg.keepAwake, clock: realClock, log });
@@ -1438,6 +1441,8 @@ async function main(): Promise<void> {
       log.info('the clock jumped: reconnecting', { gapMs });
       sync.reconnectNow('clock jumped');
       runner.onClockJump(gapMs);
+      // Turns going looked busy all through the sleep: they say so (silent-turns.ts).
+      if (gapMs >= WAKE_NOTE_MS) runner.machineWoke(asleepText(cfg.sync.name ?? defaultRunnerName(), gapMs));
       // Not a box's save hold: only the backend lets that go (box-save.ts SaveHold).
     },
   });
@@ -2737,6 +2742,7 @@ async function main(): Promise<void> {
     if (!copyOfReal && !box) librarian.start();
     stuckJobs.start();
     frozenClis.start();
+    silentTurns.start();
     keepAwake.start();
     macScreen?.start();
     connectors.start();
@@ -2886,6 +2892,7 @@ async function main(): Promise<void> {
     vaultRules?.stop();
     stuckJobs.stop();
     frozenClis.stop();
+    silentTurns.stop();
     macScreen?.stop();
     keepAwake.stop();
     clearInterval(keepWarm);
@@ -2993,6 +3000,7 @@ async function main(): Promise<void> {
       // and a wait that can never end should still be noticed. It only looks
       // at this runner's threads, so the primary's check doesn't cover them.
       frozenClis.stop();
+    silentTurns.stop();
       macScreen?.stop();
     keepAwake.stop();
       connectors.stop();

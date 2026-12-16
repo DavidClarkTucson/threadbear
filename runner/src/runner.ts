@@ -506,6 +506,12 @@ export type Turn = {
   // and Edit calls, denied ones too), for hooks that run only after a
   // change to certain files. Never trusted from: see 'wrote'.
   edited: Set<string>;
+  // Tool calls the CLI started in this turn and hasn't said the result of:
+  // while one is open the turn is quiet because of it (silent-turns.ts).
+  openTools?: Set<string>;
+  // The silent turn check said this turn had heard nothing (turnSilent),
+  // and put it in Needs you until the CLI says something again.
+  silentTold?: boolean;
   // Folders its shell commands worked in (commandFolders), so the
   // librarian knows the repo a thread in a catch-all folder works on.
   workedIn?: Set<string>;
@@ -1066,6 +1072,9 @@ export class Runner {
   // (reconcileWaits) would start a CLI whose tools aren't ready, so they
   // wait for main.ts's own reconcileWaits once it's listening.
   holdWaits = false;
+  // When the machine last woke from sleep (machineWoke): turns' quiet is
+  // counted from then, as nothing could have been said while it slept.
+  awakeSince = 0;
   // The schedules that send to a thread (main.ts sets it from the
   // Scheduler), for the done card's loose ends.
   schedulesFor?: (threadId: string) => Schedule[];
@@ -4102,6 +4111,7 @@ export class Runner {
       output: (o) => {
         if (cliHears(rt, gen) === 'stale') return;
         rt.lastOutputAt = this.clock.now();
+        this.noteOutput(st, o);
         try {
           this.onOutput(st, o, gen);
         } catch (e) {

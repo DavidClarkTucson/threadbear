@@ -165,6 +165,16 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    // A carried-on turn sat "running" for 20 hours with nothing on its card
+    // while the Mac slept with no network (11 Dec 2026): it says so now.
+    name: 'a turn the Mac slept through, then heard nothing from Claude',
+    shows: ['Checking the plug.', 'was asleep or paused for 20 hours', 'No word from Claude Code for 10 minutes'],
+    play: (p) => {
+      p.say('Checking the plug.');
+      p.sleptThenSilent();
+    },
+  },
+  {
     name: 'a decision card, with what each answer does and a pick',
     shows: ['Same thread or new?', 'One thread that moves', 'The old one is archived'],
     play: (p) => {

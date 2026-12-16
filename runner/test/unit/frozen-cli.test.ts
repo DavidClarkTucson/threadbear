@@ -8,6 +8,7 @@ import { makeHarness, tick } from '../helpers/fakes.ts';
 import { onlyOnWindows, skipOnWindows } from '../helpers/platform.ts';
 import { PATIENCE_MS } from '../helpers/patience.ts';
 import { nullLogger } from '../../src/log.ts';
+import { SilentTurns, SILENT_MS, SWEEP_MS as SILENT_SWEEP_MS, asleepText } from '../../src/silent-turns.ts';
 import { FrozenClis, QUIET_MS, STOP_AFTER_MS, SWEEP_MS, fileCallInSample, parseProcs, realProbe, sampleSandbox, type FrozenProbe, type Proc } from '../../src/frozen-cli.ts';
 
 class FakeProbe implements FrozenProbe {
@@ -122,6 +123,91 @@ test('stopping an interrupted turn kills a CLI known to be frozen, so the next m
   await tick();
   assert.equal(s.killed, true);
   assert.ok(!h.events(thread.id).some((e) => e.type === 'system.note' && /moving again/.test(String(e.text))));
+});
+
+// Silent turns (silent-turns.ts): a turn that hears nothing from its CLI,
+// as on 11 Dec 2026, when a carried-on turn sat "running" for 20 hours.
+function silentSetUp() {
+  const h = makeHarness();
+  // Swept by hand, as the timer would, a minute apart.
+  const check = new SilentTurns({ host: h.runner, clock: h.clock, log: nullLogger });
+  const { thread } = h.runner.create({ text: 'Can you see the new plug?', accountId: 'claude-3' });
+  const s = h.adapter.last;
+  s.init();
+  check.sweep();
+  const notes = () => h.events(thread.id).filter((e) => e.type === 'system.note').map((e) => String(e.text));
+  const summary = () => h.runner.list().find((t) => t.id === thread.id)!;
+  const wait = (ms: number) => {
+    for (let t = 0; t < ms; t += SILENT_SWEEP_MS) {
+      h.clock.advance(SILENT_SWEEP_MS);
+      check.sweep();
+    }
+  };
+  return { h, check, thread, s, notes, summary, wait };
+}
+
+test('a turn that hears nothing from its CLI for 10 minutes says so once, and the thread needs you', () => {
+  const { notes, summary, wait } = silentSetUp();
+  wait(SILENT_MS - SILENT_SWEEP_MS);
+  assert.deepEqual(notes(), []);
+  assert.equal(summary().needsYou, false);
+  wait(SILENT_SWEEP_MS);
+  assert.equal(notes().length, 1);
+  assert.match(notes()[0], /No word from Claude Code for 10 minutes/);
+  assert.match(notes()[0], /network may be down/);
+  assert.equal(summary().needsYou, true);
+  assert.equal(summary().status, 'running', 'still running: the CLI keeps trying');
+  wait(SILENT_MS);
+  assert.equal(notes().length, 1, 'said once');
+});
+
+test('a silent turn that hears from its CLI again leaves Needs you', () => {
+  const { s, summary, wait } = silentSetUp();
+  wait(SILENT_MS);
+  assert.equal(summary().needsYou, true);
+  s.delta('a', 'Back');
+  assert.equal(summary().needsYou, false);
+});
+
+test('a turn running a command is not silent, however long the command takes', () => {
+  const { s, notes, wait } = silentSetUp();
+  s.out({ kind: 'event', event: { type: 'tool.call', itemId: 't1', name: 'Bash', kind: 'command', title: 'npm run build', input: {} } });
+  wait(3 * SILENT_MS);
+  assert.deepEqual(notes(), []);
+  s.out({ kind: 'event', event: { type: 'tool.result', itemId: 't1', ok: true, text: 'built', truncated: false, images: [] } });
+  wait(SILENT_MS);
+  assert.equal(notes().length, 1, 'quiet again after the command, with nothing open');
+});
+
+test('a turn waiting on an approval is not silent', async () => {
+  const { h, s, notes, thread, wait } = silentSetUp();
+  const ac = new AbortController();
+  void s.sink.requestApproval({ name: 'Bash', title: 'ls', input: {}, canAlwaysAllow: true, signal: ac.signal });
+  await tick();
+  assert.equal(h.runner.list().find((t) => t.id === thread.id)!.status, 'waiting');
+  wait(2 * SILENT_MS);
+  assert.deepEqual(notes(), []);
+});
+
+test('waking from sleep: running turns say how long, and the sleep is not counted as silence', () => {
+  const { h, check, notes, wait } = silentSetUp();
+  // Twenty hours asleep: no timer fires until the machine wakes.
+  h.clock.advance(20 * 3_600_000);
+  check.sweep();
+  assert.deepEqual(notes(), [], 'an overdue sweep is the wake, not silence');
+  h.runner.machineWoke(asleepText('Davids-MacBook-Pro', 20 * 3_600_000));
+  assert.match(notes().at(-1)!, /^Davids-MacBook-Pro was asleep or paused for 20 hours during this turn/);
+  wait(SILENT_MS - SILENT_SWEEP_MS);
+  assert.equal(notes().length, 1, 'quiet counts from the wake');
+  wait(SILENT_SWEEP_MS);
+  assert.match(notes().at(-1)!, /No word from Claude Code for 10 minutes/);
+});
+
+test('waking from sleep says nothing in a thread with no turn going', () => {
+  const { h, s, notes } = silentSetUp();
+  s.result('completed');
+  h.runner.machineWoke(asleepText('mac-mini', 3_600_000));
+  assert.deepEqual(notes(), []);
 });
 
 // From the real sample on Bruce, 31 Oct 2026, with a live CLI's for contrast.

@@ -930,6 +930,31 @@ program, `Threadbear Runner.app`, for everything under it, CLI included, so
 answering once holds across CLI updates. Full Disk Access for that app stops
 the folder prompts altogether, which a Mac nobody sits at needs.
 
+### Silent turns
+
+A turn can also go quiet with nothing frozen. On 11 Dec 2026 a thread carried
+on after a restart while the Mac had no network: its CLI started, sent its
+first request and heard nothing, then the Mac slept. The thread said
+"running" for 20 hours with nothing on its card. A CLI retries a dead network
+by itself without a word, and its main thread sits in `kevent`, so frozen
+CLIs doesn't see it.
+
+So every minute the runner (silent-turns.ts) looks for turns, of any
+provider, whose CLI has said nothing for 10 minutes with no tool call open
+(a command, a subagent or a tool of any kind makes a turn quiet because of
+it), leaving out any waiting on an approval and any frozen CLIs has already
+told about. The thread gets a `system.note` saying there's been no word and
+the network may be down, once a turn, and goes in Needs you (`forceUnread`).
+The turn keeps running. The CLI's next output takes it out of Needs you, with
+no second note.
+
+A machine waking from sleep, or a box resumed, shows as the wall clock
+jumping (clock-jump.ts). After a pause of 5 minutes or more, each turn going
+gets a `system.note` saying the machine was asleep or paused and for how
+long, and quiet is counted from the wake, for this check and frozen CLIs
+alike. A sweep that comes long overdue is the wake itself, and looks at
+nothing.
+
 ### A dialog on a Mac's screen
 
 Frozen CLIs only sees a CLI stuck in its own turn. A prompt isn't always that.

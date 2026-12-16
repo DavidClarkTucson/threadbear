@@ -63,6 +63,17 @@ function localFs(): Set<number> | undefined {
   }
 }
 
+// Whether a look ahead can be taken of what's on p's filesystem (tests skip
+// where it can't: a Docker container's overlayfs, say).
+export function timesReliable(p: string): boolean {
+  const local = localFs();
+  try {
+    return !!local && local.has(Number(statfs(p).type));
+  } catch {
+    return false;
+  }
+}
+
 // What a look read, as checked again at Enter: each path's lstat and stat,
 // and each realpath it asked for with what it got.
 export type LookPrint = {

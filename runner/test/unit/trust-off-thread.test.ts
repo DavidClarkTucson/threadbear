@@ -12,13 +12,16 @@ import { SCAN_SHOWN_MS, codeOfUnhashedPatch } from '../../src/unhashed-scan.ts';
 import { execFileSync } from 'node:child_process';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
 import { until } from '../helpers/worktrees-git.ts';
+import { timesReliable } from '../../src/look-record.ts';
 
 // Windows has no FIFOs in folders (its named pipes live only under \\.\pipe\),
 // so a look there can't get stuck on one: Git Bash's mkfifo makes an
 // ordinary file that only MSYS treats as a pipe.
 const unixOnly = { skip: process.platform === 'win32' && 'no FIFOs in folders on Windows' };
 // look-record.ts takes no looks ahead on Windows (no ctime it can trust).
-const aheadOnly = { skip: process.platform === 'win32' && "looks aren't taken ahead on Windows" };
+const aheadOnly = {
+  skip: process.platform === 'win32' ? "looks aren't taken ahead on Windows" : !timesReliable(os.tmpdir()) && "looks aren't kept ahead on the temp folder's filesystem (overlayfs in Docker, say)",
+};
 
 function hooked(folder: string): string {
   fs.mkdirSync(path.join(folder, '.claude', 'hooks'), { recursive: true });

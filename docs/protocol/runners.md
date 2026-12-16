@@ -480,7 +480,12 @@ runner that's this one is the usual create.
   nothing can change it after), then shows an `approval.requested` in the
   asking thread named `threadbear.start_thread`, with the request as its
   `input`, and waits up to an hour, like `ask_secret`. A message from Mike
-  in that thread declines an unanswered card. Its thread row's card has no `options` and
+  in that thread declines an unanswered card. A card that closes unanswered
+  (the hour, or a restart) doesn't end the matter: the tool tells the agent
+  to end its turn with needs "you" and an ask to start it ("Ask again",
+  which calls `create_thread` again and brings the card back, or "Drop
+  it"), and `end_turn` refuses a card without needs "you" once that turn
+  (added 8 Dec 2026, after two of raven's requests sat unseen for days). Its thread row's card has no `options` and
   says to answer it on the Mac: the phone can't start it.
 - **The main Mac's app** draws that card from the request as filed
   (`requests.get` on its own runner), never from the card's words: who's

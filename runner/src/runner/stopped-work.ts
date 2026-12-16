@@ -1,11 +1,11 @@
-// Background work a restart stopped (shells, subagents) and frozen CLIs: telling the thread and carrying it on.
+// Background work a restart stopped (shells, subagents), frozen and silent CLIs, and sleep: telling the thread and carrying it on.
 // Part of the Runner (runner.ts), split out on 4 Nov 2026 as a plain move so a
 // fork's change to one area doesn't clash with another's. Each method's `this`
 // is the Runner; runner.ts puts them on its prototype.
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { BackgroundTask as ProtocolBackgroundTask } from '../protocol.ts';
-import type { BackgroundTask } from '../adapters/types.ts';
+import type { AdapterOutput, BackgroundTask } from '../adapters/types.ts';
 import type { ThreadState } from '../runner.ts';
 import { CARRY_ON_RESTART, STOPPED_CARRY_ON_MAX_AGE_MS, STOPPED_WORK_WAKES, STOPPED_WORK_WAKE_MAX_AGE_MS, stoppedWorkMessage } from './carry-on.ts';
 import { runningSession } from '../cli-session.ts';
@@ -142,10 +142,63 @@ export const stoppedWorkPart = {
       if (!turn || rt.deleted || !runningSession(rt) || rec.provider !== 'claude' || !rec.nativeSessionId) continue;
       if (turn.auto && !turn.cliStarted) continue;
       if (rec.status === 'waiting') continue;
-      const quietMs = now - Math.max(turn.startedAt, rt.lastOutputAt ?? 0);
+      const quietMs = now - Math.max(turn.startedAt, rt.lastOutputAt ?? 0, this.awakeSince);
       if (quietMs >= minMs) out.push({ threadId: rec.id, turnId: turn.turnId, sessionId: rec.nativeSessionId, quietMs });
     }
     return out;
+  },
+
+  // Turns whose CLI has said nothing for a while with no tool call open, not
+  // yet said so (silent-turns.ts). Not one waiting on Mike, or one the frozen
+  // CLI check has already said is stuck.
+  silentTurns(this: Runner, minMs: number): { threadId: string; turnId: string; provider?: string; quietMs: number }[] {
+    const now = this.clock.now();
+    const out: { threadId: string; turnId: string; provider?: string; quietMs: number }[] = [];
+    for (const { rec, rt } of this.threads.values()) {
+      const turn = rt.turn;
+      if (!turn || turn.local || turn.silentTold || rt.deleted || rt.frozen || !runningSession(rt)) continue;
+      if (turn.auto && !turn.cliStarted) continue;
+      if (rec.status === 'waiting' || turn.openTools?.size) continue;
+      const quietMs = now - Math.max(turn.startedAt, rt.lastOutputAt ?? 0, this.awakeSince);
+      if (quietMs >= minMs) out.push({ threadId: rec.id, turnId: turn.turnId, provider: rec.provider, quietMs });
+    }
+    return out;
+  },
+
+  turnSilent(this: Runner, threadId: string, turnId: string, text: string): void {
+    const st = this.threads.get(threadId);
+    const turn = st?.rt.turn;
+    if (!st || !turn || turn.turnId !== turnId || turn.silentTold) return;
+    turn.silentTold = true;
+    st.rec.forceUnread = true;
+    this.emit(st, { type: 'system.note', text }, turnId);
+    this.markDirty(st);
+  },
+
+  // Each CLI output, before it's handled: the tool calls a turn has open,
+  // and a silent turn that's heard from again leaving Needs you.
+  noteOutput(this: Runner, st: ThreadState, o: AdapterOutput): void {
+    const turn = st.rt.turn;
+    if (!turn) return;
+    if (o.kind === 'event' && o.event.type === 'tool.call') (turn.openTools ??= new Set()).add(o.event.itemId);
+    else if (o.kind === 'event' && o.event.type === 'tool.result') turn.openTools?.delete(o.event.itemId);
+    if (turn.silentTold) {
+      turn.silentTold = false;
+      st.rec.forceUnread = false;
+      this.markDirty(st);
+    }
+  },
+
+  // The machine slept or was paused (main.ts's ClockJumpWatch). Each turn
+  // going says so in text, as its card looked busy all along, and quiet is
+  // counted from now.
+  machineWoke(this: Runner, text: string): void {
+    this.awakeSince = this.clock.now();
+    for (const st of this.threads.values()) {
+      if (!st.rt.turn || st.rt.deleted || st.rt.turn.local) continue;
+      this.emit(st, { type: 'system.note', text }, st.rt.turn.turnId);
+      this.markDirty(st);
+    }
   },
 
   // Says so in the thread and puts it in Needs you, as the agent can't: a

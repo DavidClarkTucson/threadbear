@@ -755,6 +755,24 @@ export function deadEndNudged(events: PersistedEvent[]): boolean {
   return nudgedSince(events, DEAD_END_NUDGE);
 }
 
+// A create_thread whose start card on another runner closed unanswered this
+// turn (cross-runner.ts, unansweredStart): ending with anything but needs
+// "you" leaves the request where nobody sees it, as on 3 and 7 Dec 2026, when
+// raven's threads said "nothing was started" and the work sat for days.
+// Asked once a turn, as the user may already have said to drop it.
+export const START_UNANSWERED = 'Nothing was started yet: nobody answered the start card';
+const START_UNANSWERED_NUDGE = 'Not ended: a start card for a thread on another runner closed unanswered this turn, and this card leaves it where the user won\'t see it.';
+export function startUnansweredNudge(): string {
+  return `${START_UNANSWERED_NUDGE} End with needs "you" and an ask to start it, with options "Ask again" and "Drop it", as create_thread's answer said. If the user already said to drop it, call end_turn again as you were: this note comes once a turn.`;
+}
+export function startWentUnanswered(events: PersistedEvent[]): boolean {
+  const start = events.findLastIndex((e) => e.type === 'turn.started') + 1;
+  return events.slice(start).some((e) => e.type === 'tool.result' && typeof e.text === 'string' && isNudgeText(e.text, START_UNANSWERED));
+}
+export function startUnansweredNudged(events: PersistedEvent[]): boolean {
+  return nudgedSince(events, START_UNANSWERED_NUDGE);
+}
+
 // Work that another open thread owns, finished here and left in the inbox
 // anyway. On 3 and 4 Dec 2026 Mike opened such threads four times to say
 // "another thread is on this, archive it": an Omi sweep that had sent its
