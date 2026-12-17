@@ -797,7 +797,10 @@ in the data folder (`"full"`, `"ask"` or `"auto"`; none is Full access), so
 ask any thread to change it. It applies once the runner next restarts. The
 threads Threadbear starts by itself, to bring in Mike's releases or fix a
 failed update, start on it too, so on Ask before edits (or Auto on Codex,
-which asks before edits) they wait for you to allow what they need. Deleting
+which asks before edits) they wait for you to allow what they need. A
+bring-in thread asks for your go with a "Go: bring it in" answer on its card:
+picking it switches that thread to Full access, so the merge, the checks and
+the landing aren't stopped by the sandbox. Deleting
 a thread is one thing an agent always has to ask about, whatever the mode.
 
 An agent in Ask before edits or Auto can't give itself more room, with its tools or with `tb`: `tb` in a thread signs in with that thread's own key and gets what the thread can do, and anything more is refused with a pointer to the tool that can ask you on a card. Switching
@@ -3775,8 +3778,11 @@ GitHub login, only if you say Send. Never ask turns it off
 You don't have to remember to look. Every 5 days, if Mike has a release
 your copy doesn't have, Threadbear starts that thread for you: it reaches
 your inbox with what's new and one question, whether to go ahead, and runs
-nothing from the release before you answer. There's only ever one; if you leave it open,
-a newer release goes into the same thread. A release Mike marks important
+nothing from the release before you answer. It starts on your default mode;
+picking "Go: bring it in" on its card switches it to Full access for the rest.
+There's only ever one; if you leave it open,
+a newer release goes into the same thread (unless you already said go there:
+then the newer one starts a fresh thread, back on your default mode). A release Mike marks important
 (a security or data fix) starts one straight away. Change how often, or
 turn it off, in Settings (⌘,) > General > Updates from Mike.
 

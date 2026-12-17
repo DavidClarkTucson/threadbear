@@ -719,7 +719,12 @@ async function main(): Promise<void> {
   // Not in box mode: its spawn gate (spawn-gate.ts) holds processes on the
   // main thread only, and the look runs git.
   const trustWorker = box ? undefined : new TrustOffThread();
+  // Made below, once the updater is: its card's Go (bring-in.ts).
+  let bringInHolder: BringIn | undefined;
   runner = new Runner({
+    // The owner's pick of Go on the bring-in thread's card switches it to
+    // Full access before the turn it starts (bring-in.ts).
+    answered: (threadId, answers, card) => void bringInHolder?.answered(threadId, answers, card),
     // A box's one thread, and whether its restored worktree's setup must run
     // before any turn (runner/moves.ts setUpRestored).
     // A restored worktree's setup runs before any turn, on every start until it has (box.json's setUp).
@@ -1631,7 +1636,10 @@ async function main(): Promise<void> {
     send: (threadId, text) => void runner.send(threadId, text, [], { queue: true, notOwner: true, mikesAct: true }),
     // The app's Bring Them In and Let's Discuss titles (UpdatesPanel).
     openByHand: () => runner.list(['inbox', 'snoozed']).find((t) => /^(Bring in|Discuss) Mike's release /.test(t.title))?.id,
+    // The owner's pick, so the runner's own change, not an agent's.
+    goFull: (threadId) => void runner.update({ threadId, permissionMode: 'full' }),
   });
+  bringInHolder = bringIn;
   // A thread suggesting work when a login's week is about to go unused, and
   // the Usage panel's Find work for it (spare-week.ts). Only the main Mac's
   // runner looks by itself, so two runners don't both start one, and not

@@ -762,7 +762,8 @@ same checks as waiting for a thread. The first match stops the remaining checks.
   Mike's releases, fixing a failed update to main and rebuilding your
   changes to the old Mac app, all below, and a note about this Mac) start on that default too
   (`runner/src/own-threads.ts`); on Ask, or Codex's Auto, what they can't
-  do without a yes waits on a card for you.
+  do without a yes waits on a card for you. A bring-in thread is switched
+  to full access when you pick "Go: bring it in" on its card.
 - **Your phone and browser can drive the Mac.** A paired iPhone or a
   signed-in browser can start threads in any folder, send messages and
   answer approvals, through your Convex deployment (`runner/src/sync.ts`).

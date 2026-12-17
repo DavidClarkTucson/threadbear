@@ -6,12 +6,19 @@ every 5 days by default, or straight away for an important release), or
 someone asked you to bring in Mike's latest release. A thread the runner
 started works out the merge without checking anything out, tells them what
 the release brings and asks, and runs nothing from it until they say go
-(section 2). It runs on the
+(section 2). It starts on the
 install's default mode (`defaults.permissionMode` in `runner.json`, full
 access when it isn't set), so on Ask before edits, on Codex's Auto (which
 asks before edits and runs commands in a read-only sandbox), or when
 Claude's Auto classifier stops a step, that step waits for them on a card
-first: carry on with what you can and say what's waiting. Note that Claude's
+first: carry on with what you can and say what's waiting. Ask for the go
+on your end_turn card with an option labelled exactly `Go: bring it in`
+(`GO_OPTION` in `runner/src/bring-in.ts`). When they pick it, the runner
+switches the thread to Full access before the turn their answer starts, so
+sections 3 to 5 run outside the sandbox. Only that pick does it, not a go
+typed in their own words (put the card up again then), and a newer release
+after a go starts a fresh thread on the default mode. Bring Them In in the
+Updates panel starts its thread on Full access, as the owner clicked it. Note that Claude's
 Ask and Auto modes also run every shell command inside macOS's Seatbelt
 sandbox (to keep runner secrets and `.threadbear/` out of reach), and a
 command that fails inside that sandbox doesn't pop a Claude approval card:
@@ -118,7 +125,8 @@ own changes can fail one even where the merge is clean. Say that if a
 check the release added or changed (it's in `git --no-replace-objects diff --no-ext-diff --no-textconv main...<commit>`)
 fails on their code, you'll change their code the way it asks, never the
 check, and show them the diff when you land, so one go covers it. Then
-ask whether to go ahead. Nothing from it has run, and nothing has changed
+ask whether to go ahead, with `Go: bring it in` among the card's options
+(see the top of this doc). Nothing from it has run, and nothing has changed
 but git's objects.
 
 ## 4. Once they say go: merge, settle clashes, check
