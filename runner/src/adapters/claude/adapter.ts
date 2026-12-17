@@ -713,9 +713,9 @@ function sessionOptions(opts: StartSessionOptions, deps: ClaudeAdapterDeps, oneR
   };
   // Kept in step with ClaudeSession's own options (its constructor), which
   // also adds the sandbox; a ping refuses every tool, so it needs none.
-  if (opts.coordinator?.role === 'coordinator') options.tools = [...CLAUDE_COORDINATOR_BUILTINS];
-  const servers = deps.mcpServersFor?.(opts.threadId, { coordinator: opts.coordinator?.role === 'coordinator' });
+  const servers = deps.mcpServersFor?.(opts.threadId);
   if (servers && Object.keys(servers).length) options.mcpServers = servers;
+  if (servers?.threadbear_shared && deps.replaceGateway?.(opts.account.configDir, opts.cwd)) options.disallowedTools = ['mcp__connectors'];
   if (opts.model) options.model = opts.model;
   const effort = claudeEffort(opts.effort);
   if (effort) options.effort = effort;
