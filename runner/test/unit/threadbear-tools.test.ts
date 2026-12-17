@@ -1788,7 +1788,7 @@ test("end_turn asks once for needs \"you\" after a start card on another runner 
   toolCall(t2.s, 'c1', 'mcp__threadbear__create_thread', { runner: 'main', text: 'Fix it.' });
   t2.s.out({ kind: 'event', event: { type: 'tool.result', itemId: 'c1', ok: true, text: `${START_UNANSWERED} in 60 minutes.`, truncated: false, images: [] } });
   t2.s.text('m1', 'The start card went unanswered.');
-  const ask = { needs: 'you', asks: [{ question: 'Start a thread on main: Fix it?', options: [{ label: 'Ask again' }, { label: 'Drop it' }] }] };
+  const ask = { needs: 'you', asks: [{ question: 'Start a thread on main: Fix it?', options: [{ label: 'Ask again', does: 'I put the start card up again' }, { label: 'Drop it', does: 'Nothing is started' }] }] };
   toolCall(t2.s, 'e1', END_TURN, ask);
   assert.equal((await tools(h2, t2.thread.id, undefined, () => true).call('end_turn', ask)).error, false);
 });
