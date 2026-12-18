@@ -15,19 +15,17 @@ first: carry on with what you can and say what's waiting. Ask for the go
 on your end_turn card with an option labelled exactly `Go: bring it in`
 (`GO_OPTION` in `runner/src/bring-in.ts`). When they pick it, the runner
 switches the thread to Full access before the turn their answer starts, so
-sections 3 to 5 run outside the sandbox. Only that pick does it, not a go
+sections 3 to 5 run with no mode in the way. Only that pick does it, not a go
 typed in their own words (put the card up again then), and a newer release
 after a go starts a fresh thread on the default mode. Bring Them In in the
-Updates panel starts its thread on Full access, as the owner clicked it. Note that Claude's
-Ask and Auto modes also run every shell command inside macOS's Seatbelt
-sandbox (to keep runner secrets and `.threadbear/` out of reach), and a
-command that fails inside that sandbox doesn't pop a Claude approval card:
-full local `./check.sh` runs fail fast there, and `tb land` instead checks
-conflicts locally and puts up a Threadbear approval card to run the landing
-check and move `main` outside the sandbox. The preview in section 2 checks
+Updates panel starts its thread on Full access, as the owner clicked it.
+In Ask and Auto, `tb land` checks conflicts locally and puts up a
+Threadbear approval card to run the landing check and move `main` as the
+runner, and Claude's Auto classifier stops the agent reading the
+runner's keys or changing its data folder. The preview in section 2 checks
 the release in its temporary repository, so it can run without access to
 the runner's data folder. Applying the merge in section 4 still needs
-that folder. If the sandbox blocks it, report which step stopped and
+that folder. If something blocks it, report which step stopped and
 keep the prepared files for the owner. If they say they don't want
 these threads, or want them less often, change `releases.bringIn` in
 `runner.json` (a number of days, `"important"` or `"off"`).
@@ -235,12 +233,14 @@ use), and fix them if not.
 
 Then `./check.sh --all` runs every check (several minutes; up to ten for
 the app in a folder that has never built it). All of it must pass before
-you land. If this thread is below Full access (Claude's Ask or Auto shell
-sandbox), `./check.sh --all` stops at once when running locally without a
-check host because Seatbelt blocks nested `sandbox-exec`, `ps` and `ditto`:
-run any targeted checks you can with `--only`, and tell them that
-`./check.sh --all` needs Full access (which opens the sandbox from the next
-turn) or a check host. If they want to land with the repo's landing check
+you land. Threadbear doesn't sandbox a thread's shell, so on Claude it runs
+in any mode. It stops at once, when running locally without a check host,
+inside a macOS Seatbelt sandbox (a Codex turn below Full access, or Claude
+Code's own sandbox if they turned it on in their Claude settings), because
+Seatbelt blocks nested `sandbox-exec`, `ps` and `ditto`. Then run any
+targeted checks you can with `--only`, and tell them that `./check.sh --all`
+needs that sandbox gone (Full access on Codex, from the next turn, or
+Claude Code's sandbox turned off) or a check host. If they want to land with the repo's landing check
 (`./check.sh --quick --fresh`) instead, run `tb land --full` in the
 foreground (so the turn stays open while they answer the approval card;
 if the release changed `.threadbear/` patch files, ask them to click the
