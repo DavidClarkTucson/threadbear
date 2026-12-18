@@ -1994,6 +1994,12 @@ reaches changes, or you move the schedule to another folder, it doesn't
 run until the same check is passed to the schedule again (ask a thread to
 pass it), and the thread is told once. Changing a schedule's words, time or
 folder in the app never approves its check.
+A check added from a thread that asks first (Ask or Auto) may run only
+plain programs Threadbear can follow, and `aws` for a call that only reads:
+describe-, list- and get- calls and waits, never one that prints secrets,
+reads a file or names the production profile. If the `aws` it finds
+changes (an update, or a wrapper of yours), the check waits to be approved
+again.
 
 If you run Threadbear on more than one Mac (or on a Linux server as well,
 INSTALL.md section 6), a schedule that starts a new

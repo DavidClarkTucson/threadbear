@@ -357,7 +357,13 @@ program on PATH for a check a thread that asks first wants approved on a
 card unless it's one a Claude Code hook may run (the hook's strict follow,
 `checkCardProblem`: a program handed a data file can run it as code by its
 own rules, `git -c alias.x='!sh data.txt' x`, `sqlite3 :memory: '.read
-data.txt'`, `apply`; an owner's check isn't held to that, and the digest
+data.txt'`, `apply`; `aws` only for a call that only reads, `awsReads`:
+`describe-`, `list-` and `get-` calls and `wait`, every word known now,
+none in `AWS_SECRET_CALLS` nor ssm's with `--with-decryption`, no
+`file://`, input file, other endpoint or certificates, not a profile or
+account in `AWS_REFUSED_PROFILES` and `AWS_REFUSED_WORDS`, and nothing in
+its environment the check sets, exports or hands it, while what it could
+write goes to the write rules; an owner's check isn't held to that, and the digest
 doesn't change; `case` and `[[ ]]`, bare and at the command's start, are
 the shell's own and run nothing, `[[` only in a script bash, zsh or ksh runs
 (by its `#!` or by name: dash, a Linux `sh`, runs a program called `[[`),
