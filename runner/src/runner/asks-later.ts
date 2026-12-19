@@ -434,9 +434,14 @@ export const asksLaterPart = {
     }
   },
 
-  // After a restart the cards are gone, but the questions aren't.
+  // After a restart the cards are gone, but the questions aren't. Called as
+  // the runner starts, so a file it can't read is logged, never thrown.
   repostLaterAsks(this: Runner): void {
-    for (const ask of readAsksLater(this.cfg.home).asks) if (ask.status === 'open') this.postLaterAsk(ask);
+    try {
+      for (const ask of readAsksLater(this.cfg.home).asks) if (ask.status === 'open') this.postLaterAsk(ask);
+    } catch (e) {
+      this.log.warn('asks later: could not put the open questions back', { error: String(e) });
+    }
   },
 };
 
