@@ -1531,6 +1531,38 @@ impl DockView {
                         .on_click(move |_, _, cx| m3.update(cx, |m, cx| m.close(&p3, cx))),
                 );
             }
+            if tabbed {
+                // Only tabs on show that can close: one that's stepped
+                // aside (not available) is left alone.
+                let can_close = |p: &str| content.available(p, cx) && content.closable(p, cx);
+                let layout = &model.read(cx).controller.layout;
+                let others = layout.tabs_to_close(&panel, true, &can_close);
+                let all = layout.tabs_to_close(&panel, false, &can_close);
+                // Under Close <title>, or on a line of their own without it.
+                if !content.closable(&panel, cx) && !others.is_empty() {
+                    menu = menu.separator();
+                }
+                if !others.is_empty() {
+                    let m4 = model.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("Close Other Tabs")
+                            .icon(Icon::new(Lucide::Close))
+                            .on_click(move |_, _, cx| {
+                                m4.update(cx, |m, cx| m.close_many(&others, cx))
+                            }),
+                    );
+                }
+                if all.len() > 1 {
+                    let m5 = model.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("Close All Tabs")
+                            .icon(Icon::new(Lucide::Close))
+                            .on_click(move |_, _, cx| {
+                                m5.update(cx, |m, cx| m.close_many(&all, cx))
+                            }),
+                    );
+                }
+            }
             menu
         }
     }

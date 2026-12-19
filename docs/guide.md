@@ -1369,6 +1369,8 @@ pointer and shows where it will go when you let go:
 
 Escape, or letting go anywhere else, puts it back where it was. Drag the
 line between two panels to resize them, and click × on a tab to close it.
+Right-click a tab for Close Other Tabs, which closes the rest of its group
+and keeps that one, or Close All Tabs. Panels that can't be closed stay.
 Right-click a title for Hide Title, which leaves the panel without a bar
 while it's on its own; a thin strip along its top still lets you drag it.
 

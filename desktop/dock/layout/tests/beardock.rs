@@ -1166,3 +1166,42 @@ fn widening_to_half_window_works_on_wide_and_ultrawide_docks() {
     assert!(c.restore_width(&w));
     assert!(near(&fractions(&c, "root"), &[0.25, 0.5, 0.25]));
 }
+
+#[test]
+fn closeOtherTabsAndCloseAllTabsLeaveWhatCantClose() {
+    let mut c = DockController::new(layout(h(
+        "root",
+        vec![
+            g("list", &["threads"]),
+            gs(
+                "side",
+                &["highlights", "files", "usage", "patches"],
+                "files",
+            ),
+        ],
+        &[0.3, 0.7],
+    )));
+    // Usage can't close; Patches has stepped aside (not showing).
+    let closable = |p: &str| p != "usage" && p != "patches";
+    let l = &c.layout;
+    assert_eq!(
+        l.tabs_to_close("files", true, &closable),
+        vec!["highlights".to_string()]
+    );
+    assert_eq!(
+        l.tabs_to_close("files", false, &closable),
+        vec!["highlights".to_string(), "files".to_string()]
+    );
+    assert!(l.tabs_to_close("threads", true, &closable).is_empty());
+    for p in l.tabs_to_close("files", true, &closable) {
+        c.close(&p);
+    }
+    assert_eq!(
+        c.layout.group_containing("files").unwrap().panels,
+        vec![
+            "files".to_string(),
+            "usage".to_string(),
+            "patches".to_string()
+        ]
+    );
+}
