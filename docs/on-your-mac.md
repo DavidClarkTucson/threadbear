@@ -1711,10 +1711,10 @@ output cannot renew image work. Rejected oversized output imports no images.
 - The GPUI app's setup cards, the first time it opens (or from Help > Set
   Up Threadbear): which account GitHub's CLI is signed in as, by running
   `gh auth status` once, and nothing else of `gh`'s. Add on its Your agents
-  card makes an empty `accounts/claude-N` folder in the data folder and
-  opens Terminal on `claude auth login` there, as the guide's way of adding
-  a login does; a folder that was never signed in to is taken away again
-  when the cards close (`desktop/gpui/src/hello.rs`).
+  card, and Add a Claude account in Usage, make an empty `accounts/claude-N`
+  folder in the data folder and open Terminal on `claude auth login` there.
+  On Cancel, or after 15 minutes, the folder is deleted if its `.claude.json`
+  has no account in it (`desktop/gpui/src/hello.rs`).
 - Your first name, from your Mac account's full name (`id -F`), so its
   agents know what to call you (`runner/src/user-name.ts`). It stays in
   the instructions your own threads get.
