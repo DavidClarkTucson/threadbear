@@ -1,11 +1,13 @@
 // Cache pings for threads waiting on you (cache-keepalive.ts says which and
 // when; the adapter's pingCache sends one). A part of the Runner like the
 // others in this folder: each method's `this` is the Runner, and runner.ts
-// puts them on its prototype. main.ts calls keepWarmTick once a minute.
+// puts them on its prototype. main.ts starts the timer (startKeepWarm).
 import path from 'node:path';
 import type { Runner, ThreadState } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { CachePing } from '../adapters/types.ts';
+import type { Logger } from '../log.ts';
+import type { TokenTally } from '../token-tally.ts';
 import { keepAliveConfig, pingPlan, type KeepWarmThread } from '../cache-keepalive.ts';
 import { claudeOptions, claudeSettingsWithoutCommands } from '../claude-trust.ts';
 import { paths, readRunnerJson } from '../config.ts';
@@ -124,3 +126,25 @@ export const keepWarmPart = {
 };
 
 export type KeepWarmPart = RunnerPart<typeof keepWarmPart>;
+
+// The pings' timer, once a minute from main.ts. Their tokens go in the Usage
+// panel's hours (`tally`), as they leave no transcript for the tally to read.
+// Nothing while `paused` (a draining runner: the one that took over has the
+// threads), nor while the last minute's pings are still going. Returns the
+// stop.
+export function startKeepWarm(runner: Runner, o: { tally: TokenTally; log: Logger; paused: () => boolean }): () => void {
+  let warming = false;
+  const timer = setInterval(() => {
+    if (warming || o.paused()) return;
+    warming = true;
+    runner
+      .keepWarmTick()
+      .then((sent) => {
+        for (const s of sent) if (s.ping.ok) o.tally.addCall(s.accountId, s.at, [s.ping.inputTokens, s.ping.outputTokens, s.ping.cacheReadTokens, s.ping.cacheWriteTokens]);
+      })
+      .catch((e: unknown) => o.log.warn('cache pings failed', { error: String(e) }))
+      .finally(() => (warming = false));
+  }, 60_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}

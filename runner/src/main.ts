@@ -47,6 +47,7 @@ import { Scheduler, scheduleMethods } from './schedules.ts';
 import { StuckJobs } from './stuck-jobs.ts';
 import { FrozenClis } from './frozen-cli.ts';
 import { SilentTurns, WAKE_NOTE_MS, asleepText } from './silent-turns.ts';
+import { startKeepWarm } from './runner/keep-warm.ts';
 import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
@@ -1188,24 +1189,8 @@ async function main(): Promise<void> {
   // A build of main counts as work: left alone overnight, the Mac slept
   // through its tests three times and kept the runner off main (27 Dec).
   const keepAwake = new KeepAwake({ busy: () => runner.workingThreads() + (updaterReady && updater.building() ? 1 : 0), on: () => cfg.keepAwake, clock: realClock, log });
-  keepAwake.start();
-  // Cache pings for big threads waiting on you (cache-keepalive.ts), checked
-  // once a minute; their tokens go in the Usage panel's hours, as they
-  // leave no transcript for the tally to read. Not while draining: the
-  // runner that took over has the threads.
-  let warming = false;
-  const keepWarm = setInterval(() => {
-    if (warming || draining) return;
-    warming = true;
-    runner
-      .keepWarmTick()
-      .then((sent) => {
-        for (const s of sent) if (s.ping.ok) tally.addCall(s.accountId, s.at, [s.ping.inputTokens, s.ping.outputTokens, s.ping.cacheReadTokens, s.ping.cacheWriteTokens]);
-      })
-      .catch((e: unknown) => log.warn('cache pings failed', { error: String(e) }))
-      .finally(() => (warming = false));
-  }, 60_000);
-  keepWarm.unref();
+  // David Clark's fork: cache pings for big threads waiting on you (keep-warm.ts).
+  const stopKeepWarm = startKeepWarm(runner, { tally, log, paused: () => draining });
   // A dialog waiting on this Mac's screen says so, from the installed runner
   // only: a dev runner's Mac is the one you're sat at, and a throwaway data
   // dir shouldn't get a thread about it. THREADBEAR_MAC_SCREEN=on to try it
@@ -3442,7 +3427,7 @@ async function main(): Promise<void> {
     silentTurns.stop();
     macScreen?.stop();
     keepAwake.stop();
-    clearInterval(keepWarm);
+    stopKeepWarm();
     connectors.stop();
     await shared.stop().catch(() => log.warn('Shared connectors did not shut down cleanly'));
     projects.stop();

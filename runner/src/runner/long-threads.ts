@@ -1,4 +1,4 @@
-// Long threads (docs/protocol.md, "Long threads"): Continue in a new thread,
+// Long threads (docs/protocol/fork.md, "Long threads"): Continue in a new thread,
 // and the context count dropped after a /compact. The thresholds and the
 // handoff's words are in ../context-nudge.ts. A part of the Runner
 // (runner.ts) like the others here, kept in one file of its own so it stays

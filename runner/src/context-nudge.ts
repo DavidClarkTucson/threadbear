@@ -1,4 +1,4 @@
-// Long threads (docs/protocol.md, "Long threads"): when a thread's
+// Long threads (docs/protocol/fork.md, "Long threads"): when a thread's
 // conversation has got long enough to suggest compacting it or carrying on
 // in a new thread. Every model call re-reads the whole history, so one
 // thread at ~380K tokens of context spent about 30M cache-read tokens in an

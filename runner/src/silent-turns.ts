@@ -3,7 +3,7 @@ import type { Logger } from './log.ts';
 import { cliName, providerName } from './providers.ts';
 
 // A turn whose CLI has gone quiet with no command running (docs/protocol/
-// updates.md, "Silent turns"). On 11 Dec 2026 a thread carried on after a
+// fork.md, "Silent turns"). On 11 Dec 2026 a thread carried on after a
 // restart while the Mac's network was down: its CLI started, sent its first
 // request and heard nothing, then the Mac slept. The thread said "running"
 // for 20 hours with nothing on its card. The CLI retries a dead network by

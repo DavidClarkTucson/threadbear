@@ -1,4 +1,4 @@
-// Long threads (docs/protocol.md, "Long threads"): the thresholds, the
+// Long threads (docs/protocol/fork.md, "Long threads"): the thresholds, the
 // count dropped after /compact, and Continue in a new thread's handoff.
 // Fake adapters (fakes.ts).
 import { test } from 'node:test';
