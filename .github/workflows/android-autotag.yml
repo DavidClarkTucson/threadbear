@@ -1,0 +1,41 @@
+# Fork-only: builds David's signed Android app without anyone pushing a tag.
+# Each morning, if main has moved on since the last release/* tag, tag main's
+# HEAD release/YYYY-MM-DD and start android.yml on that tag (a tag pushed
+# with GITHUB_TOKEN doesn't trigger workflows itself, so it's dispatched).
+# Mike's repo never runs this; the fork only with vars.ANDROID_RELEASE on.
+name: Android autotag
+
+on:
+  schedule:
+    - cron: '0 13 * * *'   # 6am Tucson
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tag:
+    if: github.repository != 'mikecann/threadbear' && vars.ANDROID_RELEASE == 'on'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Tag main and start the Android build
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none --branch main "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" repo
+          cd repo
+          head=$(git rev-parse HEAD)
+          if git tag --points-at "$head" | grep -q '^release/'; then
+            echo "main ($head) already has a release tag; nothing to do"
+            exit 0
+          fi
+          tag="release/$(date -u +%F)"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag is already used by another commit; skipping today"
+            exit 0
+          fi
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            tag -a "$tag
