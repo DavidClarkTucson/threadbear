@@ -36,7 +36,7 @@ import type { RunnerPart } from './part.ts';
 import type { EventBody, Question } from '../protocol.ts';
 import type { QuestionAnswer, ToolApprovalAnswer } from '../adapters/types.ts';
 import { remoteCardShowsAll } from '../tools.ts';
-import type { CardForReview } from './card-review.ts';
+import { NEVER_REVIEWED, type CardForReview, type CardVerdict } from './card-review.ts';
 
 export const INBOX_TITLE = 'Permission requests';
 const FILE = 'asks-later.json';
@@ -251,14 +251,42 @@ function writeAsksLater(home: string, f: AsksLaterFile): void {
 
 // ---- The runner side ------------------------------------------------------
 
+// A card can become a saved rule when it offers Always allow, and isn't one
+// the reviewer never judges (NEVER_REVIEWED): those are always the user's.
+function savable(card: LaterCard): boolean {
+  return Boolean(card.savable) && !NEVER_REVIEWED.has(card.name);
+}
+type LaterCard = CardForReview & { savable?: boolean };
+
 export const asksLaterPart = {
   asksLaterOn(this: Runner, st: ThreadState): boolean {
     return st.rec.permissionMode === 'auto' && st.rec.provider === 'claude';
   },
 
+  // approvals.ts's reviewThenCard calls these two, before and after the card
+  // reviewer, so the fork's logic stays out of Mike's code there.
+  // Before: a call the user already allowed goes ahead, with a note saying so.
+  allowedBeforeReview(this: Runner, st: ThreadState, card: LaterCard): ToolApprovalAnswer | undefined {
+    const earlier = this.allowedEarlier(st, card);
+    if (!earlier) return undefined;
+    this.emit(st, { type: 'system.note', text: earlier }, st.rt.turn?.turnId);
+    return { decision: 'allow' };
+  },
+
+  // After: a card the reviewer didn't allow is refused, and its question waits
+  // in Permission requests. Not when it was switched out of Auto meanwhile
+  // (stale, or not Auto now), nor for a card the reviewer never judges
+  // (NEVER_REVIEWED: steering a thread with more access, lasting permissions)
+  // or couldn't judge (timed out or failed, `missed`): those are the user's, now.
+  // `left` is the verdict approvals.ts hands the user, if any.
+  parkForLater(this: Runner, st: ThreadState, card: LaterCard, verdict: CardVerdict, stale: boolean, left: Extract<CardVerdict, { allow: false }> | undefined): ToolApprovalAnswer | undefined {
+    if (verdict.allow || stale || left?.missed || NEVER_REVIEWED.has(card.name) || !this.asksLaterOn(st)) return undefined;
+    return this.blockForLater(st, card, left?.why);
+  },
+
   // Before the reviewer: a call the user already allowed, once or always.
   // Returns the note for the transcript, or nothing.
-  allowedEarlier(this: Runner, st: ThreadState, card: CardForReview & { savable?: boolean }): string | undefined {
+  allowedEarlier(this: Runner, st: ThreadState, card: LaterCard): string | undefined {
     const home = this.cfg.home;
     const f = readAsksLater(home);
     const now = this.clock.now();
@@ -270,14 +298,14 @@ export const asksLaterPart = {
       writeAsksLater(home, f);
       if (used) return `Allowed once, as you said in ${INBOX_TITLE}: ${card.title}`;
     }
-    if (!card.savable) return undefined;
+    if (!savable(card)) return undefined;
     const folder = ruleFolder(st);
     const rule = f.rules.find((r) => r.folder === folder && ruleMatches(r.rule, card.name, card.input));
     return rule ? `Allowed by your rule ${rule.rule}: ${card.title}` : undefined;
   },
 
   // In place of the card: refuse, and leave the question for later.
-  blockForLater(this: Runner, st: ThreadState, card: CardForReview & { savable?: boolean }, why: string | undefined): ToolApprovalAnswer {
+  blockForLater(this: Runner, st: ThreadState, card: LaterCard, why: string | undefined): ToolApprovalAnswer {
     const home = this.cfg.home;
     const f = readAsksLater(home);
     const key = onceKey(card.name, card.input);
@@ -292,9 +320,9 @@ export const asksLaterPart = {
       title: card.title,
       shown: shownInput(card.name, card.input),
       ...(why ? { why } : {}),
-      rules: card.savable ? candidateRules(card.name, card.input) : [],
+      rules: savable(card) ? candidateRules(card.name, card.input) : [],
       key,
-      macOnly: !card.savable || !remoteCardShowsAll(card.name, card.input, st.rec.cwd, card.title),
+      macOnly: !savable(card) || !remoteCardShowsAll(card.name, card.input, st.rec.cwd, card.title),
       at: this.clock.now(),
       status: 'open',
     };

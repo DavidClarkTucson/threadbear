@@ -15,7 +15,7 @@ import { SECRET_TIMEOUT_DEFAULT_MIN, SECRET_TIMEOUT_MAX_MIN, type SecretFiles } 
 import { START_CARD, type RequestAnswer } from '../cross-runner.ts';
 import { noAppToAllow } from '../app-seen.ts';
 import { REMOTE_ALLOW_REFUSED, remoteCardShowsAll } from '../tools.ts';
-import { NEVER_REVIEWED, reviewCard, reviewerLeftIt, reviewerMissedIt, reviewsCards, type CardForReview, type CardVerdict } from './card-review.ts';
+import { reviewCard, reviewerLeftIt, reviewerMissedIt, reviewsCards, type CardForReview, type CardVerdict } from './card-review.ts';
 import { cliHears } from '../cli-session.ts';
 import { heldMode } from './outside.ts';
 
@@ -185,7 +185,7 @@ export const approvalsPart = {
     if (req.name !== 'ExitPlanMode' && !req.noReview && reviewsCards(this, st)) {
       const title = approvalTitle(req.name, req.input, (q) => this.findThread(q)) ?? req.title;
       // savable: a call whose card offers Always allow can be a saved rule (asks-later.ts).
-      return this.reviewThenCard(st, gen, { name: req.name, title, input: req.wholeInput ?? req.input, savable: req.canAlwaysAllow && !NEVER_REVIEWED.has(req.name) }, req.signal, () => this.approvalCard(st, req), Boolean(req.toolUseId), Boolean(req.fullAllows));
+      return this.reviewThenCard(st, gen, { name: req.name, title, input: req.wholeInput ?? req.input, savable: req.canAlwaysAllow }, req.signal, () => this.approvalCard(st, req), Boolean(req.toolUseId), Boolean(req.fullAllows));
     }
     return this.approvalCard(st, req);
   },
@@ -195,14 +195,10 @@ export const approvalsPart = {
   // `show` puts the card up for Mike, after a note with the reviewer's reason.
   async reviewThenCard(this: Runner, st: ThreadState, gen: number, card: CardForReview & { savable?: boolean }, signal: AbortSignal | undefined, show: () => Promise<ToolApprovalAnswer>, main = true, fullAllows = false): Promise<ToolApprovalAnswer> {
     const { rt } = st;
-    // Ask me later (asks-later.ts): what the user allowed earlier goes ahead
-    // without the reviewer.
+    // Ask me later (asks-later.ts): what the user allowed earlier goes ahead.
     const later = this.asksLaterOn(st);
-    const earlier = later ? this.allowedEarlier(st, card) : undefined;
-    if (earlier) {
-      this.emit(st, { type: 'system.note', text: earlier }, rt.turn?.turnId);
-      return { decision: 'allow' };
-    }
+    const allowed = later ? this.allowedBeforeReview(st, card) : undefined;
+    if (allowed) return allowed;
     // Settled at once by Stop, the turn ending or Mike writing (expireApprovals,
     // send), as a card would be, without waiting for the model.
     // `settled` is kept as well as raced: a verdict ready in the same tick
@@ -244,10 +240,8 @@ export const approvalsPart = {
     const left = verdict.allow || entry.stale || !reviewsCards(this, st) ? undefined : verdict;
     const why = left?.why;
     // Ask me later: refused now, and the question waits in Permission requests.
-    // Not a card the reviewer never judges (NEVER_REVIEWED: steering a thread
-    // with more access, lasting permissions), nor one it couldn't judge (timed
-    // out or failed, `missed`): those are the user's, now.
-    if (later && !verdict.allow && !entry.stale && !left?.missed && !NEVER_REVIEWED.has(card.name) && this.asksLaterOn(st)) return this.blockForLater(st, card, why);
+    const parked = later ? this.parkForLater(st, card, verdict, Boolean(entry.stale), left) : undefined;
+    if (parked) return parked;
     if (!why) {
       if (!left?.missed) return show();
       // It timed out or failed: said plainly, so the card doesn't read as one it doubted.
