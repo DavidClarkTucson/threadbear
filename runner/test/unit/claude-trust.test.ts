@@ -11,7 +11,7 @@ import { checkSummary } from '../helpers/protocol-check.ts';
 import { claudeCommands, claudeCommandsKinds, claudeOptions, claudeSettingsWithoutCommands, CLAUDE_PATCH_ID, indexOddity, setContainerWalkForTests, setMaxWalkForTests } from '../../src/claude-trust.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { aheadFails, lookAhead, type AheadLook } from '../../src/look-ahead.ts';
-import { RACY_MS, setRacyMsForTests, timesReliable } from '../../src/look-record.ts';
+import { aheadFsWhy, RACY_MS, setRacyMsForTests } from '../../src/look-record.ts';
 import { noFifoReads } from '../../src/no-fifo-reads.ts';
 import { trustedSettings, untrustedSettings } from '../../src/adapters/claude/adapter.ts';
 
@@ -1314,10 +1314,10 @@ const unset = (dir: string, key: string) => {
 };
 // Links, chmod and a git checkout of their own: the look ahead is off on
 // Windows anyway (look-record.ts).
-const AHEAD_UNIX = skipOnWindows('looks are never taken ahead on Windows');
-// Tests that need a look kept: none is on a filesystem whose times can't be
-// relied on, as the temp folder is in a Docker container (overlayfs).
-const AHEAD_KEPT = AHEAD_UNIX.skip ? AHEAD_UNIX : { skip: !timesReliable(os.tmpdir()) && "looks aren't kept ahead on the temp folder's filesystem" };
+// And not where the root's or the temp folder's filesystem has no times to trust (overlayfs in Docker).
+const AHEAD_UNIX = { skip: aheadFsWhy('/') ?? aheadFsWhy(os.tmpdir()) ?? false };
+// Tests that need a look kept (local main's name for it, 8 Dec 2026).
+const AHEAD_KEPT = AHEAD_UNIX;
 
 function withoutRacy(t: { after: (fn: () => void) => void }): void {
   const was = RACY_MS;

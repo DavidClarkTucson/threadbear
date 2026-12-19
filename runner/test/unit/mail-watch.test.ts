@@ -1951,8 +1951,12 @@ test('mailWatch runner: with the hold off, a turn that read an email passes noth
 // What the watcher runs and acts on, pinned (mail-pins.ts): a change is
 // taken when it's Mike's or a Full access thread's, and held when it was
 // made while a thread below Full access was running.
-// Long enough for a ctime to fall past the tests' slack.
-const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+// The slack the tests tell times apart by. A file's ctime comes from the
+// kernel's coarse clock, a tick behind Date.now() (4 ms and more on a busy
+// Linux box, on overlayfs), so it's well past that.
+const SLACK = 40;
+// Long enough for a ctime to fall past the tests' slack, behind as it may be.
+const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3 * SLACK);
 function pinned(opts: { decisions?: string } = {}) {
   const home = tmpDir();
   const userHome = tmpDir();
@@ -1966,8 +1970,8 @@ function pinned(opts: { decisions?: string } = {}) {
   fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ mailWatch: { command: `/usr/bin/python3 -I ${script}`, decisions: [decisions] } }));
   // The restricted windows (runner.restrictedExposure): open ones count from their start.
   const windows: [number, number | undefined][] = [];
-  const restricted = { covers: (t: number) => windows.some(([s, e]) => t >= s - 5 && (e === undefined || t <= e + 5)) };
-  const pins = new MailPins({ home, userHome, restricted, envPath: '', slackMs: 5 });
+  const restricted = { covers: (t: number) => windows.some(([s, e]) => t >= s - SLACK && (e === undefined || t <= e + SLACK)) };
+  const pins = new MailPins({ home, userHome, restricted, envPath: '', slackMs: SLACK });
   const below = () => {
     pause();
     const w: [number, number | undefined] = [Date.now(), undefined];
