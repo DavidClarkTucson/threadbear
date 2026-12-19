@@ -18,11 +18,23 @@
 //
 // The timer starts the first time this runs, so turning it on (or bringing
 // in the release that has it) doesn't start a thread straight away.
+//
+// The thread starts on the install's default mode (own-threads.ts): before
+// the owner's go it only reads the release, and Auto's checks stay on that.
+// After it, the merge (scripts/merge-prepared.sh writes under the runner's
+// data folder) and ./check.sh --all can't run in Auto's sandbox, so the
+// owner's pick of Go on its card switches the thread to Full access before
+// the turn it starts (David's fork, 17 Dec 2026: thread 6a139cd5 stopped
+// there and he had to switch it by hand). Only a pick on the card counts,
+// as with full sync's question: answers come only from the owner's apps
+// (rpc-gate.ts takes an agent's out), never typed words another thread
+// could send.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Clock } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { UpstreamRelease, UpstreamStatus } from './upstream.ts';
+import type { Ask, AskAnswer } from './protocol.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
 
 export const DEFAULT_BRING_IN_DAYS = 5;
@@ -47,7 +59,21 @@ type State = {
   tag?: string;
   // Important commits already acted on, so each starts at most one thread.
   important?: string[];
+  // The thread the owner said go in, and so switched to Full access: a
+  // newer release starts a thread of its own rather than going to it, so
+  // the next preview is back on the default mode.
+  wentFull?: string;
 };
+
+// The option the thread's go ask offers, word for word: picking it switches
+// the thread to Full access.
+export const GO_OPTION = 'Go: bring it in';
+
+// Whether the owner's answers pick Go on an ask of the open card offering it.
+export function pickedGo(answers: AskAnswer[] | undefined, card: Ask[] | undefined): boolean {
+  if (!answers?.length || !card?.length) return false;
+  return answers.some((a) => a.answer === GO_OPTION && card.some((k) => k.action === a.action && (k.options ?? []).includes(GO_OPTION)));
+}
 
 export type BringInDeps = {
   home: string;
@@ -63,6 +89,8 @@ export type BringInDeps = {
   // A Bring Them In or Let's Discuss thread someone started themselves
   // that's still open, so the timer doesn't start a second one beside it.
   openByHand?: () => string | undefined;
+  // Switches the thread to Full access, as the owner's own pick.
+  goFull: (threadId: string) => void;
 };
 
 export class BringIn {
@@ -110,11 +138,11 @@ export class BringIn {
     if (!due) return 'waiting';
 
     const important = [...seen, ...fresh.map((i) => i.commit)];
-    if (!(s.threadId && this.deps.open(s.threadId))) {
+    if (!(s.threadId && s.threadId !== s.wentFull && this.deps.open(s.threadId))) {
       const byHand = this.deps.openByHand?.();
       if (byHand) s = { ...s, threadId: byHand, tag: undefined };
     }
-    if (s.threadId && this.deps.open(s.threadId)) {
+    if (s.threadId && s.threadId !== s.wentFull && this.deps.open(s.threadId)) {
       // Already asked about this release: nothing new to say.
       if (s.tag === r.tag && !fresh.length) return 'waiting';
       this.deps.send(s.threadId, followUp(r, fresh));
@@ -126,6 +154,18 @@ export class BringIn {
     this.write({ since: new Date(now).toISOString(), threadId, tag: r.tag, important });
     this.deps.log.info('started a thread to bring in a release', { threadId, tag: r.tag, important: fresh.length });
     return 'started';
+  }
+
+  // A message of the owner's that answers a card (runner.ts `answered`):
+  // Go on the bring-in thread's card switches it to Full access, before the
+  // turn the message starts.
+  answered(threadId: string, answers: AskAnswer[], card: Ask[] | undefined): boolean {
+    const s = this.read();
+    if (!s?.threadId || s.threadId !== threadId || !pickedGo(answers, card)) return false;
+    this.deps.goFull(threadId);
+    this.write({ ...s, wentFull: threadId });
+    this.deps.log.info('switched the bring-in thread to Full access on the go', { threadId });
+    return true;
   }
 }
 
@@ -163,12 +203,12 @@ function firstMessage(r: UpstreamRelease, fresh: { why: string }[], setting: Bri
   const how = setting === 'important'
     ? 'This runner only starts these for releases Mike marks important'
     : `This runner starts one of these every ${setting} day${setting === 1 ? '' : 's'} when there's a release waiting`;
-  return `Mike's release ${r.tag} has ${changes(r)} this copy doesn't have yet. ${why}Bring it in: follow docs/bringing-in-updates.md. Work out the merge of its commit ${r.commit} (the one its signature was checked for) with scripts/merge-preview.sh, without checking anything out, then tell me in a few lines what it brings and how you'd settle anything that clashes with my changes, and ask. Run nothing from it until I say go: don't check it out, install, build or run its checks or tests (no ./check.sh, no npm ci). Once I say go, merge it in this thread's worktree, run the checks and land. This thread runs on this install's default mode, so a step that mode asks about waits for my yes on a card. If it clashes in a way you can't settle, ask me which I'd rather have.
+  return `Mike's release ${r.tag} has ${changes(r)} this copy doesn't have yet. ${why}Bring it in: follow docs/bringing-in-updates.md. Work out the merge of its commit ${r.commit} (the one its signature was checked for) with scripts/merge-preview.sh, without checking anything out, then tell me in a few lines what it brings and how you'd settle anything that clashes with my changes, and ask. Run nothing from it until I say go: don't check it out, install, build or run its checks or tests (no ./check.sh, no npm ci). Once I say go, merge it in this thread's worktree, run the checks and land. This thread starts on this install's default mode. Ask for my go on a card whose options include "${GO_OPTION}", word for word: picking it switches this thread to Full access before your next turn, so the merge, the checks and the landing run outside the sandbox. If I say go in my own words instead, put that card up again: only the pick switches it. If it clashes in a way you can't settle, ask me which I'd rather have.
 
 ${how} (runner.json \`releases.bringIn\`, or Settings › General › Updates from Mike). If I say I don't want these, change that setting for me.`;
 }
 
 function followUp(r: UpstreamRelease, fresh: { why: string }[]): string {
   const why = fresh.length ? ` Mike marked part of it important:\n${importantLines(fresh)}\n` : '';
-  return `Mike has a newer release, ${r.tag} (${changes(r)} this copy doesn't have).${why} It includes everything in the one this thread started with. Bring in this one instead, the same way (docs/bringing-in-updates.md): work out the merge of its commit ${r.commit} without checking anything out, tell me what it brings, and run nothing from it until I say go.`;
+  return `Mike has a newer release, ${r.tag} (${changes(r)} this copy doesn't have).${why} It includes everything in the one this thread started with. Bring in this one instead, the same way (docs/bringing-in-updates.md): work out the merge of its commit ${r.commit} without checking anything out, tell me what it brings, and run nothing from it until I say go (the same "${GO_OPTION}" card).`;
 }

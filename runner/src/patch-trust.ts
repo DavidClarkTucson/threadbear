@@ -13,11 +13,14 @@
 // folder: once you've said yes, its patches load as they are, and the
 // versions your edits, a Full access agent's or a pull bring load too,
 // without asking again (patch-repos.ts). What keeps that safe is that
-// nothing below Full access can write a `.threadbear` folder: an agent's
-// edit tools are refused there and Claude's sandbox denies its shell the
-// same (code-writes.ts, inPatchFolder), and where that can't hold
-// (patch-exposure.ts), a folder changed while it couldn't waits for you
-// again ("changed"), as does a worktree moved in from another Mac.
+// an agent's edit tools below Full access are refused there (code-writes.ts,
+// inPatchFolder), and in Auto Claude's classifier is told not to write one.
+// Where more could (patch-exposure.ts), a folder changed while it could
+// waits for you again ("changed"), as does a worktree moved in from
+// another Mac. A Claude shell below Full on a Mac isn't one of those
+// windows: since Threadbear stopped sending Claude a sandbox (Mike, 17 Dec
+// 2026) it can write one unnoticed, part of the same-user gap SECURITY.md
+// accepts.
 //
 // A patch may import only files inside its own `.threadbear/` folder and
 // Node's built-ins (patch-imports.ts), as anything else is a file any
@@ -1599,7 +1602,7 @@ function scriptsOf(entry: PatchHash): Script[] {
 
 // The `.threadbear` folder a patch file is in, by real path, or why it
 // can't be loaded: the folder and its `patches` must be named exactly so on
-// disk (a `.Threadbear` the sandbox's deny wouldn't match), not be a link
+// disk (a `.Threadbear` the edit guard's match on the name could miss), not be a link
 // to a folder named otherwise, and the patch file must really be inside
 // it, as one file with no other name (a hard link) anywhere.
 export function patchFolderOf(file: string): { dir: string } | { problem: string } {
@@ -1914,6 +1917,10 @@ function followOutside(command: string, label: string, start: FollowOptions, rea
   let anyCheckStateTainted = false;
   let anyShellArith = false;
   let checkStateReadProblem: string | undefined;
+  // FollowOptions.awsReads: whether any script let an aws call through, and
+  // what any of them set that steers aws.
+  let awsCalled = false;
+  const awsSets = new Set<string>();
   // Each reach's writes, held against all of their runs at the end: a
   // script outside the repo that writes one the check runs (Daybreak 153).
   const writes: Writes = { written: [], reached: [], pending: [], deps: [], exported: [], cleared: [] };
@@ -1923,6 +1930,8 @@ function followOutside(command: string, label: string, start: FollowOptions, rea
     if (reach.checkStateTainted) anyCheckStateTainted = true;
     if (reach.hasShellArith) anyShellArith = true;
     if (reach.checkStateReadProblem) checkStateReadProblem ??= reach.checkStateReadProblem;
+    if (reach.aws?.called) awsCalled = true;
+    for (const v of reach.aws?.sets ?? []) awsSets.add(v);
     if (reach.writes) {
       writes.written.push(...reach.writes.written);
       writes.reached.push(...reach.writes.reached);
@@ -1959,7 +1968,16 @@ function followOutside(command: string, label: string, start: FollowOptions, rea
     // folder it runs in: its `./x` is there, not beside it. Preserve any
     // caller-assigned PATH across the queue boundary (Codex R2 #5).
     const sp = searchPath ?? start.searchPath;
-    take(reachOf(script, { ...followOptions(path.dirname(script), reads), folder: dir, outside: true, launches: start.launches, ...(start.checkState && !anyCheckStateTainted ? { checkState: true } : {}), ...(sp !== undefined ? { searchPath: sp } : {}), ...(start.strict ? { strict: true } : {}) }), sp);
+    take(reachOf(script, { ...followOptions(path.dirname(script), reads), folder: dir, outside: true, launches: start.launches, ...(start.checkState && !anyCheckStateTainted ? { checkState: true } : {}), ...(sp !== undefined ? { searchPath: sp } : {}), ...(start.strict ? { strict: true } : {}), ...(start.awsReads ? { awsReads: true } : {}) }), sp);
+  }
+  // An aws call reads its environment (Reach.awsCall), from whichever
+  // script set or exported it, before or after the call in the text (a
+  // loop runs it after).
+  if (awsCalled) {
+    const set = [...awsSets][0];
+    const exported = [...new Set(writes.exported ?? [])];
+    if (set) problem ??= `${label} sets ${set}, which changes the account, config or programs aws uses, so a check may not set it.`;
+    else if (exported.length) problem ??= `${label} runs aws and exports ${exported.slice(0, 3).join(', ')}, and aws, or a wrapper standing in for it, reads its environment, so a check may not.`;
   }
   if ((anyCheckStateTainted || anyShellArith) && checkStateReadProblem) problem ??= checkStateReadProblem;
   if (start.checkState && !anyCheckStateTainted) writes.checkState = true;
@@ -2045,12 +2063,15 @@ export function checkDigest(command: string, cwd: string, commandOnly = false): 
 // the folder. A program on PATH handed a data file runs it as code by rules
 // of its own (`git -c alias.x='!sh payload.txt' x`, `sqlite3 :memory:
 // '.read payload.txt'`, `apply osascript payload.txt`), which a block list
-// can't keep up with (Grok's review of Daybreak 165). Not part of the
-// digest: an owner's check, or one approved before, keeps its approval.
+// can't keep up with (Grok's review of Daybreak 165). The one exception is
+// aws, for a call that only reads (FollowOptions.awsReads), judged on its
+// words; an aws on PATH that isn't the system's is hashed into the digest
+// as any program there is. Not part of the digest: an owner's check, or
+// one approved before, keeps its approval.
 export function checkCardProblem(command: string, cwd: string): string | undefined {
   const reads = new Reads();
   const start = followOptions(cwd, reads);
-  return followOutside(command, 'the check', { ...start, strict: true, checkState: true }, reads).problem ?? checkDigest(command, cwd).problem;
+  return followOutside(command, 'the check', { ...start, strict: true, checkState: true, awsReads: true }, reads).problem ?? checkDigest(command, cwd).problem;
 }
 
 // Every file a schedule's check reaches from `cwd`, as checkDigest follows
@@ -2213,9 +2234,10 @@ function ownFolder(named: string, dir: string): boolean {
 }
 
 // Whether `p`'s last name is spelt on disk exactly so, case included: on a
-// Mac or Windows disk `.THREADBEAR` is found by `.threadbear`, but the
-// sandbox's write deny matches the name as spelt, so a folder spelt
-// another way is one an agent below Full access could have made.
+// Mac or Windows disk `.THREADBEAR` is found by `.threadbear`, and a
+// folder spelt another way is one a check on the name as spelt (a
+// sandbox's write deny, once) could have let an agent below Full access
+// make.
 function spelledOnDisk(p: string): boolean {
   try {
     return fs.readdirSync(path.dirname(p)).includes(path.basename(p));

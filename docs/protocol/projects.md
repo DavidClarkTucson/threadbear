@@ -56,11 +56,10 @@ else, never lowers it. A project with none is Full: every
 one from before, and every one only Mike and Full threads change. A thread
 with more access than the ceiling (raised since, or put in the project
 since) isn't told the brief as it stands: a fresh session's brief, a
-`[Threadbear project]` line and a coordinator's desk give it the brief as
+`[Threadbear project]` line give it the brief as
 it last stood at that thread's level, ending with a line saying a thread
 with less access has changed it since and `read_project` has the newer one. end_turn's project note
-says the title and state as the thread is told them, and a coordinator
-starts its helpers only in folders a Full thread is told of (whose answer, to a thread above the ceiling, starts by saying parts were written by a thread with less access);
+says the title and state as the thread is told them (whose answer, to a thread above the ceiling, starts by saying parts were written by a thread with less access);
 with none kept at that level (a project an Auto thread made), only the
 project's id and that `read_project` has it. A change a writer at a kept
 level makes (a Full thread's, one Mike allowed on a card, or Mike's own
@@ -289,6 +288,9 @@ never takes one away. Merging two projects keeps both lots.
 **Agents** have tools for projects (see Tools for agents):
 `list_projects`, `read_project`, `create_project`, `update_project`,
 `join_project` and `leave_project` (each for their own thread by default).
+`create_project` and `update_project` had a `coordinator` argument until
+project coordinators were removed (16 Dec 2026). A session resumed from
+before still sends it: it's taken, ignored, and the answer says so.
 An agent's join is pinned. `update_project` changes notes three ways:
 `editNotes` (a list of `{ old, new }`, like Claude Code's Edit: each `old`
 must be in the notes exactly once, after the edits before it, and an empty
@@ -311,6 +313,11 @@ read the same ones; the runner follows the table and keeps a copy in
 `tasks.json` in the data dir, which is the store itself with sync off or a
 backend before 122. The app only talks to its runner.
 
+An explicit task reference in a desktop message is ordinary Markdown text,
+`[#41 Short title](task:t_1234567890)`. The ID after `task:` is the task
+tool's full ID. Numbers alone can repeat across projects. Readers without
+task chips keep the words. A reference never changes the task.
+
 ```ts
 type ProjectTask = {
   id: string             // "t_" and 10 letters and digits
@@ -321,7 +328,11 @@ type ProjectTask = {
   state: "todo" | "doing" | "waiting" | "done" | "dropped"
                          // a question is open in todo and solved in done
   owner?: { kind: "you" } | { kind: "agent" } | { kind: "person"; name: string }
-                         // none: an agent's task, or Mike's question
+                         // none: an agent's task, or Mike's question. "you"
+                         // only for what Mike must do himself (sign in, pay,
+                         // decide); work he asks an agent for is "agent".
+                         // A question or "you" task shows in Needs you, or
+                         // In progress while a linked thread runs.
   parentId?: string      // nests under another task of the same project
   details?: string       // markdown, at most 2,000 characters
   answer?: string        // a question: what settled it
@@ -378,8 +389,23 @@ doesn't repeat a review within 7 days unless the task changes.
 | Method | Params | Reply |
 | --- | --- | --- |
 | `tasks.list` | `{ projectId? }` | `{ tasks: ProjectTask[], on: boolean }` |
-| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, list?, priority?, kind?, links?, threadId? }` | `{ task }` |
+| `tasks.create` | `{ projectId, title, type?, state?, owner?, parentId?, details?, options?, due?, list?, priority?, kind?, links?, threadId?, autoTitle? }` | `{ task }` |
 | `tasks.update` | `{ taskId, rev?, title?, type?, state?, owner?, parentId?, details?, answer?, options?, due?, list?, priority?, kind?, links?, addThread?, beforeId? }` | `{ task }` |
+| `tasks.delete` | `{ taskId }` | `{ deleted: string[] }` |
+
+`autoTitle: true` (the New task box, for anything longer than a short line)
+says `title` is a rough one and `details` is everything typed: after
+answering, the runner asks the small model for a short title from the
+details (`task-titles.ts`, feature `task-titles`) and sets it with `by:
+"librarian"`, unless the title changed meanwhile. No pool, no room or a
+private folder leaves the rough title. An older runner ignores the flag.
+
+`tasks.delete` removes a task for good, with its subtasks, comments and
+history, and answers every id it removed. Only the user's app calls it (the
+agents' tools only drop). The runner keeps the ids in `tasks.json` until
+Convex has deleted them too (`sync:deleteProjectTasks`, API 146), and ignores
+those rows meanwhile; against an older backend it refuses, so the task is
+dropped instead. An older runner answers "no such method".
 
 `null` clears `owner`, `parentId`, `details`, `answer`, `options`, `due`, `list`, `priority`, `kind` or `links`.
 Against a backend before API 131, the runner keeps `list`, `priority`, `kind` and `links` locally in `tasks.json` and strips them on Convex writes while preserving them across Convex snapshots. A

@@ -2,6 +2,20 @@
 
 Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules for all of it and which file each section is in.
 
+## New threads from a disconnected phone
+
+From backend API 142, a text-only `phone:create` may include `startKey`,
+the first submission time in Unix milliseconds followed by a hyphen and
+a UUID. The phone saves the text, target and settings locally before
+submission. Each retry uses the same key. For this pairing the backend
+returns the existing command id even after the command has finished.
+If there's no matching command it accepts keys up to 20 hours old
+(with 5 minutes of clock skew ahead), shorter than retention after
+completion. This prevents a delayed retry recreating a pruned command.
+After acceptance the phone follows `phone:command` by id. Losing that
+receipt never triggers a fresh create. A phone without a known API 142
+backend keeps the original online flow.
+
 ## Pictures in a message
 
 A message's words can say where its pictures go. `[Picture N]` in the
@@ -31,9 +45,10 @@ picture straight after the first marker that names it (Claude: an image
 block between text blocks; Codex: a `localImage` item between text
 items). The marker stays in the words, so the agent can say "picture 2"
 and mean the one Mike does. A picture no marker names goes before the
-words, as every picture did before (an older app's or phone's). A marker naming no picture, or one already placed, is just
-words. Text left with nothing but spaces between two pictures is left
-out, as the Claude API turns down a text block of only whitespace. A
+words, as every picture did before (an older app's or phone's). Inside a
+backticked absolute path, a marker is part of the filename. A marker naming
+no picture, or one already placed, is just words. The runner omits spaces
+between pictures because Claude rejects whitespace-only text blocks. A
 message of pictures and no words sends `text: ""`, the pictures in their
 order.
 
@@ -422,13 +437,12 @@ Words with a ceiling below Full that its agent may not have read stay held
 after their turn: until a turn of its agent's completes or new work from
 Mike (or a sender with Full) starts one, the runner's own carry-ons (the
 network or a login back, a restart, stopped work, a lapsed card, a shell
-nudge) carry the lowest such ceiling (`carryCeiling`; a coordinator's
-helper goes by its run's instead), and a message a Stop saved for Mike's
+nudge) carry the lowest such ceiling (`carryCeiling`), and a message a Stop saved for Mike's
 next one keeps its own (`interruptedCeilings`), which the combined message
 carries when it's merged in, so a raise meanwhile has them withheld with a
 `system.note` rather than sent at the raised mode. Raised to Full by Mike
 (not an agent) while a turn runs, and its model goes on after the CLI has
-taken Full (a Claude CLI once it acks the mode with its sandbox off, an ACP
+taken Full (a Claude CLI once it acks the mode, an ACP
 agent once it's in its Full session mode with no switch going; never a
 Codex turn, whose sandbox stays as it started; not a compaction), that
 turn ends `carryCeiling` as it ends, unless it was stopped or the thread is
@@ -662,11 +676,14 @@ itself), the runner checks:
   its worktree that has a remote, which no remote branch contains;
 - `unmerged`: commits it pushed there that are on an `origin` branch but
   not on `origin/HEAD` (or `origin/main`, `origin/master`), one line per
-  branch, at most three. For a GitHub remote the runner asks `gh pr list
-  -R <owner/repo> --head <branch>` (from a temp folder, so the repo's git
+  branch, at most three. For a GitHub remote the runner asks `gh api
+  repos/<owner/repo>/pulls` for the newest PR from `origin`'s owner's
+  branch (from a temp folder, so the repo's git
   config never runs; kept a minute): an open PR names itself ("PR #1092 in
-  website is still a draft"), and a merged or closed one whose head is
-  still the branch's tip drops the line, as a squash merge leaves the
+  website is still a draft"), by the GitHub name of the repo it's in, not
+  the checkout's folder (a worktree's can be anything), and a merged or
+  closed one whose head is still the branch's tip drops the line, as a
+  squash merge leaves the
   commits off main (one from before newer pushes doesn't). In a fork (an
   `upstream` remote that's another GitHub repo) it asks there too, for a PR
   from `origin`'s owner: an open one names itself, one merged at the
@@ -723,6 +740,20 @@ check still going). It's checked again, for a card that has one, after an
 action runs on the thread (Land), when a client subscribes to it (at most
 every 5 seconds), and when a thread it started completes a turn or is
 archived. Clients show an unknown `kind` as its `text`.
+
+An `unmerged` one naming an open PR also has `url` (the PR's address,
+`https://github.com/<owner>/<repo>/pull/<n>`, in the repo the PR is in:
+`upstream`'s for a fork), `label` (the chip's words, `<repo> #<n>`, as
+`components-submissions-directory #59`) and `after` (the words after it,
+`isn't merged` or `is still a draft`). Two checkouts of one GitHub repo
+(a clone and a worktree with another folder name) give one line, as the
+check keeps only the first loose end for each `url` (since 17 Dec 2026,
+when one PR showed twice under two folder names). `text` is still the
+whole line, for older apps. A client that knows these fields draws
+`label` as a PR chip opening `url`, then `after`; one that doesn't
+shows `text`. They stay on this runner's summary: the backend row (below)
+keeps only `kind`, `text`, `threadId` and `at`, so the phone, the website
+and another runner's relay show `text`.
 
 The Mac app lists them under "Still open" (a `thread` one links
 `thread:<id>`); `scheduled` ones alone go under "Coming back". With none
@@ -995,7 +1026,11 @@ own secret questions were declined (Codex approvals). Now:
   and `GIT_ASKPASS` work without the value ever being in a command line.
   Otherwise the agent reads the file inside its command
   (`TOKEN="$(cat <file>)" wrangler whoami`). The tool's text tells it
-  never to print it. Declined, timed out, or the turn stopped: it says so,
+  never to print it. The file is in `secrets/`, so in a Claude thread
+  below Full access the runner refuses a command or file tool naming it,
+  as it does the rest of that folder, and in Auto Claude's classifier is
+  told not to read it: there the agent's commands can't use the answer,
+  as before 17 Dec 2026. On Full access they read it. Declined, timed out, or the turn stopped: it says so,
   and the agent can ask again.
 - **What the card promises.** The value is kept out of the chat, not out
   of the agent's reach: its commands can read the file, and a command

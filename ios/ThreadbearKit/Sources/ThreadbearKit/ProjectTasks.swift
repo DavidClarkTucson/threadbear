@@ -31,9 +31,25 @@ public struct PhoneTask: Codable, Sendable, Hashable, Identifiable {
     public var order: Double
     public var rev: Int
     public var closedAt: String?
+    /// "urgent", "high", "medium" or "low".
+    public var priority: String?
+    /// An ISO date or time.
+    public var due: String?
+    /// Who added it: "you", "agent" or "librarian".
+    public var by: String?
+    public var details: String?
+    public var createdAt: String?
+    public var updatedAt: String?
 
     public init(id: String, number: Int, projectId: String, type: Kind = .task, title: String, state: State = .todo,
-                owner: Owner? = nil, parentId: String? = nil, threadIds: [String] = [], order: Double? = nil, rev: Int = 1, closedAt: String? = nil) {
+                owner: Owner? = nil, parentId: String? = nil, threadIds: [String] = [], order: Double? = nil, rev: Int = 1, closedAt: String? = nil,
+                priority: String? = nil, due: String? = nil, by: String? = nil, details: String? = nil, createdAt: String? = nil, updatedAt: String? = nil) {
+        self.priority = priority
+        self.due = due
+        self.by = by
+        self.details = details
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
         self.id = id
         self.number = number
         self.projectId = projectId
@@ -100,7 +116,10 @@ public enum ProjectTasks {
         default: break
         }
         let lives = t.threadIds.compactMap(thread)
-        if t.type == .question || t.owner?.kind == "you" || lives.contains(.needsYou) { return .needsYou }
+        if lives.contains(.needsYou) { return .needsYou }
+        // A question or task on Mike whose thread is running is in progress
+        // until the thread stops, as on the Mac.
+        if t.type == .question || t.owner?.kind == "you" { return lives.contains(.running) ? .doing : .needsYou }
         if t.state == .doing || lives.contains(.running) { return .doing }
         if t.state == .waiting { return .waiting }
         return .todo

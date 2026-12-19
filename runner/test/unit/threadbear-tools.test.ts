@@ -1608,12 +1608,10 @@ test('end_turn adding snooze after one was taken is caught as well, and not once
   assert.doesNotMatch(repeat.text, /putting this thread away/);
 });
 
-test("end_turn snoozing: a sub-agent the thread's record has running is named, and a coordinator's helper in its own thread holds nothing up", async () => {
+test("end_turn snoozing: a sub-agent the thread's record has running is named", async () => {
   const h = makeHarness();
   const { thread, s } = start(h);
-  s.text('m1', 'Waiting on the helper.');
-  const st = h.runner.threads.get(thread.id)!;
-  h.runner.updateSubagent(st, { id: 'h1', agentType: 'coordinator-worker', description: 'Helper task', status: 'running', background: true });
+  s.text('m1', 'Nothing running.');
   const { call } = tools(h, thread.id, undefined, () => true);
   const away = { needs: 'nothing', snooze: '1h' };
   toolCall(s, 'e1', END_TURN, away);
@@ -1631,7 +1629,6 @@ test("end_turn snoozing: a sub-agent the thread's record has running is named, a
   const refused = await call('end_turn', away);
   assert.equal(refused.error, true);
   assert.match(refused.text, /\("Audit the dock"\)/);
-  assert.doesNotMatch(refused.text, /Helper task/);
 });
 
 test('an agent that stops after the refusal leaves the thread out, with its work still going', async () => {
@@ -2297,6 +2294,33 @@ test('end_turn asks once for done-card next rows to be read as the user will, in
     const quiet = await endTurnOf(off, f.thread.id, oneReply, false)(withNext);
     assert.equal(quiet.error, false, quiet.text);
   }
+});
+
+// A task offer ticked on an earlier Done card was answered there, with no
+// message for unansweredItems to see (17 Dec 2026: two offers Mike had
+// added as tasks came back as "no answer to them came back").
+test('end_turn: the Done-in-a-project note leaves out an earlier task offer the user ticked', async () => {
+  const h = makeHarness();
+  const { thread, s } = start(h);
+  const proj = { id: 'p1', title: 'Tasks', state: 'Next: the phone', archived: false };
+  const earlier = { seq: 0, ts: '', threadId: thread.id, type: 'turn.completed', turnId: 'x', outcome: 'completed', durationMs: 1, needs: 'nothing', next: ['Track: Tidy the rail', 'Track: Add a shortcut'] };
+  const control = Object.assign(Object.create(h.runner), {
+    get: (id: string) => ({ ...h.runner.get(id), projects: id === thread.id ? [{ id: proj.id, title: proj.title }] : [] }),
+    events: async (id: string, o: Parameters<typeof h.runner.events>[1]) => {
+      const page = await h.runner.events(id, o);
+      return { ...page, events: [earlier, ...page.events] };
+    },
+  });
+  const projects = { list: () => [proj], get: () => ({ project: proj, threads: [], notes: [] }), find: () => ({ ...proj, folders: [], goals: '', notes: '' }), create: () => proj, update: () => proj } as unknown as Parameters<typeof buildThreadbearTools>[4];
+  const tasks = { on: () => true, offerSaved: (threadId: string, text: string) => threadId === thread.id && text === 'Track: Tidy the rail' } as unknown as NonNullable<ReturnType<NonNullable<NonNullable<Parameters<typeof buildThreadbearTools>[6]>['tasks']>>>;
+  const t = buildThreadbearTools(control, thread.id, Date.now, undefined, projects, undefined, { oneReply: () => true, sleep: async () => undefined, tasks: () => tasks }).find((x) => x.name === 'end_turn')!;
+  const args = { headline: 'Done', needs: 'nothing' };
+  toolCall(s, 'e1', END_TURN, args);
+  const r = (await t.handler(args as never, {})) as { content: { text: string }[]; isError?: boolean };
+  const text = r.content.map((c) => c.text).join('\n');
+  assert.equal(r.isError, true, text);
+  assert.match(text, /no answer to them came back: "Track: Add a shortcut"\./);
+  assert.doesNotMatch(text, /Tidy the rail/);
 });
 
 test('end_turn runs projectStepNote before plainCard on done-card next rows so switching to an option card still gets checked', async () => {

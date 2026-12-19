@@ -27,10 +27,16 @@ export type ProjectTask = {
   threadIds: string[];
   order: number;
   rev: number;
+  priority?: 'urgent' | 'high' | 'medium' | 'low';
+  due?: string;
+  // Who added it.
+  by?: 'you' | 'agent' | 'librarian';
+  createdAt?: string;
+  updatedAt?: string;
 };
 
 export type Status = 'needsYou' | 'doing' | 'waiting' | 'todo' | 'upNext' | 'backlog' | 'done' | 'dropped';
-const STATUS_ORDER: Status[] = ['needsYou', 'doing', 'waiting', 'upNext', 'todo', 'backlog', 'done', 'dropped'];
+export const STATUS_ORDER: Status[] = ['needsYou', 'doing', 'waiting', 'upNext', 'todo', 'backlog', 'done', 'dropped'];
 
 export const HEADINGS: Record<Status, string> = {
   needsYou: 'Needs you',
@@ -58,11 +64,14 @@ export function threadLive(r: ThreadRow): ThreadLive {
 }
 
 // How a task shows: its stored state, raised by what its threads are doing. A
-// question, a task on Mike, or one whose thread waits on him, needs him.
+// question, a task on Mike, or one whose thread waits on him, needs him; a
+// question or task on Mike whose thread is running is in progress till it stops.
 export function statusOf(t: ProjectTask, live: (threadId: string) => ThreadLive | undefined): Status {
   if (t.state === 'done' || t.state === 'dropped') return t.state;
   const lives = t.threadIds.map(live);
-  if (t.type === 'question' || t.owner?.kind === 'you' || lives.includes('needsYou')) return 'needsYou';
+  if (lives.includes('needsYou')) return 'needsYou';
+  const onMike = t.type === 'question' || t.owner?.kind === 'you';
+  if (onMike) return lives.includes('running') ? 'doing' : 'needsYou';
   if (t.state === 'doing' || lives.includes('running')) return 'doing';
   if (t.state === 'waiting') return 'waiting';
   return 'todo';

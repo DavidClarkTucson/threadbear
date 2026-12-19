@@ -46,7 +46,12 @@ delete process.env.THREADBEAR_CHECK_FRESH;
 // 2026). Patch trust follows a script standing in for gh or git and refuses
 // it when its own folder is on PATH, so the tests that check which patch
 // commands go through failed on that Mac alone. They run with the real gh
-// and git, as on a check host.
+// and git, as on a check host. Only folders in the user's own home: a test
+// that puts a stand-in git first on PATH in a temp folder keeps it
+// (run-test-files.test.ts, Mike's 2026-12-16 release).
+let realHome = '';
+try { realHome = os.userInfo().homedir; } catch { /* no passwd entry: nothing to drop */ }
+const inRealHome = (dir: string): boolean => !!realHome && (dir === realHome || dir.startsWith(realHome + path.sep));
 const wrapsGitOrGh = (dir: string): boolean =>
   ['gh', 'git'].some((name) => {
     try {
@@ -61,17 +66,6 @@ const wrapsGitOrGh = (dir: string): boolean =>
       return false;
     }
   });
-// Not a folder in the temp area: that's a test's own stand-in git, put
-// first on PATH on purpose (run-test-files.test.ts, 16 Dec 2026).
-const real = (p: string): string => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-};
-const temps = [os.tmpdir(), '/tmp', '/var/folders'].map(real);
-const inTemp = (dir: string): boolean => temps.some((t) => (real(dir) + path.sep).startsWith(t + path.sep));
 if (process.platform !== 'win32') {
-  process.env.PATH = (process.env.PATH ?? '').split(path.delimiter).filter((p) => !p || !path.isAbsolute(p) || inTemp(p) || !wrapsGitOrGh(p)).join(path.delimiter);
+  process.env.PATH = (process.env.PATH ?? '').split(path.delimiter).filter((p) => !p || !path.isAbsolute(p) || !inRealHome(p) || !wrapsGitOrGh(p)).join(path.delimiter);
 }

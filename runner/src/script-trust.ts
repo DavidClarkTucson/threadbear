@@ -56,7 +56,10 @@ import { startupEnv } from './startup-env.ts';
 // reach in `followOutside` taints or clears `THREADBEAR_CHECK_STATE`.
 // `checkStateTainted`: this reach assigned, cleared or mutated
 // `THREADBEAR_CHECK_STATE` (or assigned a dynamic variable name).
-export type ScriptReach = { files: string[]; missing: string[]; resolvedBins?: string[]; problem?: string; outside?: { file: string; dirs: string[]; searchPaths?: string[] }[]; refused?: string; writes?: Writes; writeProblem?: string; checkStateReadProblem?: string; checkStateTainted?: boolean; hasShellArith?: boolean };
+// `aws`: under FollowOptions.awsReads, whether it let an aws call through,
+// and the variables it set that steer aws (AWS_*, PAGER), for followOutside
+// to hold against what every script it reaches exports and sets.
+export type ScriptReach = { files: string[]; missing: string[]; resolvedBins?: string[]; problem?: string; outside?: { file: string; dirs: string[]; searchPaths?: string[] }[]; refused?: string; writes?: Writes; writeProblem?: string; checkStateReadProblem?: string; checkStateTainted?: boolean; hasShellArith?: boolean; aws?: { called: boolean; sets: string[] } };
 // `pending`: writes to a path made from variables, settled against every
 // reach's `deps` (a variable a caller sets is the script's to steer too):
 // what each variable's value was made from, `direct` when that's worked
@@ -398,6 +401,10 @@ export type FollowOptions = {
   // fail closed as an unknown file read; executing, sourcing, or mutating it
   // still fails closed everywhere.
   checkState?: boolean;
+  // A schedule's check a thread that asks first adds (checkCardProblem), and
+  // only with `strict`: `aws` may run too, for a read-only call judged on its
+  // words (awsCallProblem). A hook, a patch or a live command never sets it.
+  awsReads?: boolean;
   // The program folders (trustedProgramDirs, programHomes) worked out once
   // for a whole scan: each follow read all of them again, some 60 times a
   // folder for one hook, and a Claude project's scan took 6 s on GitHub's
@@ -487,6 +494,103 @@ const INERT_PROGRAMS = new Set([
   'cd', 'export', 'set', 'unset', 'shift', 'exit', 'return', 'read', 'local', 'declare', 'typeset', 'wait', 'umask',
   'break', 'continue', 'pushd', 'popd', 'type', 'hash', 'let', 'shopt', 'ulimit',
 ]);
+
+// aws for a schedule's check a thread that asks first adds
+// (FollowOptions.awsReads): a call that only reads, judged on its words.
+// The CLI's global options, which pick the account, region and output
+// but never the call. It takes any unique prefix of a long option
+// (`--prof`), so a word is matched to the option it stands for.
+const AWS_GLOBAL_VALUED = ['--profile', '--region', '--output', '--query', '--color', '--cli-read-timeout', '--cli-connect-timeout', '--cli-binary-format', '--endpoint-url', '--ca-bundle'];
+const AWS_GLOBAL_FLAGS = ['--no-paginate', '--no-cli-pager', '--no-cli-auto-prompt', '--debug', '--no-verify-ssl', '--no-sign-request', '--cli-auto-prompt'];
+// Options that read the call from a file, send it somewhere else, trust
+// other certificates or none, send it unsigned, print what it sends, or
+// prompt: a check may use none of them, nor any prefix of one.
+const AWS_REFUSED_OPTIONS = ['--cli-input-json', '--cli-input-yaml', '--endpoint-url', '--debug', '--ca-bundle', '--no-verify-ssl', '--no-sign-request', '--generate-cli-skeleton', '--cli-auto-prompt'];
+// Calls that read but print a secret or credentials, which would land in
+// the thread the check wakes. By service, its operations (`*`: all of
+// them). Not every one is a describe-, list- or get- call, but each is
+// named so a later widening doesn't let it through. ssm's parameters are
+// refused only with --with-decryption (AWS_SSM_DECRYPTS).
+export const AWS_SECRET_CALLS: Record<string, string[]> = {
+  secretsmanager: ['get-secret-value', 'batch-get-secret-value'],
+  ecr: ['get-login-password', 'get-authorization-token'],
+  'ecr-public': ['get-login-password', 'get-authorization-token'],
+  sts: ['get-session-token', 'get-federation-token', 'assume-role', 'assume-role-with-saml', 'assume-role-with-web-identity', 'assume-root'],
+  configure: ['*'],
+  sso: ['*'],
+  'sso-oidc': ['*'],
+  codeartifact: ['get-authorization-token'],
+  rds: ['generate-db-auth-token'],
+  eks: ['get-token'],
+  'cognito-identity': ['get-credentials-for-identity', 'get-open-id-token', 'get-open-id-token-for-developer-identity'],
+  redshift: ['get-cluster-credentials', 'get-cluster-credentials-with-iam'],
+  'redshift-serverless': ['get-credentials'],
+  lightsail: ['get-instance-access-details'],
+  ec2: ['get-password-data'],
+};
+const AWS_SSM_DECRYPTS = ['get-parameter', 'get-parameters', 'get-parameters-by-path', 'get-parameter-history'];
+// The profiles, and words (an account id), a check may not name: this
+// install's production account. A per-install default kept here, not a
+// setting.
+export const AWS_REFUSED_PROFILES = ['production'];
+export const AWS_REFUSED_WORDS = ['810104410055'];
+
+// The one option `word` (`--x` or `--x=value`) stands for among `opts`:
+// itself, or the only one it's a prefix of.
+function awsOption(word: string, opts: string[]): string | undefined {
+  const name = word.split('=')[0]!;
+  if (opts.includes(name)) return name;
+  const hits = opts.filter((o) => o.startsWith(name));
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
+// Why the aws call with these words (after `aws`) isn't one a check from a
+// thread that asks first may make, or undefined, with `operands`: the
+// indexes of the words that could be a file it writes (s3api get-object's
+// outfile), every plain word past the call that no global option takes.
+export function awsCallProblem(words: string[]): { problem?: string; operands: number[] } {
+  const no = (problem: string) => ({ problem, operands: [] });
+  // Every word, an option's value too.
+  for (const w of words) {
+    const lower = w.toLowerCase();
+    if (lower.includes('file://') || lower.includes('fileb://')) return no(`runs aws with ${w}, which has it read a file the hash doesn't cover, so a check may not.`);
+    const word = AWS_REFUSED_WORDS.find((x) => w.includes(x));
+    if (word) return no(`runs aws naming ${word}, an account a check may not reach.`);
+    // Any prefix of one counts: the CLI may take it for that one.
+    const name = w.split('=')[0]!;
+    const refused = name.startsWith('--') && name.length > 2 ? AWS_REFUSED_OPTIONS.find((o) => o.startsWith(name)) : undefined;
+    if (refused) return no(`runs aws with ${refused}, which a check may not use.`);
+  }
+  const rest: { word: string; at: number }[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (!w.startsWith('--') || w === '--') {
+      rest.push({ word: w, at: i });
+      continue;
+    }
+    const global = awsOption(w, [...AWS_GLOBAL_VALUED, ...AWS_GLOBAL_FLAGS]);
+    if (!global) {
+      rest.push({ word: w, at: i });
+      continue;
+    }
+    const value = w.includes('=') ? w.slice(w.indexOf('=') + 1) : AWS_GLOBAL_VALUED.includes(global) ? words[++i] : undefined;
+    if (global === '--profile' && value !== undefined && AWS_REFUSED_PROFILES.includes(value)) return no(`runs aws with --profile ${value}, a profile a check may not use.`);
+  }
+  const [service, op] = [rest[0]?.word, rest[1]?.word];
+  if (!service || !op || !/^[a-z0-9][a-z0-9-]*$/.test(service) || !/^[a-z0-9][a-z0-9-]*$/.test(op)) {
+    return no(`runs aws ${rest.map((r) => r.word).slice(0, 2).join(' ')}, which isn't a service and a call patch trust can read.`);
+  }
+  const call = `aws ${service} ${op}`;
+  const secret = AWS_SECRET_CALLS[service];
+  if (secret && (secret.includes('*') || secret.includes(op))) return no(`runs ${call}, which isn't a read-only call a check may make: it can print secrets or credentials.`);
+  // ssm takes a prefix of its own options too (`--with-d`).
+  if (service === 'ssm' && AWS_SSM_DECRYPTS.includes(op) && rest.some((r) => r.word.length > 2 && '--with-decryption'.startsWith(r.word.split('=')[0]!))) {
+    return no(`runs ${call} --with-decryption, which prints secrets, so a check may not.`);
+  }
+  const waits = op === 'wait' && rest[2] !== undefined && /^[a-z0-9][a-z0-9-]*$/.test(rest[2].word);
+  if (!waits && !/^(describe|list|get)-/.test(op)) return no(`runs ${call}, which isn't a read-only call a check may make (only describe-, list- and get- calls, and waits).`);
+  return { operands: rest.slice(waits ? 3 : 2).filter((r) => !r.word.startsWith('-')).map((r) => r.at) };
+}
 
 // Redirections that write a file.
 // zsh's clobbering forms too (`>!`, `>>|`, `&>!`...), which write as `>` does.
@@ -1821,6 +1925,12 @@ class Reach {
   checkStateReadProblem?: string;
   checkStateTainted = false;
   hasShellArith = false;
+  // FollowOptions.awsReads: an aws call let through, the variables set
+  // that steer aws, and whether the command being followed is handed
+  // variables of its own (`X=1 cmd`, `env X=1 cmd`).
+  awsCalled = false;
+  readonly awsSets = new Set<string>();
+  private envFor = false;
   private home: string;
   private searchPath: string;
   private o: FollowOptions;
@@ -2802,6 +2912,8 @@ class Reach {
   private unfollowableVar(full: string, ctx: Ctx, line: number): boolean {
     // HOME[0] is HOME, as $HOME is its first element.
     const name = full.replace(/\[.*$/s, '');
+    // Held against any aws call the check makes (awsCall, followOutside).
+    if (this.o.awsReads && /^(AWS_\w+|PAGER)$/.test(name)) this.awsSets.add(name);
     // bash's and zsh's table of where each command name runs from, as `hash -p` sets it.
     if (this.o.strict && COMMAND_TABLES.has(name)) {
       this.fail(ctx, line, `sets ${name}, which maps a command name to a file, so patch trust can't tell what a command name runs.`);
@@ -2963,7 +3075,13 @@ class Reach {
     for (const w of cmd.arrays) this.named(w, ctx);
     if (!words.length) return;
     if (this.o.strict && this.splits(words, ctx, line)) return;
-    this.run(words, ctx, line, false, false, k === 0 && !cmd.notAtStart);
+    const envFor = this.envFor;
+    this.envFor ||= k > 0;
+    try {
+      this.run(words, ctx, line, false, false, k === 0 && !cmd.notAtStart);
+    } finally {
+      this.envFor = envFor;
+    }
   }
 
   // A command's words, from its name. `extra`: xargs adds arguments this
@@ -3243,6 +3361,8 @@ class Reach {
     // zsh's `hash cat=/tmp/cat` does it too, and a word worked out as it runs could be either.
     if (name === 'hash' && args.some((w) => { const v = this.str(w, ctx); return v === undefined || /^-\w*p/.test(v) || v.includes('='); })) return this.fail(ctx, line, 'maps a command name to a file (`hash -p`, or zsh\'s `hash name=file`), which patch trust can\'t follow.');
     if (name === 'cd' || name === 'pushd') return this.cd(args, ctx, line);
+    // `set -a` exports every variable set after it, to aws among the rest.
+    if (this.o.awsReads && name === 'set' && args.some((w) => { const s = this.str(w, ctx); return s === undefined || /^-[A-Za-z]*a/.test(s) || s === 'allexport'; })) this.exported.add('everything (set -a)');
     if (name === 'source' || name === '.') {
       const target = a(0);
       if (target === undefined) return this.fail(ctx, line, `sources a file worked out as it runs, which patch trust can't follow.`);
@@ -3424,14 +3544,19 @@ class Reach {
       // so `env env env ...` was quadratic (Codex's review, 6 Nov).
       if (this.wraps >= 8) return this.fail(ctx, line, "runs a command through more wrappers (env, nice...) than patch trust follows.");
       this.wraps++;
+      const envFor = this.envFor;
+      // `env X=1 cmd` hands cmd a variable as `X=1 cmd` does.
+      if (name === 'env') this.envFor ||= args.slice(0, args.length - wrapped.words.length).some((w) => { const s = this.str(w, ctx); return s === undefined || (!s.startsWith('-') && s.includes('=')); });
       try {
         const nextCtx = wrapped.vars ? { ...ctx, vars: wrapped.vars } : ctx;
         return this.run(wrapped.words, nextCtx, line, extra || wrapped.extra, true, false, Boolean(wrapped.external));
       } finally {
         this.wraps--;
+        this.envFor = envFor;
       }
     }
     if (this.problem) return;
+    if (name === 'aws' && this.o.strict && this.o.awsReads) return this.awsCall(args, ctx, line, extra);
     this.writesOf(name, args, ctx, line, extra);
     if (name === 'find') {
       for (let i = 0; i < args.length; i++) {
@@ -3464,6 +3589,31 @@ class Reach {
     if (this.o.strict && !INERT_PROGRAMS.has(name) && !(defined !== undefined && defined <= line)) {
       return this.fail(ctx, line, `runs ${name}, a program that may load code from the folder by its own rules (its config, plugins or tests), which a hash can't follow. Run a script in the repo instead.`);
     }
+  }
+
+  // An aws call in a check a thread that asks first adds
+  // (FollowOptions.awsReads): one that only reads (awsCallProblem), every
+  // word of it known now, handed no variables of the check's. aws, or a
+  // wrapper standing in for it on PATH (hashed as any program there is,
+  // checkDigest), reads its environment: AWS_PROFILE picks the account,
+  // AWS_CONFIG_FILE a config whose credential_process runs. What it could
+  // write (s3api get-object's outfile) goes to the write rules.
+  private awsCall(args: Word[], ctx: Ctx, line: number, extra: boolean): void {
+    if (extra) return this.fail(ctx, line, "runs aws with arguments xargs adds, so patch trust can't tell which call it makes.");
+    const set = [...this.awsSets][0];
+    if (set) return this.fail(ctx, line, `sets ${set}, which changes the account, config or programs aws uses, so a check may not set it.`);
+    if (this.envFor) return this.fail(ctx, line, "runs aws with variables set for it (`X=1 aws`, `env X=1 aws`), and aws, or a wrapper standing in for it, reads its environment, so a check may not.");
+    const words: string[] = [];
+    for (const w of args) {
+      const v = this.str(w, ctx);
+      const shown = w.parts.map((p) => (p.k === 'lit' ? p.s : p.k === 'var' ? `$${p.name}` : '$(...)')).join('');
+      if (v === undefined || hasPattern(w)) return this.fail(ctx, line, `runs aws with \`${shown}\`, a word worked out as it runs, so patch trust can't tell which call it makes.`);
+      words.push(v);
+    }
+    const judged = awsCallProblem(words);
+    if (judged.problem) return this.fail(ctx, line, judged.problem);
+    for (const i of judged.operands) this.wrote([words[i]!], args[i], ctx, line);
+    this.awsCalled = true;
   }
 
   private dependsOn(name: string, d: Deps): void {
@@ -5202,6 +5352,7 @@ export function reachOf(file: string, opts: FollowOptions): ScriptReach {
     ...(r.checkStateReadProblem ? { checkStateReadProblem: r.checkStateReadProblem } : {}),
     ...(r.checkStateTainted ? { checkStateTainted: true } : {}),
     ...(r.hasShellArith ? { hasShellArith: true } : {}),
+    ...awsOf(r),
   };
 }
 
@@ -5230,7 +5381,12 @@ export function reachOfCommand(command: string, label: string, opts: FollowOptio
     ...(r.checkStateReadProblem ? { checkStateReadProblem: r.checkStateReadProblem } : {}),
     ...(r.checkStateTainted ? { checkStateTainted: true } : {}),
     ...(r.hasShellArith ? { hasShellArith: true } : {}),
+    ...awsOf(r),
   };
+}
+
+function awsOf(r: Reach): { aws?: { called: boolean; sets: string[] } } {
+  return r.awsCalled || r.awsSets.size ? { aws: { called: r.awsCalled, sets: [...r.awsSets] } } : {};
 }
 
 function outsideOf(r: Reach): { outside?: { file: string; dirs: string[]; searchPaths?: string[] }[] } {

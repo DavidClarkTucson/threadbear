@@ -43,10 +43,6 @@ top=$("$node_bin" "$helper" "$PWD" rev-parse --show-toplevel)
 # too (a protocol's own setting in the repo's config beats protocol.allow).
 export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
 unset GIT_GRAFT_FILE GIT_REPLACE_REF_BASE
-# Only rev-parse on the checkout itself: safe-git.ts runs every other git
-# command on a copy of its config in the runner's data folder, which a
-# Claude Auto thread's sandbox can't reach (daily retro, 13 Dec 2026). The
-# rest is done in the throwaway repo below, which reads no config at all.
 here() { "$node_bin" "$helper" "$top" "$@"; }
 common=$(here rev-parse --path-format=absolute --git-common-dir)
 # Use only rev-parse in the checkout. It needs no private config snapshot.
