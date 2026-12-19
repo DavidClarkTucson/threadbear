@@ -63,6 +63,21 @@ function localFs(): Set<number> | undefined {
   }
 }
 
+// Why a look reading `p` can't be taken ahead for the filesystem it's on,
+// or undefined when it can. Tests ask it of / and their temp folder: in a
+// Docker container those are overlayfs, where no look is taken ahead.
+export function aheadFsWhy(p: string): string | undefined {
+  const local = localFs();
+  if (!local) return `looks aren't taken ahead on ${process.platform}`;
+  let type: number;
+  try {
+    type = Number(statfs(p).type);
+  } catch {
+    return `can't tell what filesystem ${p} is on`;
+  }
+  return local.has(type) ? undefined : `${p} is on a filesystem (type ${type}) whose times can't be relied on`;
+}
+
 // What a look read, as checked again at Enter: each path's lstat and stat,
 // and each realpath it asked for with what it got.
 export type LookPrint = {
@@ -320,13 +335,8 @@ export function lookPrint(rec: Recorder): { print: LookPrint } | { why: string; 
     }
   }
   for (const p of devs.values()) {
-    let type: number;
-    try {
-      type = Number(statfs(p).type);
-    } catch {
-      return { why: `can't tell what filesystem ${p} is on` };
-    }
-    if (!local.has(type)) return { why: `${p} is on a filesystem (type ${type}) whose times can't be relied on` };
+    const why = aheadFsWhy(p);
+    if (why) return { why };
   }
   return { print: { paths: [...rec.paths], reals: [...rec.reals], chain: [...rec.chain], order: rec.order, env: lookEnv(), at: rec.start } };
 }

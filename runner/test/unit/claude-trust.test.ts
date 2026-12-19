@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { FakeAccounts, makeHarness, tick, tmpDir, withCodex } from '../helpers/fakes.ts';
 import { escapeRegExp, skipOnWindows } from '../helpers/platform.ts';
@@ -10,7 +11,7 @@ import { checkSummary } from '../helpers/protocol-check.ts';
 import { claudeCommands, claudeCommandsKinds, claudeOptions, claudeSettingsWithoutCommands, CLAUDE_PATCH_ID, indexOddity, setContainerWalkForTests, setMaxWalkForTests } from '../../src/claude-trust.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { aheadFails, lookAhead, type AheadLook } from '../../src/look-ahead.ts';
-import { RACY_MS, setRacyMsForTests } from '../../src/look-record.ts';
+import { aheadFsWhy, RACY_MS, setRacyMsForTests } from '../../src/look-record.ts';
 import { noFifoReads } from '../../src/no-fifo-reads.ts';
 import { trustedSettings, untrustedSettings } from '../../src/adapters/claude/adapter.ts';
 
@@ -1313,7 +1314,8 @@ const unset = (dir: string, key: string) => {
 };
 // Links, chmod and a git checkout of their own: the look ahead is off on
 // Windows anyway (look-record.ts).
-const AHEAD_UNIX = skipOnWindows('looks are never taken ahead on Windows');
+// And not where the root's or the temp folder's filesystem has no times to trust (overlayfs in Docker).
+const AHEAD_UNIX = { skip: aheadFsWhy('/') ?? aheadFsWhy(os.tmpdir()) ?? false };
 
 function withoutRacy(t: { after: (fn: () => void) => void }): void {
   const was = RACY_MS;
