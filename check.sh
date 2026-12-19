@@ -1299,6 +1299,10 @@ elif ! in_part "iphone app build"; then
   :
 elif ! needed "$IOS_APP_NEEDS"; then
   skip "iphone app build" "nothing the iPhone app builds from changed"
+elif [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" != arm64 ]; then
+  # Fork: an Intel Mac has no arm64 simulator to build for, and Convex's
+  # library has no x86_64 slice ("Found no destinations", David's i9, 19 Dec 2026).
+  printf 'skip  %-20s (%s)\n' "iphone app build" "Convex's Swift library is Apple silicon only"
 elif [ -n "$NO_XCODE" ] || ! command -v xcodebuild >/dev/null 2>&1; then
   printf 'skip  %-20s (needs Xcode, which isn'"'"'t here)\n' "iphone app build"
 elif ! xcrun --sdk iphonesimulator --show-sdk-path >/dev/null 2>&1; then
