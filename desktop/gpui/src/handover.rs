@@ -586,7 +586,6 @@ impl Threadbear {
         let mut fresh = crate::settings::Settings::load();
         fresh.saved.update_restore = None;
         self.settings = fresh;
-        self.settings.apply_arrows_reach_ends(cx);
         // The first task list came while this app was waiting, so the
         // starter views it made went with the copy just replaced. Without
         // this they'd wait for the next whole list, and a view he made

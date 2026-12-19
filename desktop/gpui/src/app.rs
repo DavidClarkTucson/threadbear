@@ -393,7 +393,6 @@ impl Threadbear {
             window,
             cx,
         );
-        settings.apply_arrows_reach_ends(cx);
         // The rest of Appearance: backgrounds, accent, spacing and font.
         // Restore custom colours before applying the active accent/theme.
         let custom_accent = settings

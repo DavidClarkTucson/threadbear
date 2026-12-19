@@ -838,7 +838,7 @@ export const patchesPart = {
     const panel = this.patchSet(st).panels.find((p) => p.id === panelId);
     if (!panel) throw new RpcError(ErrorCode.badParams, `This thread has no panel called ${panelId}`);
     if (this.pluginPanels?.has(panel.id)) return (await this.pluginPanels.render(this.pluginThread(st), panel.id)) ?? { note: 'This panel has nothing to show.' };
-    if (panel.kind === 'list' || panel.kind === 'html') return renderListPanel(panel, this.patchSet(st), this.listPanelContext(threadId));
+    if (panel.kind === 'list') return renderListPanel(panel, this.patchSet(st), this.listPanelContext(threadId));
     return renderPanel(panel, paths.panels(this.cfg.home, threadId), this.screenshot);
   },
 

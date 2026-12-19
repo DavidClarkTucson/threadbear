@@ -941,8 +941,8 @@ access none of this changes anything.
 
 A client shows what it can: a `url` panel in a web view, an `image` panel
 by asking `panels.render` now and then while it's on screen, a `list`
-panel the same way (when it's shown and every 15 seconds while it is), an `html` panel the same way in
-a web view with scripts off and no navigation ("Patches"), and an unknown `kind` as a page if it has a `url`.
+panel the same way (when it's shown and every 15 seconds while it is),
+and an unknown `kind` as a page if it has a `url`.
 
 ### Git used for worktrees and deployment
 

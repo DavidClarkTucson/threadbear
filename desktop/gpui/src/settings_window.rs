@@ -1194,7 +1194,6 @@ impl SettingsWindow {
         let Some(settings) = settings else {
             return vec![
                 self.quitting_section(None, cx),
-                self.typing_section(None, cx),
                 plain_note(&waiting_text(&self.app, cx), cx),
             ];
         };
@@ -1209,7 +1208,6 @@ impl SettingsWindow {
             sections.push(emails);
         }
         sections.push(self.quitting_section(None, cx));
-        sections.push(self.typing_section(None, cx));
         if let Some(updates) = self.updates_section(settings, None, cx) {
             sections.push(updates);
         }
@@ -2312,41 +2310,6 @@ impl SettingsWindow {
             "change it for you.",
             crumb,
             vec![row("Ask before quitting", switch, cx), close_row],
-            cx,
-        )
-    }
-
-    /// How the arrow keys move in text boxes (`arrowsReachEnds`, on to
-    /// begin with on a Mac).
-    fn typing_section(&mut self, crumb: Option<SearchCrumb>, cx: &mut Context<Self>) -> AnyElement {
-        let on = self
-            .app
-            .upgrade()
-            .map_or(crate::settings::arrows_reach_ends_by_default(), |a| {
-                a.read(cx).settings.arrows_reach_ends()
-            });
-        let switch = self.switch(
-            "settings-arrows-reach-ends",
-            on,
-            "Up and Down go to the start and end of the text",
-            cx,
-            |this, on, cx| {
-                this.app
-                    .update(cx, |app, cx| {
-                        app.settings.saved.arrows_reach_ends = Some(on);
-                        app.settings.apply_arrows_reach_ends(cx);
-                        app.save_settings_soon(cx);
-                    })
-                    .ok();
-            },
-        );
-        section_in(
-            "settings-typing",
-            "Typing",
-            "With this on, ↑ on the first line of the message box (or any text box with more than one line) goes to the start of the text, and ↓ on the last line goes to the end, as in other Mac apps. With it off, the cursor stays where it is there.",
-            "change it for you.",
-            crumb,
-            vec![row("↑ and ↓ go to the start and end", switch, cx)],
             cx,
         )
     }

@@ -62,9 +62,8 @@ only) the app opens in the browser when the chip is pressed, with
 nothing added to the transcript; exactly one of the three. Use `url`,
 not `run: "open https://..."`, for a link: that leaves an `action.run` in
 the transcript on every press. A panel needs a
-`url` with a scheme, an `items` function, which makes it a `list`
-panel (rows drawn natively, with no page to serve), or an `html` function,
-which makes it an `html` panel (below); one of the three. `{threadId}` in a
+`url` with a scheme, or an `items` function, which makes it a `list`
+panel: rows drawn natively, with no page to serve. `{threadId}` in a
 panel's `url` is the id of the thread it's shown beside, filled in by
 the runner in each thread's summary (`http://127.0.0.1:6427/?thread={threadId}`),
 so the page can tell which thread it's in. A panel's `url` can also be a
@@ -113,29 +112,6 @@ section next to each other, in the order you want the groups), and a
 `trailing` for a date or count at the end of the line. A panel can have an `icon`, an SF Symbol name for its button on
 the rail.
 
-**HTML panels.** A panel with an `html` function is fully styled and still
-per thread: the function gets the same `{ cwd, threadId, matched, sh }` as
-`items` and returns a string of HTML (or a promise of one), at most 1 MB.
-`panels.render` calls it under the same trust, 20 second timeout and error
-`note` as `items`, and the app shows the string in a web view, asked again
-when the panel is shown and every 15 seconds while it is. The page is
-replaced only when the string has changed, and the scroll position is put
-back after, so a refresh doesn't flash. The page is sandboxed: no scripts
-run in it (so it is HTML and CSS, with inline SVG and `data:` images; a
-page that wants scripts or a live source is a `url` panel), it loads
-nothing from the network, and it can't navigate: a click on a link in it
-opens the link as a highlight's does (the browser, or over the panel,
-per the Default) and the panel itself stays put. Escape what the function
-puts in the page (a repo's name, a commit message), as the page is
-written from data the thread's folder gave it.
-
-```ts
-  panels: [{
-    title: "Pipeline", icon: "shippingbox",
-    html: async ({ sh }) => `<body style="background:#111;color:#eee">${(await sh("date")).trim()}</body>`,
-  }],
-```
-
 A hook is a command the runner runs by itself, so in a
 project's patch it's one script in the repo and plain words (see
 "Trusting a repo's patches"):
@@ -172,8 +148,7 @@ the app sent back, so check it before putting it in a command. Watching a PR for
 ```
 
 **Live state.** An action or panel can also have `when` and `badge`,
-functions that get the same `{ cwd, threadId, thread, matched, sh }` as `items`
-(and `html`).
+functions that get the same `{ cwd, threadId, thread, matched, sh }` as `items`.
 `thread` is `{ title, projects }`, each project `{ id, title }`, so a
 patch in a folder many threads share can turn up in only some of them:
 `when: ({ thread }) => thread.projects.some((p) => p.title === "Acceptance testing")`.

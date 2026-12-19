@@ -246,9 +246,7 @@ bytes a source line occupies after expanding tabs, and paints the inline
 spans. The pane uses those same lines to search and reveal matches.
 
 `desktop/vendor/gpui-base` keeps the input, text and test-support fixes listed
-in `desktop/Cargo.toml`, among them the opt-in Up and Down to the text's
-start and end (`ArrowsReachEnds`), which no shim could reach as the kit's
-own key bindings handle those keys. `desktop/vendor/gpui-pre` is GPUI 0.3.11 with file
+in `desktop/Cargo.toml`. `desktop/vendor/gpui-pre` is GPUI 0.3.11 with file
 drops leaving keyboard mode before hover hit tests, so dropping after typing
 still works, and with an `img` playing a GIF whether or not its window is the
 key one (upstream froze it on its first frame in a window behind another app's),
