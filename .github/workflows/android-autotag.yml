@@ -27,6 +27,7 @@ jobs:
           set -euo pipefail
           git clone -q --filter=blob:none --branch main "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" repo
           cd repo
+          git fetch -q origin 'refs/tags/release/*:refs/tags/release/*'
           head=$(git rev-parse HEAD)
           if git tag --points-at "$head" | grep -q '^release/'; then
             echo "main ($head) already has a release tag; nothing to do"
@@ -38,4 +39,7 @@ jobs:
             exit 0
           fi
           git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
-            tag -a "$tag
+            tag -a "$tag" -m "Android release $tag" "$head"
+          git push -q origin "refs/tags/$tag"
+          gh workflow run android.yml --repo "$REPO" --ref "$tag"
+          echo "Tagged $head as $tag and started android.yml"
