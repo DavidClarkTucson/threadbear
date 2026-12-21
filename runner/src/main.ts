@@ -2922,6 +2922,15 @@ async function main(): Promise<void> {
   hostedPages = () => sync.artifactsList();
   taskStore.start();
   clockJumps.start();
+  // Cards runner.start put back up before sync listened (Permission
+  // requests' open questions): without these the phone's row has no card.
+  void (async () => {
+    try {
+      sync.seedCards(await runner.ownOpenCards());
+    } catch (e) {
+      log.warn('could not read the open cards for sync', { error: String(e) });
+    }
+  })();
   if (handedOver) {
     void (async () => {
       try {
