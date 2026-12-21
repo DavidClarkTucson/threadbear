@@ -123,6 +123,27 @@ export const handoversPart = {
     const chunk = opts.chunk ?? OPEN_CARDS_CHUNK;
     const until = Date.now() + (opts.scanMs ?? OPEN_CARDS_SCAN_MS);
     if (!this.draining?.keep.has(threadId) || !this.threads.has(threadId)) throw new RpcError(ErrorCode.moved, 'This runner has handed that thread over to the new one.');
+    return this.scanOpenCards(threadId, chunk, until);
+  },
+
+  // The cards open on this runner's own threads, for sync to seed once it
+  // listens (main.ts). Its start puts Permission requests' cards back up
+  // (repostLaterAsks) before sync starts, so sync never saw them go by, and
+  // the phone's row had no card to answer (David, 20 Dec 2026). Only threads
+  // whose record says a card is open, so a start reads a log or two.
+  async ownOpenCards(this: Runner): Promise<{ thread: ThreadSummary; events: PersistedEvent[] }[]> {
+    const out: { thread: ThreadSummary; events: PersistedEvent[] }[] = [];
+    for (const st of [...this.threads.values()]) {
+      if (!st.rec.pendingApprovals.length || !this.threads.has(st.rec.id)) continue;
+      const events = await this.scanOpenCards(st.rec.id, OPEN_CARDS_CHUNK, Date.now() + OPEN_CARDS_SCAN_MS);
+      if (events.length) out.push({ thread: this.summary(st), events });
+    }
+    return out;
+  },
+
+  // Only the requests still open in a thread's log, oldest first, read a
+  // chunk at a time with a break between.
+  async scanOpenCards(this: Runner, threadId: string, chunk: number, until: number): Promise<PersistedEvent[]> {
     const log = this.store.log(threadId);
     const last = log.lastSeq;
     // Only the requests still open as it goes, oldest first (openCardEvents
