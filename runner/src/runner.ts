@@ -167,7 +167,6 @@ import { movingFreezes, movingPacked, PACKED_REFUSAL, type ThreadMoving } from '
 import { stoppedWorkPart, type StoppedWorkPart } from './runner/stopped-work.ts';
 import { projectsHostPart, type ProjectsHostPart } from './runner/projects-host.ts';
 import { approvalsPart, settleDeclined, type ApprovalsPart, type SecretAnswer } from './runner/approvals.ts';
-import { asksLaterPart, type AsksLaterPart } from './runner/asks-later.ts';
 import type { RequestAnswer } from './cross-runner.ts';
 import { SecretStore } from './secrets.ts';
 import { reviewsPart, type ReviewsPart } from './runner/reviews.ts';
@@ -182,15 +181,12 @@ import { prWatchPart, type PrWatchPart } from './runner/pr-watch.ts';
 import type { Looked, PrWatchState } from './pr-watch.ts';
 import type { Gh } from './land-gate.ts';
 import { titlesPart, type TitlesPart } from './runner/titles.ts';
-import { keepWarmPart, type KeepWarmPart } from './runner/keep-warm.ts';
 import { commandsPart, type CommandsPart } from './runner/commands.ts';
 import { contextUsagePart, type ContextUsageAnswer, type ContextUsagePart } from './runner/context-usage.ts';
 import type { SlashCommand } from './slash-commands.ts';
 import { hibernationPart, leastAuthority, type HibernationPart } from './runner/hibernation.ts';
 import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
 import { newThreadsPart, type NewThreadsPart } from './runner/new-threads.ts';
-import { longThreadsPart, type LongThreadsPart } from './runner/long-threads.ts';
-import { contextLong } from './context-nudge.ts';
 import { warmStartPart, type WarmStartPart, type Spare } from './runner/warm-start.ts';
 import { councilPart, type CouncilPart, type CouncilRun } from './runner/council.ts';
 import { COUNCIL_PATCH, councilProgress } from './council.ts';
@@ -1095,7 +1091,7 @@ const ACCOUNTS_THROTTLE_MS = 5_000;
 class MissingLoginError extends Error {}
 
 // Parts of the Runner that live in runner/ (see each file's top).
-export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, KeepWarmPart, LongThreadsPart, WarmStartPart, CouncilPart, AsksLaterPart {}
+export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart, CouncilPart {}
 export class Runner {
   // While main.ts is still starting up: waking a thread for its waits
   // (reconcileWaits) would start a CLI whose tools aren't ready, so they
@@ -1509,11 +1505,7 @@ export class Runner {
     this.flush();
     void this.settleLostCleanups();
     // Permission requests still open put their cards back up (asks-later.ts).
-    try {
-      this.repostLaterAsks();
-    } catch (e) {
-      this.log.warn('asks later: could not put the open questions back', { error: String(e) });
-    }
+    this.repostLaterAsks();
     // A guess the last runner was still making when it stopped or let a
     // thread go (runner/inbox-guess.ts); it catches its own errors.
     for (const st of this.threads.values()) this.catchUpInboxGuess(st, GUESS_CATCH_UP_MS);
@@ -3601,7 +3593,7 @@ export class Runner {
     if (msg.beforeMessage) return `${msg.text}\n\nThis ${msg.origin === 'schedule' ? 'reminder' : 'message'} was queued before a later message in this thread. Follow the later instructions, including any request to stop.`;
     if (msg.origin !== 'phone') return msg.text;
     const atMac = this.atMac?.();
-    const where = atMac === true ? ', at the computer' : atMac === false ? ', away from the computer' : '';
+    const where = atMac === true ? ', at the Mac' : atMac === false ? ', away from the Mac' : '';
     return `[Sent from the phone app${where}]\n${msg.text}`;
   }
 
@@ -8760,7 +8752,21 @@ export class Runner {
 
 // The Runner's other methods live in parts under runner/, one area each;
 // they go onto its prototype here, as the class's own methods would be.
-for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, ceilingPart, mailPart, outsidePart, coldCompactPart, labReviewPart, newThreadsPart, hibernationPart, titlesPart, highlightsPart, ciRunsPart, prWatchPart, patchesPart, editingPart, clisPart, reviewsPart, buttonsPart, approvalsPart, projectsHostPart, stoppedWorkPart, handoversPart, poolsPart, networkPart, worktreesPart, commandsPart, contextUsagePart, movesPart, keepWarmPart, longThreadsPart, warmStartPart, councilPart, asksLaterPart]) {
+for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, ceilingPart, mailPart, outsidePart, coldCompactPart, labReviewPart, newThreadsPart, hibernationPart, titlesPart, highlightsPart, ciRunsPart, prWatchPart, patchesPart, editingPart, clisPart, reviewsPart, buttonsPart, approvalsPart, projectsHostPart, stoppedWorkPart, handoversPart, poolsPart, networkPart, worktreesPart, commandsPart, contextUsagePart, movesPart, warmStartPart, councilPart]) {
+  for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(part))) {
+    Object.defineProperty(Runner.prototype, key, { ...d, enumerable: false });
+  }
+}
+
+// David Clark's fork: its own parts (docs/fork.md), on lines of their own so
+// Mike's two lists above stay as he has them and his releases come in without
+// a clash there. Imports are hoisted, so these work from down here.
+import { keepWarmPart, type KeepWarmPart } from './runner/keep-warm.ts';
+import { longThreadsPart, type LongThreadsPart } from './runner/long-threads.ts';
+import { contextLong } from './context-nudge.ts';
+import { asksLaterPart, type AsksLaterPart } from './runner/asks-later.ts';
+export interface Runner extends KeepWarmPart, LongThreadsPart, AsksLaterPart {}
+for (const part of [keepWarmPart, longThreadsPart, asksLaterPart]) {
   for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(part))) {
     Object.defineProperty(Runner.prototype, key, { ...d, enumerable: false });
   }
