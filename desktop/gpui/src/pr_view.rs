@@ -986,6 +986,7 @@ impl SidePane {
             }),
             checked: on == to,
             children: vec![],
+            chrome_window: None,
         };
         let mut items = vec![
             pick(AUTO_FIX_ON, true),
@@ -1004,6 +1005,7 @@ impl SidePane {
                 action: Some(MenuAction::PrAutoFixDefault { on: to }),
                 checked: default == to,
                 children: vec![],
+                chrome_window: None,
             };
             items.push(MenuItem::separator());
             items.push(MenuItem::submenu(
@@ -1211,6 +1213,7 @@ impl SidePane {
                 }),
                 checked: Some(*m) == starred,
                 children: vec![],
+                chrome_window: None,
             })
             .collect();
         items.push(crate::highlights::MenuItem::submenu(
