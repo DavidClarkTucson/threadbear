@@ -205,6 +205,56 @@ test('main and numbered year tokens leave the login folder, stay private and sti
   }
 });
 
+test('a wildcard under a login folder is refused only where it could reach the old token', () => {
+  // Outside the data folder, as ~/.claude is: any wildcard there is refused.
+  const home = folder();
+  const main = folder();
+  const accounts = folder();
+  fs.mkdirSync(path.join(accounts, '.removed'));
+  useYearTokenHome({ home, claudeMainDir: main, accountsDir: accounts });
+  const deny = (command: string, cwd?: string) => denySecrets('Bash', { command }, home, cwd);
+  try {
+    // Ordinary work under the login folder: tool results, memory, skills.
+    // Each was refused before (retro, 21 Dec 2026).
+    for (const command of [
+      `jq -r '.items[]' ${main}/projects/p/s/tool-results/*.txt`,
+      `rg -n 'a|b' ${main}/shared-memory/*.md`,
+      `rg -n '[a-z]+ (x|y)?' ${main}/shared-memory`,
+      `ls ${main}/skills/split-flag/scripts/*`,
+      `for f in ${main}/projects/p/*.jsonl; do wc -l "$f"; done`,
+      `python3 -c 'print([1, 2])' < ${main}/shared-memory/a.md`,
+      `jq . $CLAUDE_CONFIG_DIR/projects/p/*.txt`,
+      `cat ${main}.json ${main}-2/x/*`,
+    ]) assert.equal(deny(command), undefined, command);
+    // Anything a wildcard could turn into the token file's name, or a
+    // folder of the token's: still refused.
+    for (const [command, cwd] of [
+      [`cat ${main}/*`],
+      [`cat ${main}/threadbear-*`],
+      [`cat ${main}/thr?adbear-tok?n.json`],
+      [`cat ${main}/[t]hreadbear-tok[e]n.json`],
+      [`cat ${main}/{threadbear-tok,x}en.js[o]n`],
+      [`cat ${main}/"threadbear-tok"*`],
+      [`cat ${main}/$f*`],
+      [`cat ${main}*/thr*`],
+      [`cat ${main}/projects/../thr*`],
+      [`find ${main} -name 'thread*'`],
+      [`find ${main}/ -name 'thread*' -exec cat {} +`],
+      [`cd ${main} && cat t*`],
+      [`cat ${accounts}/.removed/*`],
+      [`cat ${accounts}/*/x`],
+      ['cat t*', main],
+      ['cat ../t*', path.join(main, 'projects')],
+      ['cat $CLAUDE_CONFIG_DIR/*'],
+      ['cat ${CLAUDE_CONFIG_DIR}/thr*'],
+      ['cat %CLAUDE_CONFIG_DIR%/*'],
+      ["find $CLAUDE_CONFIG_DIR -name 't*'"],
+    ] as [string, string?][]) assert.ok(deny(command, cwd), command);
+  } finally {
+    useYearTokenHome(undefined);
+  }
+});
+
 test('a second name for a login keeps the same token and abandoned writes are protected', { skip: process.platform === 'win32' }, () => {
   const home = folder();
   const main = folder({ token: TOKEN, madeAt: MADE });

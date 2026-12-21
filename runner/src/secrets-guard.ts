@@ -805,6 +805,37 @@ function asPaths(p: string, userHome: string = os.homedir()): string[] {
   return [p, p.replace(userHome, '~'), p.replace(userHome, '$HOME'), p.replace(userHome, '${HOME}'), ...gitBashForm(p)];
 }
 
+// Whether command `c` (a reading in `spellings`) names folder `dir` where a
+// wildcard elsewhere in it could reach something just inside called one of
+// `names`: the folder on its own (`find <dir> -name 't*'`), a wildcard,
+// brace, variable or escape in the name right under it or in its own name,
+// one of `names` itself (`.removed/*`), or a `..` further on. `closer` skips
+// what ends a variable's name (`}` of ${X}). Quotes join a word, as the shell
+// joins them; one opened before the folder may swallow more, which only
+// refuses more.
+function wildReaches(c: string, dir: string, names: Set<string>, closer = /^/): boolean {
+  for (let at = c.indexOf(dir); at !== -1; at = c.indexOf(dir, at + 1)) {
+    let rest = c.slice(at + dir.length);
+    rest = rest.slice(closer.exec(rest)?.[0].length ?? 0).replace(/^["']+/, '');
+    if (rest === '' || /^[\s;|&()<>]/.test(rest)) return true;
+    if (/^[*?[{]/.test(rest)) return true;
+    if (rest[0] !== '/') continue;
+    let word = '';
+    let quote = '';
+    for (const ch of rest.slice(1)) {
+      if (quote) {
+        if (ch === quote) quote = '';
+        else word += ch;
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (/[\s;|&()<>]/.test(ch)) break;
+      else word += ch;
+    }
+    const parts = word.split('/');
+    if (parts[0] === '' || /[*?[{$`\\]/.test(parts[0]) || names.has(parts[0]) || parts.includes('..')) return true;
+  }
+  return false;
+}
+
 // The reason a call is denied, or undefined if it's fine. `home` is the
 // runner's data dir.
 export function denySecrets(tool: string, input: Record<string, unknown>, home: string, cwd?: string): string | undefined {
@@ -874,9 +905,17 @@ export function denySecrets(tool: string, input: Record<string, unknown>, home: 
     const token = inSecrets ? /(?:^|[\s/=])runner~\d/ : /(?:^|[\s/=])(?:secrets|secret~\d+)\/runner~\d/;
     if (spellings.some((c) => short.test(c) || token.test(c))) return REASON;
     const wild = /[*?[]/.test(command);
-    if (wild && listLegacyTokenPaths(home).length) {
-      const dirs = listLegacyTokenPaths(home).flatMap((file) => asPaths(path.dirname(file))).map(slashed);
-      if (spellings.some((c) => c.includes('claude_config_dir') || dirs.some((d) => c.includes(d + '/')))) return REASON;
+    const legacy = listLegacyTokenPaths(home);
+    if (wild && legacy.length) {
+      // A token left in a login folder (~/.claude) sits beside the CLI's own
+      // files a thread reads all the time (tool results, memory, skills), so
+      // a wildcard is refused only where it could still reach one: in the
+      // name just under the folder, after a `..`, or with the folder named
+      // on its own (find, cd), as from inside it (retro, 21 Dec 2026).
+      const dirs = legacy.flatMap((file) => asPaths(path.dirname(file))).map(slashed);
+      const names = new Set(legacy.map((file) => slashed(path.basename(file))));
+      if (spellings.some((c) => dirs.some((d) => wildReaches(c, d, names)) || wildReaches(c, 'claude_config_dir', names, /^[}%)]?/))) return REASON;
+      if (cwd !== undefined && legacy.some((file) => inside(resolved(cwd), resolved(path.dirname(file))))) return REASON;
     }
     if (path.sep === '\\' && spellings.some((c) => /\bthread~\d+\.jso\b/.test(c))) return REASON;
     // The data dir named with a wildcard after it reaches the same files
