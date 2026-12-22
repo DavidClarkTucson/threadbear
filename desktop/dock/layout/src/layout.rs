@@ -283,24 +283,6 @@ impl DockLayout {
             .find(|g| g.panels.iter().any(|p| p == panel))
     }
 
-    /// The tabs beside `panel` that Close All Tabs closes (with
-    /// `others_only`, Close Other Tabs, `panel` itself kept): those in its
-    /// group that `closable` lets go. The app says which: one stepped aside,
-    /// or one that can't close, stays.
-    pub fn tabs_to_close(
-        &self,
-        panel: &str,
-        others_only: bool,
-        closable: &dyn Fn(&str) -> bool,
-    ) -> Vec<PanelId> {
-        self.group_containing(panel)
-            .map(|g| g.panels)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| !(others_only && p == panel) && closable(p))
-            .collect()
-    }
-
     pub fn groups(&self) -> Vec<DockGroup> {
         Self::groups_in(&self.root)
     }

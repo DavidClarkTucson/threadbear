@@ -185,8 +185,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   left out. Called again, it's taken as it is. Nothing reaches the app. It
   can't tell whether the turn tried, as turns are busy with other work, so it
   asks; and it can't see a hand-over written as plain prose off the card.
-- **A card in plain words.** A card with answers to pick from, or a Done card (`needs:
-  "nothing"`) with `next` rows, is refused once in ten cards (`PLAIN_CARD_EVERY`), starting
+- **A card in plain words.** A card with answers to pick from, or a Done card
+  (`needs: "nothing"`) with `next` rows, is refused once a turn too, starting
   `Not ended: read this card as the user will` (`plainCardNudge`), asking the
   agent to reread its question, labels and `does` lines (or its `next` rows:
   no jargon, coined names, unexplained follow-ups, or filler) and reword them

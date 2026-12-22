@@ -62,16 +62,6 @@ impl DockModel {
         self.update_controller(cx, |c| c.close(panel));
     }
 
-    /// Closes several panels as one change (Close Other Tabs, Close All
-    /// Tabs), so the app hears about the layout once.
-    pub fn close_many(&mut self, panels: &[PanelId], cx: &mut Context<Self>) {
-        self.update_controller(cx, |c| {
-            for p in panels {
-                c.close(p);
-            }
-        });
-    }
-
     pub fn rename(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         self.update_controller(cx, |c| c.rename(from, to));
     }
