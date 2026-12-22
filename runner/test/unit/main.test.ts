@@ -118,8 +118,10 @@ test('a thread waiting on an app restart gets its summary while the runner start
 
 async function connectOwner(port: number, token: string): Promise<RunnerClient> {
   // Under load the runner's peer process lookup can time out and close with
-  // 4503 ("try again"); retry until PATIENCE_MS as error-restart.test.ts does.
-  const end = Date.now() + PATIENCE_MS;
+  // 4503 ("try again"); retry as error-restart.test.ts does. Three times the
+  // usual patience: each try can itself take several seconds to be closed, and
+  // a minute of them ran out beside a landing's check (21 Dec).
+  const end = Date.now() + 3 * PATIENCE_MS;
   for (;;) {
     let client: RunnerClient | undefined;
     try {
