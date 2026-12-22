@@ -92,9 +92,13 @@ test('a paced stream of big rows keeps older within its byte cap', () => {
   // landing (forks, 11 Nov 2026), and the copying this guards against cost
   // seconds every time.
   const now = () => { const t = process.threadCpuUsage(); return (t.user + t.system) / 1000; };
+  // David Clark's fork: 300 ms on an Intel Mac, whose best go took 105 and
+  // 114 ms beside the landing check's other work and refused two landings
+  // (David's i9, 21 Dec 2026). Seconds is what it guards against.
+  const limit = process.platform === 'darwin' && process.arch === 'x64' ? 300 : 100;
   let h = empty<B, P>();
   let ms = Infinity;
-  for (let go = 0; go < 3 && ms >= 100; go++) {
+  for (let go = 0; go < 3 && ms >= limit; go++) {
     h = empty<B, P>();
     const start = now();
     for (let i = 0; i <= 250; i++) h = takeLive(h, big(1 + i * 40, 400 + i * 40));
@@ -107,7 +111,7 @@ test('a paced stream of big rows keeps older within its byte cap', () => {
   assert.equal(h.older[h.older.length - 1]!.seq, h.live!.messages[0]!.seq - 1);
   // What went can be loaded again.
   assert.equal(nextBefore(h), h.older[0]!.seq);
-  assert.ok(ms < 100, `took ${ms} ms of CPU`);
+  assert.ok(ms < limit, `took ${ms} ms of CPU`);
 });
 
 test('a long stream of small rows keeps older within its row cap', () => {
