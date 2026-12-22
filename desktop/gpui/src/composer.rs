@@ -2881,6 +2881,8 @@ impl Render for Composer {
             crate::viewer::action_chips(&summary, room, &icons, window, cx)
         });
         let (refusal, long) = self.offers_above(cx);
+        // A running council's stage bar, with Finish now and Stop (council_bar.rs).
+        let council_bar = self.render_council_bar(cx);
         let body = v_flex()
             .w_full()
             .gap(px(style::COMPOSER_GAP))
@@ -2923,6 +2925,7 @@ impl Render for Composer {
                 v_flex()
                     .w_full()
                     .max_w(px(style::MAX_CONTENT_WIDTH))
+                    .children(council_bar)
                     .children(refusal)
                     .children(long)
                     // Overlapping the box's border, so the two read as one piece.

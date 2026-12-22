@@ -1168,40 +1168,46 @@ fn widening_to_half_window_works_on_wide_and_ultrawide_docks() {
 }
 
 #[test]
-fn closeOtherTabsAndCloseAllTabsLeaveWhatCantClose() {
-    let mut c = DockController::new(layout(h(
+fn close_group_tabs_keeps_the_target_and_ignores_changes_since_the_menu_opened() {
+    let mut dock = layout(h(
         "root",
         vec![
-            g("list", &["threads"]),
-            gs(
-                "side",
-                &["highlights", "files", "usage", "patches"],
-                "files",
-            ),
+            g("other", &["main", "elsewhere"]),
+            gs("side", &["pin", "file", "pr", "hidden", "moved"], "pr"),
         ],
-        &[0.3, 0.7],
-    )));
-    // Usage can't close; Patches has stepped aside (not showing).
-    let closable = |p: &str| p != "usage" && p != "patches";
-    let l = &c.layout;
+        &[],
+    ));
+    let menu = dock.group_containing("file").unwrap();
+    dock.move_panel("moved", DockDrop::tab("other"));
+    dock.add("new", DockDrop::tab("side"));
+    dock.close_group_tabs(&menu, "file", CloseTabs::Others, |p| {
+        !matches!(p, "pin" | "hidden")
+    });
+    let side = dock.group("side").unwrap();
+    assert_eq!(side.panels, ["pin", "file", "hidden", "new"]);
+    assert_eq!(side.selected, "file");
     assert_eq!(
-        l.tabs_to_close("files", true, &closable),
-        vec!["highlights".to_string()]
+        dock.group("other").unwrap().panels,
+        ["main", "elsewhere", "moved"]
     );
-    assert_eq!(
-        l.tabs_to_close("files", false, &closable),
-        vec!["highlights".to_string(), "files".to_string()]
-    );
-    assert!(l.tabs_to_close("threads", true, &closable).is_empty());
-    for p in l.tabs_to_close("files", true, &closable) {
-        c.close(&p);
-    }
-    assert_eq!(
-        c.layout.group_containing("files").unwrap().panels,
-        vec![
-            "files".to_string(),
-            "usage".to_string(),
-            "patches".to_string()
-        ]
-    );
+
+    dock.close_group_tabs(&side, "file", CloseTabs::All, |p| {
+        !matches!(p, "pin" | "hidden")
+    });
+    assert_eq!(dock.group("side").unwrap().panels, ["pin", "hidden"]);
+    // An old menu can't close what is left after its own tab goes away.
+    dock.close_group_tabs(&side, "file", CloseTabs::All, |_| true);
+    assert_eq!(dock.group("side").unwrap().panels, ["pin", "hidden"]);
+}
+
+#[test]
+fn close_all_tabs_can_remove_a_whole_group() {
+    let mut dock = layout(h(
+        "root",
+        vec![g("keep", &["main"]), g("side", &["one", "two"])],
+        &[],
+    ));
+    let menu = dock.group("side").unwrap();
+    dock.close_group_tabs(&menu, "one", CloseTabs::All, |_| true);
+    assert_eq!(dock.root, g("keep", &["main"]));
 }
