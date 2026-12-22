@@ -245,3 +245,20 @@ test('asksLater: with no advice (the call fails or answers nonsense) the card st
     assert.equal(opts[2].description, 'The thread is told to try it again, and that one call goes through');
   }
 });
+
+// The cards a start puts back up go out before sync is listening, so sync
+// seeds them from here (main.ts): without it the phone's Permission requests
+// row had no card, only its archive notes (David, 20 Dec 2026).
+test('asksLater: ownOpenCards gives the open cards on this runner, for sync to seed', async () => {
+  const h = setup();
+  const { s } = thread(h);
+  await bash(s, 'npm test -- --ci');
+  await bash(s, 'npm run lint -- --fix');
+  answer(h, KEEP_BLOCKING);
+  await tick();
+  const found = await h.runner.ownOpenCards();
+  const { id } = inbox(h);
+  assert.deepEqual(found.map((f) => f.thread.id), [id]);
+  assert.deepEqual(found[0].events.map((e) => e.type), ['question.requested']);
+  assert.match((found[0].events[0] as { questions: { question: string }[] }).questions[0].question, /npm test -- --ci/);
+});
