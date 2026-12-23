@@ -603,7 +603,7 @@ export function buildThreadbearTools(
     if (opts.longThreadNote === false) return undefined;
     if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length)) return undefined;
     if (!updatedProjectThisTurn(events, SERVER_NAME) || offersHandoff(asks, next)) return undefined;
-    if (sameCardAgain(events, 'handoff', input, SERVER_NAME)) return sameCardLongThreadNudge();
+    if (sameCardAgain(events, input, SERVER_NAME)) return sameCardLongThreadNudge();
     if (alreadyNoted('handoff', events, false)) return undefined;
     const me = await inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined);
     const tokens = me?.contextTokens ?? 0;

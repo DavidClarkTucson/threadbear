@@ -1204,18 +1204,12 @@ export function longThreadNudged(events: PersistedEvent[]): boolean {
   return false;
 }
 
-// A card sent back by a note, then sent again unchanged. The project-step
-// and handoff notes each come once, and until 2 Dec 2026 a second call was
-// taken as it was: in David Clark's fork two threads re-sent the very card
-// the project note refused and it went through, and one re-sent the same
-// next list past the handoff note. Now an unchanged card is refused again
-// (sameCardAgain), until the card changes or, for the project note, the
-// project's state is saved since (update_project).
-export const SAME_CARD_PROJECT = 'Not ended: this is the same Done card the note above sent back, unchanged.';
+// A card sent back by the long-thread note, then sent again unchanged, is
+// refused again (sameCardAgain) until the card changes: in David Clark's fork
+// a thread re-sent the same next list past the note (2 Dec 2026). The
+// project-step note goes Mike's way since his 2026-12-23 release
+// (dismissedProjectStep): it comes once, and a second call is taken.
 export const SAME_CARD_LONG_THREAD = 'Not ended: this is the same card the long-thread note above sent back, unchanged.';
-export function sameCardProjectNudge(): string {
-  return `${SAME_CARD_PROJECT} If this thread's part is finished, save that with update_project (what's done and what's left for the project), then call end_turn again. Otherwise change the card: put the user's next step on it as an ask with needs "you", or a step of yours in next or booked with schedule_message.`;
-}
 export function sameCardLongThreadNudge(): string {
   return `${SAME_CARD_LONG_THREAD} Change the card: offer the next job in a fresh thread, in next or as an ask. If the user already said to keep going here, say so in next instead ("Carry on in this thread rather than a fresh one, as you asked").`;
 }
@@ -1245,21 +1239,12 @@ function refusedCard(events: PersistedEvent[], note: string, serverName: string)
   }
   return found;
 }
-// Whether this call is the card the note (or a repeat of it) sent back,
-// unchanged. For the project note, a project state saved since lets it by.
-export function sameCardAgain(events: PersistedEvent[], kind: 'project' | 'handoff', input: unknown, serverName = 'threadbear'): boolean {
-  const notes = kind === 'project' ? [PROJECT_STEP_NUDGE, SAME_CARD_PROJECT] : [LONG_THREAD_NUDGE, SAME_CARD_LONG_THREAD];
+// Whether this call is the card the long-thread note (or a repeat of it)
+// sent back, unchanged.
+export function sameCardAgain(events: PersistedEvent[], input: unknown, serverName = 'threadbear'): boolean {
+  const notes = [LONG_THREAD_NUDGE, SAME_CARD_LONG_THREAD];
   const refused = notes.map((n) => refusedCard(events, n, serverName)).filter((r) => r !== undefined).sort((a, b) => b.at - a.at)[0];
-  if (!refused || cardKey(refused.input) !== cardKey(input)) return false;
-  if (kind === 'project') {
-    const name = `mcp__${serverName}__update_project`;
-    const calls = new Set<string>();
-    for (const e of events.slice(refused.at + 1)) {
-      if (e.type === 'tool.call' && e.name === name && !e.itemId.includes('/')) calls.add(e.itemId);
-      else if (e.type === 'tool.result' && e.ok && calls.has(e.itemId)) return false;
-    }
-  }
-  return true;
+  return refused !== undefined && cardKey(refused.input) === cardKey(input);
 }
 
 // Whether this turn has had the note (connectors.ts, nudgedThisTurn, is the same).
