@@ -1382,6 +1382,8 @@ impl Threadbear {
             Command::Minimize => window.minimize_window(),
             Command::Zoom => threadbear_dock::platform::toggle_zoom(window, cx),
             Command::BringAllToFront => crate::window_menu::bring_all_to_front(cx),
+            // In a panel, ⌘W closes just that one.
+            Command::Close if self.close_current_panel(window, cx) => {}
             // The main window's close quits, so ⌘W there goes by the
             // setting (Settings > General > Closing).
             Command::Close => match self.settings.close_shortcut() {
@@ -1396,6 +1398,67 @@ impl Threadbear {
             },
         }
         self.sync_menus(cx);
+    }
+
+    /// The panel you're in that ⌘W closes: the one whose page has the
+    /// keyboard, else the one last pressed in, else the one whose message box
+    /// or shell has the focus. None in the main thread or the Threads list,
+    /// where ⌘W is the window's.
+    fn current_panel(&self, window: &Window, cx: &App) -> Option<String> {
+        let dock = self.dock_view.read(cx);
+        let layout = self.dock.read(cx).layout();
+        // The dock's own `shows` asks the app back, which is busy here.
+        let front = |group: Option<threadbear_dock::DockGroup>| {
+            let available = |p: &str| self.panel_available(p, cx);
+            let front = threadbear_dock::visible_group(&group?, &available).selected;
+            available(&front).then_some(front)
+        };
+        crate::web_panels::keyboard_page_at(cx)
+            .and_then(|at| {
+                dock.groups_at(at, cx)
+                    .iter()
+                    .find_map(|g| front(layout.group(g)))
+            })
+            .or_else(|| {
+                dock.pressed_group(window, cx)
+                    .and_then(|g| front(layout.group(g)))
+            })
+            .or_else(|| {
+                let pane = self.focused_panel_pane(window, cx)?;
+                Some(crate::thread_panels::thread_panel(
+                    &pane.read(cx).summary.id,
+                ))
+            })
+            .or_else(|| crate::terminal::has_focus(window, cx).then(|| TERMINAL.to_owned()))
+            .filter(|panel| {
+                panel != MAIN
+                    && panel != THREADS
+                    && front(layout.group_containing(panel)).as_ref() == Some(panel)
+            })
+    }
+
+    /// Closes the panel you're in, as its × does, and says whether there was
+    /// one. The tab that takes its place is then the one you're in.
+    fn close_current_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.current_panel(window, cx) else {
+            return false;
+        };
+        let group = self
+            .dock
+            .read(cx)
+            .layout()
+            .group_containing(&panel)
+            .map(|g| g.id);
+        self.dock.update(cx, |m, cx| m.close(&panel, cx));
+        // What had the keyboard went with the panel, so the app itself takes
+        // it, as when ⌘J hides the Terminal.
+        window.focus(&self.root_focus, cx);
+        crate::web_panels::keyboard_to_app(window);
+        if let Some(group) = group {
+            self.dock_view
+                .update(cx, |d, cx| d.stay_in_group(group, window, cx));
+        }
+        true
     }
 
     /// ⌘E (`toggleArchive`) and the done card's Archive: archives the

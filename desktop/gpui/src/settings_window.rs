@@ -2359,7 +2359,7 @@ impl SettingsWindow {
             a.read(cx).settings.close_shortcut()
         });
         let app = self.app.clone();
-        let tip = "What ⌘W does in Threadbear's main window";
+        let tip = "What ⌘W does in Threadbear's main window. In a panel it closes just that panel";
         let menu = Button::new("settings-close-shortcut")
             .label(current.title())
             .small()

@@ -189,6 +189,24 @@ Feature: The panels round the thread
     Then "Morning brief" isn't in a panel of its own
     And the open thread is "Morning brief"
 
+  # ⌘W in the main thread is the window's (menus.feature, by hand).
+  @dock.closepanel @menu.file @windows-pending @linux-pending
+  Scenario: ⌘W closes just the panel last clicked in
+    When I open the thread "Morning brief"
+    And I click in the bar of the pane beside the thread
+    And I press "w" with "cmd"
+    Then the panels are laid out as "row[threads (no title) 38% | thread 62%]"
+    And the open thread is "Morning brief"
+
+  @dock.closepanel @menu.file @windows-pending @linux-pending
+  Scenario: ⌘W closes the thread's own panel while its box has the keyboard
+    When I open the thread "Rename the Settings tabs"
+    And I open "Morning brief" in a new panel
+    And I put the cursor in the box in the panel of "Morning brief"
+    And I press "w" with "cmd"
+    Then "Morning brief" isn't in a panel of its own
+    And the open thread is "Rename the Settings tabs"
+
   @dock.contexttabs
   Scenario: A panel opened as a tab beside the thread closes when another thread is picked
     When I open the thread "Morning brief"

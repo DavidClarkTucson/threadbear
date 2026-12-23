@@ -130,3 +130,10 @@ When('the agent asks to show the {string} panel as a tab', async function (this:
   assert.ok(threadId, 'no thread open');
   await this.app.do({ cmd: 'mock', method: 'showPanel', params: { threadId, panel, where: 'tab' } });
 });
+
+// Its own × only shows under the pointer, so it's by place: a window this wide
+// has the pane beside the thread from about 900 to 1190 across.
+When('I click in the bar of the pane beside the thread', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'resize', w: 1240, h: 800 });
+  await this.app.do({ cmd: 'click-at', x: 1100, y: 14 });
+});
