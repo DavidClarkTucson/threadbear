@@ -106,6 +106,7 @@ public struct MessageHistory: Sendable, Equatable {
         n += (m.buttons?.count ?? 0) * 256
         n += (m.wokeBy?.count ?? 0) * 256
         n += m.noteCard == nil ? 0 : 256
+        if let r = m.reply { n += 256 + (r.text?.utf8.count ?? 0) + (r.subject?.utf8.count ?? 0) }
         return n
     }
 
