@@ -253,6 +253,19 @@ class ModelsTest {
         assertEquals(mapOf("Which?" to "something else"), Answers.build(one, mapOf(0 to setOf("A")), "something else"))
     }
 
+    // Convex refuses a field name with a line break or past plain ASCII
+    // (Permission requests' questions, 22 Dec 2026): those go by number.
+    @Test fun answersGoByNumberWhenTheQuestionCantBeAFieldName() {
+        val qs = listOf(
+            Question("Which?", options = listOf(QuestionOption("A"))),
+            Question("\"Fix\" wanted to: Write x\nThe safety check stopped it.", options = listOf(QuestionOption("Allow once"))),
+            Question("Café?", options = listOf(QuestionOption("Yes"))),
+            Question("\$set", options = listOf(QuestionOption("No"))),
+        )
+        val answers = Answers.build(qs, mapOf(0 to setOf("A"), 1 to setOf("Allow once"), 2 to setOf("Yes"), 3 to setOf("No")), "")
+        assertEquals(mapOf("Which?" to "A", "1" to "Allow once", "2" to "Yes", "3" to "No"), Answers.forWire(qs, answers))
+    }
+
     @Test fun waitingSendsDropOutOnceTheirMessageArrives() {
         val sent = NOW.toEpochMilli().toDouble()
         val waiting = listOf(

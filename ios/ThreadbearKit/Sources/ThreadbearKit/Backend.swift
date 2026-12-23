@@ -874,6 +874,23 @@ public enum Answers {
         questions.compactMap { q in answers[q.question].map { questions.count == 1 ? $0 : "\(q.header ?? q.question) \($0)" } }
             .joined(separator: " · ")
     }
+
+    /// The answers as phone:answer sends them. Convex refuses a field name with
+    /// a line break or anything past plain ASCII, so such a question goes by its
+    /// number, which the runner also takes (matchAnswers). Permission requests'
+    /// questions have line breaks (David, 22 Dec 2026).
+    public static func forWire(_ questions: [Question], answers: [String: String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for (index, q) in questions.enumerated() {
+            guard let a = answers[q.question] else { continue }
+            out[fieldNameOK(q.question) ? q.question : String(index)] = a
+        }
+        return out
+    }
+
+    static func fieldNameOK(_ s: String) -> Bool {
+        !s.isEmpty && !s.hasPrefix("$") && s.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7E }
+    }
 }
 
 /// phone:threadsAt: a list, and when it was read.
