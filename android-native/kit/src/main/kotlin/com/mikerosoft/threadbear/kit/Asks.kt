@@ -123,4 +123,23 @@ object Answers {
     fun summary(questions: List<Question>, answers: Map<String, String>): String =
         questions.mapNotNull { q -> answers[q.question]?.let { if (questions.size == 1) it else "${q.header ?: q.question} $it" } }
             .joinToString(" · ")
+
+    /**
+     * The answers as phone:answer sends them. Convex refuses a field name with a
+     * line break or anything past plain ASCII, so such a question goes by its
+     * number, which the runner also takes (matchAnswers). Permission requests'
+     * questions have line breaks, and answering one from the phone failed
+     * (David, 22 Dec 2026).
+     */
+    fun forWire(questions: List<Question>, answers: Map<String, String>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((index, q) in questions.withIndex()) {
+            val a = answers[q.question] ?: continue
+            out[if (fieldNameOk(q.question)) q.question else index.toString()] = a
+        }
+        return out
+    }
+
+    internal fun fieldNameOk(s: String): Boolean =
+        s.isNotEmpty() && !s.startsWith("$") && s.all { it in ' '..'~' }
 }

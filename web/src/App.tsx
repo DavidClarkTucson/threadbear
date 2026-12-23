@@ -1086,7 +1086,10 @@ function ApprovalCard({ token, threadId, approval }: { token: string; threadId: 
           disabled={!ready || reply.busy}
           onClick={() => {
             // Multi-select choices go in one comma-joined string, as the Mac app sends them.
-            const flat = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v.join(', ')]));
+            // A question Convex can't take as a field name (a line break, past
+            // plain ASCII: Permission requests' cards) goes by its number,
+            // which the runner also takes (matchAnswers).
+            const flat = Object.fromEntries(approval.questions.flatMap((q, i) => (answers[q.question]?.length ? [[/^[ -~]+$/.test(q.question) && !q.question.startsWith('$') ? q.question : String(i), answers[q.question].join(', ')]] : [])));
             void reply.run(() => answer({ token, threadId, approvalId: approval.approvalId, answers: flat }), 'answer');
           }}
         >
