@@ -98,6 +98,15 @@ struct InboxView: View {
     private var typed: SearchQuery { SearchQuery(query) }
     private var isSearching: Bool { !typed.text.isEmpty }
 
+    /// Something shared while offline, in the new thread sheet. Not over one
+    /// you're writing: that one closing brings it up.
+    private func composeShared() {
+        guard !composing, let shared = model.sharedDraft else { return }
+        composeDraft = shared.draft
+        composing = true
+        model.openedShared()
+    }
+
     private var beside: Bool { layout == .beside }
 
     /// The stack of open threads is the same one in both layouts, never made
@@ -434,7 +443,11 @@ struct InboxView: View {
             closingFor = nil
             if let id = afterCompose, opensStarted { choose(id) }
             afterCompose = nil
-        }) {
+            // The next one shared while offline, if there is one.
+            if model.sharedDraft == nil { model.openShared() } else { composeShared() }
+        }) { [composeDraft, composeText] in
+            // Captured, so the body depends on them: read only in here,
+            // the sheet came up with what they were before (empty).
             if let composeDraft {
                 NewThreadView(draft: composeDraft) { closingFor = $0 }
             } else {
@@ -461,6 +474,7 @@ struct InboxView: View {
             composeDraft = draft
             composing = true
         }
+        .onChange(of: model.sharedDraft?.id, initial: true) { composeShared() }
         .onChange(of: model.composeText, initial: true) { _, text in
             guard let text else { return }
             composeText = text

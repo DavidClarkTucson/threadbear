@@ -4273,7 +4273,13 @@ app can start a thread for you with `threadbear://new?text=<words>`, plus
 box opens with the words in it, in that project and folder if this Mac has
 them, and nothing is sent until you press Send. The iPhone app takes the same
 link and opens its New thread sheet with the words (Earshot's Ask Claude
-button uses it to start a thread that works out who a voice was). The desktop
+button uses it to start a thread that works out who a voice was). To start
+one from a screenshot, selected words or a web page, tap Share in any iPhone
+app and pick Threadbear: add a note if you like and tap Start. It goes to the
+first runner online in your order, without opening the app. With no
+connection, Save it for later keeps it, and Threadbear opens it as a new
+thread, not yet sent, next time you're in the app. If Threadbear isn't in the
+row of apps, scroll to its end, tap More and add it. The desktop
 app also takes `threadbear://settings`, which opens Settings on General, and
 `threadbear://settings/<section>`, which opens the section it names (`general`,
 `models`, `pools`, `runners`, `devices` or `keyboard`), both from outside the
