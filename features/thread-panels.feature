@@ -189,17 +189,22 @@ Feature: The panels round the thread
     Then "Morning brief" isn't in a panel of its own
     And the open thread is "Morning brief"
 
-  # ⌘W in the main thread is the window's (menus.feature, by hand).
+  # David Clark's idea, from his fork (24 Dec 2026). In the main thread ⌘W is
+  # the window's, which quits the app; one press too many here only beeps.
   @dock.closepanel @menu.file @windows-pending @linux-pending
-  Scenario: ⌘W closes just the panel last clicked in
+  Scenario: ⌘W closes just the panel last clicked in, and again straight after leaves the window
     When I open the thread "Morning brief"
     And I click in the bar of the pane beside the thread
     And I press "w" with "cmd"
     Then the panels are laid out as "row[threads (no title) 38% | thread 62%]"
+    When I press "w" with "cmd"
+    Then the app beeps
+    When I type "hello" on the keyboard
+    Then the composer says "hello"
     And the open thread is "Morning brief"
 
   @dock.closepanel @menu.file @windows-pending @linux-pending
-  Scenario: ⌘W closes the thread's own panel while its box has the keyboard
+  Scenario: ⌘W closes a thread's own panel while its box has the keyboard
     When I open the thread "Rename the Settings tabs"
     And I open "Morning brief" in a new panel
     And I put the cursor in the box in the panel of "Morning brief"

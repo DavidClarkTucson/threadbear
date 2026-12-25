@@ -12,7 +12,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use threadbear_core::inbox::{self, ThreadSummary};
 use threadbear_core::shortcuts::{ShortcutBindings, ShortcutCommand};
 use threadbear_core::zoom;
 use threadbear_dock::{
@@ -48,6 +49,10 @@ const UNDER_THREADS: [&str; 3] = [USAGE, UPDATES, SETUP];
 
 /// How often the settings file is written during a burst of changes.
 const SAVE_THROTTLE_MS: i64 = 300;
+
+/// How long after ⌘W closes a panel before it can close the window: one press
+/// too many, or holding it down, would quit the app.
+const CLOSE_WINDOW_AFTER: Duration = Duration::from_secs(1);
 
 /// `SidebarMode`: which view the sidebar shows, from the activity bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -133,11 +138,50 @@ pub(crate) struct ArchivedNote {
     pub(crate) hibernated: bool,
 }
 
-/// Next Inbox Thread with nowhere to go (`InboxEndNote`).
+/// Next Inbox Thread, or Next Thread That Needs You, with nowhere to go
+/// (`InboxEndNote`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InboxEndNote {
     pub(crate) id: u64,
-    pub(crate) empty: bool,
+    pub(crate) why: InboxEnd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InboxEnd {
+    /// Past the Inbox's last thread.
+    End,
+    /// Nothing in the Inbox.
+    Empty,
+    /// No thread waits on an answer.
+    NoneWaiting,
+    /// Only the open one does.
+    OnlyThisWaits,
+    /// None of the threads the search lists does.
+    NoneInSearch,
+}
+
+impl InboxEnd {
+    pub(crate) fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::End => ("That's the end of the inbox", "You're all caught up"),
+            Self::Empty => ("Inbox clear", "Nothing's waiting on you"),
+            Self::NoneWaiting => ("You're all caught up", "Nothing's waiting on you"),
+            Self::OnlyThisWaits => ("This is the last one", "Nothing else is waiting on you"),
+            Self::NoneInSearch => ("Nothing more in this search", "Clear it to look everywhere"),
+        }
+    }
+
+    /// Its name in the dump.
+    #[cfg(feature = "automation")]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::End => "end",
+            Self::Empty => "empty",
+            Self::NoneWaiting => "none-waiting",
+            Self::OnlyThisWaits => "only-this-waits",
+            Self::NoneInSearch => "none-in-search",
+        }
+    }
 }
 
 /// Swift's `WindowDock.defaultLayout`: the sidebar without a title, the
@@ -409,10 +453,7 @@ impl Panels {
         &self,
         panel: &str,
         cx: &App,
-    ) -> Option<(
-        threadbear_core::highlights::Panel,
-        threadbear_core::inbox::ThreadSummary,
-    )> {
+    ) -> Option<(threadbear_core::highlights::Panel, ThreadSummary)> {
         let app = self.app.upgrade()?;
         // A pinned panel's is its own thread's (pinned_panels.rs).
         if crate::pinned_panels::pinned(panel).is_some() {
@@ -462,6 +503,7 @@ actions!(
         GoBack,
         GoForward,
         NextInboxThread,
+        NextNeedingYou,
         OpenAnything,
         OpenAnythingAlso,
         OpenAnythingPalette,
@@ -573,6 +615,11 @@ commands!(
         NextInboxThread,
         NextInboxThread,
         Some(ShortcutCommand::NextInboxThread)
+    ),
+    (
+        NextNeedingYou,
+        NextNeedingYou,
+        Some(ShortcutCommand::NextNeedingYou)
     ),
     (
         OpenAnything,
@@ -765,7 +812,7 @@ impl Threadbear {
             LIVE_PAGES => threadbear_core::live_pages::TITLE.into(),
             PATCHES => "Patches".into(),
             _ => {
-                let titled = |t: &threadbear_core::inbox::ThreadSummary| {
+                let titled = |t: &ThreadSummary| {
                     t.panels
                         .iter()
                         .flatten()
@@ -805,7 +852,7 @@ impl Threadbear {
         }
     }
 
-    pub(crate) fn open_thread(&self) -> Option<&threadbear_core::inbox::ThreadSummary> {
+    pub(crate) fn open_thread(&self) -> Option<&ThreadSummary> {
         self.selected
             .as_ref()
             .and_then(|id| self.threads.get(id))
@@ -1167,6 +1214,8 @@ impl Threadbear {
         self.settings.saved.collapsed_sections =
             Some(self.folded.iter().map(|k| k.to_string()).collect());
         self.settings.set_section_order(&self.sidebar.section_order);
+        self.settings.saved.sections_shown =
+            (!self.sidebar.choices.is_default()).then(|| self.sidebar.choices.clone());
         self.settings.set_inbox_order(self.sidebar.order);
         self.settings.set_inbox_group(self.sidebar.group);
         let mut open: Vec<String> = self.sidebar.open_groups.iter().cloned().collect();
@@ -1275,6 +1324,7 @@ impl Threadbear {
             Command::Back => self.go_back(window, cx),
             Command::Forward => self.go_forward(window, cx),
             Command::NextInboxThread => self.next_inbox_thread(window, cx),
+            Command::NextNeedingYou => self.next_needing_you(window, cx),
             Command::FocusMessageBox => {
                 if self.pane.is_none() {
                     self.new_thread.reveal_caret = true;
@@ -1318,8 +1368,14 @@ impl Threadbear {
                     }
                     Command::ShowLivePages => self.show_live_pages(None, cx),
                     Command::ShowPlugins => self.show_plugins_page(cx),
-                    Command::ShowHibernating => self.show_folded_section("hibernating", cx),
-                    Command::ShowArchived => self.show_folded_section("archived", cx),
+                    Command::ShowHibernating => {
+                        self.peek_section("hibernating");
+                        self.show_folded_section("hibernating", cx);
+                    }
+                    Command::ShowArchived => {
+                        self.peek_section("archived");
+                        self.show_folded_section("archived", cx);
+                    }
                     _ => self.set_mode(SidebarMode::Inbox, cx),
                 }
             }
@@ -1382,11 +1438,40 @@ impl Threadbear {
             Command::Minimize => window.minimize_window(),
             Command::Zoom => threadbear_dock::platform::toggle_zoom(window, cx),
             Command::BringAllToFront => crate::window_menu::bring_all_to_front(cx),
-            // In a panel, ⌘W closes just that one.
-            Command::Close if self.close_current_panel(window, cx) => {}
-            // The main window's close quits, so ⌘W there goes by the
-            // setting (Settings > General > Closing).
-            Command::Close => match self.settings.close_shortcut() {
+            Command::Close => self.close_panel_or_window(window, cx),
+        }
+        self.sync_menus(cx);
+    }
+
+    /// ⌘W: closes the panel he's in, or the window from the main thread and
+    /// the Threads list. The idea is David Clark's (24 Dec 2026).
+    fn close_panel_or_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((group, panel)) = self.current_panel(window, cx) {
+            self.dock.update(cx, |m, cx| m.close(&panel, cx));
+            // What had the keyboard went with the panel, so it goes back to
+            // the open thread's box. The composer reads this app.
+            window.focus(&self.root_focus, cx);
+            crate::web_panels::keyboard_to_app(window);
+            let (composer, dock_view) = (self.composer(cx), self.dock_view.clone());
+            window.defer(cx, move |window, cx| {
+                if let Some(composer) = composer {
+                    composer.update(cx, |c, cx| c.focus(window, cx));
+                    crate::web_panels::keyboard_to_app(window);
+                }
+                dock_view.update(cx, |d, cx| d.set_pressed_group(group, window, cx));
+            });
+            self.panel_closed_at = Some(Instant::now());
+        } else if self
+            .panel_closed_at
+            .is_some_and(|at| at.elapsed() < CLOSE_WINDOW_AFTER)
+        {
+            // Held down, or one press too many: closing the window quits.
+            self.panel_closed_at = Some(Instant::now());
+            crate::composer_answers::beep();
+        } else {
+            // The main window's close quits, so ⌘W there goes by the setting
+            // (Settings > General > Closing).
+            match self.settings.close_shortcut() {
                 // The open thread goes (after asking), not the window; with
                 // none open there's nothing to delete and nothing happens.
                 crate::settings::CloseShortcut::DeleteThread => {
@@ -1395,70 +1480,33 @@ impl Threadbear {
                     }
                 }
                 mode => crate::quit_prompt::close(mode, window, cx),
-            },
+            }
         }
-        self.sync_menus(cx);
     }
 
-    /// The panel you're in that ⌘W closes: the one whose page has the
+    /// The side panel he's in, and its group: the one whose page has the
     /// keyboard, else the one last pressed in, else the one whose message box
-    /// or shell has the focus. None in the main thread or the Threads list,
-    /// where ⌘W is the window's.
-    fn current_panel(&self, window: &Window, cx: &App) -> Option<String> {
+    /// or shell has the focus. None in the main thread and the Threads list.
+    fn current_panel(&self, window: &Window, cx: &App) -> Option<(String, String)> {
         let dock = self.dock_view.read(cx);
         let layout = self.dock.read(cx).layout();
-        // The dock's own `shows` asks the app back, which is busy here.
-        let front = |group: Option<threadbear_dock::DockGroup>| {
-            let available = |p: &str| self.panel_available(p, cx);
-            let front = threadbear_dock::visible_group(&group?, &available).selected;
-            available(&front).then_some(front)
-        };
-        crate::web_panels::keyboard_page_at(cx)
-            .and_then(|at| {
-                dock.groups_at(at, cx)
-                    .iter()
-                    .find_map(|g| front(layout.group(g)))
-            })
+        let group = crate::web_panels::page_with_keyboard_at(cx)
+            .and_then(|at| dock.group_at(at, cx))
             .or_else(|| {
                 dock.pressed_group(window, cx)
-                    .and_then(|g| front(layout.group(g)))
+                    .filter(|group| layout.group(group).is_some())
+                    .map(str::to_owned)
             })
             .or_else(|| {
-                let pane = self.focused_panel_pane(window, cx)?;
-                Some(crate::thread_panels::thread_panel(
-                    &pane.read(cx).summary.id,
-                ))
-            })
-            .or_else(|| crate::terminal::has_focus(window, cx).then(|| TERMINAL.to_owned()))
-            .filter(|panel| {
-                panel != MAIN
-                    && panel != THREADS
-                    && front(layout.group_containing(panel)).as_ref() == Some(panel)
-            })
-    }
-
-    /// Closes the panel you're in, as its × does, and says whether there was
-    /// one. The tab that takes its place is then the one you're in.
-    fn close_current_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(panel) = self.current_panel(window, cx) else {
-            return false;
-        };
-        let group = self
-            .dock
-            .read(cx)
-            .layout()
-            .group_containing(&panel)
-            .map(|g| g.id);
-        self.dock.update(cx, |m, cx| m.close(&panel, cx));
-        // What had the keyboard went with the panel, so the app itself takes
-        // it, as when ⌘J hides the Terminal.
-        window.focus(&self.root_focus, cx);
-        crate::web_panels::keyboard_to_app(window);
-        if let Some(group) = group {
-            self.dock_view
-                .update(cx, |d, cx| d.stay_in_group(group, window, cx));
-        }
-        true
+                let panel = match self.focused_panel_pane(window, cx) {
+                    Some(pane) => crate::thread_panels::thread_panel(&pane.read(cx).summary.id),
+                    None => crate::terminal::has_focus(window, cx).then(|| TERMINAL.to_owned())?,
+                };
+                layout.group_containing(&panel).map(|g| g.id)
+            })?;
+        let available = |p: &str| self.panel_available(p, cx);
+        let front = threadbear_dock::visible_group(&layout.group(&group)?, &available).selected;
+        (front != MAIN && front != THREADS && available(&front)).then_some((group, front))
     }
 
     /// ⌘E (`toggleArchive`) and the done card's Archive: archives the
@@ -1612,6 +1660,7 @@ impl Threadbear {
     /// recording one cut off the history ahead.
     pub(crate) fn note_navigation(&mut self) {
         self.drop_day_picker_off_page();
+        self.drop_stray_icon_picker();
         if self.restoring_place {
             return;
         }
@@ -1763,6 +1812,7 @@ impl Threadbear {
         let now = self.place();
         self.history.settle_current(now);
         self.drop_day_picker_off_page();
+        self.drop_stray_icon_picker();
         cx.notify();
     }
 
@@ -1841,7 +1891,12 @@ impl Threadbear {
         };
         let Some(next) = next else {
             self.archived_note = None;
-            self.show_inbox_end(inbox.is_empty(), cx);
+            let why = if inbox.is_empty() {
+                InboxEnd::Empty
+            } else {
+                InboxEnd::End
+            };
+            self.show_inbox_end(why, cx);
             return;
         };
         self.inbox_end_note = None;
@@ -1857,10 +1912,90 @@ impl Threadbear {
         self.open(next, window, cx);
     }
 
-    pub(crate) fn show_inbox_end(&mut self, empty: bool, cx: &mut Context<Self>) {
+    /// Next Thread That Needs You (⌥⇧⌘↓, `nextNeedingYou`): the next one down
+    /// Starred and the Inbox waiting on an answer, round to the top after the
+    /// last, or a note when no other is.
+    pub(crate) fn next_needing_you(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = crate::now_ms();
+        let sections = self.shown_sections(cx, now);
+        let nesting = self.shown_nesting(cx, now);
+        let mut rows: Vec<&ThreadSummary> = Vec::new();
+        for section in sections
+            .iter()
+            .filter(|s| matches!(s.key, "starred" | "inbox"))
+        {
+            for row in &section.rows {
+                rows.push(row);
+                // Threads nested under it have no row in the section.
+                if let Some(group) = nesting.as_ref().and_then(|n| n.group(&row.id)) {
+                    rows.extend(
+                        group
+                            .children
+                            .iter()
+                            .filter_map(|id| self.threads.get(id))
+                            .map(|t| &**t),
+                    );
+                }
+            }
+        }
+        // A page over the main panel: the thread behind it isn't the open one.
+        let current = self
+            .selected
+            .clone()
+            .filter(|_| self.home_page().is_none() && self.projects.open.is_none());
+        let next = inbox::next_needing_you(&rows, current.as_deref(), now).map(str::to_owned);
+        let Some(next) = next else {
+            let why = if !self.search.read(cx).value().trim().is_empty() {
+                InboxEnd::NoneInSearch
+            } else if rows
+                .iter()
+                .any(|t| Some(&t.id) == current.as_ref() && t.awaits_answer(now))
+            {
+                InboxEnd::OnlyThisWaits
+            } else {
+                InboxEnd::NoneWaiting
+            };
+            self.archived_note = None;
+            self.show_inbox_end(why, cx);
+            return;
+        };
+        self.inbox_end_note = None;
+        self.mode = SidebarMode::Inbox;
+        // Its row shows: its heading, and its group's, unfolded.
+        let top = nesting
+            .as_ref()
+            .and_then(|n| n.top_of(&next))
+            .unwrap_or(&next)
+            .to_owned();
+        let place = sections.iter().find_map(|s| {
+            let at = s.rows.iter().position(|t| t.id == top)?;
+            Some((s.key, at))
+        });
+        if let Some((key, at)) = place {
+            let mut unfolded = self.folded.remove(key);
+            if key == "inbox" {
+                let groups = self.shown_inbox_groups(cx, now);
+                if let Some(span) = groups
+                    .iter()
+                    .find(|g| (g.start..g.start + g.len).contains(&at))
+                {
+                    let fold_key = self.group_fold_key(span);
+                    unfolded |= self.sidebar.open_groups.insert(fold_key);
+                }
+            }
+            if unfolded {
+                self.sidebar_settings_changed(cx);
+            }
+        }
+        self.reveal_row(&next, cx);
+        self.opening.next = Some(crate::open_motion::Opening::Step(1));
+        self.open(next, window, cx);
+    }
+
+    pub(crate) fn show_inbox_end(&mut self, why: InboxEnd, cx: &mut Context<Self>) {
         self.note_counter += 1;
         let id = self.note_counter;
-        self.inbox_end_note = Some(InboxEndNote { id, empty });
+        self.inbox_end_note = Some(InboxEndNote { id, why });
         // Three seconds, then it goes (`InboxEndToast.shownFor`), unless the
         // pointer's on it.
         let task = cx.spawn(async move |this, cx| loop {
@@ -2400,6 +2535,7 @@ impl Threadbear {
                     item("Forward", Command::Forward).enabled(self.can_go_forward()),
                     Separator,
                     item("Next Inbox Thread", Command::NextInboxThread),
+                    item("Next Thread That Needs You", Command::NextNeedingYou),
                     Separator,
                     item("Open Anything…", Command::OpenAnything),
                     item("Go to Message Box", Command::FocusMessageBox),
@@ -2927,7 +3063,7 @@ impl Threadbear {
             (_, Some(SidebarMode::Recipes)) => self.render_recipes_home(cx),
             (_, Some(SidebarMode::Tasks)) => self.render_all_tasks(window, cx),
             (_, Some(SidebarMode::LivePages)) => self.render_live_pages_home(window, cx),
-            (_, Some(SidebarMode::Plugins)) => self.render_plugins_home(cx),
+            (_, Some(SidebarMode::Plugins)) => self.render_plugins_home(window, cx),
             (_, Some(_)) => self.render_projects_home(window, cx),
             // An archived session read-only in the thread's place (archive_search.rs).
             (None, None) if self.archive_page_showing() => self.render_archive_page(cx),

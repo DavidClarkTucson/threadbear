@@ -110,8 +110,7 @@ pub struct DockView {
     suppress_click: bool,
     /// The last press moved the window or picked up a panel: see `press_moved`.
     press_moved: bool,
-    /// The group last pressed in, and what had the focus once that press was
-    /// done: see `pressed_panel`.
+    /// The group last pressed in and what had the focus after: `pressed_group`.
     pressed: Option<(String, Option<WeakFocusHandle>)>,
     /// Escape while dragging, whatever has focus. Only while dragging, so the
     /// key reaches the app the rest of the time.
@@ -239,41 +238,35 @@ impl DockView {
         walk(&self.model.read(cx).layout().root, panel, &is_available)
     }
 
-    /// The group last pressed in, while the focus is still where that press
-    /// left it: once a key or a command has moved it (a new thread's message
-    /// box, say), the press says nothing about where the person is now.
-    /// Only the group, as an app asking in the middle of its own update can't
-    /// be asked back what's available.
+    /// The group last pressed in, for as long as the focus stays where that
+    /// press left it. Once something else has moved it (a shortcut to the
+    /// message box, say), the press doesn't say where he is any more.
     pub fn pressed_group(&self, window: &Window, cx: &App) -> Option<&str> {
         let (group, focus) = self.pressed.as_ref()?;
-        let still_there = match (focus, &window.focused(cx)) {
-            (Some(then), Some(now)) => then == now,
-            (None, None) => true,
-            _ => false,
-        };
-        still_there.then_some(group.as_str())
+        let now = window.focused(cx).map(|f| f.downgrade());
+        (*focus == now).then_some(group.as_str())
     }
 
-    /// The groups last drawn round a point in the window. One with nothing to
-    /// show any more can still be among them.
-    pub fn groups_at(&self, at: Point<Pixels>, cx: &App) -> Vec<String> {
+    /// Counts `group` as the one just pressed in: when a tab closes, he's on
+    /// the one that takes its place.
+    pub fn set_pressed_group(&mut self, group: String, window: &Window, cx: &App) {
+        self.pressed = Some((group, window.focused(cx).map(|f| f.downgrade())));
+    }
+
+    /// The group drawn at a point in the window, of those `layout` still has.
+    pub fn group_at(&self, at: Point<Pixels>, cx: &App) -> Option<String> {
         let origin = self.root_bounds.get().origin;
         let at = dl::Point::new(
             f64::from(f32::from(at.x - origin.x)),
             f64::from(f32::from(at.y - origin.y)),
         );
-        let frames = &self.model.read(cx).controller.frames;
-        frames
+        let model = self.model.read(cx);
+        model
+            .controller
+            .frames
             .iter()
-            .filter(|(_, frame)| frame.contains(at))
+            .find(|(id, frame)| frame.contains(at) && model.layout().group(id).is_some())
             .map(|(id, _)| id.clone())
-            .collect()
-    }
-
-    /// Counts `group` as the one pressed in, from the focus as it is
-    /// now: after closing a tab, the next one in its place is where you are.
-    pub fn stay_in_group(&mut self, group: String, window: &Window, cx: &App) {
-        self.pressed = Some((group, window.focused(cx).map(|f| f.downgrade())));
     }
 
     /// Makes the group `panel` is in at least `width` points wide, leaving
@@ -1091,12 +1084,12 @@ impl DockView {
             .overflow_hidden()
             .bg(theme.panel)
             .when(landing, |d| d.opacity(0.))
-            // Before anything in the panel can stop the press. The focus is
-            // read once the press has moved it.
+            // On the way down, as what's in the panel may stop the press; the
+            // focus is read after, once the press has moved it.
             .capture_any_mouse_down(cx.listener(move |_, _: &MouseDownEvent, window, cx| {
                 let group = pressed_group.clone();
                 cx.defer_in(window, move |this, window, cx| {
-                    this.stay_in_group(group, window, cx);
+                    this.set_pressed_group(group, window, cx);
                 });
             }))
             .child(measure(move |bounds, _, cx| {

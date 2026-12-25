@@ -229,9 +229,9 @@ fn edit_key(keystroke: &Keystroke, cx: &App) -> bool {
     true
 }
 
-/// The middle of the page in the window that has the keyboard, if one has: a
-/// press in a page goes to the page's own view, so the dock never sees it.
-pub(crate) fn keyboard_page_at(cx: &App) -> Option<Point<Pixels>> {
+/// The middle of the page that has the keyboard, if one does. A press in a
+/// page goes to its own view, so the dock never hears of it.
+pub(crate) fn page_with_keyboard_at(cx: &App) -> Option<Point<Pixels>> {
     let pages = &panels(cx)?.read(cx).pages;
     pages
         .iter()
