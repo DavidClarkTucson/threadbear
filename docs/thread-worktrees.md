@@ -671,6 +671,12 @@ ok    runner unit tests      94s  (skipped 301 test files that passed with what 
   instructions needs to know whether `docs/guide.md` is present. Editing the
   wording preserves its pass, including when comparing a fork to a release.
   Tests that read the guide still depend on its contents.
+- A path a doc (`.md`) names counts as there or not, whatever it holds: a
+  test of a doc's links looks for the files, and a test that reads one names
+  it, or its folder, itself. So does Rust under a bare `"$x/desktop"` in a
+  shell script, which tests run on a stand-in checkout. A test that takes a
+  path out of a doc and reads that file has to name it too. Until 26 Dec 2026
+  both counted as read, so a line in `docs/guide.md` reran 77 test files.
 - On 22 Nov every test file was run under strace on Linux and what each
   opened compared with its key; the rules above are what that found
   missing, and check-cache.test.ts keeps each one. A test that reads a
@@ -711,6 +717,10 @@ ok    runner unit tests      94s  (skipped 301 test files that passed with what 
   file's time only orders the run: it never skips anything. Before them
   all go the files that failed last time (`test-times.failed`), until they
   pass.
+- How many run at once is `runner/test/helpers/test-concurrency.mjs`: one
+  and a half times the cores on a machine with 12 or more, except an Intel
+  Mac, which gets its real cores (8 on an 8-core i9, where 24 at once made
+  tests time out and the run start over). `THREADBEAR_TEST_CONCURRENCY` sets it.
 
 On Node 24, use 24.22 or later for pass records. Earlier versions report
 a test declared in a helper under the helper's name, so the file that
