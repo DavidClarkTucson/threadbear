@@ -115,9 +115,8 @@ sections; open sections fold while you drag and reopen in the new order when
 you drop, and Threadbear remembers your order. While scrolling through a long
 section, its heading pins to the top of the list (click it to fold the section
 and snap back to the top, or press the up arrow on the right to scroll to the
-top without folding), alongside a fading overlay scrollbar; clicking the
-Threads icon in the left rail while already on Threads also jumps back to the
-top. Folding Archived resets its list back to the newest 20 rows.
+top without folding), alongside a fading overlay scrollbar. Folding Archived
+resets its list back to the newest 20 rows.
 
 The search box at the top, beside the New thread button, looks through
 every thread, the put-away ones too. Type part of a title, or of a thread's
@@ -726,7 +725,9 @@ pinned, and every one you've opened, so you can find a page again without
 remembering its thread. **Live pages** in the left bar (⌘6) shows it where the
 threads usually are. The overview counts all your pages and projects, even while
 you search. It also shows how many pages are shared, have private links, use data
-tables or only have a web copy. Click **Live pages** again to return to it.
+tables or only have a web copy. To return to it from a page, click **Live
+pages** twice (the first click folds the list away, the second brings it back
+on the overview), or press ⌘6.
 
 The most recently opened, shown or saved page comes first.
 The project name sits below the title when Threadbear knows it. Hover over
@@ -1468,8 +1469,9 @@ ordinary panel back.
 The View menu has the rest: Show or Hide Threads (⌃⌘S) for the list,
 Collapse or Expand Threads (⌘/), which folds the list away while the bar
 of icons on the left stays, gives its room to the thread, and brings it
-back at the same width (clicking Threads, Scheduled, Projects or
-Librarian in that bar brings it back too),
+back at the same width. The icons in that bar do it too: click the one
+that's lit to fold its list away, and any of them to bring the list back.
+Then there's
 Show or Hide Sidebar Panels (⇧⌘B), which closes
 whichever of Updates, Usage or Setup are open and
 keeps the list, then brings the same ones back,

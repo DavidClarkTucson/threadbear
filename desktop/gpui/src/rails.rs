@@ -388,6 +388,7 @@ fn rail_button(
     let tip_for_tooltip = tip_text;
     let badge_key = button.id.clone();
     let tapped = button.id.clone();
+    let shown_view = button.view && button.active;
     let named = button.label.is_some();
     let face = match button.face {
         Some(face) => face,
@@ -453,6 +454,10 @@ fn rail_button(
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if !cx.reduce_motion() {
                 TAPS.with(|t| t.borrow_mut().insert(tapped.clone(), Instant::now()));
+            }
+            // The view that's already up folds its list away, as ⌘/ does.
+            if shown_view && this.fold_threads_in_view(cx) {
+                return;
             }
             on_click(this, window, cx)
         }))
@@ -691,12 +696,8 @@ impl Threadbear {
         let threads = rail_button(
             button,
             |this, _, cx| {
-                let already_inbox = this.mode == SidebarMode::Inbox && !this.shows_home;
                 this.unfold_threads(cx);
                 this.set_mode(SidebarMode::Inbox, cx);
-                if already_inbox {
-                    this.scroll_sidebar_to_top(cx);
-                }
             },
             cx,
         );

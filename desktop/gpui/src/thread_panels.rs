@@ -128,6 +128,17 @@ impl Threadbear {
         self.set_threads_collapsed(collapsed, cx);
     }
 
+    /// The lit view's icon in the activity bar, clicked again: folds the
+    /// Threads panel away as ⌘/ does. False, with nothing done, when it can't
+    /// be seen (folded, closed or behind another tab), so the click shows it.
+    pub(crate) fn fold_threads_in_view(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.threads_collapsed() || !self.dock.read(cx).is_showing(THREADS) {
+            return false;
+        }
+        self.set_threads_collapsed(true, cx);
+        true
+    }
+
     /// A view's icon in the activity bar, or Show Inbox and the rest in the
     /// Thread menu, bring the Threads panel back if ⌘/ folded it away, as
     /// the Swift app's do.

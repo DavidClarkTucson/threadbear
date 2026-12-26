@@ -60,7 +60,11 @@ Feature: Live pages
     When I search the Live pages list for "rsvp"
     Then the main panel shows the live page "Release notes 0.4 preview" from "release-notes.html"
     When I click "Live pages" in the activity bar
-    Then the Live pages overview shows "7 Pages, 2 Projects, 2 Shared, 1 Private links, 2 With data tables, 1 Web only"
+    Then the Threads panel is folded away
+    And the main panel shows the live page "Release notes 0.4 preview" from "release-notes.html"
+    When I click "Live pages" in the activity bar
+    Then the Threads panel is showing
+    And the Live pages overview shows "7 Pages, 2 Projects, 2 Shared, 1 Private links, 2 With data tables, 1 Web only"
 
   @livepages.page @live-pages
   Scenario: A saved copy opens inside the app and only opens externally on request
