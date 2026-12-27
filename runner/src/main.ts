@@ -1185,7 +1185,9 @@ async function main(): Promise<void> {
   const silentTurns = new SilentTurns({ host: runner, clock: realClock, log });
   // Keeps the Mac out of idle sleep while threads work, unless Settings
   // turns it off (read each sweep, so the switch needs no restart).
-  const keepAwake = new KeepAwake({ busy: () => runner.workingThreads(), on: () => cfg.keepAwake, clock: realClock, log });
+  // A build of main counts as work: left alone overnight, the Mac slept
+  // through its tests three times and kept the runner off main (27 Dec).
+  const keepAwake = new KeepAwake({ busy: () => runner.workingThreads() + (updaterReady && updater.building() ? 1 : 0), on: () => cfg.keepAwake, clock: realClock, log });
   keepAwake.start();
   // Cache pings for big threads waiting on you (cache-keepalive.ts), checked
   // once a minute; their tokens go in the Usage panel's hours, as they

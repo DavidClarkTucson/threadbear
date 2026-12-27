@@ -6,7 +6,8 @@
 // Autohand all do this (6 Nov 2026, thread d698c77d).
 //
 // It runs macOS's own `caffeinate -i` while any thread has a turn,
-// background job or sub-agent going, and for a few minutes after, so a
+// background job or sub-agent going, or the runner is building main to
+// update itself (update.ts), and for a few minutes after, so a
 // quick run of turns doesn't start and stop it each time. -i only stops
 // idle sleep: the display still sleeps and the screen still locks, and
 // closing the lid still sleeps a Mac on battery. -w ties it to the
@@ -31,7 +32,7 @@ const BATTERY_EVERY_MS = 2 * 60_000;
 export type Power = { onBattery: boolean; percent?: number };
 
 export type KeepAwakeDeps = {
-  busy: () => number; // threads working now
+  busy: () => number; // threads working now, and a build of main
   on: () => boolean; // the setting, read each sweep
   clock: Clock;
   log: Logger;

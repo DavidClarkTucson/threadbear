@@ -797,6 +797,11 @@ export class RunnerUpdater {
     }, SOON_MS);
   }
 
+  // A build is running now, which the Mac is kept awake for (main.ts).
+  building(): boolean {
+    return this.busy && !this.stopped && this.state === 'building';
+  }
+
   status(): UpdateStatus {
     const out: UpdateStatus = { state: this.state };
     if (this.deps.release?.checkout) out.checkout = this.deps.release.checkout;
