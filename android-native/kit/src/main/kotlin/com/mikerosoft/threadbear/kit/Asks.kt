@@ -125,21 +125,21 @@ object Answers {
             .joinToString(" · ")
 
     /**
-     * The answers as phone:answer sends them. Convex refuses a field name with a
-     * line break or anything past plain ASCII, so such a question goes by its
-     * number, which the runner also takes (matchAnswers). Permission requests'
-     * questions have line breaks, and answering one from the phone failed
-     * (David, 22 Dec 2026).
+     * As phone:answer takes them. Convex refuses some texts as a field name (a
+     * line break, anything past plain ASCII such as a curly quote), so those
+     * questions go by their number, which the runner takes too (matchAnswers). One
+     * whose number is another question's text is left out rather than given to it.
      */
     fun forWire(questions: List<Question>, answers: Map<String, String>): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         for ((index, q) in questions.withIndex()) {
-            val a = answers[q.question] ?: continue
-            out[if (fieldNameOk(q.question)) q.question else index.toString()] = a
+            val answer = answers[q.question] ?: continue
+            val key = if (isFieldName(q.question)) q.question else index.toString()
+            if (key == q.question || questions.none { it.question == key }) out[key] = answer
         }
         return out
     }
 
-    internal fun fieldNameOk(s: String): Boolean =
-        s.isNotEmpty() && !s.startsWith("$") && s.all { it in ' '..'~' }
+    private fun isFieldName(text: String): Boolean =
+        text.length in 1..1024 && text[0] != '$' && text.all { it in ' '..'~' }
 }

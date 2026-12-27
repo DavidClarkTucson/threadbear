@@ -875,21 +875,22 @@ public enum Answers {
             .joined(separator: " · ")
     }
 
-    /// The answers as phone:answer sends them. Convex refuses a field name with
-    /// a line break or anything past plain ASCII, so such a question goes by its
-    /// number, which the runner also takes (matchAnswers). Permission requests'
-    /// questions have line breaks (David, 22 Dec 2026).
+    /// As phone:answer takes them. Convex refuses some texts as a field name (a
+    /// line break, anything past plain ASCII such as a curly quote), so those
+    /// questions go by their number, which the runner takes too (matchAnswers). One
+    /// whose number is another question's text is left out rather than given to it.
     public static func forWire(_ questions: [Question], answers: [String: String]) -> [String: String] {
         var out: [String: String] = [:]
-        for (index, q) in questions.enumerated() {
-            guard let a = answers[q.question] else { continue }
-            out[fieldNameOK(q.question) ? q.question : String(index)] = a
+        for (index, question) in questions.enumerated() {
+            guard let answer = answers[question.question] else { continue }
+            let key = isFieldName(question.question) ? question.question : String(index)
+            if key == question.question || !questions.contains(where: { $0.question == key }) { out[key] = answer }
         }
         return out
     }
 
-    static func fieldNameOK(_ s: String) -> Bool {
-        !s.isEmpty && !s.hasPrefix("$") && s.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value <= 0x7E }
+    private static func isFieldName(_ text: String) -> Bool {
+        (1...1024).contains(text.utf8.count) && !text.hasPrefix("$") && text.utf8.allSatisfy { (0x20...0x7E).contains($0) }
     }
 }
 

@@ -253,17 +253,16 @@ class ModelsTest {
         assertEquals(mapOf("Which?" to "something else"), Answers.build(one, mapOf(0 to setOf("A")), "something else"))
     }
 
-    // Convex refuses a field name with a line break or past plain ASCII
-    // (Permission requests' questions, 22 Dec 2026): those go by number.
-    @Test fun answersGoByNumberWhenTheQuestionCantBeAFieldName() {
-        val qs = listOf(
-            Question("Which?", options = listOf(QuestionOption("A"))),
-            Question("\"Fix\" wanted to: Write x\nThe safety check stopped it.", options = listOf(QuestionOption("Allow once"))),
-            Question("Café?", options = listOf(QuestionOption("Yes"))),
-            Question("\$set", options = listOf(QuestionOption("No"))),
+    @Test fun aQuestionConvexRefusesAsAFieldNameGoesByItsNumber() {
+        val texts = listOf("Which?", "Write x\nThe safety check stopped it.", "Café?", "\$set", "_id", "", "x".repeat(1025))
+        val qs = texts.map { Question(it, options = listOf(QuestionOption("A"))) }
+        assertEquals(
+            mapOf("Which?" to "A", "1" to "A", "2" to "A", "3" to "A", "_id" to "A", "5" to "A", "6" to "A"),
+            Answers.forWire(qs, texts.associateWith { "A" }),
         )
-        val answers = Answers.build(qs, mapOf(0 to setOf("A"), 1 to setOf("Allow once"), 2 to setOf("Yes"), 3 to setOf("No")), "")
-        assertEquals(mapOf("Which?" to "A", "1" to "Allow once", "2" to "Yes", "3" to "No"), Answers.forWire(qs, answers))
+        assertEquals(mapOf("2" to "A"), Answers.forWire(qs, mapOf("Café?" to "A")))
+        val digits = listOf("One\nTwo?", "0").map { Question(it, options = emptyList()) }
+        assertEquals(mapOf("0" to "No"), Answers.forWire(digits, mapOf("One\nTwo?" to "Yes", "0" to "No")))
     }
 
     @Test fun waitingSendsDropOutOnceTheirMessageArrives() {

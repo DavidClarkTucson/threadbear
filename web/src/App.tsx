@@ -34,6 +34,7 @@ import { STOP_HOLD_MS, unqueued } from './command';
 import { holdStop, releaseStop, stopHeldFor } from './stop-hold';
 import { withFailed, withoutSent } from './composer-draft';
 import { isPaged, nextUnanswered } from './ask-pager';
+import { answersForWire, answersLine } from './question-answers';
 import { previewOf, ShareControl, SharePage } from './share';
 import { busy, Lists, ResizeHandle, type Row, useSidebarWidth } from './sidebar';
 import { Pop } from './menu';
@@ -1125,12 +1126,7 @@ function ApprovalCard({ token, threadId, approval }: { token: string; threadId: 
           className="btn primary"
           disabled={!ready || reply.busy}
           onClick={() => {
-            // Multi-select choices go in one comma-joined string, as the Mac app sends them.
-            // A question Convex can't take as a field name (a line break, past
-            // plain ASCII: Permission requests' cards) goes by its number,
-            // which the runner also takes (matchAnswers).
-            const flat = Object.fromEntries(approval.questions.flatMap((q, i) => (answers[q.question]?.length ? [[/^[ -~]+$/.test(q.question) && !q.question.startsWith('$') ? q.question : String(i), answers[q.question].join(', ')]] : [])));
-            void reply.run(() => answer({ token, threadId, approvalId: approval.approvalId, answers: flat }), 'answer');
+            void reply.run(() => answer({ token, threadId, approvalId: approval.approvalId, answers: answersForWire(approval.questions, answers), message: answersLine(approval.questions, answers) }), 'answer');
           }}
         >
           {pressed('answer') ? <span className="spinner" /> : null}
