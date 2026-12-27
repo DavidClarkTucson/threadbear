@@ -151,7 +151,8 @@ test('guide wording keeps the cached instruction link, but a missing guide or a 
   put('docs/detail.md', 'keep this dependency');
   put('runner/test/unit/path.test.ts', "guidePath(); readFileSync('docs/guide.md');");
   const both = testKeys(root, treeOf(root), files, { withFiles: true }).get(files[2]);
-  assert.ok(both.files.includes('docs/detail.md'));
+  // As there or not (docNamed): what it holds is for a test that names it.
+  assert.ok(both.files.includes('\0there docs/detail.md'));
   // A fork may include the guide text in its instructions.
   for (const reader of [
     'fs.readFileSync(`${file}`, "utf8")',
@@ -597,6 +598,66 @@ test('desktop lint skips runner/src changes and desktop core tests keys on mock-
     const tUsed = treeOf(root);
     assert.equal(stepKey(tUsed, 'desktop lint', ['cargo'], { root }), lint0);
     assert.notEqual(stepKey(tUsed, 'desktop core tests', ['cargo'], { root }), core0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a path a doc names, and Rust under a shell script's own desktop folder, count as there or not, not as read", () => {
+  const root = tmp('there');
+  try {
+    const put = writer(root);
+    put('README.md', 'See docs/guide.md, runner/src/a.ts and `docs/parts`.\n');
+    put('docs/guide.md', '# guide\n');
+    put('docs/parts/one.md', 'one\n');
+    put('runner/src/a.ts', 'export const a = 1;\n');
+    put('runner/test/fixtures/list.json', '["docs/guide.md"]\n');
+    put('desktop/gpui/src/rails.rs', 'fn rails() {}\n');
+    put('desktop/gpui/Cargo.toml', '[package]\n');
+    put('desktop/scripts/trim.sh', 'true\n');
+    put('scripts/build.sh', 'find "$source/desktop" -type f\nbash "$ROOT/desktop/scripts/trim.sh"\n');
+    put('scripts/crate.sh', 'grep fn "$ROOT/desktop/gpui"\n');
+    // Makes a README of its own; the name is also the checkout's.
+    put('runner/test/unit/fixture.test.ts', "fs.writeFileSync(path.join(dir, 'README.md'), 'hi');\n");
+    // The same, but it reads the guide by name too.
+    put('runner/test/unit/both.test.ts', "fs.writeFileSync(path.join(dir, 'README.md'), 'hi');\nfs.readFileSync(path.join(ROOT, 'docs', 'guide.md'));\n");
+    put('runner/test/unit/folder.test.ts', "fs.readdirSync(path.join(import.meta.dirname, '..', '..', '..', 'docs'));\nconst r = 'README.md';\n");
+    put('runner/test/unit/data.test.ts', "const f = 'runner/test/fixtures/list.json';\n");
+    put('runner/test/unit/shell.test.ts', "const s = path.join(ROOT, 'scripts', 'build.sh');\n");
+    put('runner/test/unit/crate.test.ts', "const s = path.join(ROOT, 'scripts', 'crate.sh');\n");
+    put('runner/test/unit/rust.test.ts', "const s = path.join(ROOT, 'scripts', 'build.sh');\nwalk(path.join(ROOT, 'desktop'));\n");
+    put('runner/test/helpers/clean-env.ts', '');
+    put('check.sh', '');
+    const all = ['fixture', 'both', 'folder', 'data', 'shell', 'crate', 'rust'];
+    const files = all.map((n) => `test/unit/${n}.test.ts`);
+    const keys = () => testKeys(root, treeOf(root), files) as Map<string, string>;
+    const before = keys();
+    const changed = (rel: string, text: string | undefined, mode?: number) => {
+      const abs = path.join(root, rel);
+      const old = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined;
+      if (text === undefined) fs.rmSync(abs); else put(rel, text, mode);
+      const after = keys();
+      fs.rmSync(abs, { force: true });
+      if (old !== undefined) put(rel, old);
+      return all.filter((n) => after.get(`test/unit/${n}.test.ts`) !== before.get(`test/unit/${n}.test.ts`));
+    };
+    const docs = ['fixture', 'both', 'folder'];
+    assert.deepEqual(changed('docs/guide.md', '# new\n'), ['both', 'folder', 'data'], 'only those that name it themselves, its folder, or data that does');
+    assert.deepEqual(changed('docs/guide.md', undefined), [...docs, 'data'], 'gone: a test of the links sees that');
+    assert.deepEqual(changed('docs/parts/one.md', 'two\n'), ['folder'], "a named folder's file");
+    assert.deepEqual(changed('docs/parts/two.md', 'two\n'), docs, 'a new file in a named folder');
+    assert.deepEqual(changed('runner/src/a.ts', 'export const a = 2;\n'), [], 'code a doc names');
+    assert.deepEqual(changed('README.md', 'other\n'), docs, 'the doc itself');
+    const rust = 'desktop/gpui/src/rails.rs';
+    assert.deepEqual(changed(rust, 'fn other() {}\n'), ['crate', 'rust'], 'a crate a script names by path, and a folder a test names');
+    assert.deepEqual(changed(rust, undefined), ['shell', 'crate', 'rust'], 'gone');
+    assert.deepEqual(changed('desktop/gpui/src/new.rs', ''), ['shell', 'crate', 'rust'], 'new');
+    assert.deepEqual(changed('desktop/gpui/Cargo.toml', '[workspace]\n'), ['shell', 'crate', 'rust'], 'anything but Rust is read');
+    assert.deepEqual(changed('desktop/scripts/trim.sh', 'false\n'), ['shell', 'rust'], 'a script in it is run');
+    // A link or an executable in place of a plain file isn't the same file.
+    fs.rmSync(path.join(root, 'docs/guide.md'));
+    fs.symlinkSync('parts/one.md', path.join(root, 'docs/guide.md'));
+    assert.notEqual(keys().get('test/unit/fixture.test.ts'), before.get('test/unit/fixture.test.ts'), 'a link');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

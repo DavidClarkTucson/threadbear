@@ -136,7 +136,11 @@ export function readTree(file) {
 // in a checkout path, and an independent content edge still wins.
 const GUIDE = 'docs/guide.md';
 const GUIDE_LINK = '\0guide-link';
+// A file that only has to be there: its kind counts (a plain file, an
+// executable or a link), not what it holds (docNamed and rustSource, below).
+const THERE = '\0there ';
 function inputStamp(tree, f) {
+  if (f.startsWith(THERE)) return tree.get(f.slice(THERE.length))?.slice(0, 6);
   if (f !== GUIDE_LINK) return tree.get(f);
   const stamp = tree.get(GUIDE);
   return stamp?.startsWith('100644-') ? 'present' : stamp;
@@ -267,6 +271,18 @@ const TEST_SIDE = /^(runner\/test\/|scripts\/|runner\/scripts\/|runner\/bin\/|de
 // and deploy scripts (it only imports ../src/safe-git.ts and runs git); keeping
 // it on the code side prevents its ['launch.mjs'] git-tree query from pulling
 // launch.mjs -> main.ts into every check-remote/deploy test.
+// A path a doc (.md) names counts as there or not, never as read: a test that
+// checks a doc's links looks for the files, and one that reads a file names it
+// (or its folder) itself. Before, any test that made a README.md of its own
+// was taken to read the checkout's, and every file that names: a line in
+// docs/guide.md reran 77 of the runner's test files, 45 minutes on an Intel
+// Mac (David, 26 Dec 2026). A fixture's JSON still counts in full.
+const docNamed = (doc) => doc.endsWith('.md');
+// And Rust in the whole desktop/ folder, named bare by a shell script on the
+// tests' side ("$source/desktop"): those scripts copy, touch or build it, and
+// tests run them on a stand-in checkout. A crate or a file named by its path,
+// or the folder named by a test, is read; so is everything else in there.
+const rustSource = (f) => /^desktop\/.*\.rs$/.test(f);
 const isTestSide = (f) => TEST_SIDE.test(f) && f !== 'runner/scripts/deploy-git.mjs';
 const runsAsProgram = (f) => CODE.test(f) || /(^|\/)bin\/[^/.]+$/.test(f);
 // `import type` and `export type ... from` are gone before the code runs
@@ -657,7 +673,10 @@ export function makeReader(root, tree) {
     if (text === undefined || text.length > 2_000_000 || text.includes('\0')) return;
     for (const m of text.matchAll(/(?:^|[^\w.@+/-])((?:[\w.@+-]+\/)+[\w.@+-]+)(?![\w/])/gm)) {
       const s = m[1].replace(/^(\.\.?\/)+/, '').replace(/\.+$/, '');
-      for (const f of tree.has(s) ? [s] : dirs.get(s) ?? []) if (!out.has(f)) out.set(f, 'leaf');
+      for (const f of tree.has(s) ? [s] : dirs.get(s) ?? []) {
+        const as = docNamed(file) ? `${THERE}${f}` : f;
+        if (!out.has(as)) out.set(as, 'leaf');
+      }
     }
   };
   // direct(file, mode): what the file reads, as a map of file → how it's
@@ -725,7 +744,11 @@ export function makeReader(root, tree) {
     // copies one of scripts/ by a name it makes runs a script it names too.
     const addDir = (d) => {
       if (!d || d === '.' || here === d || here.startsWith(`${d}/`)) return;
-      for (const f of dirs.get(d) ?? []) if (!out.has(f)) out.set(f, 'leaf');
+      const bareInShell = d === 'desktop' && /\.(sh|bash)$/.test(file);
+      for (const f of dirs.get(d) ?? []) {
+        const as = bareInShell && rustSource(f) ? `${THERE}${f}` : f;
+        if (!out.has(as)) out.set(as, 'leaf');
+      }
     };
     const near = (list) => (testSide && list.length <= 3 ? list : list.filter((f) => [here, path.posix.dirname(here), '.', 'runner'].includes(path.posix.dirname(f))));
     // A path by itself: the file or folder it names, wherever it is.
@@ -922,7 +945,7 @@ export function makeReader(root, tree) {
     // tsconfig.json (site-no-frames bundles convex/http.ts): those that are
     // there, and those that aren't, as one appearing changes how it loads.
     for (const f of seen.keys()) {
-      if (!MODULE.test(f)) continue;
+      if (!MODULE.test(f) || f.startsWith(THERE)) continue;
       for (let d = path.posix.dirname(f); ; d = path.posix.dirname(d)) {
         // And the tsconfig.json a bundler (esbuild) reads the same way.
         for (const n of ['package.json', 'tsconfig.json']) out.add(d === '.' ? n : `${d}/${n}`);

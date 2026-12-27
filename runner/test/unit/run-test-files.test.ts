@@ -10,6 +10,8 @@ import { PATIENCE_MS } from '../helpers/patience.ts';
 import { NO_SIGNALS_ON_WINDOWS } from '../helpers/platform.ts';
 import { test } from 'node:test';
 import { resolveProgramOnPath } from '../../src/script-trust.ts';
+// @ts-expect-error a plain .mjs script, no types
+import { testConcurrency } from '../helpers/test-concurrency.mjs';
 
 const helpers = path.resolve(import.meta.dirname, '../helpers');
 const DRIVER = path.join(helpers, 'run-test-files.mjs');
@@ -300,4 +302,16 @@ test('reporters count a helper failure against the test file even without entryF
   }
   assert.deepEqual(await collect(failedFiles(stream())), ['/repo/test/uses.test.mjs', '/repo/test/killed.test.mjs']);
   assert.deepEqual(await collect(passedFiles(stream())), ['/repo/test/ok.test.mjs']);
+});
+
+test("how many files at once: more than the cores on a big machine, an Intel Mac's real cores, or what's asked", () => {
+  const at = (cores: number, platform: string, arch: string, asked?: string) => testConcurrency({ asked, cores, platform, arch }) as number;
+  assert.equal(at(16, 'linux', 'x64'), 24);
+  assert.equal(at(16, 'darwin', 'arm64'), 24);
+  assert.equal(at(16, 'darwin', 'x64'), 8);
+  assert.equal(at(12, 'darwin', 'x64'), 6);
+  assert.equal(at(8, 'darwin', 'x64'), 7);
+  assert.equal(at(1, 'linux', 'x64'), 1);
+  assert.equal(at(16, 'darwin', 'x64', '12'), 12);
+  for (const bad of ['', '0', '-2', '1.5', 'many']) assert.equal(at(16, 'darwin', 'x64', bad), 8, bad);
 });
