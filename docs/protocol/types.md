@@ -805,7 +805,7 @@ type Settings = {
                         // sent those ticks in labReviewers instead
   labPanelLines?: number // lines of code that make a change big (150)
   keepAwake?: boolean   // keep the Mac out of idle sleep while threads
-                        // work or main is being built (keep-awake.ts); on by default, sent only by
+                        // work (keep-awake.ts); on by default, sent only by
                         // a runner on a Mac, so clients show no switch
                         // without it
   bringIn: number | "important" | "off" // a fork: how often a thread starts

@@ -28,6 +28,9 @@ type ThreadSummary = {
 }
 ```
 
+`keepAwake` in `Settings` ([types.md](types.md)) covers one more thing
+here: the Mac also stays awake while the runner builds an update of itself.
+
 ## Long threads
 
 Every model call in a thread re-reads its whole conversation, so a long

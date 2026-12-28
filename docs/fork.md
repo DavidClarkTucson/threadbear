@@ -208,6 +208,11 @@ against it.
   card.
 - **`aws` in schedule checks** (`runner/src/script-trust.ts`): a check added
   from an Ask or Auto thread may run read-only `aws` calls, as above.
+- **Staying awake while an update builds** (`runner/src/keep-awake.ts`): the
+  `caffeinate` that on-your-mac.md describes also runs while the runner
+  builds an update of itself, and for 3 minutes after, so a Mac left alone
+  doesn't sleep through the update's tests. The same Settings switch turns
+  it off.
 
 ## Where the fork's features live
 
@@ -223,8 +228,9 @@ against it.
 | Jira ticket titles | `runner/src/jira.ts`, `runner/src/runner/titles.ts`, `TICKET_TITLE_PROMPT` in `runner/src/runner/messages.ts` | No `secrets/jira.json` | Self-contained. |
 | `aws` in schedule checks | `awsReads` in `runner/src/script-trust.ts`, `runner/src/patch-trust.ts` | Always on | Self-contained. |
 | Bring-in Go switches to Full access | `GO_OPTION` and `answered` in `runner/src/bring-in.ts`, `goFull` in `main.ts` | Always on | Self-contained. |
+| Staying awake while an update builds | `building()` in `runner/src/update.ts`, counted in `KeepAwake`'s `busy` in `main.ts` | Settings' keep-awake switch | Small: the method and its term in `main.ts`; worth offering Mike. |
 | ⌘W setting, folding the list from the left bar, skills partway through a message, new-thread link extras, copying from a list | `desktop/gpui/src/quit_prompt.rs`, `settings.rs` and `shell.rs`; `desktop/gpui/src/rails.rs` and `thread_panels.rs`; `desktop/core/src/slash.rs`, `desktop/gpui/src/slash_palette.rs`; `desktop/core/src/thread_link.rs`, `desktop/gpui/src/deep_links.rs`; `desktop/core/src/selection_copy.rs` | Always on | Each is self-contained in its files. |
 | Android APKs for the fork | `.github/workflows/android-autotag.yml`; docs/android-native.md says how to turn it on | `ANDROID_RELEASE=on` in the repo's variables | Delete the workflow. |
-| Checks that can't pass on an Intel Mac or on raven | `aheadFsWhy` in `runner/src/look-record.ts` lets the look-ahead tests in `claude-trust.test.ts` and `trust-off-thread.test.ts` skip where `/` or the temp folder is overlayfs (raven's Docker); `mail-watch.test.ts` allows for a coarse ctime; `web/src/share-history.test.ts` allows 300 ms of CPU on an Intel Mac, not 100 | Always on | A few lines each, and worth offering Mike. |
+| Checks that can't pass on an Intel Mac or on raven | `aheadFsWhy` in `runner/src/look-record.ts` lets the look-ahead tests in `claude-trust.test.ts` and `trust-off-thread.test.ts` skip where `/` or the temp folder is overlayfs (raven's Docker); `mail-watch.test.ts` allows for a coarse ctime; `web/src/share-history.test.ts` allows 300 ms of CPU on an Intel Mac, not 100; the whole-landing tests (`land-culprit.test.ts`, `land-culprit-fixes.test.ts`, `land-machine.test.ts`, with `runner/test/helpers/worktrees-git.ts`) get 20 minutes, not the suite's 5; `main.test.ts` retries its connection for three minutes and waits for the drain check's line, not just its file; `archive-proof.test.ts` waits by the clock and gives its random searches a longer deadline | Always on | A few lines each, and worth offering Mike. |
 | Faster landing checks on this Mac | `scripts/check-cache.mjs` (a path a doc only names doesn't count as read), `runner/test/helpers/run-test-files.mjs` and `test-concurrency.mjs` (an Intel Mac runs as many test files at once as it has real cores) | Always on | Keep them on bring-ins; worth offering Mike. |
-| Fixes not yet in Mike's copy | `runner/src/secrets-guard.ts` refuses a wildcard under a login folder only where it could reach the old token; a phone answer with a line break goes through (`Asks.kt` in `android-native/kit`, `Backend.swift` and `PendingCard.swift` in `ios/`, `web/src/App.tsx`) | Always on | Small; worth offering Mike. |
+| Fixes not yet in Mike's copy | `runner/src/secrets-guard.ts` refuses a wildcard under a login folder only where it could reach the old token; a phone answer with a line break goes through (`Asks.kt` in `android-native/kit`, `Backend.swift` and `PendingCard.swift` in `ios/`, `web/src/App.tsx`); a page of failed timers that times out on a busy self-hosted backend is tried again, smaller (`runner/scripts/backend-stones.mjs`, `deploy-backend.mjs`, `convex/machines.ts`) | Always on | Small; worth offering Mike. |
