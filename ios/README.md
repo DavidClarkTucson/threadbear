@@ -74,8 +74,9 @@ photo that wasn't sent) and the pairing code still go straight to the client.
   kit's `ShareStart.swift`, `PhotoPrep.swift` and `PushKey.swift` itself, as
   loading ThreadbearKit's Convex client would eat an extension's memory, and
   calls `phone:create` over plain HTTP. The app leaves it a copy of the pairing
-  in the App Group's keychain (`SharedPairingStore`). A share made offline waits
-  in the App Group (`ShareOutbox`) for the app to open in the New thread sheet.
+  in the App Group's keychain (`SharedPairingStore`). Offline, Save it for later
+  keeps a share in the App Group (`ShareOutbox`) for the app to open in the New
+  thread sheet.
 - `scripts/sim.sh [boot|stop]`: this worktree's own simulator, for
   `sim-shots.sh` and any repro of your own. It prints the id; use that
   rather than picking a simulator from `simctl list`, which may be another

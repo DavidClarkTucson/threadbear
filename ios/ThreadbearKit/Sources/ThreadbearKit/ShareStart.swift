@@ -26,6 +26,7 @@ public enum SharedPairingStore {
     /// Written only when it differs, so opening the app costs a read.
     @discardableResult
     public static func save(_ pairing: SharedPairing, accessGroup: String? = PushKeyStore.accessGroup) -> Bool {
+        if let mark { try? Data(pairing.deploymentURL.absoluteString.utf8).write(to: mark, options: .atomic) }
         if load(accessGroup: accessGroup) == pairing { return true }
         guard let data = try? JSONEncoder().encode(pairing) else { return false }
         clear(accessGroup: accessGroup)
@@ -44,7 +45,26 @@ public enum SharedPairingStore {
     }
 
     public static func clear(accessGroup: String? = PushKeyStore.accessGroup) {
+        if let mark { try? FileManager.default.removeItem(at: mark) }
         SecItemDelete(base(accessGroup) as CFDictionary)
+    }
+
+    /// For the extension: only what this install of the app was paired with.
+    /// The keychain outlives the app being deleted, and someone can share
+    /// before opening it again; the App Group's folder goes with the app.
+    public static func loadForThisInstall() -> SharedPairing? {
+        guard let pairing = load(), let mark,
+              (try? Data(contentsOf: mark)) == Data(pairing.deploymentURL.absoluteString.utf8) else { return nil }
+        return pairing
+    }
+
+    /// Nil off the phone, where tests have no App Group.
+    private static var mark: URL? {
+        #if os(iOS)
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PushKeyStore.accessGroup)?.appending(path: "paired.txt")
+        #else
+        nil
+        #endif
     }
 
     private static func base(_ accessGroup: String?) -> [String: Any] {
@@ -80,14 +100,25 @@ public enum SharedWords {
     }
 
     /// Characters that draw as nothing out, so a web page can't slip in words
-    /// you don't see before Start. The two that emoji are built with stay.
+    /// you don't see before Start. The two that emoji are built with stay
+    /// where one can be, never as a run or after plain letters, which could
+    /// spell something out. U+FFFC (where a picture was in copied words) would
+    /// read as one of the message's own pictures (InlinePictures).
     static func plain(_ text: String) -> String {
         var kept = String.UnicodeScalarView()
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
         for s in lines.unicodeScalars {
             if s == "\r" || s.value == 0x2028 || s.value == 0x2029 { kept.append("\n"); continue }
-            if s == "\n" || s == "\t" || s.value == 0x200D || s.value == 0xFE0F { kept.append(s); continue }
-            if s.properties.generalCategory == .control || s.properties.isDefaultIgnorableCodePoint { continue }
+            if s == "\n" || s == "\t" { kept.append(s); continue }
+            if s.value == 0xFE0F {
+                if kept.last?.properties.isEmoji == true { kept.append(s) }
+                continue
+            }
+            if s.value == 0x200D {
+                if let last = kept.last, !last.isASCII, last != s { kept.append(s) }
+                continue
+            }
+            if s.properties.generalCategory == .control || s.properties.isDefaultIgnorableCodePoint || (0xFFF9...0xFFFC).contains(s.value) { continue }
             kept.append(s)
         }
         return String(kept)
@@ -153,8 +184,10 @@ public struct ShareSender: Sendable {
             try Task.checkCancellation()
             throw ShareFailure.offline
         }
+        if (400..<500).contains(status) { throw ShareFailure.refused("Couldn't upload the picture.") }
+        // A server in trouble, or a hotel's sign-in page in its place.
         guard status == 200, let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let id = body["storageId"] as? String else { throw ShareFailure.refused("Couldn't upload the picture.") }
+              let id = body["storageId"] as? String else { throw ShareFailure.offline }
         return id
     }
 
@@ -190,12 +223,15 @@ public struct ShareSender: Sendable {
     static func neverSent(_ error: any Error) -> Bool {
         guard let code = (error as? URLError)?.code else { return false }
         return [.notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed,
-                .internationalRoamingOff, .callIsActive, .secureConnectionFailed].contains(code)
+                .internationalRoamingOff, .callIsActive, .secureConnectionFailed,
+                .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+                .serverCertificateHasBadDate, .serverCertificateNotYetValid].contains(code)
     }
 }
 
 /// Shares that couldn't be sent, kept in the App Group for the app to open in
-/// its New thread sheet. A folder each: words.txt and the photos in order.
+/// its New thread sheet. A folder each: server.txt (the backend it was for),
+/// words.txt and the photos in order.
 public struct ShareOutbox: Sendable {
     public struct Draft: Sendable, Equatable {
         public let id: String
@@ -214,7 +250,7 @@ public struct ShareOutbox: Sendable {
     }
 
     /// Written aside and moved in whole, so the app never opens half of one.
-    public func save(text: String, photos: [Data], now: Date = .now) throws {
+    public func save(text: String, photos: [Data], for server: URL, now: Date = .now) throws {
         let files = FileManager.default
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
         var kept = folder
@@ -226,6 +262,7 @@ public struct ShareOutbox: Sendable {
         let making = folder.appending(path: ".\(id)", directoryHint: .isDirectory)
         do {
             try files.createDirectory(at: making, withIntermediateDirectories: false)
+            try write(Data(server.absoluteString.utf8), to: making.appending(path: "server.txt"))
             try write(Data(text.utf8), to: making.appending(path: "words.txt"))
             for (i, photo) in photos.enumerated() { try write(photo, to: making.appending(path: "\(i).jpg")) }
             try files.moveItem(at: making, to: folder.appending(path: id, directoryHint: .isDirectory))
@@ -235,11 +272,17 @@ public struct ShareOutbox: Sendable {
         }
     }
 
-    /// The oldest one waiting. It stays until `remove`.
-    public func next() -> Draft? {
+    /// The oldest one waiting for this backend. It stays until `remove`. One
+    /// for another goes: the sheet can have been left open while the phone was
+    /// paired with somewhere else, then saved.
+    public func next(for server: URL) -> Draft? {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         for id in names.filter({ !$0.hasPrefix(".") }).sorted() {
             let dir = folder.appending(path: id, directoryHint: .isDirectory)
+            guard (try? Data(contentsOf: dir.appending(path: "server.txt"))) == Data(server.absoluteString.utf8) else {
+                remove(id)
+                continue
+            }
             guard let words = try? Data(contentsOf: dir.appending(path: "words.txt")) else { continue }
             var photos: [Data] = []
             while let photo = try? Data(contentsOf: dir.appending(path: "\(photos.count).jpg")) { photos.append(photo) }

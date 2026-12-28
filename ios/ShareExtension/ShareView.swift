@@ -49,7 +49,7 @@ struct ShareView: View {
                 TextField("What should it do?", text: $model.note, axis: .vertical)
                     .lineLimit(3...8)
                     .focused($writing)
-                    .disabled(busy)
+                    .disabled(busy || model.maybeStarted)
             }
             if !model.pictures.isEmpty {
                 Section {

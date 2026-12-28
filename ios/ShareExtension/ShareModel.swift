@@ -24,10 +24,14 @@ import UniformTypeIdentifiers
     private(set) var words: [String] = []
     /// Something was shared that couldn't be read, so it isn't left out silently.
     private(set) var missing = 0
-    let pairing = SharedPairingStore.load()
+    let pairing = SharedPairingStore.loadForThisInstall()
     @ObservationIgnored var close: () -> Void = {}
     @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private let startKey = ShareSender.startKey()
+    /// A start went and no answer came. From then on the words stay as they
+    /// were sent (the backend knows them by `startKey`, so changed ones would
+    /// be dropped), and it can't be kept for later, which could start it twice.
+    private(set) var maybeStarted = false
 
     var isEmpty: Bool { pictures.isEmpty && words.isEmpty && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var canStart: Bool {
@@ -57,7 +61,7 @@ import UniformTypeIdentifiers
     }
 
     func start() {
-        guard canStart, let pairing else { return }
+        guard canStart, let pairing = stillPaired() else { return }
         phase = .sending
         let message = SharedWords.message(note: note, shared: words)
         sending = Task {
@@ -71,7 +75,7 @@ import UniformTypeIdentifiers
                 phase = .started
                 await closeSoon()
             } catch let failure as ShareFailure {
-                phase = .failed(failure)
+                failed(failure)
             } catch is CancellationError {
             } catch {
                 phase = .failed(.refused(error.localizedDescription))
@@ -79,11 +83,27 @@ import UniformTypeIdentifiers
         }
     }
 
+    private func failed(_ failure: ShareFailure) {
+        if failure == .unsure { maybeStarted = true }
+        // Up but not used: the backend may have cleared them out since.
+        if case .refused = failure { for i in pictures.indices { pictures[i].storageId = nil } }
+        phase = .failed(failure == .offline && maybeStarted ? .unsure : failure)
+    }
+
+    /// The pairing, if the app hasn't unpaired or paired elsewhere while this
+    /// sheet was open.
+    private func stillPaired() -> SharedPairing? {
+        if let pairing, SharedPairingStore.loadForThisInstall() == pairing { return pairing }
+        phase = .failed(.signedOut)
+        return nil
+    }
+
     /// Offline: left for the app to open in its New thread sheet.
     func keep() {
+        guard phase == .failed(.offline), let pairing = stillPaired() else { return }
         do {
             guard let outbox = ShareOutbox.shared() else { throw CocoaError(.fileNoSuchFile) }
-            try outbox.save(text: SharedWords.message(note: note, shared: words), photos: pictures.map(\.jpeg))
+            try outbox.save(text: SharedWords.message(note: note, shared: words), photos: pictures.map(\.jpeg), for: pairing.deploymentURL)
             phase = .kept
             Task { await closeSoon() }
         } catch {
@@ -114,10 +134,11 @@ nonisolated struct Attachment: @unchecked Sendable {
 
     func read() async -> Content {
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            var data = await imageFile()
-            if data == nil { data = await imageItem() }
-            guard let data, let picture = await PhotoPrep.preparedInTurn(from: data) else { return .unreadable }
-            return .picture(picture)
+            switch await imageFile() {
+            case .picture(let picture): return .picture(picture)
+            case .refused: return .unreadable
+            case .noFile: return await imageItem().map(Content.picture) ?? .unreadable
+            }
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
            !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -126,30 +147,50 @@ nonisolated struct Attachment: @unchecked Sendable {
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
             return await item(.plainText) { value in
                 if let text = value as? String { return text }
-                if let data = value as? Data { return String(data: data, encoding: .utf8) }
-                guard let url = value as? URL, Self.small(url) else { return nil }
+                if let data = value as? Data { return data.count <= Self.maxTextBytes ? String(data: data, encoding: .utf8) : nil }
+                guard let url = value as? URL, Self.small(url, most: Self.maxTextBytes) else { return nil }
                 return try? String(contentsOf: url, encoding: .utf8)
             }.map(Content.words) ?? .unreadable
         }
         return .unreadable
     }
 
-    /// As a file, so its size is known before it's read (PhotoWords.pastedData).
-    private func imageFile() async -> Data? {
+    /// `refused` is final: asking for the same picture in memory instead would
+    /// load what was just turned down.
+    private enum ImageFile: Sendable { case picture(PhotoPrep.Prepared), refused, noFile }
+
+    /// As a file, so its size is known before it's read (PhotoWords.pastedData),
+    /// and made ready before iOS takes the file away: mapped, never all of it
+    /// in an extension's little memory.
+    private func imageFile() async -> ImageFile {
         await withCheckedContinuation { done in
             _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
-                done.resume(returning: url.flatMap { Self.small($0) ? try? Data(contentsOf: $0) : nil })
+                guard let url else { return done.resume(returning: .noFile) }
+                done.resume(returning: Self.prepared(fileAt: url).map(ImageFile.picture) ?? .refused)
             }
         }
     }
 
     /// The screenshot editor hands over a picture in memory, with no file.
-    private func imageItem() async -> Data? {
+    private func imageItem() async -> PhotoPrep.Prepared? {
         await item(.image) { value in
-            if let url = value as? URL { return Self.small(url) ? try? Data(contentsOf: url) : nil }
-            if let data = value as? Data { return data }
-            return (value as? UIImage)?.pngData()
+            if let url = value as? URL { return Self.prepared(fileAt: url) }
+            return autoreleasepool { ((value as? Data) ?? (value as? UIImage).flatMap(Self.png(of:))).flatMap(PhotoPrep.prepared(from:)) }
         }
+    }
+
+    private static func prepared(fileAt url: URL) -> PhotoPrep.Prepared? {
+        guard small(url) else { return nil }
+        return autoreleasepool { (try? Data(contentsOf: url, options: .alwaysMapped)).flatMap(PhotoPrep.prepared(from:)) }
+    }
+
+    /// Made smaller first: a PNG of a whole camera photo is more than an
+    /// extension may hold.
+    private static func png(of image: UIImage) -> Data? {
+        let size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let shrink = CGFloat(PhotoPrep.maxPixels) / max(size.width, size.height, 1)
+        guard shrink < 1 else { return image.pngData() }
+        return image.preparingThumbnail(of: CGSize(width: size.width * shrink, height: size.height * shrink))?.pngData()
     }
 
     private func item<T: Sendable>(_ type: UTType, _ read: @escaping @Sendable (Any?) -> T?) async -> T? {
@@ -158,7 +199,10 @@ nonisolated struct Attachment: @unchecked Sendable {
         }
     }
 
-    private static func small(_ url: URL) -> Bool {
-        ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize).map { $0 <= PhotoPrep.maxSourceBytes } ?? false
+    /// Far more than the words a message takes (SharedWords.maxScalars).
+    private static let maxTextBytes = 1024 * 1024
+
+    private static func small(_ url: URL, most: Int = PhotoPrep.maxSourceBytes) -> Bool {
+        ((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize).map { $0 <= most } ?? false
     }
 }

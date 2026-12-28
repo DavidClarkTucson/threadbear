@@ -4278,8 +4278,8 @@ one from a screenshot, selected words or a web page, tap Share in any iPhone
 app and pick Threadbear: add a note if you like and tap Start. It goes to the
 first runner online in your order, without opening the app. With no
 connection, Save it for later keeps it, and Threadbear opens it as a new
-thread, not yet sent, next time you're in the app. If Threadbear isn't in the
-row of apps, scroll to its end, tap More and add it. The desktop
+thread, not yet sent, next time you're in the app with a connection. If
+Threadbear isn't in the row of apps, scroll to its end, tap More and add it. The desktop
 app also takes `threadbear://settings`, which opens Settings on General, and
 `threadbear://settings/<section>`, which opens the section it names (`general`,
 `models`, `pools`, `runners`, `devices` or `keyboard`), both from outside the

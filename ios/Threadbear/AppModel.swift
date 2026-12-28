@@ -1275,15 +1275,20 @@ final class AppModel {
     private(set) var sharedDraft: (id: String, draft: NewThreadDraft)?
     @ObservationIgnored private var readingShared = false
 
-    /// The oldest one kept, if any. It stays on disk until its sheet is up.
+    /// Only once the backend has answered: with photos, Start needs it, and a
+    /// sheet that couldn't start one would only be there to cancel.
+    var canOpenShared: Bool { isPaired && !isFake && connected && !loaded.isEmpty }
+
+    /// The oldest one kept, if any. It stays on disk until its sheet has
+    /// closed, so the app being closed in the background loses nothing.
     func openShared() {
-        guard isPaired, !isFake, sharedDraft == nil, !readingShared, let outbox = ShareOutbox.shared() else { return }
+        guard canOpenShared, sharedDraft == nil, !readingShared, let server = pairing?.deploymentURL, let outbox = ShareOutbox.shared() else { return }
         readingShared = true
         let epoch = currentPairingEpoch
         Task {
             defer { readingShared = false }
             let read = await Task.detached { () -> (ShareOutbox.Draft, [PhotoPrep.Prepared])? in
-                guard let kept = outbox.next() else { return nil }
+                guard let kept = outbox.next(for: server) else { return nil }
                 return (kept, kept.photos.compactMap { PhotoPrep.prepared(from: $0) })
             }.value
             guard let (kept, photos) = read, isPaired, currentPairingEpoch == epoch else { return }
@@ -1291,10 +1296,11 @@ final class AppModel {
         }
     }
 
-    func openedShared() {
-        guard let id = sharedDraft?.id else { return }
-        sharedDraft = nil
-        ShareOutbox.shared()?.remove(id)
+    /// Started, or its sheet closed without. Cancelled, it goes as any draft
+    /// does, unless the connection went meanwhile: then it's there next time.
+    func finishedShared(_ id: String, started: Bool) {
+        if started || connected { ShareOutbox.shared()?.remove(id) }
+        if sharedDraft?.id == id { sharedDraft = nil }
     }
     /// Only the newest start opens by itself: an earlier one landing while
     /// you wait on the next mustn't take its place.
@@ -1455,6 +1461,10 @@ final class AppModel {
             // A phone paired before the share extension came has no copy for it yet.
             PairingStore.shareWithExtension(saved)
             connect(ConvexBackend(deploymentURL: saved.deploymentURL, token: saved.token), pairing: saved)
+        } else {
+            // The keychain outlives the app being deleted, and the extension
+            // would go on starting threads with what it was paired with then.
+            SharedPairingStore.clear()
         }
         #if DEBUG
         // `-ThreadbearPair <link>`: pair on launch, since the simulator asks
@@ -2415,6 +2425,7 @@ final class AppModel {
         startStore = nil
         do { try StartStore.clear() } catch { report(error) }
         PairingStore.clear()
+        sharedDraft = nil
         // Pairing again keeps the runner keys its link carries afresh.
         KeychainRunnerKeyStore.clearAll()
         pinnedThreads = []
@@ -2970,6 +2981,9 @@ enum PairingStore {
     }
 
     static func save(_ pairing: Pairing) {
+        // Paired with another server without unpairing first: what was kept
+        // for the old one mustn't start on the new one.
+        if let old = load(), old.deploymentURL != pairing.deploymentURL { ShareOutbox.shared()?.clear() }
         let account = Pairing.serverName(pairing.deploymentURL)
         Keychain.write(pairing.token, service: service, account: account)
         UserDefaults.standard.set(pairing.deploymentURL.absoluteString, forKey: urlKey)

@@ -56,6 +56,8 @@ struct ShareStartTests {
 
     @Test(arguments: [
         (Result<(String, Int), URLError>.failure(URLError(.notConnectedToInternet)), ShareFailure.offline),
+        // A hotel's sign-in page in the way: refused before anything was sent.
+        (.failure(URLError(.serverCertificateUntrusted)), .offline),
         (.failure(URLError(.timedOut)), .unsure),
         (.failure(URLError(.networkConnectionLost)), .unsure),
         (.success(("<html>", 502)), .unsure),
@@ -72,6 +74,12 @@ struct ShareStartTests {
         await #expect(throws: ShareFailure.offline) { try await sender(lost).upload(Data()) }
     }
 
+    @Test(arguments: [(502, ShareFailure.offline), (200, .offline), (413, .refused("Couldn't upload the picture."))])
+    func onlyAnAnswerAboutThePictureRefusesIt(status: Int, expected: ShareFailure) async {
+        let server = Server([.success((#"{"status":"success","value":"https://up.example/1"}"#, 200)), .success(("<html>", status))])
+        await #expect(throws: expected) { try await sender(server).upload(Data()) }
+    }
+
     @Test func theNoteComesFirstAndNothingIsSaidTwice() {
         let shared = SharedWords.tidy(["A page", " A page\n", "https://example.com/", ""])
         #expect(shared == ["A page", "https://example.com/"])
@@ -83,22 +91,37 @@ struct ShareStartTests {
         #expect(SharedWords.tidy(["a\u{200B}\u{202E}b\u{E0041}\u{0007}\r\nc"]) == ["ab\nc"])
         #expect(SharedWords.tidy(["👩‍💻 ❤️"]) == ["👩‍💻 ❤️"])
         #expect(SharedWords.tidy([String(repeating: "a", count: 30_000)])[0].count == SharedWords.maxScalars)
+        // Neither of emoji's own can spell anything out, or stand for a picture.
+        #expect(SharedWords.tidy(["a\u{200D}\u{FE0F}\u{200D}b\u{FE0F}\u{FFFC}"]) == ["ab"])
+        #expect(SharedWords.tidy(["❤\u{FE0F}\u{FE0F}\u{200D}\u{200D}🔥"]) == ["❤️‍🔥"])
     }
 
     @Test func aKeptShareWaitsForTheAppOldestFirst() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let outbox = ShareOutbox(folder: folder)
-        #expect(outbox.next() == nil)
-        try outbox.save(text: "Second", photos: [], now: Date(timeIntervalSince1970: 1_766_000_002))
-        try outbox.save(text: "First", photos: [Data([1]), Data([2])], now: Date(timeIntervalSince1970: 1_766_000_001))
-        let first = try #require(outbox.next())
+        let bear = pairing.deploymentURL
+        #expect(outbox.next(for: bear) == nil)
+        try outbox.save(text: "Second", photos: [], for: bear, now: Date(timeIntervalSince1970: 1_766_000_002))
+        try outbox.save(text: "First", photos: [Data([1]), Data([2])], for: bear, now: Date(timeIntervalSince1970: 1_766_000_001))
+        let first = try #require(outbox.next(for: bear))
         #expect(first.text == "First")
         #expect(first.photos == [Data([1]), Data([2])])
-        #expect(outbox.next()?.id == first.id)
+        #expect(outbox.next(for: bear)?.id == first.id)
         outbox.remove(first.id)
-        #expect(outbox.next()?.text == "Second")
+        #expect(outbox.next(for: bear)?.text == "Second")
         outbox.clear()
-        #expect(outbox.next() == nil)
+        #expect(outbox.next(for: bear) == nil)
+    }
+
+    @Test func aShareKeptForOneBackendNeverOpensOnAnother() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let outbox = ShareOutbox(folder: folder)
+        let other = URL(string: "https://bear-2.convex.cloud")!
+        try outbox.save(text: "Old Mac", photos: [], for: pairing.deploymentURL, now: Date(timeIntervalSince1970: 1_766_000_001))
+        try outbox.save(text: "New Mac", photos: [], for: other, now: Date(timeIntervalSince1970: 1_766_000_002))
+        #expect(outbox.next(for: other)?.text == "New Mac")
+        #expect(outbox.next(for: pairing.deploymentURL) == nil)
     }
 }
