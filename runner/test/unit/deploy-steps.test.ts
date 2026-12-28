@@ -176,16 +176,32 @@ test('the smoke test stops asking for hello when the release exits or its wait r
 
 // A Mac that sleeps mid-build stops the tests' clocks but not the wall
 // clock's, so a step that failed across a sleep says nothing about the code.
-// It isn't rerun (the rerun would be a second guess at the same thing) and
-// update.ts tries the commit again later rather than marking it failed.
+// update.ts tries the commit again later rather than marking it failed. Test
+// files named as failing get their one go alone first, as after any failed run.
 test('a step that failed while the Mac slept through it is tried again later, not taken as a failure', () => {
-  const { io, calls } = fakeIo([{ status: 1, output: 'test at test/unit/upstream.test.ts:227:1\n' }]);
+  const { io, calls } = fakeIo([{ status: 1, output: 'died before the tests reported\n' }]);
   let n = 4;
   assert.throws(
     () => steps.unitTests(c, {}, { ...io, slept: () => n++ }),
     (e: Error) => e instanceof steps.SleptThrough && /^The Mac slept during Unit tests \(npm exited with 1; the output is in \S+\), so it's tried again later$/.test(e.message),
   );
-  assert.equal(calls.length, 1, 'no rerun');
+  assert.equal(calls.length, 1, 'no rerun of the whole suite');
+});
+
+test('unitTests: files that failed in a run the Mac slept through are rerun alone, so its passes count', () => {
+  const output = 'test at test/unit/upstream.test.ts:227:1\n';
+  // Each step reads the count before it and, if it failed, after.
+  const counts = (...ns: number[]) => () => ns.shift()!;
+  const passes = fakeIo([{ status: 1, output }, { status: 0 }]);
+  steps.unitTests(c, {}, { ...passes.io, slept: counts(4, 5, 5) });
+  assert.equal(passes.calls.length, 2);
+  assert.ok(passes.calls[1].args.includes('test/unit/upstream.test.ts'));
+
+  const breaks = fakeIo([{ status: 1, output }, { status: 1, output }]);
+  assert.throws(() => steps.unitTests(c, {}, { ...breaks.io, slept: counts(4, 5, 5, 5) }), (e: Error) => e instanceof steps.StepFailed && /^Rerunning /.test(e.message));
+
+  const sleepsAgain = fakeIo([{ status: 1, output }, { status: 1, output }]);
+  assert.throws(() => steps.unitTests(c, {}, { ...sleepsAgain.io, slept: counts(4, 5, 5, 6) }), (e: Error) => e instanceof steps.SleptThrough && /during Rerunning /.test(e.message));
 });
 
 test("a step that failed with no sleep, or where the sleep count can't be read, is a failure as before", () => {

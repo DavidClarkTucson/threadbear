@@ -113,8 +113,13 @@ export function step(name, cmd, args, opts, io = {}) {
   fs.appendFileSync(logFile, `\n[deploy] ${why}\n`);
   say(`failed (${secs}): ${why}`);
   error(tail(logFile));
-  // Not a StepFailed, so unitTests doesn't rerun it either.
-  checkSlept(sleepsBefore, slept(), `${name} (${why}; the output is in ${logFile})`);
+  // Not a StepFailed: only unitTests goes on after one, by its logFile.
+  try {
+    checkSlept(sleepsBefore, slept(), `${name} (${why}; the output is in ${logFile})`);
+  } catch (e) {
+    if (e instanceof SleptThrough) e.logFile = logFile;
+    throw e;
+  }
   throw new StepFailed(`${name} failed (${why}); the whole output is in ${logFile}`, logFile, r.status);
 }
 
@@ -237,8 +242,14 @@ export function unitTests(c, opts, io = {}) {
   try {
     step('Unit tests', ...suite, opts, io);
   } catch (e) {
-    if (!(e instanceof StepFailed)) throw e;
+    const slept = e instanceof SleptThrough;
+    if (!(e instanceof StepFailed) && !slept) throw e;
     const files = failedTestFiles(readOr(e.logFile));
+    // Slept through, the files that failed get their go alone too: a laptop
+    // whose lid shut once in an hour's run threw away 11,000 passes each time
+    // and never got onto main (28 Dec 2026). With no file named, the whole
+    // suite waits for later. A sleep in the rerun is SleptThrough again.
+    if (slept && !files.length) throw e;
     if (!files.length) {
       say(`The unit tests failed without naming a test file; running them once more.`);
       step('Unit tests, again', ...suite, opts, io);

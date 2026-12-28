@@ -227,7 +227,10 @@ against it.
   `caffeinate` that on-your-mac.md describes also runs while the runner
   builds an update of itself, and for 3 minutes after, so a Mac left alone
   doesn't sleep through the update's tests. The same Settings switch turns
-  it off.
+  it off. If the Mac sleeps anyway and unit tests fail across it, the files
+  that failed are run once more on their own first, and the build carries
+  on if they pass (`runner/scripts/deploy-steps.mjs`), rather than the
+  whole build being tried again later.
 
 ## Where the fork's features live
 
@@ -243,7 +246,7 @@ against it.
 | Jira ticket titles | `runner/src/jira.ts`, `runner/src/runner/titles.ts`, `TICKET_TITLE_PROMPT` in `runner/src/runner/messages.ts` | No `secrets/jira.json` | Self-contained. |
 | `aws` in schedule checks | `awsReads` in `runner/src/script-trust.ts`, `runner/src/patch-trust.ts` | Always on | Self-contained. |
 | Bring-in Go switches to Full access | `GO_OPTION` and `answered` in `runner/src/bring-in.ts`, `goFull` in `main.ts` | Always on | Self-contained. |
-| Staying awake while an update builds | `building()` in `runner/src/update.ts`, counted in `KeepAwake`'s `busy` in `main.ts` | Settings' keep-awake switch | Small: the method and its term in `main.ts`; worth offering Mike. |
+| Staying awake while an update builds, and getting past a sleep in its tests | `building()` in `runner/src/update.ts`, counted in `KeepAwake`'s `busy` in `main.ts`; `unitTests` in `runner/scripts/deploy-steps.mjs` reruns just the failed files after a sleep | Settings' keep-awake switch; the rerun is always on | Small: the method and its term in `main.ts`, and the `SleptThrough` lines in `deploy-steps.mjs`; worth offering Mike. |
 | ⌘W setting, folding the list from the left bar, skills partway through a message, new-thread link extras, copying from a list | `desktop/gpui/src/quit_prompt.rs`, `settings.rs` and `shell.rs`; `desktop/gpui/src/rails.rs` and `thread_panels.rs`; `desktop/core/src/slash.rs`, `desktop/gpui/src/slash_palette.rs`; `desktop/core/src/thread_link.rs`, `desktop/gpui/src/deep_links.rs`; `desktop/core/src/selection_copy.rs` | Always on | Each is self-contained in its files. |
 | Android APKs for the fork | `.github/workflows/android-autotag.yml`; docs/android-native.md says how to turn it on | `ANDROID_RELEASE=on` in the repo's variables | Delete the workflow. |
 | Checks that can't pass on an Intel Mac or on raven | `aheadFsWhy` in `runner/src/look-record.ts` lets the look-ahead tests in `claude-trust.test.ts` and `trust-off-thread.test.ts` skip where `/` or the temp folder is overlayfs (raven's Docker); `mail-watch.test.ts` allows for a coarse ctime; `web/src/share-history.test.ts` allows 300 ms of CPU on an Intel Mac, not 100; the whole-landing tests (`land-culprit.test.ts`, `land-culprit-fixes.test.ts`, `land-machine.test.ts`, with `runner/test/helpers/worktrees-git.ts`) get 20 minutes, not the suite's 5; `main.test.ts` retries its connection for three minutes and waits for the drain check's line, not just its file; `archive-proof.test.ts` waits by the clock and gives its random searches a longer deadline | Always on | A few lines each, and worth offering Mike. |
