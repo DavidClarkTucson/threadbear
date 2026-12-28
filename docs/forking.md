@@ -97,10 +97,9 @@ gone from your fork, not just quiet.
   runner.json, or `"checkHosts"` with a list of them (Mike's is
   `["cloud", "tinker-desk"]`; a Linux one only takes whole runs that are
   `--quick` and don't touch `ios/`, plus the Linux half
-  of a landing's check when a Mac host shares it; with only Linux hosts set, a
-  landing that needs a Mac is refused, so land that one with
-  `THREADBEAR_CHECK_HOST="" tb land` in a terminal to check it on yours, as a
-  landing approved on a card doesn't pass that on); without either, it runs on yours. A
+  of a landing's check when a Mac host shares it; with only Linux hosts, add
+  `"this-mac"` to the list, or a landing that needs a Mac is refused: your
+  Mac then runs just the steps that need one); without either, it runs on yours. A
   change under `desktop/` (or `runner/src/`, which its tests' mock runner
   uses) runs its Rust tests where the check runs, so a check host needs cargo
   (rustup) or those steps fail; on your own Mac they're skipped without it. On your Mac it

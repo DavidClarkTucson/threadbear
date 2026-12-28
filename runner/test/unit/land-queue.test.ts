@@ -209,6 +209,11 @@ test('checkHostSet picks hosts as check.sh does', () => {
   assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud+' }, {}), false);
   assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'a+b+c' }, {}), false);
   assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud,tinker-desk' }, {}), true);
+  // The Mac it's on is no host by itself, only beside one.
+  assert.equal(checkHostSet({}, { checkHosts: ['this-mac'] }), false);
+  assert.equal(checkHostSet({}, { checkHosts: ['cloud', 'this-mac'] }), true);
+  assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'this-mac' }, {}), false);
+  assert.equal(checkHostSet({ THREADBEAR_CHECK_HOST: 'cloud+this-mac' }, {}), true);
 });
 
 // A fork with no check host (the fork-aware council, 20 Dec 2026): a failed

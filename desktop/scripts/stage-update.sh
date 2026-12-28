@@ -24,7 +24,8 @@
 # it builds nothing and exits 4, and the app tries again at its next look.
 # With none of those but check hosts set (a Mac kept free of heavy builds, as
 # Mike's MacBook is) it builds nothing at all and exits 5: the app says to name
-# an update build host. With neither (anyone else's copy) it builds here, at
+# an update build host. With neither (anyone else's copy), or with "this-mac"
+# among the check hosts, which says this Mac does work of its own, it builds here, at
 # the background priority the app runs it at, as the Swift app's update does.
 #
 # Exit 0 with the bundle staged, 3 if another run holds the lock, 4 if no Mac
@@ -133,6 +134,8 @@ HOSTS="$(hosts_in updateBuildHosts)"
 # checkHost, the one a runner.json from before the list has, counts too.
 CHECK_HOSTS="$(hosts_in checkHosts)"
 [[ -n "$CHECK_HOSTS" ]] || CHECK_HOSTS="$(hosts_in checkHost)"
+# this-mac (scripts/check-remote.sh): this Mac isn't one kept free of builds.
+if grep -qx this-mac <<<"$CHECK_HOSTS"; then CHECK_HOSTS=""; fi
 
 # When tries first found every trusted host busy, kept until one builds.
 DEFERRED="$CACHE/deferred-since"

@@ -261,6 +261,11 @@ History: "Red on GitHub", 10 to 25 Nov.
   check that needs a Mac is split across a Linux host and a Mac when both
   answer. Landings waiting together are checked together (below,
   "Landing together").
+- With only a Linux host to send checks to, add `"this-mac"` to
+  `checkHosts` (`["my-linux-box", "this-mac"]`): a check that needs a Mac is
+  split, and only the steps that need one run here, at low priority. The
+  Linux host's steps never come here: with it out of reach the landing waits
+  for it, as below. This Mac also goes on building its own app updates.
 - With a check host set but none reachable (travelling, just woken),
   `check.sh` exits `CHECK_HOSTS_OFFLINE` (68) and `tb land` waits for a
   host, backing off up to 15 minutes of awake time. It never runs the check

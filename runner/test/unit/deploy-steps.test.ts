@@ -204,6 +204,7 @@ test('checkHostsFrom reads runner.json the way check.sh does', () => {
   assert.deepEqual(steps.checkHostsFrom({ checkHost: 'build-box', checkHosts: ['build-box', 'cloud'] }), ['build-box', 'cloud']);
   // Not a plain host name (an option, a shell word): dropped, as check.sh does.
   assert.deepEqual(steps.checkHostsFrom({ checkHosts: ['-oProxyCommand=x', 'a b', 'cloud', 7] }), ['cloud']);
+  assert.deepEqual(steps.checkHostsFrom({ checkHosts: ['cloud', 'this-mac'] }), ['cloud']);
   assert.deepEqual(steps.checkHostsFrom({}), []);
   assert.deepEqual(steps.checkHostsFrom(undefined), []);
 });

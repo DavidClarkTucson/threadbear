@@ -125,7 +125,8 @@ def hosts(key):
     if isinstance(h, str): h = [h]
     if not isinstance(h, list): h = []
     return [x for x in h if isinstance(x, str) and x and not x.startswith("-") and x.strip() == x and " " not in x]
-print("yes" if hosts("updateBuildHosts") or hosts("checkHosts") or hosts("checkHost") else "")' "${THREADBEAR_HOME:-$HOME/Library/Application Support/Threadbear}/runner.json" 2>/dev/null || true
+checks = hosts("checkHosts") or hosts("checkHost")
+print("yes" if hosts("updateBuildHosts") or (checks and "this-mac" not in checks) else "")' "${THREADBEAR_HOME:-$HOME/Library/Application Support/Threadbear}/runner.json" 2>/dev/null || true
 }
 
 # Room for it before any of it starts, rather than a full disk half an hour

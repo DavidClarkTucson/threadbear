@@ -1356,6 +1356,9 @@ const HOST_NAME = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
 function askedHosts(v: string | undefined): string[] {
   return (v ?? '').split(',').map((h) => h.trim()).filter((h) => HOST_NAME.test(h));
 }
+// In a list of check hosts, the Mac it's on, for what needs a Mac
+// (scripts/check-remote.sh, run_here). By itself it's no check host.
+const THIS_MAC = 'this-mac';
 // Whether check.sh would send a check to a host, as it picks one:
 // THREADBEAR_CHECK_HOST when it's set (set and empty means none), or else
 // runner.json's checkHosts, or its checkHost.
@@ -1368,11 +1371,11 @@ export function checkHostSet(env: NodeJS.ProcessEnv, json: { checkHost?: unknown
   if (env.THREADBEAR_CHECK_HOST !== undefined) {
     return env.THREADBEAR_CHECK_HOST.split(',').some((h) => {
       const parts = h.trim().split('+');
-      return parts.length <= 2 && parts.every((p) => HOST_NAME.test(p));
+      return parts.length <= 2 && parts[0] !== THIS_MAC && parts.every((p) => HOST_NAME.test(p));
     });
   }
   const h = Array.isArray(json.checkHosts) ? json.checkHosts : [json.checkHost];
-  return h.some((x) => typeof x === 'string' && HOST_NAME.test(x));
+  return h.some((x) => typeof x === 'string' && x !== THIS_MAC && HOST_NAME.test(x));
 }
 // Where a check ran, as its "Checking on" line says: a host, or a split
 // check's <linux>+<mac> pair (scripts/check-remote.sh, split_run), which

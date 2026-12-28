@@ -123,7 +123,7 @@ export type UpdateStatus = {
 function checkHostNames(home: string): string[] {
   const json = readJsonSync<{ checkHost?: unknown; checkHosts?: unknown }>(path.join(home, 'runner.json'));
   const h = Array.isArray(json?.checkHosts) ? json.checkHosts : [json?.checkHost];
-  return h.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(x));
+  return h.filter((x): x is string => typeof x === 'string' && x !== 'this-mac' && /^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(x));
 }
 
 // tree is what a release of main would hold (RELEASE_PATHS); buildTree is

@@ -154,6 +154,91 @@ test('a run of what failed counts only when it went where the group ran it', () 
   assert.ok(!sameCheckHost(undefined, 'cloud+tinker-desk'));
 });
 
+// "this-mac" in the list (28 Dec 2026): David's only other machine is a Linux
+// one, and nearly every release of Mike's needs a Mac for a step or two.
+const HERE = { ...LANDING, THREADBEAR_CHECK_THIS_OS: 'Darwin' };
+// The checkout's own check.sh, which run_here runs: what it was given, and
+// what it says.
+function hereCheck(repo: string, says: string, exits = 0): () => string {
+  const given = path.join(repo, '..', 'here-args');
+  fs.writeFileSync(path.join(repo, 'check.sh'), `#!/bin/bash\necho "$* only=\${THREADBEAR_CHECK_HOST_ONLY:-}" >>'${given}'\ncat <<'EOF'\n${says}EOF\nexit ${exits}\n`, { mode: 0o755 });
+  return () => (fs.existsSync(given) ? fs.readFileSync(given, 'utf8') : '');
+}
+
+test("with this-mac in the list, the steps that need a Mac run here and the rest on the Linux host", () => {
+  const s = setup({ h2: { state: 'free', ...linux, says: LINUX_SAYS } });
+  const here = hereCheck(s.repo, MAC_SAYS);
+  const r = s.run('h2,this-mac', 3600, '', { ...HERE, THREADBEAR_CHECK_HOST_ONLY: '1' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.copies, ['h2']);
+  assert.deepEqual(parts(r.ssh, 'h2'), ['linux']);
+  assert.equal(here(), '--local --quick --part mac only=\n');
+  assert.doesNotMatch(r.ssh, /^this-mac /m);
+  const times = parseCheckTimes(r.stdout);
+  assert.equal(times.host, 'h2+this-mac');
+  assert.deepEqual(times.steps.map((x) => x.name), ['runner typecheck', 'runner unit tests', 'iphone kit tests']);
+
+  // Its failure is the check's, named for tb land, which runs it again here.
+  const bad = setup({ h2: { state: 'free', ...linux, says: LINUX_SAYS } });
+  hereCheck(bad.repo, 'FAIL  runner deploy tests     70s  /tmp/x.log\nTo run only what failed again: ./check.sh --only "runner deploy tests"\n', 1);
+  const r2 = bad.run('h2,this-mac', 3600, '', HERE);
+  assert.equal(r2.status, 1, r2.stdout + r2.stderr);
+  assert.equal(onlyFailed(r2.stdout), 'runner deploy tests');
+  const again = setup({ h2: { state: 'free', ...linux } });
+  const hereAgain = hereCheck(again.repo, 'ok    runner deploy tests     70s\n');
+  const r3 = again.run('h2+this-mac', 3600, '', HERE, ['--only', 'runner deploy tests', '--all']);
+  assert.equal(r3.status, 0, r3.stdout + r3.stderr);
+  assert.deepEqual(r3.copies, []);
+  assert.match(hereAgain(), /^--local --quick --only runner deploy tests --all /);
+  assert.ok(sameCheckHost(parseCheckTimes(r3.stdout).host, 'h2+this-mac'), r3.stdout);
+});
+
+test("this-mac never takes a Linux host's steps, and another Mac that answers goes before it", () => {
+  // Nothing needs a Mac: all of it on the Linux host.
+  const plain = setup({ h2: { state: 'free', ...linux } });
+  fs.writeFileSync(path.join(plain.repo, 'change.ts'), '\n');
+  const r = plain.run('h2,this-mac', 3600, '', HERE);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.copies, ['h2']);
+  assert.doesNotMatch(r.ssh, /--part/);
+
+  // The Linux host gone: no host (255), so the landing waits for it.
+  const gone = setup({});
+  const goneHere = hereCheck(gone.repo, MAC_SAYS);
+  const r2 = gone.run('gone,this-mac', 3600, '', HERE);
+  assert.equal(r2.status, 255, r2.stdout + r2.stderr);
+  assert.equal(goneHere(), '');
+
+  // Out of room there: its half has nowhere to go, and isn't run here.
+  const low = setup({ h2: { state: 'free', os: 'Linux', df: linuxDf(0.5 * GiB) } });
+  const lowHere = hereCheck(low.repo, MAC_SAYS);
+  const r3 = low.run('h2,this-mac', 3600, '', { ...HERE, THREADBEAR_CHECK_BUSY_EXIT: '69' });
+  assert.equal(r3.status, 69, r3.stdout + r3.stderr);
+  assert.equal(lowHere(), '--local --quick --part mac only=\n');
+
+  const mac = setup({ h1: { state: 'free', says: MAC_SAYS }, h2: { state: 'free', ...linux, says: LINUX_SAYS } });
+  const macHere = hereCheck(mac.repo, MAC_SAYS);
+  const r4 = mac.run('h2,h1,this-mac', 3600, '', HERE);
+  assert.equal(r4.status, 0, r4.stdout + r4.stderr);
+  assert.deepEqual([...r4.copies].sort(), ['h1', 'h2']);
+  assert.equal(macHere(), '');
+});
+
+test("this-mac is left out where it isn't a Mac, and its half stops when the check's time is up", () => {
+  const s = setup({ h2: { state: 'free', ...linux } });
+  const here = hereCheck(s.repo, MAC_SAYS);
+  const r = s.run('h2,this-mac', 3600, '', { ...HERE, THREADBEAR_CHECK_THIS_OS: 'Linux' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /needs a Mac/);
+  assert.equal(here(), '');
+
+  const slow = setup({});
+  fs.writeFileSync(path.join(slow.repo, 'check.sh'), '#!/bin/bash\nsleep 300\n', { mode: 0o755 });
+  const r2 = slow.run('this-mac', 3600, '', { ...HERE, THREADBEAR_CHECK_MAX_SECS: '3' });
+  assert.equal(r2.status, 1, r2.stdout + r2.stderr);
+  assert.match(r2.stderr, /so it was stopped/);
+});
+
 // check.sh --part, in a throwaway checkout whose steps are stand-ins (as
 // check-only.test.ts has it).
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');

@@ -262,7 +262,8 @@ export type RunnerJson = {
   // the app's test windows stay off this Mac (scripts/check-remote.sh), or
   // checkHosts, several tried in order, which wins (a check.sh from before
   // the list reads only checkHost). Trusted to run tests only: never to build
-  // anything this Mac then runs (updateBuildHosts).
+  // anything this Mac then runs (updateBuildHosts). "this-mac" in the list is
+  // the Mac this is, for the steps of a check that need one.
   checkHost?: string;
   checkHosts?: string[];
   // The ssh hosts the installed GPUI app's update is built on, tried in order

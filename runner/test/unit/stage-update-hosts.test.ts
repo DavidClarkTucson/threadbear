@@ -198,6 +198,13 @@ test('the single checkHost of a runner.json from before the list keeps this Mac 
   assert.equal(r.marked('remote'), '');
 });
 
+test('with this-mac among the check hosts, this Mac still builds its own update', () => {
+  const r = setup({ checkHosts: ['checker.invalid', 'this-mac'] })();
+  assert.equal(r.status, 0, r.out);
+  assert.equal(r.marked('remote'), '', 'nothing sent to a check host to build');
+  assert.match(r.marked('cargo'), /^build /m);
+});
+
 test('only the update build hosts are tried, never the check hosts beside them', () => {
   const r = setup({ checkHosts: ['checker.invalid'], updateBuildHosts: ['builder.invalid'] })();
   // builder.invalid doesn't answer: wait and try again later, no build here.

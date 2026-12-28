@@ -150,9 +150,11 @@ export function stepRetryingNetwork(name, cmd, args, opts, io = {}, { tries = 3,
 
 // The check hosts in a runner.json, as check.sh reads them: "checkHosts" (a
 // list) over "checkHost", each a plain ssh host name. Empty when there's none.
+// Not "this-mac", the Mac it's on for what needs a Mac (check-remote.sh,
+// run_here): the update's checks never do.
 export function checkHostsFrom(json) {
   const h = Array.isArray(json?.checkHosts) ? json.checkHosts : json?.checkHost;
-  return (Array.isArray(h) ? h : [h]).filter((x) => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(x));
+  return (Array.isArray(h) ? h : [h]).filter((x) => typeof x === 'string' && x !== 'this-mac' && /^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(x));
 }
 
 // The self-update's typecheck and unit tests, on a check host when the

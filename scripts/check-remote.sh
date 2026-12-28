@@ -48,6 +48,13 @@
 # Desk a CLI signed in over SSH broke the desktop's login (2 Nov), so
 # check.sh runs those on this Mac.
 #
+# "this-mac" in the list isn't an ssh host: it says the Mac this is run on
+# may take what needs a Mac (run_here, below), for someone whose only other
+# machine is a Linux one. A --quick check that needs a Mac is then split, the
+# Linux host's steps there and only the Mac's own here. It's never sent the
+# steps a Linux host can run, even with no Linux host answering (David, whose
+# Intel Mac takes 53 minutes over the unit tests, 28 Dec 2026).
+#
 # A host with too little disk left is passed over (MIN_FREE_GIB, below).
 #
 # A host that stops answering partway is dropped for the next (`watched`).
@@ -392,6 +399,18 @@ if [ -n "${THREADBEAR_CHECK_PREFER:-}" ]; then
     HOST_LIST="$(IFS=,; printf '%s' "${HOSTS[*]}")"
   fi
 fi
+# this-mac comes out of the list, as nothing below may ssh to it. On anything
+# but a Mac it means nothing: check.sh there would skip the steps that need
+# one, and the check would pass without them. THREADBEAR_CHECK_THIS_OS is for
+# the tests.
+THIS_MAC=0
+ssh_hosts=()
+for h in ${HOSTS[@]+"${HOSTS[@]}"}; do
+  if [ "$h" != this-mac ]; then ssh_hosts+=("$h")
+  elif [ "${THREADBEAR_CHECK_THIS_OS:-$(uname -s)}" = Darwin ]; then THIS_MAC=1
+  else echo "this-mac is only for a Mac, so it's left out here." >&2; fi
+done
+HOSTS=(${ssh_hosts[@]+"${ssh_hosts[@]}"})
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -n "${THREADBEAR_NODE:-}" ]; then
   NODE="$THREADBEAR_NODE"
@@ -876,7 +895,7 @@ without() {
 choose() {
   HOST="" HOST_OS="" remote_base="" FREE=0 LOW="$LOW_COPY" CANT="$CANT_COPY"
   local first="" first_os="" first_base="" h out rc b os state kb
-  for h in "${HOSTS[@]}"; do
+  for h in ${HOSTS[@]+"${HOSTS[@]}"}; do
     # An ssh host, never something ssh would take for an option.
     case "$h" in -*|"") continue ;; esac
     # One that dropped out during a copy this run isn't tried again.
@@ -962,7 +981,7 @@ choose() {
 POLL_SECS="${THREADBEAR_CHECK_POLL_SECS:-30}"
 free_elsewhere() {
   local h out b os state kb
-  for h in "${HOSTS[@]}"; do
+  for h in ${HOSTS[@]+"${HOSTS[@]}"}; do
     case "$h" in -*|""|"$HOST") continue ;; esac
     case " $SKIP " in *" $h "*) continue ;; esac
     out="$(timed 30 "${SSH[@]}" "$h" "$probe" 2>/dev/null </dev/null)" || continue
@@ -1275,7 +1294,8 @@ split_run() {
   # can run it too, after their own half, rather than nothing pass. Not for
   # a pair, where each step goes back only to where it ran.
   c=$(( $(read_deadline) - $(date +%s) ))
-  if [ -z "$PAIR_L" ] && couldnt_run "$lfirst" && [ "$c" -ge 1 ]; then
+  # Nor for this-mac, which is only for what needs a Mac.
+  if [ -z "$PAIR_L" ] && [ "$mh" != this-mac ] && couldnt_run "$lfirst" && [ "$c" -ge 1 ]; then
     echo "No host of $lh could take the half that needs no Mac, so it runs on $mh as well."
     half "no Mac" "$mh" linux "$sd/linux" "$c" &
     lpid=$!
@@ -1337,18 +1357,67 @@ split_run() {
   fi
   exit "$code"
 }
+# run_here: this run's steps on this Mac (this-mac in the list), from the
+# checkout itself, as with no check host set, but at low priority and
+# stopped with the rest of the check when its time is up. Its "Checking on"
+# line is a host's, so tb land reads a split check with it as any other.
+run_here() {
+  local pid prev now low=(nice -n 10)
+  # nice adds to what it's run at (check.sh, NICENESS).
+  [ "$(ps -o nice= -p $$ 2>/dev/null | tr -d ' ')" -lt 10 ] 2>/dev/null || low=()
+  echo "Checking on this-mac (here, at low priority)"
+  # A run that's for a check host or nowhere (THREADBEAR_CHECK_HOST_ONLY) may
+  # be here too: this Mac was named as one.
+  env -u THREADBEAR_CHECK_HOST_ONLY ${low[@]+"${low[@]}"} /bin/bash "$ROOT/check.sh" --local ${ARGS[@]+"${ARGS[@]}"} </dev/null &
+  pid=$!
+  prev="$(date +%s)"
+  while kill -0 "$pid" 2>/dev/null; do
+    now="$(date +%s)"
+    # This Mac slept: the time isn't the check's (watched, above).
+    [ $((now - prev)) -le 15 ] || credit_sleep "$prev" "$now"
+    prev="$now"
+    [ "$now" -lt "$(read_deadline)" ] || { kill_tree "$pid"; wait "$pid" 2>/dev/null; over_time; }
+    sleep 0.2
+  done
+  wait "$pid"
+  exit $?
+}
+if [ "$THIS_MAC" = 1 ] && [ -z "$PAIR_L" ]; then
+  # Its half of a split check, or the only one named.
+  [ "${#HOSTS[@]}" -gt 0 ] || run_here
+  if [ "$linux_ok" = 0 ]; then
+    this_l="" this_m=""
+    for h in ${HOSTS[@]+"${HOSTS[@]}"}; do
+      case "$h" in -*|"") continue ;; esac
+      case "$(host_os "$h")" in
+        Linux) this_l+="${this_l:+,}$h" ;;
+        Darwin) this_m+="${this_m:+,}$h" ;;
+      esac
+    done
+    # Another Mac that answers takes what needs one, as without this-mac.
+    if [ -z "$this_m" ]; then
+      # Nothing in it a Linux host could take: all of it is this Mac's.
+      can_split || run_here
+      [ -z "$this_l" ] || split_run "$this_l" this-mac
+      # No host answers: below says so, and the landing waits for one.
+    fi
+  fi
+fi
 if [ -n "$PAIR_L" ] && [ -z "$PART" ]; then
   if [ "$linux_ok" = 1 ]; then
     HOSTS=("$PAIR_L")
   elif can_split; then
     split_run "$PAIR_L" "$PAIR_M"
+  elif [ "$PAIR_M" = this-mac ]; then
+    [ "$THIS_MAC" = 0 ] || run_here
+    HOSTS=()
   else
     HOSTS=("$PAIR_M")
   fi
-  HOST_LIST="${HOSTS[0]}"
+  HOST_LIST="${HOSTS[0]:-$PAIR_M}"
 elif [ "${THREADBEAR_CHECK_FIRST:-}" = 1 ] && [ "${#HOSTS[@]}" -gt 1 ] && can_split; then
   split_l="" split_m=""
-  for h in "${HOSTS[@]}"; do
+  for h in ${HOSTS[@]+"${HOSTS[@]}"}; do
     case "$h" in -*|"") continue ;; esac
     case "$(host_os "$h")" in
       Linux) split_l+="${split_l:+,}$h" ;;
@@ -1407,7 +1476,7 @@ while :; do
     # shared connection, a host back since it dropped, a login whose shell
     # failed); asking here covers them all.
     answering=""
-    for h in "${HOSTS[@]}"; do
+    for h in ${HOSTS[@]+"${HOSTS[@]}"}; do
       case "$h" in -*|"") continue ;; esac
       # A marker that came back proves a login, whatever the exit (a login
       # shell can exit 124 itself; Codex's fourth review).
@@ -1636,7 +1705,7 @@ while :; do
     if [ "$disk_tries" -lt "$DISK_RETRIES" ]; then
       disk_tries=$((disk_tries + 1))
       others=""
-      for h in "${HOSTS[@]}"; do
+      for h in ${HOSTS[@]+"${HOSTS[@]}"}; do
         case "$h" in -*|""|"$HOST") continue ;; esac
         case " $SKIP " in *" $h "*) continue ;; esac
         others+=" $h"
