@@ -15,7 +15,7 @@ import { tmpDir } from '../helpers/tmp.ts';
 import { load } from '../helpers/convex-memory.ts';
 
 // Plain .mjs (Node built-ins only, as deploy-backend.mjs), loaded as deploy-steps' tests load theirs.
-const { backfillsAt, isBackfillDone, lastJson, rearmCursor, withStepping } = await import(pathToFileURL(path.join(import.meta.dirname, '..', '..', 'scripts', 'backend-stones.mjs')).href);
+const { backfillsAt, isBackfillDone, lastJson, rearmAll, rearmCursor, REARM_TRIES, withStepping } = await import(pathToFileURL(path.join(import.meta.dirname, '..', '..', 'scripts', 'backend-stones.mjs')).href);
 const ROOT = path.join(import.meta.dirname, '..', '..', '..');
 
 function repo() {
@@ -101,6 +101,26 @@ test("rearmFailed's answer is the next page's cursor, or null after the last", (
   assert.equal(rearmCursor('null\n'), null);
   assert.throws(() => rearmCursor('3\n'), /other than a cursor/);
   assert.throws(() => rearmCursor('Something went wrong'), /other than a cursor/);
+});
+
+test('a page of failed timers that times out is tried again smaller, and only a run of failures gives up', () => {
+  const asked: { cursor: string | null; numItems: number }[] = [];
+  const answers = [{ status: 1 }, { status: 1 }, { status: 0, stdout: '"p2"\n' }, { status: 1 }, { status: 0, stdout: '' }];
+  let waits = 0;
+  const io = { wait: () => void waits++, describe: () => 'timed out' };
+  rearmAll((args: (typeof asked)[number]) => (asked.push(args), answers.shift()), io);
+  assert.deepEqual(asked, [
+    { cursor: null, numItems: 500 },
+    { cursor: null, numItems: 100 },
+    { cursor: null, numItems: 20 },
+    { cursor: 'p2', numItems: 100 },
+    { cursor: 'p2', numItems: 20 },
+  ]);
+  assert.equal(waits, 3);
+  let runs = 0;
+  assert.throws(() => rearmAll(() => (runs++, { status: 1 }), io), /timers that failed while a machine was off, in 6 tries: timed out/);
+  assert.equal(runs, REARM_TRIES);
+  assert.throws(() => rearmAll(() => ({ status: 0, stdout: '3' }), io), /other than a cursor/);
 });
 
 // The schema and machines as the stepping stone deploys them: the field
