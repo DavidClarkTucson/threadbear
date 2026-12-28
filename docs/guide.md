@@ -17,6 +17,11 @@ is how the iPhone and Android apps and the website can follow along.
 This guide is for using it. `INSTALL.md` covers setting it up, and `docs/`
 has how it all works inside.
 
+This copy is a fork of Mike's Threadbear. What it adds or changes (Auto
+threads that never wait on a card, the long-thread card, cache pings, login
+caps and spare logins, Jira ticket titles, `aws` in schedule checks and a
+few desktop extras) is in `docs/fork.md`, not in this guide.
+
 ## Threads
 <!-- slug: threads -->
 
@@ -126,8 +131,9 @@ the Threads icon still counts a hidden Inbox, and Show Hibernating or Show
 Archived in the Go menu brings that one back until you fold it. While scrolling through a long
 section, its heading pins to the top of the list (click it to fold the section
 and snap back to the top, or press the up arrow on the right to scroll to the
-top without folding), alongside a fading overlay scrollbar. Folding Archived
-resets its list back to the newest 20 rows.
+top without folding), alongside a fading overlay scrollbar; clicking the
+Threads icon in the left rail while already on Threads also jumps back to the
+top. Folding Archived resets its list back to the newest 20 rows.
 
 With Tasks on, the Inbox can list tasks too, above its threads.
 On desktop, right-click the list, open **Tasks in the Inbox** and tick the views whose
@@ -555,9 +561,7 @@ too). A file the side pane can draw opens there: Markdown, text, a page, a
 picture, a PDF, a video or sound file on a Mac, data and logs (JSON, YAML, TOML, CSV, `.log`) and code
 (TypeScript, Python, Rust, shell scripts and the rest), data and code
 coloured. Anything else opens in its own app, and ⌘-click opens any file
-there. (To change which files open in the pane: `previews_in_pane` in
-`desktop/core/src/highlights.rs`, which takes `REVIEW_EXTENSIONS` plus
-every language `code_language` colours, except `.plist`.) A path with lines after it, in a link or in a reply's code
+there. A path with lines after it, in a link or in a reply's code
 (`server.ts:12` or `server.ts:121-125`), opens with those lines tinted,
 marked beside their numbers and scrolled to. If an agent already has that page
 open in Chrome through [BrowserBear](https://github.com/mikecann/browserbear)
@@ -828,9 +832,7 @@ pinned, and every one you've opened, so you can find a page again without
 remembering its thread. **Live pages** in the left bar (⌘6) shows it where the
 threads usually are. The overview counts all your pages and projects, even while
 you search. It also shows how many pages are shared, have private links, use data
-tables or only have a web copy. To return to it from a page, click **Live
-pages** twice (the first click folds the list away, the second brings it back
-on the overview), or press ⌘6.
+tables or only have a web copy. Click **Live pages** again to return to it.
 
 The most recently opened, shown or saved page comes first.
 The project name sits below the title when Threadbear knows it. Hover over
@@ -882,7 +884,7 @@ shown on the composer (the box you type in) and changed by clicking it.
   never ask. When a Claude agent sends several things that ask at once
   (say four edits), they come on one card, each with a tick and a cross:
   Allow lets through the ticked ones and refuses the rest, and Deny all
-  refuses them all. The iPhone app shows the first and asks about the rest one
+  refuses them all. The iPhone shows the first and asks about the rest one
   at a time.
 - **Auto**: on Claude threads this is Claude Code's own auto mode: its
   safety check approves or blocks each action, and a card shows only when it
@@ -909,33 +911,6 @@ shown on the composer (the box you type in) and changed by clicking it.
   logins, or Codex's turn permissions) always come to you, and so do cards
   whose full action isn't shown (Codex's file change and `writeStdin` cards,
   or an ACP edit without its change).
-  An Auto thread never waits on one of those cards (Ask me later; Claude
-  threads only). What the reviewer
-  would have handed you is refused straight away, the agent carries on
-  without it and says in its final reply what it couldn't do, and the
-  question goes to one Permission requests thread to answer whenever you
-  like. One the reviewer ran out of time or failed on still comes to you at
-  once, with its note, as it never judged it. Each answer on the card says when to pick it and what it risks,
-  written by a fresh call to Opus that sees only the blocked action, its
-  folder and the rules on offer, never the thread, so the agent that was
-  blocked can't argue its own case. Always allow saves an exact rule for that folder (`Bash(npm test)`,
-  or `Bash(npm test:*)` for any `npm test …`; one file, or everything under
-  its folder), which lets the call through next time without the reviewer.
-  A prefix rule never covers a command that chains, pipes or redirects.
-  Allow once tells the thread to try again and lets that one call through.
-  Keep blocking changes nothing. A card of the kind that always comes to
-  you (steering a thread with more access, lasting permissions) still
-  comes to you at once, as a card; an edit to a file Threadbear runs as
-  code can only be allowed once, and only on a Mac. The rules are kept in `asks-later.json` in the
-  data folder.
-  With `"defaults": { "alwaysAuto": true }` in `runner.json`, every new
-  Claude thread starts in Auto, whatever mode it was started with: Full
-  access or Ask before edits picked in the new-thread box, a schedule, an
-  email, or another thread's create_thread. The new-thread box shows Auto
-  for a Claude thread before you send, so it says what you'll get. Plan
-  first still starts as Plan first, Codex threads keep the mode they asked
-  for (Auto there waits on cards like Ask before edits), threads that
-  already exist keep theirs, and you can still switch any thread by hand.
 - **Plan first**: the agent looks around and writes a plan, but changes
   nothing yet. The plan shows as a card with Go ahead and Send back. Go
   ahead (or Return in an empty message box) lets it start, back in the mode
@@ -995,17 +970,13 @@ in the data folder (`"full"`, `"ask"` or `"auto"`; none is Full access), so
 ask any thread to change it. It applies once the runner next restarts. The
 threads Threadbear starts by itself, to bring in Mike's releases or fix a
 failed update, start on it too, so on Ask before edits (or Auto on Codex,
-which asks before edits) they wait for you to allow what they need. A
-bring-in thread asks for your go with a "Go: bring it in" answer on its card:
-picking it switches that thread to Full access, so the merge, the checks and
-the landing don't wait on approvals. Deleting
+which asks before edits) they wait for you to allow what they need. Deleting
 a thread is one thing an agent always has to ask about, whatever the mode.
 
 An agent in Ask before edits or Auto can't give itself more room, with its tools or with `tb`: `tb` in a thread signs in with that thread's own key and gets what the thread can do, and anything more is refused with a pointer to the tool that can ask you on a card. Switching
 any thread or schedule to more access, starting a thread with more access
 than its own (the threads it starts get its mode), messaging or moving a
-thread that has more, changing the brief of a project such a thread is in
-(except from Auto, where the safety check judges it as usual),
+thread that has more, changing the brief of a project such a thread is in,
 lowering a thread that has more access, adding a schedule check, or deleting,
 lowering, moving to another login, model or time zone, or taking the check off a
 schedule that has one or whose runs have more access all show a card for that one call, with
@@ -1123,7 +1094,7 @@ Return sends and Shift-Return (or Option-Return) adds a new line. In a list, Shi
 starts the next item ("2. " after "1. milk", "- " after "- milk"), and
 Shift-Return on an empty item ends the list. On a Mac, ↑ on the box's first
 line goes to the start of what you've typed and ↓ on its last line to the
-end, as in other Mac apps; Settings > General > Typing turns that off. You can paste or drop images
+end, as in other Mac apps. You can paste or drop images
 into the composer, or add them with + (⇧⌘A). Each one goes in where the cursor
 is as a small chip, "Picture 1", "Picture 2", with
 its thumbnail, which drops into a strip over your words as the box opens
@@ -1290,9 +1261,7 @@ Two are Threadbear's own, on both: `/model` and `/effort` change the
 thread's model and effort level, the same as the menus under the message
 box, so the change sticks. On their own they say what the thread is on and
 what you can pick. `/clear` starts the agent on a fresh session; the
-transcript above stays for you to read. Once a thread gets long, a card
-above the message box offers `/compact` for you (see [Accounts, pools and
-Usage](#accounts)).
+transcript above stays for you to read.
 
 Type `/` in a thread's message box, a new thread's included, and a
 palette opens above it with every command the thread can run: Threadbear's, the CLI's and your
@@ -1311,13 +1280,11 @@ time. Right-click it for its default size or column widths, or
 double-click a line to put that column back.
 
 Type `/` partway through a message ("then use /td") and the palette
-lists your skills. Return or Tab puts the skill in your words, for the
-agent to run when it reads it, and nothing is sent until you send the
-message. Skills set to run only when you type them
-(`disable-model-invocation: true`) work only at the start of a message, so
-they're shown dimmed: picking one moves it to the start, with the words
-you'd typed after it, still unsent. Claude Code's own commands also work
-only at the start, and aren't listed there.
+lists the skills the agent can run when it reads one named there. Return
+or Tab puts the skill in your words, and nothing is sent until you send
+the message. Claude Code's own commands, and skills set to run only when
+you type them (`disable-model-invocation: true`), work only at the start
+of a message, so they aren't listed there.
 
 The iPhone app has it too: type `/` in a thread's reply box and a list of
 its commands opens above it, with the categories as buttons along the top.
@@ -1575,8 +1542,8 @@ pointer and shows where it will go when you let go:
 Escape, or letting go anywhere else, puts it back where it was. Drag the
 line between two panels to resize them, and click × on a tab to close it.
 ⌘W closes the panel you're in: the one you last clicked in or are typing in.
-In the main thread or the Threads list it does what Settings > General >
-Closing says (closing the window quits the app).
+In the main thread or the Threads list it closes the window, which quits
+the app.
 Right-click a title for Hide Title, which leaves the panel without a bar
 while it's on its own; a thin strip along its top still lets you drag it.
 
@@ -1612,9 +1579,8 @@ ordinary panel back.
 The View menu has the rest: Show or Hide Threads (⌃⌘S) for the list,
 Collapse or Expand Threads (⌘/), which folds the list away while the bar
 of icons on the left stays, gives its room to the thread, and brings it
-back at the same width. The icons in that bar do it too: click the one
-that's lit to fold its list away, and any of them to bring the list back.
-Then there's
+back at the same width (clicking Threads, Scheduled, Projects or
+Librarian in that bar brings it back too),
 Show or Hide Sidebar Panels (⇧⌘B), which closes
 whichever of Updates, Usage or Setup are open and
 keeps the list, then brings the same ones back,
@@ -2582,12 +2548,6 @@ reaches changes, or you move the schedule to another folder, it doesn't
 run until the same check is passed to the schedule again (ask a thread to
 pass it), and the thread is told once. Changing a schedule's words, time or
 folder in the app never approves its check.
-A check added from a thread that asks first (Ask or Auto) may run only
-plain programs Threadbear can follow, and `aws` for a call that only reads:
-describe-, list- and get- calls and waits, never one that prints secrets,
-reads a file or names the production profile. If the `aws` it finds
-changes (an update, or a wrapper of yours), the check waits to be approved
-again.
 
 If you run Threadbear on more than one Mac (or on a Linux server as well,
 INSTALL.md section 6, or a Windows PC, section 7), a schedule that starts a new
@@ -2804,19 +2764,6 @@ when you click its refresh button. Once a thread has sat idle for half an
 hour its Claude has stopped, so it shows the last breakdown and how old
 it is until your next message.
 
-A long conversation costs more with every reply, as the agent re-reads
-all of it each time, and it keeps track of early details less well. So
-once a thread's context passes 150k tokens, a card above the message box
-suggests tidying it up, more firmly past 250k. It only shows between
-turns. Compact sends `/compact`, which sums up the conversation so far and
-carries on from that. Continue in a new thread asks the agent for a short
-handoff (what's done, the decisions, what's open, the key files) and then
-starts a new thread with it in the same folder, on the same model and
-pool, and in the same projects. The two threads link to each other, and
-the old one stays where it is. Not now hides the card for that thread
-until it passes the next level. To change the levels, ask an agent to set
-`contextNudge` in runner.json (`{ "gentle": 150000, "firm": 250000 }`,
-or `false` for no card).
 A Claude thread keeps its conversation in the provider's prompt cache for
 about an hour after its last model call. Wake a long thread after that
 (your message the next morning, a schedule, a report from a thread it
@@ -2836,8 +2783,8 @@ left alone.
 
 To add another login, such as a second Claude subscription, give it a
 folder of its own under `accounts` in Threadbear's data folder, named
-`claude-1` (then `claude-2` and so on, or a name such as `claude-work`;
-`codex-1` for Codex), and sign in there in Terminal:
+`claude-1` (then `claude-2` and so on, or `codex-1` for Codex), and sign in
+there in Terminal:
 
 ```
 CLAUDE_CONFIG_DIR=~/Library/Application\ Support/Threadbear/accounts/claude-1 claude
@@ -3045,16 +2992,6 @@ pool you pick in Settings > Models (Claude, Codex, Grok or OpenCode); with
 none picked or no supported login in the pool, threads keep the first line
 of their first message as their title.
 
-A thread whose first message names a Jira ticket (`MACG-3375 tech design`)
-can have the ticket in its title too: `MACG-3375 - force reclassifications
-tech design`, from the ticket's summary. Put an Atlassian API token (from
-id.atlassian.com, Security, API tokens) in `secrets/jira.json` in
-Threadbear's data folder: `{ "site": "https://<yours>.atlassian.net",
-"email": "<your login>", "token": "<the token>" }`. The runner asks Jira
-for the first ticket it finds (up to three keys tried), never for a thread
-in a private folder. Without the file, or when Jira doesn't answer, titles
-are written as before.
-
 If an agent changes a thread’s login or model, open **Login changed** or
 **Model changed** in the conversation to see what changed and when. On
 the same machine, the note also names the thread that asked for it.
@@ -3140,28 +3077,6 @@ the model you picked. When the thread is idle otherwise, it says the new
 model takes over from your next message, as nothing runs until then.
 The first time a pool has a second login, a card by the composer says
 what pools do.
-
-To keep a login from using all of its plan, give it a cap: ask an agent
-to set `accountCaps` in runner.json, such as `{ "claude-1": 50 }` to stop
-claude-1 at half of its weekly and 5-hour limits, then restart the runner.
-Past the cap the login counts as out, the same as one at its real limit:
-threads move to another login in the pool, or wait for the window to
-reset. The cap is checked between turns, so a long turn can go a little
-past it. Usage still shows the login's real limits.
-
-To keep a login for when the others run out, list it in `spareAccounts`
-in runner.json (`["claude-1"]`). A pool then uses it only once its other
-logins of that provider are out, and a thread on it moves back before its
-next turn once one of them has room again (a cold start for that turn).
-
-To have new threads start on one login whenever it has room, without
-pulling threads back onto it, list it in `preferredAccounts` in
-runner.json, by id or email (`["claude-main"]` or
-`["you@example.com"]`). A new thread in a pool starts on it while it's
-under its limits and cap, and on the pool's usual pick when it's out. A
-thread already on another login stays there while that login has room,
-so there's no cold start from moving back. If a thread's login runs out,
-it moves as usual, to the preferred login first when it has room.
 
 Your pools stay in the order you put them in: drag a pool's row (it has
 three bars at its end) onto another's in Settings > Pools and it takes
@@ -3401,32 +3316,6 @@ into `claude` in a terminal. People have measured anywhere from about 1.6 to
 while weekly limits come out about the same in most of their tests. Some apps
 change the label the SDK sends to get around it. Threadbear leaves the label
 as it is for now.
-
-
-### Keeping the cache warm
-
-Claude keeps a conversation in its prompt cache for an hour after each
-call. Coming back to a big thread after that means the whole conversation
-is read in again at full price, about twenty times what reading it from
-the cache costs. So when a Claude thread is waiting on you in Needs you
-with more than 50K tokens of context, Threadbear sends it a tiny ping
-about 55 minutes after its last call, which reads the cache and keeps it
-for another hour.
-
-The ping goes to a throwaway copy of the conversation, on the login the
-thread last ran on, so nothing is added to the thread and nothing shows up
-as a new one. It gets at most 3 pings while it waits; answering it, or any
-new turn, starts the count again. Pings only go out from 7:00 to 15:00 on
-weekdays and 7:00 to 20:00 at weekends (Phoenix time), never to a thread
-that's done, hibernating, archived, working or in a sandbox, and never on
-a login with no room left. Their tokens count in Usage like any other
-call, and each one is a line in the runner log ("cache ping").
-
-To turn it off, put `"cacheKeepAlive": false` in `runner.json` in
-Threadbear's data folder (or ask any thread to). The limits can be changed
-there too: `"cacheKeepAlive": { "minContextTokens": 50000,
-"intervalMinutes": 55, "maxPings": 3, "timeZone": "America/Phoenix",
-"weekdays": [7, 15], "weekends": [7, 20] }`. Changes apply within a minute.
 
 ### Council
 <!-- slug: council -->
@@ -4110,9 +3999,9 @@ The runner also keeps a fingerprint of the scripts and the decisions, and takes 
 ## Your phone and a browser
 <!-- slug: phone-and-browser -->
 
-<!-- picture: /clips/phone.mp4 alt: Your threads on your phone, answered from anywhere -->
+<!-- picture: /clips/phone.mp4 alt: Your threads on your iPhone, answered from anywhere -->
 
-The Threadbear phone app (iPhone, or Android below) is for when you're away from your computer: ask a
+The Threadbear iPhone app is for when you're away from the Mac: ask a
 thread a question, steer it, answer the ones that need you, start new
 ones, and see how they're all getting on.
 
@@ -4160,7 +4049,7 @@ first. The same tab lists each paired phone and browser with
 when it was paired and until when (90 days), and Revoke signs one out and
 stops its notifications. Anything it sent that a runner hasn't picked up yet
 (a message for a Mac that's asleep, say) is dropped then too, and shows as
-failed, as it is once a phone's or browser's sign-in runs out; Settings > Unpair this phone in the phone app forgets it from that side. The
+failed, as it is once a phone's or browser's sign-in runs out; Settings > Unpair this phone on the iPhone forgets it from that side. The
 terminal command setup used to print still works too:
 
     swift ios/scripts/pair-qr.swift --prod --url <your deployment URL>
@@ -4203,10 +4092,7 @@ thread button on a tab BrowserBear has marked for an agent uses it). Another
 app can start a thread for you with `threadbear://new?text=<words>`, plus
 `project=<id>` and `folder=<one of its folders>` on the Mac: the new-thread
 box opens with the words in it, in that project and folder if this Mac has
-them, and nothing is sent until you press Send. On the Mac, `context=<more>`
-adds more words after a blank line, and control and hidden direction
-characters are taken out, so what's in the box is all Send carries. The
-iPhone app takes the same
+them, and nothing is sent until you press Send. The iPhone app takes the same
 link and opens its New thread sheet with the words (Earshot's Ask Claude
 button uses it to start a thread that works out who a voice was). The desktop
 app also takes `threadbear://settings`, which opens Settings on General, and
@@ -4287,7 +4173,7 @@ over Tailscale (or your own way, below). It's the same backend and the same feat
 limits:
 
 - **No phone notifications.** The push relay only works with Convex
-  cloud. The phone app shows what needs you when you open it, and its
+  cloud. The iPhone app shows what needs you when you open it, and its
   Settings say why nothing arrives.
 - **Your phone needs Tailscale on**, as the backend is only on your
   tailnet.
@@ -4334,7 +4220,7 @@ It's the same backend in Docker, on this Mac's `127.0.0.1` only: nothing
 on your network or any tailnet can reach it, and Tailscale isn't needed
 at all. That leaves out more:
 
-- **No phone app.** Nothing off this Mac can reach the backend, so
+- **No iPhone app.** Nothing off this Mac can reach the backend, so
   Settings › Phone & browser says why rather than showing a code, and
   there are no notifications.
 - **No second Mac** joining this one.
@@ -4365,7 +4251,7 @@ The backend stays on this Mac's `127.0.0.1`, and your proxy points `--url`
 at `127.0.0.1:13210` and `--site-url` at `127.0.0.1:13211` (your website
 and share links). Setup checks both work from this Mac, and `--url` from inside
 Docker too, before it carries on, and says which one didn't. Then pair your
-phone from Settings › Phone & browser as usual. On an iPhone, that needs the app's version 1.0.5 or
+phone from Settings › Phone & browser as usual. That needs iPhone 1.0.5 or
 later.
 
 The limits are the tailnet way's, except that Tailscale isn't needed:
@@ -4386,11 +4272,8 @@ folder. A button can run a command, like your tests, send the agent a
 message you use a lot, or open a web page in your browser (App Store
 Connect, say), without adding anything to the thread. The web page
 buttons show on the iPhone too, over the message box, and open there. A panel can show a web page, such as your app
-running on localhost, a list, or a page the patch writes for each thread
-(an `html` panel: styled however you like, but with no scripts, and a link
-in it opens the way a link from a highlight does). A link in a panel's page to another site
-opens where your web links' Default says (the browser, or over the panel
-with a Back), so the patch's page stays put; if the page moves on to
+running on localhost, or a list. A link in a panel's page to another site
+opens in your browser, so the patch's page stays put; if the page moves on to
 another of its own pages, a Back shows in the panel's bar, and Reload goes
 back to where it started. A link in a reply to a panel's own site (a Storybook
 story, say) opens in that panel; ⌘-click it, or use its right-click menu,
@@ -4767,11 +4650,8 @@ GitHub login, only if you say Send. Never ask turns it off
 You don't have to remember to look. Every 5 days, if Mike has a release
 your copy doesn't have, Threadbear starts that thread for you: it reaches
 your inbox with what's new and one question, whether to go ahead, and runs
-nothing from the release before you answer. It starts on your default mode;
-picking "Go: bring it in" on its card switches it to Full access for the rest.
-There's only ever one; if you leave it open,
-a newer release goes into the same thread (unless you already said go there:
-then the newer one starts a fresh thread, back on your default mode). A release Mike marks important
+nothing from the release before you answer. There's only ever one; if you leave it open,
+a newer release goes into the same thread. A release Mike marks important
 (a security or data fix) starts one straight away. Change how often, or
 turn it off, in Settings (⌘,) > General > Updates from Mike.
 
@@ -4985,7 +4865,7 @@ after the hello has Back and Skip; Esc puts them all away:
   28 days.
 - **Where threads start** shows the folder new threads open in, with
   Change…, and whether GitHub's CLI (`gh`) is signed in.
-- **Check in from anywhere** shows a code to scan with the phone app, and
+- **Check in from anywhere** shows a code to scan with the iPhone app, and
   ticks itself once your phone's paired. It only comes up when your
   Threadbear has a Convex deployment for a phone to reach.
 - **A few things worth turning on**: review by another lab, keeping the
@@ -5008,7 +4888,7 @@ setup:
 
 - **Start your first thread**, which shows your Claude Code or Codex login
   works. If there's no login on the Mac yet, it says how to add one.
-- **Pair your phone**, so you can ask questions and steer your threads
+- **Pair your iPhone**, so you can ask questions and steer your threads
   while you're out (see [Your phone and a browser](#phone-and-browser)).
 - **Open your website**, to check on your threads from any browser.
 

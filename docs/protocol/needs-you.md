@@ -166,8 +166,8 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   form. Claude's CLI ends the turn at an accepted `end_turn` only with
   bullets, so today's form answers, reading either form's asks: under one
   reply, a call in the older form is told "Stop here" if its message is
-  already written (`oneReplyAlreadyWritten`: no Stop hook ask, no bullets in
-  its place, and "Done." alone to the CLI's no-visible-output nudge) and to write its reply if
+  already written (`oneReplyAlreadyWritten`, so the Stop hook doesn't ask
+  for another and its bullets don't replace it) and to write its reply if
   not. With One reply off, a one-reply call is refused until it has
   written a message (`NO_REPLY`). Claude's server lists today's form but
   lets any arguments through its own validation, so the handler does the
@@ -367,8 +367,7 @@ sub-agents above. `HELD_NUDGE` keeps the next turn from dropping the asks. No sa
   9.
 - **Once a turn, or once a message.** A second `end_turn` after an accepted
   one in the same turn is refused ("Already ended") and changes nothing; Opus
-  once sent its card four times. On Claude any other tool after it is refused too, by a PreToolUse hook (`AFTER_END_TURN`),
-  until a message or wake note is handed over (1 Dec 2026: a second reply buried the first). A `user.message` since then opens the turn
+  once sent its card four times. A `user.message` since then opens the turn
   again, as it's owed an answer of its own (a message sent during a call that
   came back accepted counts, since the agent can't have read it), so that
   message's `end_turn` is taken and its card replaces the last. The other

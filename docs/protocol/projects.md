@@ -300,8 +300,7 @@ before still sends it: it's taken, ignored, and the answer says so.
 An agent's join is pinned. `update_project` changes notes three ways:
 `editNotes` (a list of `{ old, new }`, like Claude Code's Edit: each `old`
 must be in the notes exactly once, after the edits before it, and an empty
-`new` takes it out; one that doesn't match refuses the whole call; an
-empty list is no edits, not a refusal),
+`new` takes it out; one that doesn't match refuses the whole call),
 `appendNote` (a paragraph on the end, which can follow `editNotes` in the
 same call) and `notes` (all of them, for a restructure; not with
 `editNotes`). The runner that keeps the projects reads, edits and saves

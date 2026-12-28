@@ -48,10 +48,6 @@ type Account = {
   email?: string        // the bare address, when known
   plan?: string         // "Max", "Team", "Pro Lite"
   note?: string         // Mike's own note for the account ("Convex work only")
-  usageCap?: number     // runner.json accountCaps: most of each 5-hour/weekly window it may use, percent
-  spare?: boolean       // runner.json spareAccounts: used only when the pool's other logins are out
-  preferred?: boolean   // runner.json preferredAccounts: a new pool thread starts on it while it has
-                        // room; a started thread is never moved onto it
   usage?: AccountUsage  // absent when nothing is known (and from older runners)
   signedOut?: boolean   // Claude or Codex: no turn can run on it until someone
                         // signs it in again (see "Signed out" under Pools). Pools skip it
@@ -316,10 +312,6 @@ type ThreadSummary = {
   contextTokens?: number
   contextWindow?: number // the model's context window, when the CLI reports it
                         // (Claude: its result's modelUsage, for the session's model)
-  contextLong?: "gentle" | "firm" // contextTokens has passed runner.json's
-                        // contextNudge thresholds (Long threads)
-  continuing?: true     // writing the handoff for Continue in a new thread
-  continuedIn?: { threadId: string, title: string } // carried on there (Long threads)
   costUsd?: number      // total for the thread so far, if known (Codex reports none)
   panels?: Panel[]      // from the folder's patches (see Patches); absent when there are none
   actions?: Action[]    // likewise
@@ -483,10 +475,9 @@ type PatchInfo = {
 type Panel = {
   id: string            // unique within the thread: "convex.dashboard", "xcode.simulator"
   title: string         // the tab's label
-  kind: "url" | "image" | "list" | "html" // a page in a web view, a picture the
-                        // runner draws on request, rows the runner gets from the
-                        // patch on request, or a page the patch writes on
-                        // request (see Patches)
+  kind: "url" | "image" | "list" // a page in a web view, a picture the runner
+                        // draws on request, or rows the runner gets from the
+                        // patch on request (see Patches)
   url?: string          // kind "url": the page; also what Open in browser opens
   icon?: string         // an SF Symbol name for its button on the right-hand
                         // rail; absent: the client picks one by kind

@@ -1,5 +1,9 @@
 # What Threadbear does on your Mac
 
+This copy is a fork of Mike's Threadbear, and does a few things this page
+doesn't list (cache pings to Claude, Jira ticket lookups, `asks-later.json`):
+they're in docs/fork.md, "On your Mac". Check the code against that list too.
+
 Everything Threadbear installs, runs in the background, reads, and talks to
 over the network. It's here so you, or the agent installing it for you, can
 check the code against it before running anything. If the code does
@@ -151,8 +155,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   drafts, review drafts, crash and hang records) is readable by your account
   only from the moment it's made (`desktop/core/src/private_file.rs`). Where the old
   Swift app is still installed, both claim `threadbear://` links (BrowserBear's
-  Open thread pill; the GPUI app also takes `threadbear://new`, which only
-  fills the new-thread box and never sends), so install-app.sh makes the GPUI app the one macOS opens
+  Open thread pill), so install-app.sh makes the GPUI app the one macOS opens
   them with (`--keep-links` leaves them where they are;
   `desktop/scripts/thread-links.sh` sets them either way).
 - **Rust, for building the Mac app** (`./threadbear setup` runs
@@ -344,9 +347,6 @@ output cannot renew image work. Rejected oversized output imports no images.
   times by login, so an update can resume waits before the next sync,
   `shared-pools.json`, the last pools your Convex backend had, which every
   runner shares, so one starts with them while the backend can't be reached,
-  `asks-later.json`, once an Auto thread is refused something, the rules you
-  saved in Permission requests and the questions waiting there (each with
-  the thread's title and the command or file it was refused),
   `profiles/`, the last ten CPU profiles of the runner, made only when
   you run `tb profile` (code names and timings, no thread text),
   and `shortcuts.json`, the keyboard shortcuts you've changed in Settings >
@@ -804,13 +804,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   full access (Claude with `bypassPermissions`, Codex with
   `danger-full-access`). `"defaults": { "permissionMode": ... }` in
   `runner.json` (`"full"`, `"auto"` or `"ask"`) sets it, and each thread
-  can pick its own. `"defaults": { "alwaysAuto": true }` starts every new
-  Claude thread on Auto whatever it asked for, Plan first excepted. The threads the runner starts by itself (bringing in
+  can pick its own. The threads the runner starts by itself (bringing in
   Mike's releases, fixing a failed update to main and rebuilding your
   changes to the old Mac app, all below, and a note about this Mac) start on that default too
   (`runner/src/own-threads.ts`); on Ask, or Codex's Auto, what they can't
-  do without a yes waits on a card for you. A bring-in thread is switched
-  to full access when you pick "Go: bring it in" on its card.
+  do without a yes waits on a card for you.
 - **Your phone and browser can drive the Mac.** A paired iPhone or a
   signed-in browser can start threads in any folder, send messages and
   answer approvals, through your Convex deployment (`runner/src/sync.ts`).
@@ -1060,13 +1058,6 @@ output cannot renew image work. Rejected oversized output imports no images.
   of a schedule in `runner.json`'s `ownerVoiceSchedules` may leave words
   you said aloud in `<id>.<random>.meta.json` there, which the runner
   reads and removes as the check ends.
-- **Cache pings** (`runner/src/cache-keepalive.ts`, `runner/src/runner/keep-warm.ts`):
-  once a minute the runner looks for Claude threads waiting on you with a
-  big context, and about 55 minutes after one's last call sends a one-word
-  turn to a throwaway fork of its session, through the `claude` CLI on the
-  same login, to keep its prompt cache. Nothing is written to disk (no
-  transcript); at most 3 per wait, in set hours. Off with
-  `"cacheKeepAlive": false` in `runner.json`.
 - **Keeping the Mac awake** (`runner/src/keep-awake.ts`, on unless
   Settings > General > Sleep or `"keepAwake": false` in `runner.json`
   turns it off): while a thread is working, or the runner is building an

@@ -340,9 +340,6 @@ PASSES_GIVEN="${THREADBEAR_CHECK_PASSES:-}"
 # Every test makes its own temp data dir; none may find the real one.
 # THREADBEAR_CHECK_BUSY_EXIT is only for sending this run to a host: the
 # check-remote tests run under it would otherwise exit with it (Codex, 9 Nov).
-# THREADBEAR_THREAD_KEY too: with THREADBEAR_RUNNER_HOME gone, tb would take
-# the thread's key for any test runner's home and send it there, where it's
-# refused (tb.test.ts and worktrees-landing.test.ts, David's Mac, 11 Nov).
 unset THREADBEAR_HOME THREADBEAR_DATA_DIR THREADBEAR_PORT THREADBEAR_URL THREADBEAR_LOG \
   THREADBEAR_THREAD_ID THREADBEAR_THREAD_KEY THREADBEAR_RUNNER_VERSION THREADBEAR_RUNNER_HOME THREADBEAR_CHECK_BUSY_EXIT THREADBEAR_CHECK_OFFLINE_EXIT THREADBEAR_CHECK_FALLBACK \
   THREADBEAR_CHECK_PREFER THREADBEAR_CHECK_GROUP THREADBEAR_CHECK_ONLY THREADBEAR_CHECK_HOST_ONLY THREADBEAR_CHECK_PASSES
