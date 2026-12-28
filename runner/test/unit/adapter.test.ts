@@ -10,12 +10,13 @@ import { ProcessRegistry } from '../../src/proc.ts';
 import { nullLogger } from '../../src/log.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { cardDecisive } from '../../src/tools.ts';
+import { AFTER_END_TURN } from '../../src/fork-notes.ts';
 import { PATCH_FOLDER_REFUSED } from '../../src/code-writes.ts';
 import { autoModeRules } from '../../src/auto-mode-rules.ts';
 import { Exposure, exposure, setExposure } from '../../src/patch-exposure.ts';
 import { defaultHome, paths } from '../../src/config.ts';
 import { ALWAYS_ASK_TOOLS, NEVER_ASK_TOOLS } from '../../src/threadbear-mcp.ts';
-import { END_TURN_FULL_NAME, END_TURN_NUDGE, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, ARCHIVE_ADDED, AFTER_END_TURN, oneReplyAccepted, oneReplyAlreadyWritten, REPLY_ASKS } from '../../src/needs.ts';
+import { END_TURN_FULL_NAME, END_TURN_NUDGE, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, ARCHIVE_ADDED, oneReplyAccepted, oneReplyAlreadyWritten, REPLY_ASKS } from '../../src/needs.ts';
 
 test('"Always allow" keeps only allow rules, scoped to the session', () => {
   const { updates, rules } = alwaysAllow('Bash', [

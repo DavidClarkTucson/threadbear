@@ -17,7 +17,7 @@ import { ErrorCode, RpcError, type PermissionMode } from './protocol.ts';
 import { ceilingMode, LOWERED_SINCE, raises } from './access.ts';
 import type { RunnerRequestInput, RunnerRequestRow } from './sync.ts';
 import { wasNotSent } from './relay.ts';
-import { START_UNANSWERED } from './needs.ts';
+import { START_UNANSWERED } from './fork-notes.ts';
 
 // The card's name in approval.requested, which the Mac app draws as a
 // request rather than a tool's approval.

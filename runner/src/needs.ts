@@ -636,15 +636,8 @@ function askFrom(item: string): Ask {
 // end_turn's description doubles as the instructions: a resumed Claude
 // session keeps the system prompt it started with, but sees every tool's
 // description afresh.
-// The card rules end_turn's checks hold it to, up front and short, so a
-// first card meets them rather than being sent back (the 2 Dec 2026 retro in
-// David Clark's fork: about 12 cards refused in 5 threads over two days).
-const CARD_RULES =
-  'Before calling it: word the card in the user\'s terms, not names you coined; do any step you can yourself rather than handing it over; in a project, save where it stands with update_project before a Done card; in a long thread, offer the next job in a fresh thread. ';
-
 const END_TURN_WHAT =
-  'Ends the turn: says what it did (summary) and whether the user has to do anything (asks), so Threadbear can put the thread in Needs you or leave it as done. ' +
-  CARD_RULES;
+  'Ends the turn: says what it did (summary) and whether the user has to do anything (asks), so Threadbear can put the thread in Needs you or leave it as done. ';
 
 // Mike, 29 Oct 2026, after Codex desktop: the least context to load when
 // he comes back to a thread, then what's next, with links back into the
@@ -762,24 +755,6 @@ export function hasDeadEnd(asks: Ask[]): boolean {
 }
 export function deadEndNudged(events: PersistedEvent[]): boolean {
   return nudgedSince(events, DEAD_END_NUDGE);
-}
-
-// A create_thread whose start card on another runner closed unanswered this
-// turn (cross-runner.ts, unansweredStart): ending with anything but needs
-// "you" leaves the request where nobody sees it, as on 3 and 7 Dec 2026, when
-// raven's threads said "nothing was started" and the work sat for days.
-// Asked once a turn, as the user may already have said to drop it.
-export const START_UNANSWERED = 'Nothing was started yet: nobody answered the start card';
-const START_UNANSWERED_NUDGE = 'Not ended: a start card for a thread on another runner closed unanswered this turn, and this card leaves it where the user won\'t see it.';
-export function startUnansweredNudge(): string {
-  return `${START_UNANSWERED_NUDGE} End with needs "you" and an ask to start it, with options "Ask again" and "Drop it", as create_thread's answer said. If the user already said to drop it, call end_turn again as you were: this note comes once a turn.`;
-}
-export function startWentUnanswered(events: PersistedEvent[]): boolean {
-  const start = events.findLastIndex((e) => e.type === 'turn.started') + 1;
-  return events.slice(start).some((e) => e.type === 'tool.result' && typeof e.text === 'string' && isNudgeText(e.text, START_UNANSWERED));
-}
-export function startUnansweredNudged(events: PersistedEvent[]): boolean {
-  return nudgedSince(events, START_UNANSWERED_NUDGE);
 }
 
 // Work that another open thread owns, finished here and left in the inbox
@@ -968,12 +943,7 @@ function givesAnInstruction(action: string): boolean {
 }
 
 // What end_turn says, once a turn, to a Done card in a thread Mike started
-// that's part of a project still going. Only when earlier cards in the thread left
-// asks or follow-ups nobody answered: from 17 to 22 Nov 2026 in David
-// Clark's fork it came 33 times, and with none to list (the project's state
-// alone) it changed 2 cards in 19, as a thread doing one job in a big
-// project ("Homelab ops") has its own part finished while the project goes
-// on. With some to list it changed 5 in 14. On 20 Nov 2026 the calendar site's
+// that's part of a project still going. On 20 Nov 2026 the calendar site's
 // thread said Done twice in a row (after building the look Mike picked, then
 // after fixing its review), with its own project's state saying "Next is
 // Peter's review of the live site", and with three follow-ups and a question
@@ -1137,102 +1107,6 @@ function readEarlierCards(events: PersistedEvent[]): { open: Map<string, { text:
     }
   }
   return { open, dismissed };
-}
-
-// What end_turn says to a card closing a job in a long thread: offer to
-// carry on in a fresh one. David's own CLAUDE.md asks for that offer once a
-// job is done and its state saved, and it never came: on 30 Nov 2026 a
-// thread ("Sort and analyze Gaggle repos") chained seven jobs, called
-// update_project eight times, grew to ~485K tokens of context and cost $34,
-// about 65% of it in calls above 300K. A saved project state is the
-// mechanical sign a job just finished, so the note comes on a turn that
-// called update_project, past LONG_THREAD_TOKENS, and then not again for
-// LONG_THREAD_EVERY cards: once a job, not every turn.
-export const LONG_THREAD_NUDGE = 'Not ended: this thread has grown long, and you saved where its work stands this turn.';
-export const LONG_THREAD_TOKENS = 200_000;
-export const LONG_THREAD_EVERY = 3;
-export function longThreadNudge(tokens: number): string {
-  return `${LONG_THREAD_NUDGE} Its context is about ${Math.round(tokens / 1000)}K tokens, and every call re-reads all of it, so the next job costs far more here than in a new thread. Offer to carry on in a fresh thread: with needs "nothing", a follow-up in next such as "Start the next job in a fresh thread with a handoff"; with needs "you", that as an ask or an option. If the user takes it, write a short handoff (what's done, decisions and why, what's next, key files and commands) and start the new thread with create_thread. If they already said to keep going here, or there's no next job, say that in next instead: the same card sent again unchanged is refused.`;
-}
-// Whether the card already offers a fresh thread.
-export function offersHandoff(asks: Ask[], next: string[] | undefined): boolean {
-  const said = [...(next ?? []), ...asks.flatMap((a) => [a.action, a.why ?? '', ...(a.options ?? []), ...(a.optionNotes ?? [])])];
-  return said.some((t) => /\b(?:fresh|new) thread\b|\bhand-?off\b/i.test(t));
-}
-// Whether this turn called update_project and it went through. Not a Codex
-// child's call (<child>/<id>): its job isn't the thread's.
-export function updatedProjectThisTurn(events: PersistedEvent[], serverName = 'threadbear'): boolean {
-  const name = `mcp__${serverName}__update_project`;
-  let start = 0;
-  for (let i = events.length - 1; i >= 0; i--) {
-    if (events[i].type === 'turn.started') {
-      start = i + 1;
-      break;
-    }
-  }
-  const calls = new Set<string>();
-  for (const e of events.slice(start)) {
-    if (e.type === 'tool.call' && e.name === name && !e.itemId.includes('/')) calls.add(e.itemId);
-    else if (e.type === 'tool.result' && e.ok && calls.has(e.itemId)) return true;
-  }
-  return false;
-}
-// Whether the note went out within the last LONG_THREAD_EVERY turns that left a
-// card, not since cut out by an edit. A
-// compaction doesn't reset it: the thread is no shorter for it.
-export function longThreadNudged(events: PersistedEvent[]): boolean {
-  const cuts = events.flatMap((e) => (e.type === 'thread.rewound' ? [{ from: e.fromSeq, to: e.toSeq }] : []));
-  let cards = 0;
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
-    if (cuts.some((c) => e.seq >= c.from && e.seq <= c.to)) continue;
-    if (e.type === 'turn.completed' && e.needs && ++cards >= LONG_THREAD_EVERY) return false;
-    if (e.type === 'tool.result' && typeof e.text === 'string' && e.text.startsWith(LONG_THREAD_NUDGE)) return true;
-  }
-  return false;
-}
-
-// A card sent back by the long-thread note, then sent again unchanged, is
-// refused again (sameCardAgain) until the card changes: in David Clark's fork
-// a thread re-sent the same next list past the note (2 Dec 2026). The
-// project-step note goes Mike's way since his 2026-12-23 release
-// (dismissedProjectStep): it comes once, and a second call is taken.
-export const SAME_CARD_LONG_THREAD = 'Not ended: this is the same card the long-thread note above sent back, unchanged.';
-export function sameCardLongThreadNudge(): string {
-  return `${SAME_CARD_LONG_THREAD} Change the card: offer the next job in a fresh thread, in next or as an ask. If the user already said to keep going here, say so in next instead ("Carry on in this thread rather than a fresh one, as you asked").`;
-}
-// The card's parts the notes are about: needs, asks and next.
-function cardKey(input: unknown): string {
-  const i = (input ?? {}) as Record<string, unknown>;
-  const parsed = needsFromTool(i);
-  return JSON.stringify({ needs: parsed?.needs ?? 'nothing', asks: i.asks ?? [], next: i.next ?? [] });
-}
-// The card the latest note starting with `note` sent back this turn (since
-// the turn started or a message came in), with where its result is.
-function refusedCard(events: PersistedEvent[], note: string, serverName: string): { input: Record<string, unknown>; at: number } | undefined {
-  const endTurn = `mcp__${serverName}__${END_TURN_TOOL}`;
-  let start = 0;
-  for (let i = events.length - 1; i >= 0; i--) {
-    if (events[i].type === 'turn.started' || events[i].type === 'user.message') {
-      start = i + 1;
-      break;
-    }
-  }
-  const calls = new Map<string, Record<string, unknown>>();
-  let found: { input: Record<string, unknown>; at: number } | undefined;
-  for (let i = start; i < events.length; i++) {
-    const e = events[i];
-    if (e.type === 'tool.call' && e.name === endTurn && !e.itemId.includes('/')) calls.set(e.itemId, e.input);
-    else if (e.type === 'tool.result' && typeof e.text === 'string' && (e.text.startsWith(note) || e.text.startsWith(`Encountered error in step execution: ${note}`)) && calls.has(e.itemId)) found = { input: calls.get(e.itemId)!, at: i };
-  }
-  return found;
-}
-// Whether this call is the card the long-thread note (or a repeat of it)
-// sent back, unchanged.
-export function sameCardAgain(events: PersistedEvent[], input: unknown, serverName = 'threadbear'): boolean {
-  const notes = [LONG_THREAD_NUDGE, SAME_CARD_LONG_THREAD];
-  const refused = notes.map((n) => refusedCard(events, n, serverName)).filter((r) => r !== undefined).sort((a, b) => b.at - a.at)[0];
-  return refused !== undefined && cardKey(refused.input) === cardKey(input);
 }
 
 // Whether this turn has had the note (connectors.ts, nudgedThisTurn, is the same).
@@ -1482,8 +1356,7 @@ const ONE_REPLY_FIELDS =
 
 const ONE_REPLY_WHAT =
   'Ends the turn\'s work and sets up what the user sees under your reply: the card of asks, or the done card. ' +
-  'Call it once, when the work is finished. ' +
-  CARD_RULES;
+  'Call it once, when the work is finished. ';
 
 export const ONE_REPLY_DESCRIPTION = ONE_REPLY_WHAT + ONE_REPLY_REPLY + ONE_REPLY_FIELDS;
 export const CODEX_ONE_REPLY_DESCRIPTION = ONE_REPLY_WHAT + CODEX_END_TURN_HOW + ONE_REPLY_REPLY.replace('your final message', 'your final answer') + ONE_REPLY_FIELDS;
@@ -2066,9 +1939,6 @@ export const CODEX_END_TURN_NUDGE =
   "Call threadbear's end_turn tool now, with the summary, needs, completion, and any asks or next follow-ups from what you just wrote. " +
   "Your message above is the reply: don't write it again, and write nothing after end_turn.";
 
-// What the Claude adapter's PreToolUse hook says to a tool call after a
-// taken end_turn (adapter.ts, onAfterEndTurn).
-export const AFTER_END_TURN = 'Refused: this turn has had its end_turn, so it takes no more tools. Write your reply if you haven\'t, and stop. Anything more is for a later turn: offer it in next, or book it with schedule_message before ending the turn.';
 export const ALREADY_ENDED = 'Already ended: this turn has had its end_turn, and the user has its summary and asks. Stop here, with no more text.';
 
 // A repeat end_turn that only adds archive: the card that was taken stands

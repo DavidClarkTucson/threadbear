@@ -12,7 +12,7 @@ import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-
 import { z } from 'zod';
 import type { Runner } from './runner.ts';
 import { diffLines, splitLines } from './diff.ts';
-import type { Account, Ask, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Project, Schedule, ThreadSummary } from './protocol.ts';
+import type { Ask, Account, EffortLevel, ImageRef, PermissionMode, PersistedEvent, Project, Schedule, ThreadSummary } from './protocol.ts';
 import type { ToolApprovalAnswer } from './adapters/types.ts';
 import { cardInput, tooLongForCard } from './tools.ts';
 import { noteServerTakes, settleToolArgs } from './tool-args.ts';
@@ -33,10 +33,12 @@ import { MAX_NAMED_RUNS, namedRun } from './ci-runs.ts';
 import { MEMORY_TYPES, threadTaint, type MemoryThread, type MemoryToolControl } from './memory-vault.ts';
 
 export { parseWhen };
+// David Clark's fork: its own end_turn notes, kept out of Mike's code here.
+import { forkCardNotes } from './fork-notes.ts';
 import { RUNNER_VERSION, expandHome } from './config.ts';
 import { COUNCIL_ASK_FACTS, COUNCIL_STARTING, userAskedForCouncil } from './council.ts';
 import type { OpenPr } from './loose-ends.ts';
-import { archiveFromTool, askWhenFromTool, checksForReply, replyCheckNudge, replyCheckNudged, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, dismissedProjectStep, openPrNudge, openPrNudged, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal, startUnansweredNudge, startUnansweredNudged, startWentUnanswered, LONG_THREAD_EVERY, updatedProjectThisTurn, sameCardAgain, sameCardLongThreadNudge, longThreadNudge, longThreadNudged, LONG_THREAD_TOKENS, offersHandoff } from './needs.ts';
+import { archiveFromTool, askWhenFromTool, checksForReply, replyCheckNudge, replyCheckNudged, awayNudge, awayNudged, jobsNudge, jobsNudged, runsFromTool, waitForFromTool, heldNudge, heldNudged, droppedOpenLines, OPEN_GONE, ALREADY_ENDED, ARCHIVE_ADDED, MAX_UNTIL, MAX_WAIT_FOR, SNOOZE_ADDED, snoozeFromTool, endTurnDescription, endTurnForm, endTurnMisfit, endTurnTaken, strayAskFields, strayAskProblem, openCardsNote, ANSWER_DESCRIPTION_REQUIRED, END_TURN_TOOL, BULLETS_ONLY, ENDED, takenEndTurn, MAX_BYLINE, NARRATION_ONLY, NO_REPLY, needsFromTool, oneReplyAccepted, APPROVAL_CHOICES_REQUIRED, isMissingApprovalChoices, handsOverAStep, oneReplyAlreadyWritten, summaryFromTool, triedFirstNudged, tryFirstNudge, projectStepNudge, projectStepNudged, dismissedProjectStep, openPrNudge, openPrNudged, unansweredItems, deadEndNudge, deadEndNudged, hasDeadEnd, handoffNudge, handoffNudged, settledElsewhereNudge, settledElsewhereNudged, settledHereNudge, settledHereNudged, KEEPS_ANSWER, threadsMikeLinked, scheduleHereNudge, scheduleHereNudged, plainCardNudge, plainCardNudged, wantsPlainCard, defersPicture, picksFromSeveral, turnReply, unreadMessageRefusal, type TurnReply, type UnreadRefusal } from './needs.ts';
 
 // end_turn's needs, both forms: "done" meant this turn's step until 11 Nov
 // 2026, when thread 0222c475 said nothing with three draft PRs unmerged in
@@ -350,9 +352,6 @@ export function buildThreadbearTools(
     // The once-a-turn note to a Done card in a project still going
     // (needs.ts, projectStepNudge), off likewise.
     projectStepNote?: boolean;
-    // The note offering a fresh thread once a job ends in a long thread
-    // (needs.ts, longThreadNudge), off likewise.
-    longThreadNote?: boolean;
     // The once-a-turn notes on work another open thread has (needs.ts,
     // HANDOFF_NUDGE, SETTLED_ELSEWHERE_NUDGE, SCHEDULE_HERE_NUDGE), off likewise.
     otherThreadsNote?: boolean;
@@ -436,9 +435,8 @@ export function buildThreadbearTools(
   };
 
   // The once-a-turn note to a Done card (needs.ts, projectStepNudge): only
-  // when earlier cards left asks or follow-ups nobody answered, in a thread
-  // Mike started (a helper's Done is about its own brief), in a project
-  // that isn't archived, and not when the card archives it, sleeps
+  // in a thread Mike started (a helper's Done is about its own brief), in a
+  // project that isn't archived, and not when the card archives it, sleeps
   // or waits on other threads or the app restarting, as those say it isn't
   // over or he asked. Not a sub-agent's call either: it isn't in the
   // thread's events, so the once-a-turn mark would never be seen and it
@@ -542,7 +540,7 @@ export function buildThreadbearTools(
       throw new Error(`${APPROVAL_CHOICES_REQUIRED} Give asks[${index}].options at least two { label, does } answers, including a way to decline. If you need them to write or attach something, state the step directly, like “Attach a screenshot.” Keep any links and the other questions. Then call end_turn again.`);
     }
   };
-  const checkPlainCard = async (needs: string, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): Promise<void> => {
+  const checkPlainCard = (needs: string, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): void => {
     if (opts.plainCardNote === false || alreadyNoted('plainCard', events, plainCardNudged(events))) return;
     if (needs === 'you') {
       const sketch = defersPicture(asks);
@@ -602,28 +600,18 @@ export function buildThreadbearTools(
     return projectStepNudge(live, unanswered);
   };
 
-  // The note to a card that closes a job in a long thread (needs.ts,
-  // longThreadNudge): this turn saved the project's state, the context is past
-  // LONG_THREAD_TOKENS, the card doesn't offer a fresh thread already,
-  // and the note hasn't gone out within the last LONG_THREAD_EVERY cards. Not
-  // when the card archives, sleeps or waits on other threads, nor in a
-  // thread another one started, nor in one already carried on elsewhere.
-  // Capped at once a turn in memory too, for a Codex sub-agent's call
-  // (notedInTurn, above).
-  const longThreadNote = async (input: { archive?: unknown; snooze?: unknown; waitFor?: unknown }, asks: Ask[], next: string[] | undefined, events: PersistedEvent[]): Promise<string | undefined> => {
-    if (opts.longThreadNote === false) return undefined;
-    if (input.archive === true || snoozeFromTool({ ...input, needs: 'nothing' }) || (Array.isArray(input.waitFor) && input.waitFor.length)) return undefined;
-    if (!updatedProjectThisTurn(events, SERVER_NAME) || offersHandoff(asks, next)) return undefined;
-    if (sameCardAgain(events, input, SERVER_NAME)) return sameCardLongThreadNudge();
-    if (alreadyNoted('handoff', events, false)) return undefined;
-    const me = await inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined);
-    const tokens = me?.contextTokens ?? 0;
-    if (!me || me.startedBy?.kind === 'thread' || me.continuedIn || tokens < LONG_THREAD_TOKENS) return undefined;
-    if (!codex && !(await replied()).landed) return undefined;
-    if (longThreadNudged(await recentEvents(LONG_THREAD_EVERY))) return undefined;
-    markNoted('handoff', events);
-    return longThreadNudge(tokens);
-  };
+  // David Clark's fork: its own end_turn notes (fork-notes.ts), checked once in
+  // each end_turn handler below, after the dead-end note.
+  const forkNotes = forkCardNotes({
+    serverName: SERVER_NAME,
+    codex,
+    alreadyNoted,
+    markNoted,
+    recentEvents,
+    replied: () => replied(),
+    me: () => inTime((async () => control.get(selfId))(), ID_LIST_TIMEOUT_MS, "couldn't read the thread").catch(() => undefined),
+  });
+
   // The threads this one sent a message to here, and its last seq then, for the
   // once-a-turn notes on work another open thread has (needs.ts,
   // HANDOFF_NUDGE). Kept in memory, as code mode's calls never show up
@@ -1200,9 +1188,9 @@ export function buildThreadbearTools(
     ? [
         tool(
           'ask_secret',
-          `Asks the user for a secret (a password, an API key, a token, a code) in a private card in Threadbear, on their computer or their phone, and waits for it. You never see the value, and it stays out of the chat: you get a private file holding it, readable by your commands for 24 hours. Use this whenever a task needs a secret from them, including the computer's administrator password for sudo, instead of asking for it in your reply or stopping to hand the step over. Not for one you can get yourself, like a key on a page in a signed-in browser. Read the file inside a command and never print it, echo it or put it in a file of your own.`,
+          `Asks the user for a secret (a password, an API key, a token, a code) in a private card in Threadbear, on their Mac or their phone, and waits for it. You never see the value, and it stays out of the chat: you get a private file holding it, readable by your commands for 24 hours. Use this whenever a task needs a secret from them, including their Mac administrator password for sudo, instead of asking for it in your reply or stopping to hand the step over. Not for one you can get yourself, like a key on a page in a signed-in browser. Read the file inside a command and never print it, echo it or put it in a file of your own.`,
           {
-            label: z.string().trim().min(1).max(80).describe('The card\'s title, what you need: "Administrator password", "Cloudflare API token".'),
+            label: z.string().trim().min(1).max(80).describe('The card\'s title, what you need: "Mac administrator password", "Cloudflare API token".'),
             reason: z.string().trim().min(1).max(500).describe('One or two sentences: what it is for, and where to find it if that is not obvious.'),
             placeholder: z.string().trim().min(1).max(60).optional().describe('Hint in the empty field, such as "cfut_...".'),
             timeoutMinutes: z.number().int().min(1).max(SECRET_TIMEOUT_MAX_MIN).optional().describe(`How long to wait. Default ${SECRET_TIMEOUT_DEFAULT_MIN}.`),
@@ -1242,7 +1230,7 @@ export function buildThreadbearTools(
         if (!control.pin) throw new Error("This runner doesn't keep highlights yet.");
         const { id, shown } = await control.pin(selfId, input);
         // Older runners (a handover) don't say whether it showed.
-        const where = !input.show ? '' : shown === false ? ". It opens in the side pane when the user next looks at this thread in the desktop app; they aren't right now (it waits until then, or until their next message)" : ', and open in the side pane in front of the user now';
+        const where = !input.show ? '' : shown === false ? ". It opens in the side pane when the user next looks at this thread in the Mac app; they aren't right now (it waits until then, or until their next message)" : ', and open in the side pane in front of the user now';
         return `Pinned (${id})${where}.`;
       }),
     ),
@@ -1274,7 +1262,7 @@ export function buildThreadbearTools(
         const { request, shown } = await control.showPanel(selfId, input);
         return shown
           ? `${request.title} is open in front of the user now.`
-          : `${request.title} will open when the user next looks at this thread in the desktop app; they aren't right now. It waits until then, or until their next message.`;
+          : `${request.title} will open when the user next looks at this thread in the Mac app; they aren't right now. It waits until then, or until their next message.`;
       }),
     ),
   ];
@@ -1286,8 +1274,8 @@ export function buildThreadbearTools(
       {
         text: z.string().min(1).describe('The message to send when it comes due.'),
         when: z.string().optional().describe('Once: 30m, 2h, 1d, tomorrow (9 am) or an ISO time.'),
-        cron: z.string().optional().describe('Repeating: a 5-field cron, minute hour day-of-month month day-of-week, e.g. "0 9 * * 1-5" for weekdays at 9:00, "*/30 * * * *" for every 30 minutes; or @hourly, @daily, @weekly, @monthly. Read in the runner\'s time zone unless timezone is set.'),
-        timezone: z.string().optional().describe('IANA zone for the cron, e.g. Australia/Perth. Default: the runner\'s.'),
+        cron: z.string().optional().describe('Repeating: a 5-field cron, minute hour day-of-month month day-of-week, e.g. "0 9 * * 1-5" for weekdays at 9:00, "*/30 * * * *" for every 30 minutes; or @hourly, @daily, @weekly, @monthly. Read in the Mac\'s time zone unless timezone is set.'),
+        timezone: z.string().optional().describe('IANA zone for the cron, e.g. Australia/Perth. Default: the Mac\'s.'),
         title: z.string().optional().describe('Short name for lists. Default: the first line of text.'),
         ...thisOrOther,
         new_thread: z.boolean().optional().describe('Start a new thread each time instead of sending to a thread.'),
@@ -1410,7 +1398,7 @@ export function buildThreadbearTools(
         title: z.string().optional(),
         when: z.string().optional().describe('Once: 30m, 2h, 1d, tomorrow or an ISO time.'),
         cron: z.string().optional().describe('Repeating: a 5-field cron.'),
-        timezone: z.string().nullable().optional().describe("IANA zone for the cron, or null for the runner's."),
+        timezone: z.string().nullable().optional().describe("IANA zone for the cron, or null for the Mac's."),
         paused: z.boolean().optional(),
         folder: z.string().optional(),
         account: z.string().optional(),
@@ -1799,12 +1787,12 @@ export function buildThreadbearTools(
       },
       // A `parent` from an older session (parts, dropped 28 Nov 2026) is
       // ignored, and so is a `notion` (Notion task boards, dropped 2 Dec 2026).
-      handle(async ({ project: q, title, mikeAsked, goals, state, notes, editNotes: edits, appendNote, links, addLinks, removeLinks, addFolders, removeFolders, icon }, extra) => {
-        // An empty list is no edits, as an agent sending every field sends
-        // it (David Clark's fork, 30 Nov 2026), rather than a refusal.
-        const editNotes = edits?.length ? edits : undefined;
+      handle(async ({ project: q, title, mikeAsked, goals, state, notes, editNotes, appendNote, links, addLinks, removeLinks, addFolders, removeFolders, icon }, extra) => {
         const pc = mustProjects();
         const p = await project(q);
+        // An empty list is no edits, as an agent sending every field sends it,
+        // rather than a refusal (David Clark's fork, 30 Nov 2026).
+        if (!editNotes?.length) editNotes = undefined;
         if (editNotes !== undefined && notes !== undefined) throw new Error('Give notes or editNotes, not both: notes replaces them all.');
         // Edits that don't match fail here, before anyone is asked.
         if (editNotes !== undefined) applyNoteEdits(p.notes ?? '', editNotes, appendNote);
@@ -2085,7 +2073,7 @@ export function buildThreadbearTools(
                 .array(
                   z.object({
                     title: z.string().min(1).describe('What the button does, short: "Open login page", "See the preview".'),
-                    url: z.string().min(1).describe('A web page (https://…), a file or folder on this computer (an absolute or ~ path), review:<id> to open one of this thread\'s show_options reviews, or thread:<id> for another thread, when the step is done there.'),
+                    url: z.string().min(1).describe('A web page (https://…), a file or folder on this Mac (an absolute or ~ path), review:<id> to open one of this thread\'s show_options reviews, or thread:<id> for another thread, when the step is done there.'),
                   }),
                 )
                 .max(3)
@@ -2149,10 +2137,7 @@ export function buildThreadbearTools(
           markNoted('deadEnd', events);
           throw new Error(deadEndNudge(asks));
         }
-        if (needs !== 'you' && startWentUnanswered(events) && !alreadyNoted('startUnanswered', events, startUnansweredNudged(events))) {
-          markNoted('startUnanswered', events);
-          throw new Error(startUnansweredNudge());
-        }
+        await forkNotes.check(input, needs, asks, parsed?.next, events);
         const elsewhere = await otherThreadsNote(input, events, needs);
         if (elsewhere) throw new Error(elsewhere);
         await checkJobs(input, needs, events);
@@ -2160,9 +2145,7 @@ export function buildThreadbearTools(
         if (prNote) throw new Error(prNote);
         const projectNote = await projectStepNote(input, needs, parsed?.next, events);
         if (projectNote) throw new Error(projectNote);
-        await checkPlainCard(needs, asks, parsed?.next, events);
-        const handoff = await longThreadNote(input, asks, parsed?.next, events);
-        if (handoff) throw new Error(handoff);
+        checkPlainCard(needs, asks, parsed?.next, events);
         let restart = '';
         if (needs === 'you' && appRestarts && asksForAppRestart(asks)) {
           if (!appRestarts.isWatching(selfId)) appRestarts.watch(selfId);
@@ -2219,7 +2202,7 @@ export function buildThreadbearTools(
                 .array(
                   z.object({
                     title: z.string().min(1).describe('What the button does, short: "Open login page", "See the preview".'),
-                    url: z.string().min(1).describe('A web page (https://…), a file or folder on this computer (an absolute or ~ path), review:<id> to open one of this thread\'s show_options reviews, or thread:<id> for another thread, when the step is done there.'),
+                    url: z.string().min(1).describe('A web page (https://…), a file or folder on this Mac (an absolute or ~ path), review:<id> to open one of this thread\'s show_options reviews, or thread:<id> for another thread, when the step is done there.'),
                   }),
                 )
                 .max(3)
@@ -2310,10 +2293,7 @@ export function buildThreadbearTools(
           markNoted('deadEnd', events);
           throw new Error(deadEndNudge(asks ?? []));
         }
-        if (needs !== 'you' && startWentUnanswered(events) && !alreadyNoted('startUnanswered', events, startUnansweredNudged(events))) {
-          markNoted('startUnanswered', events);
-          throw new Error(startUnansweredNudge());
-        }
+        await forkNotes.check(args, needs, asks ?? [], parsed?.next, events);
         const elsewhere = await otherThreadsNote(args, events, needs);
         if (elsewhere) throw new Error(elsewhere);
         await checkJobs(args, needs, events);
@@ -2321,9 +2301,7 @@ export function buildThreadbearTools(
         if (prNote) throw new Error(prNote);
         const projectNote = await projectStepNote(args, needs, parsed?.next, events);
         if (projectNote) throw new Error(projectNote);
-        await checkPlainCard(needs, asks ?? [], parsed?.next, events);
-        const handoff = await longThreadNote(args, asks ?? [], parsed?.next, events);
-        if (handoff) throw new Error(handoff);
+        checkPlainCard(needs, asks ?? [], parsed?.next, events);
         // Asking Mike to Restart to Update means wanting to know when he
         // has, to check the change in the running app: the same as
         // wait_for_app_restart, unless that was already asked for.
@@ -2799,7 +2777,7 @@ export function buildThreadbearTools(
       ? [
           tool(
             'wait_for_app_restart',
-            "Sends you a message in this thread when the user's Threadbear desktop app next restarts onto a new build: after you've landed an app change and asked them to Restart to Update (in the Threadbear menu), so you can check it in the running app. An end_turn ask that mentions Restart to Update does this by itself. `text` is what to send then; by default a line saying it restarted. One per thread: asking again replaces it.",
+            "Sends you a message in this thread when the user's Threadbear Mac app next restarts onto a new build: after you've landed an app change and asked them to Restart to Update (in the Threadbear menu), so you can check it in the running app. An end_turn ask that mentions Restart to Update does this by itself. `text` is what to send then; by default a line saying it restarted. One per thread: asking again replaces it.",
             {
               text: z.string().max(4000).optional().describe('What to send when it restarts, e.g. what to check.'),
               commit: z.string().max(200).optional().describe("A commit the build must have. Default: main's HEAD now."),
@@ -3000,8 +2978,7 @@ export function buildThreadbearTools(
       'create_thread',
       'Starts a new Threadbear thread and sends it a first message straight away; it runs on its own, like the user starting it from the app. Returns the new thread\'s id. Use read_thread later to see how it went.',
       {
-        text: z.string().optional().describe('The first message: a complete brief, since the new thread knows nothing else.'),
-        prompt: z.string().optional().describe('Same as text.'),
+        text: z.string().min(1).describe('The first message: a complete brief, since the new thread knows nothing else.'),
         title: z.string().optional().describe('Title for the sidebar. Default: the first line of text.'),
         folder: z.string().optional().describe("Working folder. Default: this thread's folder. Relative paths are from this thread's folder."),
         pool: z.string().optional().describe("Pool id or title (see list_accounts). The runner picks the pool's login with room for each turn and moves the thread when one runs dry. Default: the folder's pool, else the one with the model's provider, else the last one picked."),
@@ -3013,10 +2990,7 @@ export function buildThreadbearTools(
         runner: z.string().optional().describe('Another of the user\'s machines to start it on: its name, or "main". folder is a path there (~ for its home). Where this machine can\'t, it asks the user first and waits.'),
         nested: z.boolean().optional().describe("false when the new thread isn't part of this thread's work (the user asked for one about something else), so it doesn't sit under this one."),
       },
-      handle(async ({ text: given, prompt, title, folder: f, pool: p, account: acc, model, effort, permissionMode: asked, why, runner, nested }, extra) => {
-        // prompt too, the name agents reach for first (David Clark's fork, 30 Nov 2026).
-        const text = given?.trim() ? given : prompt;
-        if (!text?.trim()) throw new Error('create_thread needs text: the first message, a complete brief for the new thread.');
+      handle(async ({ text, title, folder: f, pool: p, account: acc, model, effort, permissionMode: asked, why, runner, nested }, extra) => {
         // From a thread not in full mode, the new thread gets its mode
         // unless the call says otherwise, and anything above it asks
         // (raising access, above). On another machine too.
@@ -3557,7 +3531,6 @@ export function serverInstructions(selfId: string, o: { one: boolean; bulletRepl
   return (
     `This session is a thread in Threadbear, the app the user runs agent threads in (thread id ${selfId}). ` +
     userLine() +
-    "Don't guess which phone or computer they use (iPhone or Android, Mac or not); ask if it matters. " +
     (guide ? `${guide} ` : '') +
     (patches ? `${patches} ` : '') +
     'These tools manage Threadbear itself: list and read threads, start new ones, message them, rename, snooze, archive, move and delete them, schedule messages for later (once or on a cron), and keep the user\'s projects (groupings above folders with goals, state and notes) up to date. ' +

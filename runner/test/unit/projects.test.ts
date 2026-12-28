@@ -10,12 +10,13 @@ import { projectRouter, type PrimaryLink } from '../../src/handover.ts';
 import { Librarian, librarianMethods, saysNoFit, disclaims, mainCheckout, PICK_CHECKS_PER_LOOK, WAKE_RETRIES, WAKE_HAPPENED_SYSTEM, WAKE_TALK_SYSTEM, WAIT_MET_SYSTEM, SETTLE_MS, CATCH_UP_MS, CATCH_UP_MIN_CHARS, FIRST_MESSAGE_MS, SWEEP_MS, KEYWORDS_SYSTEM, QUESTIONS_SYSTEM, TASKS_FIRST_MS, TASKS_SWEEP_MS, STALE_MS, type LibrarianTasks } from '../../src/librarian.ts';
 import { ProjectTaskStore } from '../../src/project-tasks-store.ts';
 import { buildThreadbearTools } from '../../src/threadbear-mcp.ts';
-import { PROJECT_STEP_NUDGE, LONG_THREAD_NUDGE, SAME_CARD_LONG_THREAD, LONG_THREAD_TOKENS, EMPTY_STOP_NOTE, oneReplyAlreadyWritten, endTurnMessageStands } from '../../src/needs.ts';
+import { PROJECT_STEP_NUDGE } from '../../src/needs.ts';
 import { AGENT_MESSAGE_PREFIX, type Schedule } from '../../src/protocol.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger, type Logger } from '../../src/log.ts';
 import { ErrorCode, RpcError } from '../../src/protocol.ts';
 import { commandFolders } from '../../src/tools.ts';
+import { LONG_THREAD_NUDGE, LONG_THREAD_TOKENS, SAME_CARD_LONG_THREAD } from '../../src/fork-notes.ts';
 import type { GenerateParams, ModelResult } from '../../src/models/index.ts';
 
 // A harness whose runner has projects, with a fake home holding repos.
@@ -1180,16 +1181,6 @@ test('end_turn: a long thread that saved its project state is asked to offer a f
   r = await endTurn({ needs: 'nothing', archive: true });
   assert.equal(r.error, false, r.text);
   assert.ok(!r.text.startsWith(LONG_THREAD_NUDGE), r.text);
-});
-
-// The late end_turn's "Stop here" got the CLI's no-visible-output nudge on a
-// one-reply session, and the agent wrote its whole reply again (1 Dec 2026).
-test('oneReplyAlreadyWritten: says what to do when the CLI asks for visible output', () => {
-  for (const needsYou of [true, false]) {
-    const said = oneReplyAlreadyWritten(needsYou);
-    assert.ok(said.endsWith(EMPTY_STOP_NOTE), said);
-    assert.ok(endTurnMessageStands({ ok: true, text: said }), 'still read as a message that stands');
-  }
 });
 
 // 22 Dec 2026: with nothing left unanswered the note only repeated itself,

@@ -11,13 +11,13 @@ import type { HookInput, McpServerConfig, ModelInfo, Options, PermissionResult, 
 import type { Account, ContextUsage, EffortLevel, ModelChoice, PermissionMode, Question, QueuedAnswers, QueuedCall } from '../../protocol.ts';
 import { isEffortLevel } from '../../protocol.ts';
 import fs from 'node:fs';
-import type { AdapterOutput, AgentAdapter, AgentSession, CachePing, RewindRequest, RewindResult, SessionSink, StartSessionOptions, UserInput } from '../types.ts';
+import type { AdapterOutput, AgentAdapter, AgentSession, RewindRequest, RewindResult, SessionSink, StartSessionOptions, UserInput } from '../types.ts';
 import { MODEL_LIST_TIMEOUT_MS, RewindRefusedError } from '../types.ts';
 import type { SlashCommand } from '../../slash-commands.ts';
 import { frontmatter } from '../../claude-trust.ts';
 import { cutPointBefore, sessionTranscriptPath } from '../../transcripts.ts';
 import type { Logger } from '../../log.ts';
-import { ClaudeNormalizer, fileContext, parseClaudeUsage, USAGE_LIMIT_TEXT } from './normalize.ts';
+import { ClaudeNormalizer, fileContext, parseClaudeUsage } from './normalize.ts';
 import { cliBinaryKey, groupSpawner, type ProcessRegistry } from '../../proc.ts';
 import { prepareImageForModel } from '../../media.ts';
 import { placePictures } from '../../pictures.ts';
@@ -26,9 +26,14 @@ import { agentPath, agentPaths, codeWriteNote, codeWriteReason, inPatchFolder, P
 import { exposure, sessionExposed } from '../../patch-exposure.ts';
 import { linkedWords, shellTargetsBound, type Bound } from '../../command-targets.ts';
 import path from 'node:path';
+// David Clark's fork: its names on lines of their own, apart from Mike's lists
+// (the cache ping, and the hook after a taken end_turn: fork-notes.ts).
+import type { CachePing } from '../types.ts';
+import { USAGE_LIMIT_TEXT } from './normalize.ts';
+import { AFTER_END_TURN } from '../../fork-notes.ts';
 import { RUNNER_VERSION } from '../../config.ts';
 import { stripModelSuffix } from '../../accounts.ts';
-import { END_TURN_FULL_NAME, END_TURN_NUDGE, endTurnMessageStands, endTurnWantsReply, needsFromTool, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, AFTER_END_TURN, missingLinksNudge, owedReplyAfterCompact, replyAsks, replyAsksNudge, WakeRead } from '../../needs.ts';
+import { END_TURN_FULL_NAME, END_TURN_NUDGE, endTurnMessageStands, endTurnWantsReply, needsFromTool, ONE_REPLY_END_TURN_NUDGE, ONE_REPLY_WRITE_NUDGE, missingLinksNudge, owedReplyAfterCompact, replyAsks, replyAsksNudge, WakeRead } from '../../needs.ts';
 import { findServerArgProblem } from '../../tool-args.ts';
 import { missingFileLinks } from '../../highlights.ts';
 import { shareClaudeHome } from '../../claude-home-share.ts';
