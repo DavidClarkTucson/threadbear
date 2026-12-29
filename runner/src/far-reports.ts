@@ -50,6 +50,11 @@ type Rec = {
   activity?: string;
   changedAt?: number;
   nextAt?: number;
+  // The `activity` its messages were last read at with it quiet and nothing
+  // left to pass on, and when: until that moves they aren't read again,
+  // but for one look every REREAD_MS.
+  readActivity?: string;
+  readAt?: number;
   // The newest turn passed on, and a hash of the reply that went with each
   // of the last few: if a turn's rows change later (its last reply reached
   // the backend late, even with the next turn's) the new reply follows.
@@ -98,6 +103,12 @@ const HOLDS_KEPT = 200;
 // A thread quiet this long is looked at every five minutes, not every tick.
 const HOT_MS = 30 * 60_000;
 const COLD_MS = 5 * 60_000;
+// Its row says when anything last happened there, so a quiet thread's
+// messages (up to ROWS each look) are read again only when that moves.
+// Reading them every five minutes for a month cost 2 MB of Convex I/O a day
+// for each finished thread (36 MB on 28 Dec 2026). Once in this long
+// anyway, for a reply that reached the backend hours after its row.
+const REREAD_MS = 6 * 3600_000;
 // Gone from the backend, or quiet, this long and it's forgotten; a starter
 // gone from here (deleted) a day.
 const FORGET_MS = 30 * 24 * 3600_000;
@@ -322,7 +333,14 @@ export class FarReports {
     // gone a day was deleted.
     if (this.deps.has(rec.starter)) rec.starterAt = now;
     else return now - (rec.starterAt ?? rec.at) <= STARTER_GONE_MS;
+    const settled = !running && !rec.pending && quiet >= HOT_MS && row.lastActivityAt !== undefined;
+    if (settled && rec.readActivity === row.lastActivityAt && now - (rec.readAt ?? 0) < REREAD_MS) return true;
     const rows = await this.deps.rows(rec.threadId);
+    const noteRead = () => {
+      if (!settled) return;
+      rec.readActivity = row.lastActivityAt;
+      rec.readAt = now;
+    };
     const turns = turnsOf(rows);
     // While it runs, its newest turn isn't done.
     const done = running ? turns.slice(0, -1) : turns;
@@ -336,6 +354,7 @@ export class FarReports {
     const todo = [...changed, ...done.slice(from + 1)];
     if (!todo.length) {
       rec.pending = undefined;
+      noteRead();
       return true;
     }
     let allRead: boolean | undefined;

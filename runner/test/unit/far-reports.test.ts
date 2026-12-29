@@ -35,6 +35,7 @@ function fake(dir = tmpDir('far-reports')) {
     active: true,
     now: START,
     rowReads: 0,
+    messageReads: 0,
     failDeliver: false,
     page: 200,
     pagesRead: 0,
@@ -48,7 +49,10 @@ function fake(dir = tmpDir('far-reports')) {
         return s.row;
       },
       // The newest page has no notes, as the backend's (relay.ts, notes).
-      rows: async () => s.rows.filter((r) => r.role !== 'note'),
+      rows: async () => {
+        s.messageReads++;
+        return s.rows.filter((r) => r.role !== 'note');
+      },
       rowsAfter: async (_id, after) => {
         s.pagesRead++;
         // Rows the backend let go between the two reads.
@@ -308,6 +312,51 @@ test('kept across a restart, waits for a starter not here yet, and a quiet threa
   f.s.here.clear();
   await f.tick(fr, 25 * 60 * MIN);
   assert.deepEqual(fr.watching(), []);
+});
+
+test("a quiet thread's messages are read again only when something happened there, or hours on", async () => {
+  const f = fake();
+  let fr = f.make();
+  fr.add({ threadId: 'fa01', runnerName: 'Cloud', starter: 'starter1', by: 'full' });
+  f.set('idle', '2026-11-20T10:00:00Z', turn(1, ['Done.']));
+  await f.tick(fr);
+  await f.tick(fr);
+  assert.equal(f.sent.length, 1);
+  await f.tick(fr, 31 * MIN);
+  const read = f.s.messageReads;
+  const looked = f.s.rowReads;
+  for (let i = 0; i < 12; i++) await f.tick(fr, 5 * MIN);
+  assert.equal(f.s.rowReads, looked + 12, 'its row is still looked at');
+  assert.equal(f.s.messageReads, read, 'its messages are not');
+  // A restart doesn't read them again.
+  fr = f.make();
+  await f.tick(fr, 5 * MIN);
+  assert.equal(f.s.messageReads, read);
+  // A new turn there is passed on as before.
+  f.set('idle', '2026-11-20T11:40:00Z', [...f.s.rows, ...turn(2, ['More.'])]);
+  await f.tick(fr, 5 * MIN);
+  await f.tick(fr);
+  assert.equal(f.sent.length, 2);
+  assert.match(f.sent[1]!.text, /More\.$/);
+  // One that started and is still running is read on every look.
+  await f.tick(fr, 31 * MIN);
+  await f.tick(fr, 5 * MIN);
+  const quiet = f.s.messageReads;
+  f.set('running', '2026-11-20T12:30:00Z', f.s.rows);
+  await f.tick(fr, 5 * MIN);
+  await f.tick(fr);
+  assert.equal(f.s.messageReads, quiet + 2);
+  // Its reply reached the backend hours late, with nothing else to say so.
+  f.set('idle', '2026-11-20T12:31:00Z', f.s.rows);
+  await f.tick(fr);
+  await f.tick(fr, 31 * MIN);
+  f.s.rows = [...f.s.rows, ...turn(3, ['Late.'])];
+  await f.tick(fr, 5 * MIN);
+  assert.equal(f.sent.length, 2);
+  await f.tick(fr, 6 * 60 * MIN);
+  await f.tick(fr);
+  assert.equal(f.sent.length, 3);
+  assert.match(f.sent[2]!.text, /Late\.$/);
 });
 
 test("a thread already watched keeps its starter, and one gone a month is forgotten", async () => {
