@@ -9,14 +9,18 @@ struct BottomToasts: View {
     /// clear of the reply composer bar at the bottom. Handed in, as nothing the
     /// toasts read says when that changes.
     var overComposer = false
+    /// Over the Inbox's bar, which the stack they're on isn't told of.
+    var overBar = false
+
+    private var room: CGFloat { overComposer ? 68 : overBar ? 12 + InboxActionBar.room : 12 }
 
     var body: some View {
         VStack(spacing: 8) {
             UndoToast()
             ConnectionToast()
         }
-        .padding(.bottom, overComposer ? 68 : 12)
-        .animation(Juice.reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.28), value: overComposer)
+        .padding(.bottom, room)
+        .animation(Juice.reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.28), value: room)
     }
 }
 

@@ -114,11 +114,15 @@ struct InboxView: View {
                 root
                     .toolbar(.hidden, for: .navigationBar)
                     .modifier(InboxTasksHost(store: tasks, sheets: taskSheets, showsNote: !beside))
+                    // On the list's own page, for the list to end above it. On the
+                    // stack the list wasn't told, and Archived, its last heading,
+                    // stopped under the bar (29 Dec 2026). Pages opened go over it.
+                    .safeAreaInset(edge: .bottom, spacing: 0) { if !beside && showsBar { actionBar } }
             }
-            .overlay(alignment: .bottom) { if !beside { BottomToasts(overComposer: path.last?.draft != nil) } }
-            // Reserve space for the last row and keep Undo above the bar.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !beside && path.isEmpty && page == nil && !searchFocused && !isSearching { actionBar }
+            .overlay(alignment: .bottom) {
+                if !beside {
+                    BottomToasts(overComposer: path.last?.draft != nil, overBar: showsBar && path.isEmpty && page == nil)
+                }
             }
         }
         .background {
@@ -139,6 +143,9 @@ struct InboxView: View {
         .environment(\.isFirstBesideList, beside && page == nil && path.first?.page == nil && threads(in: path).count == 1)
     }
 
+    /// Out of the way while searching.
+    private var showsBar: Bool { !searchFocused && !isSearching }
+
     private var actionBar: some View {
         InboxActionBar(
             tasks: { show(.tasks) },
@@ -157,7 +164,7 @@ struct InboxView: View {
             .overlay(alignment: .bottom) { TaskEditNote(store: tasks).padding(.bottom, 12) }
             .overlay(alignment: .bottom) { BottomToasts() }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !searchFocused && !isSearching { actionBar }
+                if showsBar { actionBar }
             }
     }
 
