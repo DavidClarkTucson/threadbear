@@ -1857,7 +1857,7 @@ export class Runner {
   ownCopies?: Pick<CloudFolders, 'copyAt' | 'restore' | 'leave'>;
   // Threads deleted there whose copy hasn't been looked at yet: whether the
   // CLI has let go, and where each went (delete's `movedTo`).
-  deletedInCopy = new Map<ThreadState, { ended: boolean; movedTo?: string }>();
+  deletedInCopy = new Map<ThreadState, { stopped: boolean; movedTo?: string }>();
   formatLoginNotice(accountId: string, provider: Provider, pooled = false): string {
     const where = this.ownName ?? this.cfg.sync.name ?? this.cfg.sync.runnerId ?? 'this runner';
     const lead = `${MISSING_LOGIN_PREFIX}${where}.`;
@@ -6582,10 +6582,10 @@ export class Runner {
         .then(() => this.cleanUpWorktree(st, true))
         .catch((e: unknown) => this.log.error('worktree cleanup failed', { threadId, error: String(e) }));
     } else if (this.ownCopies) {
-      const its = { ended: false, ...(movedTo ? { movedTo } : {}) };
+      const its = { stopped: false, ...(movedTo ? { movedTo } : {}) };
       this.deletedInCopy.set(st, its);
       void Promise.allSettled([ended, rt.closing, rt.cleaning, rt.preparing]).then(() => {
-        its.ended = true;
+        its.stopped = true;
         this.leaveDeletedCopy(st);
       });
     }

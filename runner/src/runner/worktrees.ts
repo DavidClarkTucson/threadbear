@@ -124,7 +124,7 @@ export const worktreesPart = {
   // (archiveWhenGone, which comes here as each hook and action ends).
   leaveDeletedCopy(this: Runner, st: ThreadState): void {
     const its = this.deletedInCopy.get(st);
-    if (!its?.ended || st.rt.hooksRunning || st.rt.runningActions?.size) return;
+    if (!its?.stopped || st.rt.hooksRunning || st.rt.runningActions?.size) return;
     this.deletedInCopy.delete(st);
     void this.leaveCopy(st, its.movedTo);
   },
