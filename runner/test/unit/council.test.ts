@@ -1816,6 +1816,99 @@ async function draining(cfg: Record<string, unknown> = {}, cwd?: string) {
   return { h, id, handed, ask };
 }
 
+// A council in a repo up to its script, whose thread has a turn of its own
+// going (a scheduled message woke its agent) as the runner hands over.
+async function scripting(keepSeat = true) {
+  const h = setup({ grok: true });
+  const id = await asker(h, repo());
+  const c = await council(h, id);
+  for (const s of c.seats) reply(h, s.threadId, ANSWER(s.letter));
+  await tick();
+  reply(h, c.picker!.threadId, PICK);
+  await tick();
+  assert.equal(c.phase, 'script');
+  h.runner.sendTo(h.runner.threads.get(id)!, 'Carry on building.', [], { origin: 'schedule', queue: true });
+  await tick();
+  assert.ok(h.runner.threads.get(id)!.rt.turn, 'its agent is at work');
+  const seat = c.seats[1].threadId!;
+  const handed: string[] = [];
+  const drain = () => h.runner.beginDrain(keepSeat ? [id, seat] : [id], { onHandedOver: (x) => handed.push(x) });
+  return { h, id, c, seat, handed, drain };
+}
+
+test('council: a stage that ends on a runner handing over waits for the next one, with its time kept', async () => {
+  const { h, id, c, seat, handed, drain } = await scripting();
+  await drain();
+  const left = Date.parse(c.deadline) - h.clock.now();
+  const capLeft = Date.parse(c.capAt!) - h.clock.now();
+  reply(h, seat, SCRIPT);
+  await until("the seat's handover", () => handed.includes(seat));
+  // This runner can start no thread. It once took that for no login having
+  // room, and ended the council there (29 Dec 2026).
+  assert.equal(c.phase, 'script', c.why);
+  assert.ok(c.seats.every((s) => !s.attacks), 'nobody was asked for anything');
+  const waits = () => h.said(id).filter((n) => /^Council · waiting: Threadbear is updating/.test(n)).length;
+  assert.equal(waits(), 1, 'and the thread says so');
+  // Its agent works on for longer than the council had left.
+  h.clock.advance(90 * 60_000);
+  await tick();
+  assert.equal(c.phase, 'script', c.why);
+  assert.equal(waits(), 1, 'once');
+
+  const next = nextRunner(h, [id]);
+  reply(h, id, 'Built.');
+  await until('the handover', () => handed.includes(id));
+  next.runner.adopt(id);
+  next.runner.reconcileWaits();
+  const rec = next.runner.threads.get(id)!.rec;
+  assert.equal(Date.parse(rec.council!.deadline) - h.clock.now(), left, 'the stage has the time it had');
+  assert.equal(Date.parse(rec.council!.capAt!) - h.clock.now(), capLeft);
+  await until('the measurement to start', () => rec.council!.phase === 'measure');
+  assert.equal(rec.council!.held, undefined);
+  const e = rec.council!.evidence![0];
+  assert.equal(e.state, 'measuring');
+  assert.equal(fs.readFileSync(path.join(next.runner.threads.get(e.threadId!)!.rec.cwd, evidenceFiles(1).script), 'utf8'), 'set -e\necho "phone_ms=41"\n', 'the script it wrote');
+  await tick();
+  assert.equal(next.runner.get(id).waitState, 'onThreads');
+  assert.ok(Date.parse(rec.snoozedUntil!) > Date.parse(rec.council!.deadline), 'it sleeps until past the new deadline');
+  next.runner.stopCouncil(next.runner.threads.get(id)!, 'test');
+});
+
+test("council: a handover that begins while a measurement's copy is made leaves the script for the next runner to run", async () => {
+  const { h, id, c, seat, handed, drain } = await scripting(false);
+  reply(h, seat, SCRIPT);
+  await until('the copy to begin', () => Boolean(h.runner.councilRuns.get(id)?.starting));
+  await drain();
+  await until('the copy to be dropped', () => !h.runner.councilRuns.get(id)?.starting);
+  await tick();
+  assert.deepEqual([c.phase, c.evidence![0].state, c.evidence![0].why], ['script', 'ready', undefined]);
+  const next = nextRunner(h, [id]);
+  reply(h, id, 'Built.');
+  await until('the handover', () => handed.includes(id));
+  next.runner.adopt(id);
+  next.runner.reconcileWaits();
+  const rec = next.runner.threads.get(id)!.rec;
+  await until('the measurement to start', () => rec.council!.phase === 'measure');
+  next.runner.stopCouncil(next.runner.threads.get(id)!, 'test');
+});
+
+test('council: finished early while its runner hands over, the chair still starts at once on the next one', async () => {
+  const { h, id, c, seat, handed, drain } = await scripting();
+  await drain();
+  h.clock.advance(60_000);
+  assert.ok(finishCouncilEarly(c, new Date(h.clock.now()).toISOString()));
+  h.clock.advance(60_000);
+  reply(h, seat, SCRIPT);
+  reply(h, id, 'Built.');
+  await until('the handover', () => handed.includes(id) && handed.includes(seat));
+  const next = nextRunner(h, []);
+  next.runner.reconcileWaits();
+  await tick();
+  const rec = next.runner.threads.get(id)!.rec;
+  assert.equal(rec.council!.phase, 'chair', 'not given back the time it was cut short by');
+  next.runner.stopCouncil(next.runner.threads.get(id)!, 'test');
+});
+
 test('council: asked while the runner hands over, it is queued, crosses with the thread and starts there once', async () => {
   const { h, id, handed, ask } = await draining();
   const r = await ask();

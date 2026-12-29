@@ -57,7 +57,7 @@ import {
   COUNCIL_REPLACE_MS, COUNCIL_ROUND_MS, COUNCIL_SCRIPT_MS, COUNCIL_SEATS, COUNCIL_USAGE, FRESH_EYES_SYSTEM, COUNCIL_ASKED_REASON, COUNCIL_OWN_LIMIT,
   askedNotice, askedQuestion, askedStarted, COUNCIL_STARTING, councilAskAction, ownCouncilRefusal,
   addCouncilFact, attackBrief, beginAttack, beginEvidence, chairBrief, closeCouncilWork, councilAnswer, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilTakesFacts,
-  councilThreads, councilTookMs, councilWorked, cutOffWhy, finishCouncilEarly,
+  councilThreads, councilTookMs, councilWorked, cutOffWhy, finishCouncilEarly, holdCouncil, resumeCouncil,
   bestReply, councilWants, councilWorkers, evidenceFiles, freshEyesPrompt, joinNames, measureBrief, moveCouncil, SCRIPT_CHARS, nextCouncilStep, noteAsked, parseCouncilCommand, pickBrief, pickSeats, scriptBrief,
   seatBrief, seatLetter, seatName, settleGone, settleReply,
   type CouncilChair, type CouncilCost, type CouncilEvidence, type CouncilFreshEyes, type CouncilRecord, type CouncilSeat, type CouncilSeatPick, type CouncilStep, type CouncilWorker, type QueuedCouncil,
@@ -74,6 +74,10 @@ export type CouncilRun = { timer?: TimerHandle; starting?: true; busy?: true; fr
 // deadline's timer ends the council first, and this is only what it wakes
 // by if that never fires.
 const PARK_SLACK_MS = 10 * 60_000;
+
+// The least a held council's timer waits before it looks again: it is there
+// to stop what still works here once the thread has gone (armCouncilTimer).
+const HELD_LOOK_MS = 60_000;
 // A copy this young is never swept at a start: the runner that made it may
 // still be handing over, with its council's thread not here yet.
 const SWEEP_SPARES_MS = 6 * 60 * 60_000;
@@ -853,7 +857,7 @@ export const councilPart = {
         return;
       }
       this.reconcileCouncilSafely(id);
-    }, Math.max(0, Date.parse(c.deadline) - this.clock.now()) + 250);
+    }, (c.held ? Math.max(HELD_LOOK_MS, Date.parse(c.deadline) - Date.parse(c.held.at)) : Math.max(0, Date.parse(c.deadline) - this.clock.now())) + 250);
   },
 
   reconcileCouncilSafely(this: Runner, threadId: string): void {
@@ -945,6 +949,15 @@ export const councilPart = {
       return;
     }
     if (rec.archivedAt) return this.stopCouncil(st, 'this thread was archived');
+    if (this.councilRestarting(st)) return this.holdCouncilHere(st);
+    if (c.held) {
+      const parked = this.parkedOnCouncil(rec);
+      resumeCouncil(c, this.isoNow());
+      this.markDirty(st);
+      this.armCouncilTimer(st);
+      if (parked) this.parkOnCouncil(st);
+      run = this.councilRuns.get(rec.id);
+    }
     // Started on a runner that has gone (a new release, a restart): it
     // carries on here, with its deadline's timer set again and the
     // fresh-eyes call made again if it was out.
@@ -959,6 +972,25 @@ export const councilPart = {
     } finally {
       delete run.busy;
     }
+  },
+
+  // This runner is handing over, and still has the asking thread (its agent
+  // is mid-turn, say). It can start no thread and send none a message, so a
+  // stage that ended here went on to fail at every step after it, and the
+  // council ended as if no login had room (29 Dec 2026). The record stays as
+  // it is, its clock stopped, and the next runner reads what came back from
+  // the seats' own threads.
+  holdCouncilHere(this: Runner, st: ThreadState): void {
+    const c = st.rec.council;
+    if (!c || !councilRunning(c)) return;
+    if (holdCouncil(c, this.isoNow())) this.markDirty(st);
+    if (!this.councilRuns.get(st.rec.id)?.timer) this.armCouncilTimer(st);
+    // Said once there is something it would have gone on to.
+    const busy = councilWorkers(c).some((w) => this.threads.get(w.threadId)?.rt.turn);
+    if (!this.draining || busy || c.held!.said || !(st.rt.turn || st.rt.tasks.length)) return;
+    c.held!.said = true;
+    this.markDirty(st);
+    this.emit(st, { type: 'system.note', text: "Council · waiting: Threadbear is updating, and the council carries on by itself once this thread's own work is done and it has moved to the new version. It loses no time by it. /council stop ends it." });
   },
 
   stepCouncil(this: Runner, st: ThreadState, ended?: CouncilTurnEnd): void {
@@ -1093,7 +1125,9 @@ export const councilPart = {
     if (!run || run.starting) return;
     run.starting = true;
     const root = folderCopiesRoot(this.cfg.home);
-    const still = () => !st.rt.deleted && rec.council === c && c.phase === 'script' && e.state === 'ready' && !c.finished;
+    // A handover that began meanwhile leaves the script ready, for the next
+    // runner to run.
+    const still = () => !st.rt.deleted && !this.councilRestarting(st) && rec.council === c && c.phase === 'script' && e.state === 'ready' && !c.finished;
     let made: FolderCopyResult | undefined;
     try {
       const script = this.councilScript(rec.id, e);
