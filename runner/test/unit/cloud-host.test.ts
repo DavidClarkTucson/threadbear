@@ -833,7 +833,7 @@ test('only the owner says which release, only a whole commit, and a deletion win
   await s.offer();
 });
 
-test('its disk keeps the release it runs and the one to go back to', (t) => {
+test('its disk keeps the release it runs and the one to go back to', { skip: process.platform === 'win32' && 'its script only runs on Linux' }, (t) => {
   const script = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'scripts', 'fly-runner.sh'), 'utf8');
   const step = /^release=[\s\S]*?^fi$/m.exec(script)![0];
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-fly-data-'));
