@@ -3,12 +3,13 @@
 // that are on, Issues (a key you paste) and Film diary (your browser). The
 // runner's own rules and words (runner/src/plugin-sign-ins.ts), as far as the
 // app can meet them. A key is looked at and let go: nothing here keeps one.
+// With TB_MOCK_PLUGIN_APP_PANELS too, Issues has a panel in no thread as well.
 const TALK = 'Talk to this site, and send it whatever the plugin reads:';
 const notAKey = "That doesn't look like a key: it should be one line of plain characters.";
 
 /** Both plugins' files, as pluginsDemo has the rest. */
-export function signInFiles(reach) {
-  return {
+export function signInFiles(reach, appPanels) {
+  const files = {
     issues: {
       name: 'issues', title: 'Issues', version: '1.1.0', description: 'The issues given to you, beside the thread',
       adds: [{ id: 'mine', kind: 'panel', title: 'Issues', detail: 'reads by itself, at most every 5 minutes' }],
@@ -34,7 +35,13 @@ export function signInFiles(reach) {
       page: { icon: 'book', color: 'teal', about: 'Your last few films beside the thread.' },
     },
   };
+  if (appPanels) {
+    files.issues.adds.push({ id: 'board', kind: 'panel', title: 'All issues', icon: 'checklist', detail: 'reads by itself, at most every 5 minutes, beside every thread' });
+    files.issues.reach.push(reach('appPanel', 'Show “All issues” on the right of every thread, and with none open'));
+  }
+  return files;
 }
+export const signInAppPanels = { issues: [{ id: 'board', kind: 'list', title: 'All issues', icon: 'checklist', says: {} }] };
 
 const ASKS = {
   issues: { name: 'tracker', title: 'Tracker', hosts: ['api.tracker.example'], how: 'key', at: 'https://tracker.example/settings/keys', key: 'signIn:tracker' },
@@ -47,6 +54,7 @@ const PANELS = {
       { title: 'Uploads stop at 99%', detail: 'WEB-12 · today', trailing: '2h', tone: 'attention', url: 'https://tracker.example/WEB-12' },
       { title: 'New empty states', detail: 'WEB-9 · this week', trailing: '1d', url: 'https://tracker.example/WEB-9' },
     ],
+    board: [{ title: 'Uploads stop at 99%', detail: 'WEB-12 · Sam' }, { title: 'New empty states', detail: 'WEB-9 · Alex' }, { title: 'Dates are a day out', detail: 'WEB-7 · nobody yet' }],
     without: [],
   },
   // What it reads of its own shows with nobody signed in, so its card is over a row.
@@ -68,7 +76,7 @@ export function pluginSignIns({ added, changed, badParams, busy }) {
   const now = (id) => states.get(id) ?? { state: 'out' };
   const set = (id, state) => {
     states.set(id, state);
-    changed();
+    changed(id);
   };
   const isOn = (id) => added().some((a) => a.id === id && a.enabled && a.mine);
   const view = (id) => {
@@ -94,6 +102,11 @@ export function pluginSignIns({ added, changed, badParams, busy }) {
       if (read(id)) return { items: panel.items };
       const signIn = [view(id)];
       return panel.without.length ? { items: panel.without, signIn } : { note: 'Sign in to fill this.', signIn };
+    },
+    /** `plugins.readPanel` for Issues's in no thread: nothing for any other. */
+    readPanel(key) {
+      if (key !== 'plugin.issues.board') return {};
+      return read('issues') ? { items: PANELS.issues.board } : { items: [], error: 'Sign in to fill this.', signIn: [view('issues')] };
     },
     panels: () => Object.entries(PANELS).map(([id, { title, icon, id: panel }]) => ({ id: panel, title, kind: 'list', icon, patch: `plugin:${id}` })),
     request(method, p) {

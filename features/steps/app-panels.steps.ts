@@ -6,7 +6,7 @@ import { Given, Then, When } from '@cucumber/cucumber';
 import type { Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
-type AppPanel = { title: string; open: boolean; showing: boolean; shows: 'start' | 'reading' | 'page' | 'rows' | 'note'; line: string | null; rows: string[]; start: string[] | null };
+type AppPanel = { title: string; open: boolean; showing: boolean; shows: 'start' | 'reading' | 'page' | 'rows' | 'signIn' | 'note'; signIn: { says: string; about: string | null }[] | null; line: string | null; rows: string[]; start: string[] | null };
 type Button = { title: string; badge?: number | null; says?: string };
 type PageInfo = { key: string; title?: string; hidden?: boolean; loading?: boolean; loads?: number };
 
@@ -82,6 +82,14 @@ Then('the app-wide panel {string} has the line {string}', async function (this: 
 
 Then('the app-wide panel {string} has no line over it', async function (this: ThreadbearWorld, title: string) {
   await shown(this, title, 'with no line', (p) => p.line === null);
+});
+
+Then('the app-wide panel {string} asks {string} for {string}', async function (this: ThreadbearWorld, title: string, says: string, about: string) {
+  await shown(this, title, `asking "${says}"`, (p) => p.shows === 'signIn' && p.signIn?.length === 1 && p.signIn[0]!.says === says && p.signIn[0]!.about === about);
+});
+
+Then('the app-wide panel {string} asks for no sign-in', async function (this: ThreadbearWorld, title: string) {
+  await shown(this, title, 'with no card', (p) => p.signIn === null);
 });
 
 Given("the app-wide panel {string} next says it's {int} minutes old, with {string}", async function (this: ThreadbearWorld, title: string, minutes: number, error: string) {

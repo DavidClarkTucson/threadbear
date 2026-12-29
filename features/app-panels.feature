@@ -123,6 +123,18 @@ Feature: A plugin's panel that's in no thread
     Given the app-wide panel "Server health" is back on the list
     Then the app-wide panel "Server health" is closed
 
+  @plugins.panels @plugins.signin @plugins @plugin-app-panels @plugin-sign-ins
+  Scenario: One that reads an account of mine asks me to sign in right there, with no thread open
+    When I start a new thread
+    And I click "All issues" in the right rail
+    Then the app-wide panel "All issues" asks "Sign in to Tracker" for "Issues needs a key of yours. It's sent only to api.tracker.example."
+    When I press "Paste your key for Tracker" on the sign-in card
+    And I paste "key-mock-1234" into the sign-in sheet
+    And I press "Sign in to Tracker" on the sign-in sheet
+    Then the app-wide panel "All issues" shows "Uploads stop at 99% | New empty states | Dates are a day out"
+    And the app-wide panel "All issues" asks for no sign-in
+    And nothing the app says has "mock-1234" in it
+
   @plugins.panels @plugins
   Scenario: With no such panel there's no rail when no thread is open
     When I start a new thread

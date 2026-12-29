@@ -16,6 +16,8 @@ const page = (d: unknown): Page | undefined => (d as { sidebar?: { plugins?: Pag
 const cards = (d: unknown): Card[] => page(d)?.signIns ?? [];
 const sheet = (d: unknown): Sheet | null => page(d)?.signInSheet ?? null;
 const panelCards = (d: Dump): Card[] | undefined => (pane(d) as { signIn?: Card[] } | undefined)?.signIn;
+// One in no thread is in the dump on its own (app-panels.steps.ts).
+const appCards = (d: unknown): Card[] => (d as { appPanels?: { showing: boolean; signIn: Card[] | null }[] }).appPanels?.flatMap((p) => (p.showing ? (p.signIn ?? []) : [])) ?? [];
 const settled = (x: Card): boolean => !x.busy;
 const labels = async (world: ThreadbearWorld) => JSON.parse(await world.app.do({ cmd: 'labels' })) as { label: string }[];
 // `labels` cuts each at 80 characters, which some of these tooltips are past.
@@ -36,7 +38,7 @@ async function press(world: ThreadbearWorld, tip: string): Promise<void> {
 
 When('I press {string} on the sign-in card', async function (this: ThreadbearWorld, tip: string) {
   await this.until('the card ready', (d) => {
-    const all = [...cards(d), ...(panelCards(d) ?? [])];
+    const all = [...cards(d), ...(panelCards(d) ?? []), ...appCards(d)];
     return all.length > 0 && all.every(settled) && sheet(d) === null;
   });
   await press(this, tip);

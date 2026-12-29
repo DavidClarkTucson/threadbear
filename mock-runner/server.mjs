@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { reviewDraft, reviewReply, sameDraft } from '../runner/src/reviews.ts';
 import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
 import { wellFormedJson } from '../runner/src/well-formed-json.ts';
-import { pluginSignIns, signInFiles } from './plugin-sign-ins.mjs';
+import { pluginSignIns, signInAppPanels, signInFiles } from './plugin-sign-ins.mjs';
 
 // Outgoing JSON must have no lone UTF-16 surrogates (serde_json drops the
 // whole WebSocket message), and text cuts / streaming deltas shouldn't split
@@ -1165,8 +1165,15 @@ const pluginDigest = (name, version) => crypto.createHash('sha256').update(`${na
 const appPage = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>Video numbers</title><style>body{margin:0;padding:20px;font:14px system-ui;background:#1c1c1e;color:#eee}h1{font-size:18px}section{padding:14px;margin:12px 0;border-radius:8px;background:#2c2c2e}b{display:block;font-size:24px}</style><h1>Video numbers</h1>${['Views today|4,218', 'Watch time|311 h', 'New subscribers|86', 'Comments|12', 'Likes|402', 'Shares|57', 'Average watch|4:12', 'Returning viewers|61%'].map((x) => x.split('|')).map(([name, n]) => `<section>${name}<b>${n}</b></section>`).join('')}`)}`;
 const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
 const mockSignIns = process.env.TB_MOCK_PLUGIN_SIGN_INS
-  ? pluginSignIns({ added: () => mockPlugins?.added ?? [], changed: () => broadcast('plugins.updated', {}), badParams: (message) => rpcError(-32602, message), busy: (message) => rpcError(-32020, message) })
+  ? pluginSignIns({ added: () => mockPlugins?.added ?? [], changed: signInChanged, badParams: (message) => rpcError(-32602, message), busy: (message) => rpcError(-32020, message) })
   : null;
+// A panel in no thread is asked for again, as what it said may not be yours now.
+function signInChanged(id) {
+  broadcast('plugins.updated', {});
+  if (!mockPlugins.appPanels[id]) return;
+  mockPlugins.appAgain.add(id);
+  broadcast('plugins.panelsUpdated', { panels: appPanelsNow() });
+}
 function pluginsDemo() {
   const reach = (kind, text, code) => ({ key: `${kind}:${code ?? text}`, kind, text, ...(code ? { code } : {}) });
   const run = (command) => reach('run', 'Run, by itself,', command);
@@ -1333,7 +1340,7 @@ function pluginsDemo() {
       reach: [panel('Server health'), reach('appRun', 'Run by itself every 5 minutes while Threadbear is open, in no project,', 'uptime-check --json')],
     };
   }
-  if (process.env.TB_MOCK_PLUGIN_SIGN_INS) Object.assign(files, signInFiles(reach));
+  if (process.env.TB_MOCK_PLUGIN_SIGN_INS) Object.assign(files, signInFiles(reach, appPanels));
   for (const f of [...Object.values(files), ...Object.values(listed)]) f.digest = pluginDigest(f.name, f.version);
   const allowed = (file, { without = [], versions }) => ({
     allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), versions, runs: versions[0].digest,
@@ -1382,8 +1389,11 @@ function pluginsDemo() {
           { title: 'docs', detail: '0.1 s', trailing: 'up', tone: 'done' }, { title: 'mail', detail: '0.3 s', trailing: 'up', tone: 'done' },
         ] } },
       ],
+      ...(files.issues ? signInAppPanels : {}),
     } : {},
     appStarted: [],
+    // Those whose panels are to be asked for again.
+    appAgain: new Set(),
     appReads: {},
     added: [
       { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
@@ -1451,7 +1461,7 @@ const APP_COMMANDS = { channel: ['node scripts/comments.mjs --waiting', 'node sc
 function appPanelsNow() {
   return mockPlugins.added.filter((a) => a.enabled && a.mine).flatMap((a) => (mockPlugins.appPanels[a.id] ?? []).filter((p) => !p.hidden).map(({ says: _, hidden: __, badge, summary, ...p }) => {
     const waits = p.folder && !mockPlugins.appStarted.includes(a.id);
-    return { ...p, key: `plugin.${a.id}.${p.id}`, plugin: a.id, digest: a.mine.runs, everyMs: 5 * 60_000, ...(waits ? { start: { commands: APP_COMMANDS[a.id] } } : { ...(badge ? { badge } : {}), ...(summary ? { summary } : {}) }) };
+    return { ...p, key: `plugin.${a.id}.${p.id}`, plugin: a.id, digest: a.mine.runs, everyMs: 5 * 60_000, ...(waits ? { start: { commands: APP_COMMANDS[a.id] } } : { ...(badge ? { badge } : {}), ...(summary ? { summary } : {}) }), ...(mockPlugins.appAgain.has(a.id) ? { again: true } : {}) };
   }));
 }
 // The sections in the thread list now: those of a plugin that's on.
@@ -1638,6 +1648,7 @@ async function pluginsRequest(method, p) {
       const reads = (mockPlugins.appReads[on.title] ??= { count: 0, opened: 0 });
       reads.count += 1;
       if (p.opened) reads.opened += 1;
+      mockPlugins.appAgain.delete(on.plugin);
       const panel = mockPlugins.appPanels[on.plugin].find((x) => x.id === on.id);
       const { show, ...says } = panel.says;
       // Nothing to open after all, so it goes from the list.
@@ -1646,7 +1657,7 @@ async function pluginsRequest(method, p) {
         broadcast('plugins.panelsUpdated', { panels: appPanelsNow() });
         return { items: [], ageMs: 0, nextMs: on.everyMs };
       }
-      return { ageMs: 0, nextMs: on.everyMs, ...(on.badge ? { badge: on.badge } : {}), ...(on.summary ? { summary: on.summary } : {}), ...says };
+      return { ageMs: 0, nextMs: on.everyMs, ...(on.badge ? { badge: on.badge } : {}), ...(on.summary ? { summary: on.summary } : {}), ...says, ...mockSignIns?.readPanel(p.key) };
     }
     case 'plugins.startPanel': {
       const on = appPanelsNow().find((x) => x.key === p.key);
