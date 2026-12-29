@@ -127,7 +127,7 @@ list altogether, right-click the list's background or any section heading and
 untick it; a heading's menu starts with **Hide** and its name. The number by
 each section is how much it holds, and **Show All Sections** brings
 them all back. A plugin can add a section of its own, below Running until you
-move it ([Agent plugins](#agent-plugins)). Search still finds threads in a hidden section, the number on
+move it ([Plugins](#plugins)). Search still finds threads in a hidden section, the number on
 the Threads icon still counts a hidden Inbox, and Show Hibernating or Show
 Archived in the Go menu brings that one back until you fold it. While scrolling through a long
 section, its heading pins to the top of the list (click it to fold the section
@@ -4969,7 +4969,10 @@ diffs too, even when your Mac's asleep: its output, its input and diffs go up, a
 the same scrubbing, and are kept 30 days; output from files and commands that
 usually hold secrets stays on your Mac, and so do tool screenshots. Send tool output to Convex in Settings
 (⌘,) > Phone & browser > Full sync, or `tb settings full on|off`, sets it any time, from the
-runner's next start. `tb status` estimates how much of Convex's Free plan you're using and
+runner's next start. The
+[Thread search](#experiments) experiment, once you turn it on yourself, sends whole threads
+and their tool output to that same deployment too, scrubbed the same way, so your other
+computers can search them; threads in a private folder stay out. `tb status` estimates how much of Convex's Free plan you're using and
 warns before you get near its limits. Pictures you paste into
 a message go up as they are, so your website can show them, and nothing can
 scrub a secret out of a picture: `"sync": { "pastedPictures": false }` in
@@ -4978,7 +4981,7 @@ through that deployment on its way to the Mac and is deleted once the Mac has
 it; one you picked and never sent goes after a day. A message from the phone
 waits up to two weeks for its Mac to take it.
 Your name and your GitHub account's picture go up too, for the top of the
-iPhone's Inbox.
+Inbox on your phone.
 A thread you share can be read by anyone with its link, and only that thread.
 Its pictures are included unless you turn off Include pictures. The pictures are uploaded only while it's shared,
 and only real pictures from its own media folder: your attachments, the
