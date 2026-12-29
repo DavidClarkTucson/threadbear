@@ -86,6 +86,12 @@ export function capture() {
 // inside the suite's 5-minute limit per test.
 export const LANDING_PATIENCE_MS = 3 * PATIENCE_MS;
 
+// For a test of several whole landings: `test(name, WHOLE_LANDINGS, fn)`, in
+// place of the suite's 5-minute limit per test. The longest runs about 1,800
+// git commands in a row, which went past 5 minutes beside a landing's check on
+// a fork's Intel Mac and kept its runner off main (21 Dec).
+export const WHOLE_LANDINGS = { timeout: 20 * 60_000 };
+
 export async function until(check: () => boolean, what: string, ms = LANDING_PATIENCE_MS): Promise<void> {
   const end = Date.now() + ms;
   while (!check()) {
