@@ -45,6 +45,11 @@ export const worktreesPart = {
     }
   },
 
+  // Whether it would: as prepareWorktreeNow looks.
+  async givesWorktree(this: Runner, cwd: string): Promise<boolean> {
+    return this.mayWantWorktree(cwd) && Boolean(await findWorktreePatch(cwd, this.panelsRoot, this.patchCache, undefined, this.patchTrust));
+  },
+
   // Before a new thread's first turn: if its repo's patch asks for a
   // worktree, makes one, moves the thread into it and runs the patch's
   // setup there. Anything going wrong is said, and the thread starts
@@ -110,6 +115,44 @@ export const worktreesPart = {
       });
     if (!this.worktreeOp(st, { kind: 'beginCleanup', promise: held }).ok) return undefined;
     return held;
+  },
+
+  // On Cloud, a thread archived or deleted: its own copy of the repo goes,
+  // unless something in it isn't on origin (cloud-folders.ts).
+  async leaveCopy(this: Runner, st: ThreadState, movedTo?: string): Promise<void> {
+    const { rec, rt } = st;
+    const left = await this.ownCopies?.leave(rec.id, rec.cwd).catch((e: unknown) => {
+      this.log.error("could not clear up a thread's copy", { threadId: rec.id, error: String(e) });
+    });
+    if (!left) return;
+    this.log.info(left.kept ? "kept a thread's copy" : "removed a thread's copy", { threadId: rec.id, ...left });
+    if (!rt.deleted) this.emit(st, { type: 'system.note', text: left.kept ? `This thread's copy of the repo at ${left.dir} stays: ${left.kept}.` : `Removed this thread's copy of the repo at ${left.dir}, as origin has everything committed in it. If you bring the thread back, it's made again with your next message.` });
+    // A move says what it leaves behind before it goes (leftBehindByMove).
+    else if (left.kept && !movedTo) this.notice('info', `"${rec.title}" was deleted, but its copy of the repo at ${left.dir} stays: ${left.kept}.`);
+  },
+
+  // Before a turn: one that went with an archive is made again where it was.
+  // A failure fails the turn, which says why.
+  async restoreCopy(this: Runner, st: ThreadState, turnId: string): Promise<void> {
+    const { rec, rt } = st;
+    const back = await this.ownCopies?.restore(rec.cwd);
+    if (!back || rt.deleted) return;
+    if (!isDirectory(rec.cwd)) {
+      // Its part of the repo isn't on that branch, and its session is kept by
+      // folder, as in leaveMissingFolder.
+      const from = rec.cwd;
+      if (rec.sessionUsed) {
+        if (this.adapters[rec.provider]?.movesFolders) rec.moved ??= { fromCwd: from };
+        else rec.handoff ??= { fromCwd: from, fromAccountId: rec.accountId };
+      }
+      rec.cwd = back.dir;
+      rec.cwdAt = rec.updatedAt = this.isoNow();
+      this.tellActivity({ kind: 'moved', threadId: rec.id, from, to: rec.cwd });
+    }
+    const on = back.branch ? `, on ${back.branch} as origin has it now` : '';
+    this.emit(st, { type: 'system.note', text: `Made this thread's copy of the repo again at ${back.dir}${on}.` }, turnId);
+    rec.agentNotice = movedNotice(rec.agentNotice, `[Threadbear] Your copy of the repo was removed while this thread was archived, and has just been made again at ${back.dir}${on}. Everything committed was on origin first. Files git ignores (installed dependencies, builds, local settings) are gone, so set up again what you need. You're in ${rec.cwd}.`);
+    this.markDirty(st);
   },
 
   // Moves the thread's in-memory worktree operation state (worktree-runtime.ts):

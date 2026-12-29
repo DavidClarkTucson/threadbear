@@ -1261,7 +1261,12 @@ async function main(): Promise<void> {
     folders: () => runner.list(['inbox', 'snoozed']).map((t) => ({ cwd: t.cwd, busy: t.status === 'running' || t.status === 'starting' || t.status === 'waiting' })),
     now: () => Date.now(),
     gitHubLogin: () => gitHub.login(),
+    worktrees: (dir) => runner.givesWorktree(dir),
+    file: path.join(cfg.home, 'cloud-copies.json'),
+    // One on disk only is still with the runner this one took over from.
+    thread: (id) => runner.has(id) ? (runner.get(id).archivedAt ? 'archived' : 'open') : runner.hasThreadOnDisk(id) ? 'open' : undefined,
   }) : undefined;
+  runner.ownCopies = cloudFolders;
   const cloudArrivals = cloudMachineId ? new CloudArrivals({
     file: path.join(cfg.home, 'cloud-arrivals.json'),
     has: (id) => runner.has(id),
@@ -3090,6 +3095,9 @@ async function main(): Promise<void> {
   const stopBorrowSweep = cfg.home === defaultHome()
     ? ((stops) => () => stops.forEach((stop) => stop()))([startBorrowSweep(runner, log), startArchivedWorktreeSweep(runner, log), buildCacheCleaner.start()])
     : () => {};
+  // Once what this one took over has settled, and well before Cloud sleeps.
+  const copySweep = cloudFolders && setTimeout(() => void cloudFolders.sweep().catch((e: unknown) => log.warn("could not clear up threads' copies", { error: String(e) })), 60_000);
+  copySweep?.unref();
   const cancelMarkGood = markGoodLater(cfg.home, RELEASE.release, log, process.env, () => {
     restarter.proven();
     updater.start();

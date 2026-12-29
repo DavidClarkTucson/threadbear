@@ -85,7 +85,7 @@ test('it starts on Cloud with its repo, login and words, and the thread here say
   const { newId } = s.runner.threads.get(t.id)!.rec.cloudStart!;
   await s.wait();
   assert.equal(s.adapter.sessions.length, 0, 'no turn here');
-  assert.deepEqual(s.cloud.asked, [{ repo: { origin: 'https://github.com/me/app', subfolder: '', baseBranch: 'main' }, logins: [{ provider: 'claude', email: 'me@example.com' }] }]);
+  assert.deepEqual(s.cloud.asked, [{ id: newId, repo: { origin: 'https://github.com/me/app', subfolder: '', baseBranch: 'main' }, logins: [{ provider: 'claude', email: 'me@example.com' }] }]);
   const there = s.cloud.m.h.runner;
   assert.deepEqual([there.get(newId).accountId, there.get(newId).cwd], ['claude-3', s.READY.state === 'ready' && s.READY.cwd]);
   assert.deepEqual(s.cloud.m.heard(), [['build it']]);

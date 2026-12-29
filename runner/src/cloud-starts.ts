@@ -40,7 +40,7 @@ export type CloudStartsDeps = {
   logins(rec: ThreadRecord): Login[];
   // This Mac's Claude logins sent there, if they're to be.
   shareLogins(runnerId: string): Promise<{ state: string; message?: string }>;
-  prepare(runnerId: string, p: { repo?: Repo; logins: { provider: string; email: string }[] }): Promise<Prepared>;
+  prepare(runnerId: string, p: { id: string; repo?: Repo; logins: { provider: string; email: string }[] }): Promise<Prepared>;
   gitHub(runnerId: string, action: 'start' | 'check'): Promise<GitHubState>;
   // The thread with this message in it: made if it isn't there, and given a message it hasn't had (cloud-arrivals.ts).
   // `threadId`: the one here, whose folder its pictures are in.
@@ -260,7 +260,7 @@ export class CloudStarts {
     const shared = await this.deps.shareLogins(runnerId);
     if (shared.state === 'waiting') throw new Error(shared.message ?? "Cloud hasn't answered yet.");
     const { repo, note } = await this.deps.repo(rec.cwd);
-    const ready = await this.deps.prepare(runnerId, { ...(repo ? { repo } : {}), logins: logins.map(({ provider, email }) => ({ provider, email })) });
+    const ready = await this.deps.prepare(runnerId, { id, ...(repo ? { repo } : {}), logins: logins.map(({ provider, email }) => ({ provider, email })) });
     if (ready.state === 'working') return void this.since.delete(threadId);
     if (ready.state === 'github') return this.save(threadId, { step: 'github', repo: ready.repo });
     if (ready.state === 'failed') throw new Error(ready.message);

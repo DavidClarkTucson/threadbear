@@ -64,11 +64,46 @@ Later threads go the same way, in seconds when it's awake.
 - **Logins.** With "Use this Mac's Claude logins", each login with a year-long
   token goes to the machine sealed to its own key, as in
   [settings.md](protocol/settings.md). Codex isn't covered: sign in there.
-- **Repos.** Each gets one copy in `~/work`, shared by its threads, on the
-  branch the Mac was on as origin has it.
+- **Repos.** Each thread gets a copy of its own, `~/work/<repo>-<start of its
+  id>`, on the branch the Mac was on as origin has it. See
+  [A copy for each thread](#a-copy-for-each-thread).
 - **GitHub.** A repo it can't fetch asks for GitHub's own sign-in, with a code
   you enter on github.com. The Mac's GitHub token is never read. The one GitHub
   gives stays on the machine's disk, where every agent there can use it.
+
+### A copy for each thread
+
+`~/work/<repo>` is cloned once and fetched for each new thread. The thread's
+own copy is a local clone of that ([cloud-copies.ts](../runner/src/cloud-copies.ts)):
+the history is hard-linked, so it takes no more disk, only the files do. It has
+origin's branches, and none that threads made in the first one. Its `origin` is the
+real one. `cloud-copies.json` in the data folder says which thread each is for.
+
+These work in `~/work/<repo>` itself, as every thread did before:
+
+- threads that started there before copies, or whose Mac is too old to say
+  which thread it's asking for;
+- a repo whose own patch gives threads a worktree
+  ([thread-worktrees.md](thread-worktrees.md)), which is made from there.
+
+A thread started on Cloud any other way (its sub-threads, one from the phone)
+works in the folder it's given, which can be another thread's copy.
+
+When a thread is archived or deleted its copy goes, to leave room on the
+disk, once origin itself has been asked what it has. It stays, and the thread
+says why, if there's any of:
+
+- a change that isn't committed, a new file, or a stash;
+- a commit on any branch or tag, or on none, that isn't on origin. One squashed or
+  rebased into the branch it started from counts as there;
+- a git worktree or submodule in it, or another open thread;
+- no answer from origin within a minute.
+
+Files git ignores (installed dependencies, builds, a local `.env`) go with it.
+One that stayed is looked at again a day later, on the next wake, as is one whose
+thread never came. A thread brought back gets its copy again in the same
+place with its next message, on the branch it was on if origin still has that,
+else the one it started from, and its agent is told.
 
 ### Who holds what
 
@@ -215,6 +250,6 @@ backups and discounts. Fly's invoice is authoritative.
 ## Not built yet
 
 - The buttons in the app, signing in to Claude, Codex and GitHub on the
-  machine, and cloning a thread's repo there.
+  machine.
 - Renewing the app's Fly key before its year is up.
 - Its threads stay listed after it's deleted, on a runner that's offline.

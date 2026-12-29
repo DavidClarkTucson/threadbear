@@ -350,22 +350,24 @@ function cloudArg(raw: unknown): Record<string, unknown> {
     ...(typeof c.note === 'string' && c.note ? { note: c.note.slice(0, 500) } : {}),
   };
 }
-// A cloud.prepare's repo and logins: each field a short string, the address
+// A cloud.prepare's thread, repo and logins: each field a short string, the address
 // without credentials.
 function prepareArg(raw: unknown): Record<string, unknown> {
   const bad = (why: string) => new ConvexError({ kind: 'badArgs', message: why });
-  const p = (raw && typeof raw === 'object' ? raw : {}) as { repo?: unknown; logins?: unknown };
+  const p = (raw && typeof raw === 'object' ? raw : {}) as { id?: unknown; repo?: unknown; logins?: unknown };
+  if (p.id !== undefined && (typeof p.id !== 'string' || !UUID.test(p.id))) throw bad("cloud.prepare's id is the new thread's");
+  const id = p.id === undefined ? {} : { id: p.id };
   if (!Array.isArray(p.logins) || p.logins.length > SHARED_LOGINS_MAX) throw bad(`cloud.prepare takes a list of at most ${SHARED_LOGINS_MAX} logins`);
   const logins = p.logins.map((l: unknown) => {
     const o = (l && typeof l === 'object' ? l : {}) as Record<string, unknown>;
     if (typeof o.provider !== 'string' || !/^[a-z-]{1,40}$/.test(o.provider) || typeof o.email !== 'string' || !SHARED_EMAIL.test(o.email)) throw bad('each login needs its provider and email');
     return { provider: o.provider, email: o.email };
   });
-  if (p.repo === undefined) return { logins };
+  if (p.repo === undefined) return { ...id, logins };
   const o = (p.repo && typeof p.repo === 'object' ? p.repo : {}) as Record<string, unknown>;
   const line = (x: unknown, max: number): x is string => typeof x === 'string' && x.length <= max;
   if (!line(o.origin, 2000) || !line(o.subfolder, 1000) || !line(o.baseBranch, 300) || !/^https:\/\//.test(o.origin) || withoutCredentials(o.origin) !== o.origin) throw bad('cloud.prepare needs an https repo with no credentials');
-  return { repo: { origin: o.origin, subfolder: o.subfolder, baseBranch: o.baseBranch }, logins };
+  return { ...id, repo: { origin: o.origin, subfolder: o.subfolder, baseBranch: o.baseBranch }, logins };
 }
 // A moves.preview's thread description: only these fields, each a short
 // string (or worktree and schedules), so nothing else sits in the row.

@@ -479,7 +479,8 @@ export const newThreadsPart = {
     if (usesFallback) model = fallbackModel ?? undefined;
     this.checkProvider(account);
     if (model && account.models === undefined && account.provider !== 'claude' && account.provider !== 'codex') throw new ModelListsPending([account]);
-    if (!isDirectory(cwd)) throw new RpcError(ErrorCode.badParams, `Folder not found: ${cwd}`);
+    // (A copy that went with an archived thread's is made again for its first turn.)
+    if (!isDirectory(cwd) && !this.ownCopies?.copyAt(cwd)?.gone) throw new RpcError(ErrorCode.badParams, `Folder not found: ${cwd}`);
     // A folder the old sandbox experiment shut threads in (config.ts).
     const retired = this.retiredSandbox(cwd);
     if (retired) throw new RpcError(ErrorCode.badParams, retired);

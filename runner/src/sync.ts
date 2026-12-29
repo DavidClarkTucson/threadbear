@@ -298,7 +298,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 195: the heartbeat's `sendsThreads` (ARCHIVE_BY_USER_API_VERSION).
 // API 196: the owner's cloud runner keeps itself on a current release
 // (CLOUD_RELEASE_API_VERSION).
-export const BACKEND_API_VERSION = 196;
+export const BACKEND_API_VERSION = 197;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide
 // later for one question; before it the phone isn't told it may offer them.
@@ -1211,7 +1211,7 @@ export type CommandHost = {
   // and login ready for a thread the main Mac starts there, GitHub's sign-in
   // for a repo that needs one, and each of its messages taken once.
   cloud?: {
-    prepare(p: { repo?: { origin: string; subfolder: string; baseBranch: string }; logins: { provider: string; email: string }[] }): Promise<unknown>;
+    prepare(p: { id?: unknown; repo?: { origin: string; subfolder: string; baseBranch: string }; logins: { provider: string; email: string }[] }): Promise<unknown>;
     gitHub(action: 'start' | 'check' | 'cancel'): Promise<unknown>;
     take(id: string, messageId: string, make: () => Promise<unknown> | unknown, add: () => Promise<unknown> | unknown): Promise<void>;
     thread(id: string, refuse: boolean): Promise<{ had: boolean; refused?: true }>;

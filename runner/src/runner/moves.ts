@@ -878,14 +878,16 @@ export const movesPart = {
     this.checkKeptHere(rec);
     const account = this.accounts.list().find((a) => a.id === rec.accountId);
     const own = Boolean(rec.worktree && !rec.worktree.removedAt);
-    const top = await repoTop(rec.cwd);
+    // On Cloud, the copy of its repo it has to itself, or had until it was archived.
+    const copy = this.ownCopies?.copyAt(rec.cwd);
+    const top = await repoTop(copy?.gone ? copy.base : rec.cwd);
     // Which repo, never a password or token in its address (move-git.ts).
     const raw = top ? await originUrl(top) : undefined;
     // An address that can't be told from a login is left out ('').
     const origin = (raw ? withoutCredentials(raw) : '') || undefined;
     // As the disk has both: git gives the top with links followed, and a
     // folder reached through a link would otherwise come out as `../..`.
-    const rel = top ? path.relative(realpath(top), realpath(rec.cwd)) : '';
+    const rel = top ? path.relative(copy?.gone ? copy.dir : realpath(top), realpath(rec.cwd)) : '';
     return {
       title: rec.title,
       cwd: rec.cwd,
@@ -900,7 +902,7 @@ export const movesPart = {
       // (runner/outside.ts).
       permissionMode: heldMode(rec),
       ...(origin ? { origin } : {}),
-      ...(top ? { repoTop: own ? rec.worktree!.mainCheckout : ((await mainCheckoutOf(top)) ?? top), subdir: rel.split(path.sep).join('/') } : {}),
+      ...(top ? { repoTop: own ? rec.worktree!.mainCheckout : (copy?.base ?? (await mainCheckoutOf(top)) ?? top), subdir: rel.split(path.sep).join('/') } : {}),
       worktree: own,
       ...(rec.sessionUsed && rec.nativeSessionId ? { sessionId: rec.nativeSessionId } : {}),
       schedules,
@@ -919,7 +921,7 @@ export const movesPart = {
     if (!rec.worktree || rec.worktree.removedAt) {
       const top = await repoTop(rec.cwd);
       const files = top ? await changedFiles(top) : [];
-      if (files.length) out.push(`uncommitted changes in ${top}, as other threads share that checkout: ${files.join(', ')}`);
+      if (files.length) out.push(`uncommitted changes in ${top}${this.ownCopies?.copyAt(rec.cwd) ? '' : ', as other threads share that checkout'}: ${files.join(', ')}`);
     }
     return out;
   },
@@ -978,7 +980,7 @@ export const movesPart = {
     } else {
       const top = await repoTop(rec.cwd);
       const files = top ? await changedFiles(top) : [];
-      if (files.length) leftBehind.push(`Uncommitted changes in ${top} stayed on ${this.moveRunnerName(row.from)}, as other threads share that checkout: ${files.join(', ')}.`);
+      if (files.length) leftBehind.push(`Uncommitted changes in ${top} stayed on ${this.moveRunnerName(row.from)}${this.ownCopies?.copyAt(rec.cwd) ? '' : ', as other threads share that checkout'}: ${files.join(', ')}.`);
     }
     // And once more after the waits above: nothing has left yet.
     this.checkKeptHere(rec);
@@ -1035,7 +1037,7 @@ export const movesPart = {
       if (!info.origin) return undefined;
       const want = repoKey(info.origin);
       const mine = new Set<string>();
-      for (const t of this.threads.values()) mine.add(t.rec.worktree?.mainCheckout ?? t.rec.cwd);
+      for (const t of this.threads.values()) mine.add(t.rec.worktree?.mainCheckout ?? this.ownCopies?.copyAt(t.rec.cwd)?.base ?? t.rec.cwd);
       const tops = new Set<string>();
       // S's own path for it, here, only where repos live (plainPlace):
       // otherwise any repo under a hidden folder, whose origin S can name,

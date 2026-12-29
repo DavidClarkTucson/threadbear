@@ -15,6 +15,9 @@ test('a repo goes without credentials, and nothing else goes with it', () => {
   assert.deepEqual(call({ repo: { ...repo, token: 'x' }, logins: [{ ...logins[0], token: 'x' }], more: 1 }), { method: 'cloud.prepare', params: { repo, logins } });
   assert.deepEqual(call({ logins }), { method: 'cloud.prepare', params: { logins } });
   for (const origin of ['https://me:ghp_x@github.com/me/app', 'git@github.com:me/app.git', 'file:///etc', 'http://x/y']) assert.throws(() => call({ repo: { ...repo, origin }, logins }), /https repo/);
+  const id = '3b241101-e2bb-4255-8caf-4136c566a962';
+  assert.deepEqual(call({ id, repo, logins }), { method: 'cloud.prepare', params: { id, repo, logins } });
+  assert.throws(() => call({ id: '../x', repo, logins }), /new thread's/);
   assert.throws(() => call({ repo }), /logins/);
   assert.throws(() => call({ repo, logins: [{ provider: 'claude', email: 'nope' }] }), /email/);
   assert.deepEqual(commandArgs('call', { method: 'github.signIn', params: { action: 'check', x: 1 } }), { method: 'github.signIn', params: { action: 'check' } });

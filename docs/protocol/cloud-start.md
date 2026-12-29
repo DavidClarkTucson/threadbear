@@ -22,11 +22,14 @@ What goes with it:
 
 - **The repo.** `{ origin, subfolder, baseBranch }`, read by
   `repoOf` (`runner/src/clone-repo.ts`): an https address, or
-  GitHub's ssh form as its https one, never with credentials. Cloud uses its own
-  copy in `~/work` or clones one, and starts on the base branch as origin has
-  it, unless that copy has changes, commits or a thread of its own on another
-  branch, or a thread at work in it: then it starts from what's there and the
-  thread says so. Work that hasn't been
+  GitHub's ssh form as its https one, never with credentials. Cloud makes
+  the thread a copy of its own, on the base branch as origin has it
+  ([cloud-runner.md](../cloud-runner.md#a-copy-for-each-thread)). If origin
+  hasn't got that branch it starts on the default one, and if Cloud can't fetch,
+  on what it had; the thread says so. A repo whose patch gives threads a worktree
+  uses the one copy in `~/work`, as does a Mac or a Cloud from before API 197: there it
+  starts from what's there if that has changes, commits or a thread of its own on another
+  branch, or a thread at work in it, and says so. Work that hasn't been
   pushed stays on this Mac, which the thread says too. A folder in no repo
   starts in `~/work`. A repo Cloud can't reach is `failed`.
 - **The login.** By its provider and email, as ids differ between machines. A
@@ -71,10 +74,12 @@ wrote it, outside content, the most access its sender had).
 
 `call`s of the main Mac's only, through `relay:queueCommand`, which wake it:
 
-- `cloud.prepare { repo?, logins: [{ provider, email }] }` finds or clones the
-  repo and picks a login: `{ state: "ready", cwd, accountId, note? }`,
+- `cloud.prepare { id?, repo?, logins: [{ provider, email }] }` gets the repo
+  ready for the new thread `id` (the one its `create` will have) and picks a login: `{ state: "ready", cwd, accountId, note? }`,
   `{ state: "working" }` (ask again), `{ state: "github", repo }`,
-  `{ state: "noLogin" }` or `{ state: "failed", message }`. Safe to repeat.
+  `{ state: "noLogin" }` or `{ state: "failed", message }`. Safe to repeat:
+  the same `id` gets the same folder. A backend before API 197 drops `id` and an
+  older Cloud ignores it; without one, threads share the repo's one copy.
 - `cloud.thread { id, refuse? }`: `{ had, refused? }`, whether it has started that
   thread, even one moved or deleted since. With `refuse: true` it never starts it
   from then on if it hasn't, and says so (`refused`) each time it's asked.

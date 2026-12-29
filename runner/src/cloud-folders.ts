@@ -1,6 +1,9 @@
 // The owner's cloud runner getting ready for a thread the main Mac starts on
-// it (docs/protocol/cloud-start.md): the repo's copy in ~/work, found by its
-// origin or cloned, on the branch asked for, and one of the logins named.
+// it (docs/protocol/cloud-start.md): a copy of the repo for that thread alone
+// (cloud-copies.ts), made from the one in ~/work, which is found by its origin
+// or cloned, and one of the logins named. Threads share the one in ~/work
+// itself when the repo gives each a worktree of its own (docs/thread-worktrees.md),
+// and when the Mac is too old to say which thread it's for.
 // Asked again it carries on where it was, so a slow clone or a lost answer is
 // only another ask. The create that follows is an ordinary one.
 import crypto from 'node:crypto';
@@ -9,6 +12,7 @@ import path from 'node:path';
 import { untrustedGit } from './safe-git.ts';
 import { changedFiles, cloneRepo, repoKey, repoTop } from './move-git.ts';
 import { realpath } from './worktrees.ts';
+import { CopyList, fetchFrom, isCopy, makeCopy, whyKept, type Copy } from './cloud-copies.ts';
 import type { Account } from './protocol.ts';
 import type { Repo } from './clone-repo.ts';
 
@@ -31,9 +35,15 @@ export type CloudFoldersDeps = {
   scratch: string;
   now(): number;
   gitHubLogin(): Promise<string | undefined>;
+  // Whether a thread started there gets a git worktree of its own.
+  worktrees(dir: string): Promise<boolean>;
+  // Which thread each copy is for, on disk.
+  file: string;
+  thread(id: string): 'open' | 'archived' | undefined;
   // git's two trips to the network.
   clone?: typeof cloneRepo;
   fetch?: (top: string) => Promise<{ ok: boolean; stderr: string }>;
+  ask?: typeof fetchFrom;
 };
 
 // An answer goes back well inside the main Mac's wait for one.
@@ -42,6 +52,10 @@ const ANSWER_MS = 8_000;
 // Long enough for the thread a folder was got ready for to start in it, and
 // for what a slow one came to to be asked for.
 const KEPT_MS = 2 * 60_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// A copy whose thread never came is left this long, as the Mac may still be on
+// its way with it; and one that had to stay is looked at again as often.
+const LOOK_AGAIN_MS = 24 * 60 * 60_000;
 
 /** `owner/name`, or the address without its scheme. */
 export function repoName(origin: string): string {
@@ -58,33 +72,44 @@ export class CloudFolders {
   // Folders got ready for a thread that may not be in them yet.
   private promised = new Map<string, number>();
   private tail: Promise<unknown> = Promise.resolve();
+  private waiting = 0;
+  private copies: CopyList;
   private deps: CloudFoldersDeps;
   private answerMs: number;
   constructor(deps: CloudFoldersDeps, answerMs = ANSWER_MS) {
     this.deps = deps;
     this.answerMs = answerMs;
+    this.copies = new CopyList(deps.file);
   }
 
-  /** Cloning or fetching: the runner stays up for it. */
+  /** Cloning, fetching or clearing up: the runner stays up for it. */
   busy(): boolean {
-    return this.jobs.size > 0;
+    return this.waiting > 0;
   }
 
-  async prepare(p: { repo?: Repo; logins: { provider: string; email: string }[] }): Promise<Prepared> {
+  // One at a time: they share the copy in `work`, and the folder clones are made in.
+  private inTurn<T>(f: () => Promise<T>): Promise<T> {
+    this.waiting++;
+    const run = this.tail.then(f).finally(() => this.waiting--);
+    this.tail = run.catch(() => {});
+    return run;
+  }
+
+  /** `id`: the thread's. Asked again with it, the answer is the same folder. */
+  async prepare(p: { id?: unknown; repo?: Repo; logins: { provider: string; email: string }[] }): Promise<Prepared> {
     const wanted = new Set(p.logins.map((l) => `${l.provider}:${l.email.toLowerCase()}`));
     const logins = this.deps.accounts().filter((a) => a.email && !a.signedOut && !a.planEnded && wanted.has(`${a.provider}:${a.email.toLowerCase()}`));
     const accountId = logins.length > 1 ? (this.deps.pick(logins) ?? logins[0]!.id) : logins[0]?.id;
     if (!accountId) return { state: 'noLogin' };
     if (!p.repo) return { state: 'ready', cwd: this.deps.work, accountId };
     const { repo } = p;
-    const key = JSON.stringify([repoKey(repo.origin), repo.baseBranch]);
+    const id = typeof p.id === 'string' && UUID.test(p.id) ? p.id : undefined;
+    const key = JSON.stringify([repoKey(repo.origin), id ?? repo.baseBranch]);
     const kept = this.done.get(key);
     this.done.delete(key);
     let job = this.jobs.get(key) ?? (kept && this.deps.now() - kept.at < KEPT_MS ? Promise.resolve(kept.folder) : undefined);
     if (!job) {
-      // One at a time: two threads of one repo share its copy.
-      job = this.tail.then(() => this.folder(repo)).then((f) => ('top' in f && this.promised.set(f.top, this.deps.now()), f)).catch((e: unknown) => ({ failed: e instanceof Error ? e.message : String(e) }));
-      this.tail = job;
+      job = this.inTurn(() => (id ? this.copyFor(id, repo) : this.shared(repo))).then((f) => ('top' in f && this.promised.set(f.top, this.deps.now()), f)).catch((e: unknown) => ({ failed: e instanceof Error ? e.message : String(e) }));
       this.jobs.set(key, job);
       void job.then((folder) => {
         this.jobs.delete(key);
@@ -109,7 +134,116 @@ export class CloudFolders {
     return { state: 'ready', cwd: inside ? at : done.top, accountId, ...(note ? { note } : {}) };
   }
 
-  private async folder(repo: Repo): Promise<Folder> {
+  // The thread's own copy, unless the repo gives it a worktree of its own.
+  private async copyFor(id: string, repo: Repo): Promise<Folder> {
+    const had = this.copies.all()[id];
+    if (had && repoKey(had.origin) === repoKey(repo.origin) && fs.existsSync(had.dir)) {
+      this.copies.set(id, { ...had, at: this.deps.now() });
+      return { top: had.dir, ...(had.note ? { note: had.note } : {}) };
+    }
+    const base = await this.base(repo);
+    if (!('top' in base)) return base;
+    const own = (top: string) => this.deps.worktrees(path.join(top, repo.subfolder));
+    if (await own(base.top)) return this.onShared(base, repo);
+    let dir = path.join(realpath(this.deps.work), `${path.basename(base.top)}-${id.slice(0, 8)}`);
+    for (let i = 2; fs.existsSync(dir); i++) dir = path.join(realpath(this.deps.work), `${path.basename(base.top)}-${id.slice(0, 8)}-${i}`);
+    const copy: Copy = { dir, base: base.top, origin: repo.origin, branch: repo.baseBranch, at: this.deps.now() };
+    // Known before it's there, so none is ever left that nothing clears up.
+    this.copies.set(id, copy);
+    const on = await makeCopy({ ...copy, scratch: this.deps.scratch, branches: [repo.baseBranch] });
+    // Only the branch asked for has it, and not the one the shared copy is on.
+    if (await own(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      this.copies.set(id, undefined);
+      return this.onShared(base, repo);
+    }
+    const note = [base.note, on === repo.baseBranch ? undefined : `${repo.baseBranch} isn't on origin, so this started ${on ? `on ${on}` : 'with no files'}.`].filter(Boolean).join(' ');
+    if (note) this.copies.set(id, { ...copy, note });
+    return { top: dir, ...(note ? { note } : {}) };
+  }
+
+  /** The copy a folder is in: where it was made from, and whether it has gone. */
+  copyAt(dir: string): { dir: string; base: string; gone: boolean } | undefined {
+    const found = this.copies.holding(dir);
+    return found && { dir: found.copy.dir, base: found.copy.base, gone: !found.there };
+  }
+
+  /** A folder in a copy that has gone, made again as origin has it now: where, and on which branch. Throws when it can't be. */
+  async restore(dir: string): Promise<{ dir: string; branch?: string } | undefined> {
+    return this.inTurn(async () => {
+      const found = this.copies.holding(dir);
+      if (!found || found.there) return undefined;
+      const { threadId, copy } = found;
+      const base = await this.base({ origin: copy.origin, subfolder: '', baseBranch: copy.branch });
+      if (!('top' in base)) throw new Error('failed' in base ? base.failed : `This thread's copy of ${repoName(copy.origin)} can't be made again until Cloud is signed in to GitHub. Start a new thread there for that repo, which asks you to.`);
+      // What the thread pushed may not be in what's here.
+      if (base.note) throw new Error(`Cloud couldn't fetch ${repoName(copy.origin)}, so this thread's copy of it can't be made again yet. Send your message again in a moment.`);
+      const { left, ...again } = copy;
+      const branch = await makeCopy({ ...copy, base: base.top, scratch: this.deps.scratch, branches: [...(left ? [left] : []), copy.branch] });
+      this.copies.set(threadId, { ...again, base: base.top, at: this.deps.now() });
+      return { dir: copy.dir, ...(branch ? { branch } : {}) };
+    });
+  }
+
+  /** A thread that worked in `dir` was archived or deleted: its copy goes, unless something in it would be lost. What became of it, if it had one. */
+  async leave(threadId: string, dir: string): Promise<{ dir: string; kept?: string } | undefined> {
+    const id = this.copies.holding(dir)?.threadId ?? threadId;
+    // Most have none, and don't wait behind a clone to be told so.
+    if (!this.copies.all()[id]) return undefined;
+    return this.inTurn(async () => {
+      const copy = this.copies.all()[id];
+      if (!copy || !fs.existsSync(copy.dir)) return undefined;
+      const kept = await this.clear(id, copy);
+      return { dir: copy.dir, ...(kept ? { kept } : {}) };
+    });
+  }
+
+  /** Copies left by a thread that never came, or that couldn't go when theirs did. */
+  async sweep(): Promise<void> {
+    for (const [id, { at }] of Object.entries(this.copies.all())) {
+      if (this.deps.now() - at < LOOK_AGAIN_MS || this.deps.thread(id) === 'open') continue;
+      await this.inTurn(async () => {
+        const copy = this.copies.all()[id];
+        if (!copy) return;
+        if (fs.existsSync(copy.dir)) await this.clear(id, copy);
+        else if (!this.deps.thread(id)) this.copies.set(id, undefined);
+      });
+    }
+  }
+
+  // Why it stays, or it's gone. Its entry stays for a day more, or as long
+  // as its thread: a thread brought back finds its folder by it.
+  private async clear(id: string, copy: Copy): Promise<string | undefined> {
+    const inUse = () => (this.deps.folders().some((f) => realpath(f.cwd) === copy.dir || realpath(f.cwd).startsWith(copy.dir + path.sep)) ? 'another thread works in it' : undefined);
+    this.copies.set(id, { ...copy, at: this.deps.now() });
+    const branch = (await untrustedGit(copy.dir, ['symbolic-ref', '--quiet', '--short', 'HEAD'])).stdout.trim();
+    const why = inUse() ?? (await whyKept(copy, this.deps.ask));
+    if (why) return why;
+    this.copies.set(id, { ...copy, at: this.deps.now(), ...(branch ? { left: branch } : {}) });
+    // Moved out of the way in one step, with nothing awaited since the look,
+    // so a thread never starts in half of one. A deletion cut short is
+    // finished by the next clone, which clears that folder first.
+    const now = inUse();
+    if (now) return now;
+    fs.mkdirSync(this.deps.scratch, { recursive: true });
+    const aside = path.join(this.deps.scratch, `gone-${crypto.randomBytes(4).toString('hex')}`);
+    fs.renameSync(copy.dir, aside);
+    await fs.promises.rm(aside, { recursive: true, force: true });
+    return undefined;
+  }
+
+  private async shared(repo: Repo): Promise<Folder> {
+    const base = await this.base(repo);
+    return 'top' in base ? this.onShared(base, repo) : base;
+  }
+
+  private async onShared(base: { top: string; note?: string }, repo: Repo): Promise<Folder> {
+    // One that couldn't be fetched starts as it is.
+    return base.note ? base : { top: base.top, ...(await this.onBranch(base.top, repo.baseBranch)) };
+  }
+
+  // The copy in `work`, with what origin has now.
+  private async base(repo: Repo): Promise<Folder> {
     fs.mkdirSync(this.deps.work, { recursive: true });
     const names = fs.readdirSync(this.deps.work, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
     for (const n of names.filter((n) => !n.startsWith('.'))) {
@@ -120,7 +254,7 @@ export class CloudFolders {
       if (!top || realpath(top) !== dir) continue;
       // As it was cloned, before any address of git's own is put in its place.
       const origin = (await untrustedGit(dir, ['config', '--get', 'remote.origin.url'])).stdout.trim();
-      if (origin && repoKey(origin) === repoKey(repo.origin)) return this.upToDate(dir, repo);
+      if (origin && repoKey(origin) === repoKey(repo.origin) && !(await isCopy(dir))) return this.fetched(dir, repo);
     }
     // One left half cloned by a runner that stopped goes first.
     fs.rmSync(this.deps.scratch, { recursive: true, force: true });
@@ -135,8 +269,7 @@ export class CloudFolders {
     let top = path.join(this.deps.work, name);
     for (let i = 2; fs.existsSync(top); i++) top = path.join(this.deps.work, `${name}-${i}`);
     fs.renameSync(tmp, top);
-    top = realpath(top);
-    return { top, ...(await this.onBranch(top, repo.baseBranch)) };
+    return { top: realpath(top) };
   }
 
   // Why a repo can't be had: GitHub says the same of one that isn't there as
@@ -147,14 +280,14 @@ export class CloudFolders {
     return login ? { failed: `GitHub says there's no ${repoName(repo.origin)}, or that ${login} can't see it.` } : { github: true };
   }
 
-  private async upToDate(top: string, repo: Repo): Promise<Folder> {
+  private async fetched(top: string, repo: Repo): Promise<Folder> {
     const fetched = await (this.deps.fetch ?? fetchOrigin)(top);
     if (!fetched.ok) {
       const no = await this.refused(repo, fetched.stderr);
       if ('github' in no) return no;
       return { top, note: `Cloud couldn't fetch ${repoName(repo.origin)}, so this started from the copy it had.` };
     }
-    return { top, ...(await this.onBranch(top, repo.baseBranch)) };
+    return { top };
   }
 
   // The branch as origin has it, unless that would touch another thread's work.

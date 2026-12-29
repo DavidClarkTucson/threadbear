@@ -2752,8 +2752,13 @@ on: Show setup, under the message box, opens it again. A message you send
 meanwhile waits in its thread and goes by itself when Cloud's ready. New
 threads go on starting where they did until Cloud is being made, so closing
 the window before then changes nothing. After that a thread for Cloud
-says "Starting on Cloud" for a moment, then opens there. Cloud works on its
-own copy of the folder's repo, so work you haven't pushed stays on your Mac.
+says "Starting on Cloud" for a moment, then opens there. Each thread there
+gets its own copy of the folder's repo from GitHub (or wherever it's pushed to),
+so threads don't get in each other's way, and work you haven't pushed stays on
+your Mac. Archiving or deleting the thread removes its copy, unless it has
+changes that aren't committed and pushed: then it stays, and the thread says why.
+Bring an archived thread back and its copy is made again with your next
+message, without files git ignores, such as installed dependencies.
 The first time it needs a private repo, a card on the thread's message box
 shows a code: Copy code and open GitHub takes you to the page to type it on.
 Run on this Mac, on that card and while a thread waits for the setup, starts

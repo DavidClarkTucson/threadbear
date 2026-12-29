@@ -1,3 +1,4 @@
+import type { CloudFolders } from './cloud-folders.ts';
 import type { SpareWeek } from './spare-week.ts';
 import { startedFromOutside } from './from-outside.ts';
 import { sameOwnerSaid } from './owner-said.ts';
@@ -1848,6 +1849,9 @@ export class Runner {
   onAccountsChanged?: () => void;
   // A new thread waits here to start on Cloud (cloud-starts.ts).
   onCloudStart?: () => void;
+  // On the owner's cloud runner only: the copies of their repos its threads
+  // have to themselves (cloud-folders.ts).
+  ownCopies?: Pick<CloudFolders, 'copyAt' | 'restore' | 'leave'>;
   formatLoginNotice(accountId: string, provider: Provider, pooled = false): string {
     const where = this.ownName ?? this.cfg.sync.name ?? this.cfg.sync.runnerId ?? 'this runner';
     const lead = `${MISSING_LOGIN_PREFIX}${where}.`;
@@ -3724,7 +3728,7 @@ export class Runner {
   // inside a git checkout, where the agent could take someone else's repo
   // for its own.
   missingFolderMove(rec: ThreadRecord): string | undefined {
-    if (isDirectory(rec.cwd)) return undefined;
+    if (isDirectory(rec.cwd) || this.ownCopies?.copyAt(rec.cwd)?.gone) return undefined;
     const from = path.resolve(rec.cwd);
     if (rec.worktreePending || (rec.worktree && isInside(from, path.resolve(rec.worktree.path)))) return undefined;
     if (onMissingDisk(from)) return undefined;
@@ -3888,6 +3892,10 @@ export class Runner {
     }
     while (rt.preparing) await rt.preparing;
     if (gone()) return;
+    if (!rt.session && this.ownCopies?.copyAt(rec.cwd)?.gone) {
+      await this.runPreparing(st, () => this.restoreCopy(st, msg.turnId));
+      if (gone()) return;
+    }
     // Before the look below, which is at the folder it starts in. A command
     // doesn't move it (runCommandPlan): the notice would make it words.
     if (!rt.session && !command) {
@@ -6564,6 +6572,10 @@ export class Runner {
         .then(() => cleaning)
         .then(() => this.cleanUpWorktree(st, true))
         .catch((e: unknown) => this.log.error('worktree cleanup failed', { threadId, error: String(e) }));
+    } else if (this.ownCopies) {
+      void Promise.resolve(ended ?? rt.closing)
+        .catch(() => undefined)
+        .then(() => this.leaveCopy(st, movedTo));
     }
     this.store.trash(threadId, this.clock.now());
     this.log.info('thread deleted', { threadId, title: rec.title });
@@ -6848,6 +6860,8 @@ export class Runner {
         void this.runCleaning(st, () =>
           this.cleanUpWorktree(st).catch((e: unknown) => this.log.error('worktree cleanup failed', { threadId: rec.id, error: String(e) })),
         );
+      } else if (this.ownCopies) {
+        void this.runCleaning(st, () => this.leaveCopy(st));
       }
     }
   }
