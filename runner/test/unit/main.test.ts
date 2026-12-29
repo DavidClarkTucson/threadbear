@@ -245,9 +245,21 @@ test("a runner tells Convex of thread search as runner.json has it, and that its
         // The first goes before Convex's version is known, so it says neither: an urgent task brings the next forward.
         const client = await connectOwner(await r.listening, readToken(home)!);
         await client.call('tasks.create', { projectId: 'unfiled', title: 'Now', priority: 'urgent' });
-        client.close();
         await patiently(() => beats.length > 1);
         assert.deepEqual([beats.at(-1)!.threadSearch, beats.at(-1)!.sendsThreads], want);
+        // Switched off: noted as it's written, not at the next minute's look, and Convex is told in seconds.
+        const note = path.join(home, 'archive-search', 'shared');
+        if (want[1]) {
+          await client.call('runner.status', {});
+          await patiently(() => fs.existsSync(note));
+          assert.equal(fs.readFileSync(note, 'utf8'), 'held');
+          const at = performance.now();
+          await client.call('settings.update', { experiments: { archiveSearch: false } });
+          assert.equal(fs.readFileSync(note, 'utf8'), 'telling');
+          await patiently(() => beats.at(-1)!.threadSearch === 'off');
+          assert.ok(performance.now() - at < 30_000);
+        }
+        client.close();
       } finally {
         r.proc.kill('SIGTERM');
         await r.exited;

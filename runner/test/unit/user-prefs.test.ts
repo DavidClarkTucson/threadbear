@@ -658,6 +658,37 @@ test('the runner says how far thread search is on here, and that its user turned
   }
 });
 
+test('Thread search switched: Convex is told in seconds, once, and by no other setting', async () => {
+  let [here, byUser]: [ThreadSearchHere, boolean] = ['shared', false];
+  const r = parseViewSync(ARCHIVE_BY_USER_API_VERSION, { threadSearch: { here: () => here, byUser: () => byUser } });
+  const beats = () => r.posted.flatMap((c) => (c.fn === 'sync:heartbeat' ? [c.args.runner as { threadSearch?: string; sendsThreads?: boolean }] : []));
+  const changed = () => r.h.runner.publish({ method: 'settings.updated', params: { settings: {} } } as never);
+  r.sync.start();
+  await tick();
+  await r.h.clock.advance(60_000);
+  await tick();
+  const n = beats().length;
+  changed();
+  await r.h.clock.advance(5000);
+  assert.equal(beats().length, n, 'nothing of it changed');
+  // Off and on in a moment.
+  here = 'off';
+  changed();
+  [here, byUser] = ['shared', true];
+  changed();
+  await r.h.clock.advance(5000);
+  await tick();
+  assert.deepEqual(beats().slice(n).map((b) => [b.threadSearch, b.sendsThreads]), [['shared', true]]);
+  // As it was by the time it would be told.
+  here = 'off';
+  changed();
+  here = 'shared';
+  changed();
+  await r.h.clock.advance(5000);
+  assert.equal(beats().length, n + 1);
+  await r.sync.stop();
+});
+
 test("a computer the main Mac never let send, or said no to, starts by its user's switch alone: older and newer runner, older and newer backend, on the real functions", async () => {
   // What runner.json holds, and what the user or something else then does to thread search there.
   const files = { 'no old key': {}, 'the old key off': { archiveShare: false }, 'the old key carried over as on': { archiveShare: true } };

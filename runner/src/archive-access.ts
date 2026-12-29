@@ -193,7 +193,7 @@ function sendsNothing(r: ArchiveAccessRow, tooOld?: true): string | undefined {
   if (!r.live) return 'its key is revoked, so it sends nothing';
   if (r.there === 'off') return 'thread search is off there, so it sends nothing';
   if (r.shares && r.there !== 'here') return undefined;
-  if (tooOld && r.there === 'shared') return 'it sends nothing, as your Convex is too old to take its threads (it deploys with the next update)';
+  if (tooOld && r.there === 'shared') return 'it sends nothing, as your Convex is too old to take its threads (it deploys with the next update; if it still sends nothing then, turn Thread search off and on there)';
   return "it isn't sending its threads (to start it, turn Thread search off and on there, in Settings > Advanced > Experiments)";
 }
 

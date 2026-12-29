@@ -254,7 +254,7 @@ test("why one sends nothing, in one plain reason with what to do: off there, not
   }
   // It would send, and no user of it could change that.
   api = 194;
-  assert.equal(await line(), 'bruce (bruce0000001): it sends nothing, as your Convex is too old to take its threads (it deploys with the next update)');
+  assert.equal(await line(), 'bruce (bruce0000001): it sends nothing, as your Convex is too old to take its threads (it deploys with the next update; if it still sends nothing then, turn Thread search off and on there)');
   await w.beat('here');
   assert.equal(await line(), `bruce (bruce0000001): ${NOT}`);
   await letSend(w.b, BRUCE, true);

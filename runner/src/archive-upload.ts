@@ -418,6 +418,8 @@ export class ArchiveUploader {
     this.waiting.clear();
     this.sweep = 0;
     this.pausedUntil = 0;
+    // What it was paused for is asked again, so it isn't said till then.
+    if (this.stat.state === 'notAllowed') this.stat = { ...this.stat, state: 'starting', untaken: undefined, retryAt: undefined };
   }
 
   /** The archive's limit was set (tb archive limits): how much there's room for is asked again now, not once a pause at the old one is over. */
@@ -585,7 +587,9 @@ export class ArchiveUploader {
     else if ((this.marksDue && this.now() >= Math.max(this.pausedUntil, this.overUntil)) || ((this.backfillStopped() || this.ownAllowance()) && this.now() - this.usageAt > PAUSE_MS)) await this.loadUsage(b);
     // Something was taken out there that this hasn't heard of (tb runner archive clear, say): what's left is asked for before anything goes.
     if (this.marksComplete && this.known !== undefined && (this.stat.usage?.taken ?? 0) > Math.max(this.known, ...this.heard)) await this.loadMarks(b, true);
-    const marks = this.marks!;
+    // Forgotten while Convex was asked (switched off and on): looked at afresh.
+    const { marks } = this;
+    if (!marks) return void (this.again = true);
     const now = this.now();
     for (const [id, until] of this.refused) {
       if (until > now) continue;

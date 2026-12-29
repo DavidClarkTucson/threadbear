@@ -3431,6 +3431,10 @@ the second experiment and the main Mac's `share on|off` are gone.
   a new runner key never makes it. A thread or a recipe that turns Thread search
   on gives search on that computer alone; one that turns it off and on again
   leaves it as the user had it.
+- **The switch is noticed as it changes**, not at the next minute's look, so off and
+  on in a second is still off, then on: the note is written, all that was sent is
+  looked through again, and a pause as Convex took nothing ends. Convex is told by
+  a heartbeat a couple of seconds after.
 - **An update never starts sending.** One that was sending goes on: the main Mac
   by its `archiveShare: true`, with nothing looked through again, and any other
   that the main Mac had let. `archiveShare: true` alone, on a computer the main

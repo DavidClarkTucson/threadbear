@@ -1905,8 +1905,10 @@ export class ArchiveSearch implements ArchiveToolControl {
     else if ('id' in m && !m.ok) this.deps.log.warn('thread index refused a change', { error: m.error });
   }
 
-  /** The runner's notifications: new events, changed cuts, deleted threads. */
+  /** The runner's notifications: new events, changed cuts, deleted threads, changed settings. */
   notify(n: { method: string; params?: unknown }): void {
+    // Thread search is one of the settings: switched off, that's noted as it happens, however soon it's on again.
+    if (n.method === 'settings.updated') return void this.sharing();
     // Every notification the runner sends comes here, streamed text
     // included: whether it's on is the tick's last look, not a read of runner.json each time.
     if (!this.writing || !this.switchedOn || this.closed) return;

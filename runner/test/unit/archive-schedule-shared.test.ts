@@ -12,7 +12,7 @@ import { formatArchiveSearch, type IndexState } from '../../src/archive-search.t
 import type { IndexStatus } from '../../src/archive-progress.ts';
 import type { ArchiveTextBackend, UploadStatus } from '../../src/archive-upload.ts';
 import { KnownValues } from '../../src/secret-values.ts';
-import { MIN, HOUR, A, B, NOW, user, turnEnd, Thread, meta, until, type Runner, using, clockAt, cutTo, heard, flushed, sql, status } from '../helpers/archive-schedule-rig.ts';
+import { MIN, HOUR, A, B, NOW, user, turnEnd, Thread, meta, until, type Runner, using, setSearch, clockAt, cutTo, heard, flushed, sql, status } from '../helpers/archive-schedule-rig.ts';
 
 test("search_threads says a thread that isn't indexed as its folder can't be read, but not to a search of another folder", () =>
   using({}, async (c) => {
@@ -532,6 +532,68 @@ test('its key replaced: what it sent is looked through again before a word of sh
     assert.ok(at[0]! > was, 'taken out first');
     await until(() => fs.readFileSync(noteFile(c), 'utf8') === 'on key-2', 'noted');
   }));
+
+// None of these has a tick between, so only the change itself can be what it goes by.
+for (const between of ['nothing', 'a start'] as const)
+  test(`switched off and on in a moment, ${between} between: a secret learned since is looked for in all it sent, and taken out, before a word of sharing`, () =>
+    using({}, async (c) => {
+      await c.say(A, 'the code is bluejay-4417-kestrel here');
+      await c.pass(20 * MIN);
+      await onAgain(c);
+      const looks = (done: () => boolean, what: string) => until(async () => (c.advance(MIN), await c.s.uploadNow(), await lookOf(c), done()), what);
+      await looks(() => c.reports.length > 0, 'said');
+      assert.equal(fs.readFileSync(noteFile(c), 'utf8'), 'on');
+      // Another setting changes nothing.
+      setSearch(c, true);
+      assert.equal(fs.readFileSync(noteFile(c), 'utf8'), 'on');
+      const was = dropsOf(c);
+      setSearch(c, false);
+      assert.equal(fs.readFileSync(noteFile(c), 'utf8'), 'telling');
+      if (between === 'a start') await c.s.close();
+      c.known.now.add('bluejay-4417-kestrel');
+      if (between === 'nothing') setSearch(c, true);
+      else {
+        c.sw.on = c.sw.share = true;
+        await c.restart();
+      }
+      const at: number[] = [];
+      wording(c, (r) => r && at.push(dropsOf(c)));
+      assert.equal(fs.readFileSync(noteFile(c), 'utf8'), 'held');
+      c.advance(20 * MIN);
+      await lookOf(c);
+      assert.deepEqual(at, [], 'nothing said before the look');
+      await onAgain(c);
+      await looks(() => at.length > 0, 'said again');
+      assert.ok(at[0]! > was, 'taken out first');
+      assert.equal(fs.readFileSync(noteFile(c), 'utf8'), 'on');
+    }));
+
+for (const looking of [false, true])
+  test(`told to turn Thread search off and on, and it was, in a moment${looking ? ', part way through a look' : ''}: its threads go with no wait for the pause to end, and tb status says so`, () =>
+    using({}, async (c) => {
+      c.sw.keyId = 'key-1';
+      c.sw.untaken = 'notChosen';
+      c.be.allowed = false;
+      const { usage } = c.cs;
+      c.cs.usage = async () => ({ ...(await usage()), ...(c.be.allowed ? {} : { allowance: 0 }) });
+      await c.restart();
+      c.threads[A]!.add(NOW, user('zebrafish'), turnEnd);
+      await c.s.range(A, { fromSeq: 1 });
+      const says = () => formatArchiveSearch(c.s.status()!);
+      await until(async () => (await c.s.uploadNow(), /archive upload: off \(to start it, turn Thread search off and on/.test(says())), 'told to');
+      const look = looking ? (c.advance(16 * MIN), c.s.uploadNow()) : undefined;
+      setSearch(c, false);
+      c.sw.untaken = 'soon';
+      setSearch(c, true);
+      await look;
+      assert.match(says(), looking ? /archive upload: starting, within a minute or two/ : /archive upload: waiting for sync/);
+      assert.equal(c.be.stored.get(A), undefined);
+      // The heartbeat has told Convex. One look had already asked, before it: a minute.
+      c.be.allowed = true;
+      if (looking) c.advance(MIN + 1000);
+      await until(async () => (await c.s.uploadNow(), c.be.stored.has(A)), 'sent');
+      assert.match(says(), /archive upload: .*1 files .*sent since start/);
+    }));
 
 // As a runner has it that waited for the one before it: each folder was read as it started, a while ago.
 for (const note of ['held', 'telling', 'off 7'] as const)

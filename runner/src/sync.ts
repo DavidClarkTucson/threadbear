@@ -31,6 +31,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { ConvexClient } from 'convex/browser';
 import { UNREAD_DECLARATION, mayDropTables, parseArtifactTables, type ArtifactTableSpec } from './artifact-tables.ts';
 import { phonePicture } from './project-icons.ts';
@@ -4330,6 +4331,8 @@ export class ConvexSync {
         this.threadLiveMoved(n.params.thread.id, n.params.thread.waitState);
         break;
       case 'settings.updated': {
+        // Convex takes this computer's threads only once told of Thread search: soon, not at the next minute.
+        if (!isDeepStrictEqual(this.searchNow(), this.sentSearch)) this.newsSoon();
         // Tasks switched on or off: every open done card gains or loses its strip.
         const on = this.deps.doneTasks?.on?.();
         if (on === this.doneTasksOn) break;
@@ -6267,10 +6270,25 @@ export class ConvexSync {
   private badgeTimer?: TimerHandle;
 
   taskBadgeChanged(): void {
-    if (!this.running || this.badgeTimer || (this.backendApiVersion ?? 0) < TASK_BADGE_API_VERSION) return;
+    if ((this.backendApiVersion ?? 0) >= TASK_BADGE_API_VERSION) this.newsSoon();
+  }
+
+  // What the last heartbeat said of thread search.
+  private sentSearch: ReturnType<ConvexSync['searchNow']> = {};
+
+  private searchNow(): { threadSearch?: 'off' | 'here' | 'shared'; sendsThreads?: true } {
+    const search = this.deps.threadSearch;
+    const api = this.backendApiVersion ?? 0;
+    if (!search || api < THREAD_SEARCH_API_VERSION) return {};
+    return { threadSearch: search.here(), ...(api >= ARCHIVE_BY_USER_API_VERSION && search.byUser() ? { sendsThreads: true } : {}) };
+  }
+
+  // A heartbeat in a moment, if what it says has moved by then.
+  private newsSoon(): void {
+    if (!this.running || this.badgeTimer) return;
     this.badgeTimer = this.deps.clock.setTimeout(() => {
       this.badgeTimer = undefined;
-      if (!this.running || this.taskNewsNow() === this.sentBadge) return;
+      if (!this.running || (this.taskNewsNow() === this.sentBadge && isDeepStrictEqual(this.searchNow(), this.sentSearch))) return;
       this.heartbeatTimer?.cancel();
       this.heartbeat();
     }, 2000);
@@ -6356,8 +6374,7 @@ export class ConvexSync {
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
       // The website offers saved views in words only to a runner that says so.
       ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
-      ...((this.backendApiVersion ?? 0) >= THREAD_SEARCH_API_VERSION && this.deps.threadSearch ? { threadSearch: this.deps.threadSearch.here() } : {}),
-      ...((this.backendApiVersion ?? 0) >= ARCHIVE_BY_USER_API_VERSION && this.deps.threadSearch?.byUser() ? { sendsThreads: true } : {}),
+      ...(this.sentSearch = this.searchNow()),
       ...((this.backendApiVersion ?? 0) >= PR_STATES_API_VERSION && this.deps.commands?.prStates ? { prStates: true } : {}),
       ...((this.backendApiVersion ?? 0) >= ASK_TASK_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.askTask ? { askTask: true } : {}),
       ...(() => {
