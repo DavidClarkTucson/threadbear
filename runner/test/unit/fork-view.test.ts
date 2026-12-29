@@ -105,6 +105,45 @@ test('desktop spec instructions work on a fork’s own test Mac', () => {
   }
 });
 
+test('iPhone UI tests only default to Mike’s test Mac in his checkout', { skip: !fs.existsSync('/bin/zsh') }, () => {
+  function runScript(origin: string, host = '') {
+    return spawnSync('/bin/zsh', ['-fc', `
+      git() {
+        [[ -n "$ORIGIN" ]] || return 1
+        # An SSH alias can rewrite the fetch URL without changing the configured origin.
+        if [[ "$*" == "remote get-url origin" ]]; then print -r -- "git@github-personal:alias/threadbear.git"
+        elif [[ "$*" == "config --get remote.origin.url" ]]; then print -r -- "$ORIGIN" | tail -1
+        elif [[ "$*" == "config --get-all remote.origin.url" ]]; then print -r -- "$ORIGIN"
+        else return 1; fi
+      }
+      ssh() { print -r -- "ssh $*"; }
+      rsync() { print -r -- "rsync $*"; }
+      source ios/scripts/ui-tests.sh
+    `], { cwd: REPO, encoding: 'utf8', env: { PATH: '/bin:/usr/bin', ORIGIN: origin, THREADBEAR_STORIES_IOS_HOST: host } });
+  }
+  const fork = 'https://github.com/alex/threadbear.git';
+  const upstream = 'https://github.com/mikecann/threadbear.git';
+  for (const origin of [fork, '', 'git@github.com:mikecann/threadbear-copy.git', `${fork}\n${upstream}`]) {
+    const result = runScript(origin);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /THREADBEAR_STORIES_IOS_HOST/);
+    assert.notEqual(result.status, 0);
+  }
+  for (const [origin, host] of [[upstream, ''], [`${upstream}\n${fork}`, ''], ['git@github.com:mikecann/threadbear', 'me@tinker-desk'],
+    ['ssh://git@github.com/MikeCann/Threadbear.git/', ''], ['https://me@github.com/mikecann/threadbear/', '']] as const) {
+    const own = runScript(origin, host);
+    assert.equal(own.status, 0, own.stderr);
+    assert.ok(own.stdout.includes(` ${host || 'tinker-desk'} "$HOME/.local/bin/heavy" /bin/zsh '/Volumes/TinkerSSD/`), own.stdout);
+  }
+  for (const [origin, host] of [[fork, 'test-mac'], [upstream, 'other-mac'], [fork, 'tinker-desk']] as const) {
+    const custom = runScript(origin, host);
+    assert.equal(custom.status, 0, custom.stderr);
+    assert.ok(custom.stdout.includes(`ssh ${host} mkdir`));
+    assert.match(custom.stdout, /--here '\.cache\/threadbear-stories\//);
+    assert.doesNotMatch(custom.stdout, /heavy|TinkerSSD/);
+  }
+});
+
 // The repo is public and forked, so a real address of Mike's in it is in
 // every copy for good. 21 Nov 2026: two docs named his real tailnet (the
 // `tail…` part of bruce's and the Pixel's MagicDNS names). Write

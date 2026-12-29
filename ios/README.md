@@ -61,8 +61,9 @@ photo that wasn't sent) and the pairing code still go straight to the client.
   `MessageDraft`, which its message box only shows; `MessageDrafts` has when
   it's kept.
 - `scripts/ui-tests.sh [test]`: the UI tests in `ThreadbearUITests` (real taps
-  and scrolls on the sample threads), in a simulator on Tinker Desk, never on
-  this Mac. Only for what needs a finger: rules go in the kit, with its tests.
+  and scrolls on the sample threads) run on a remote Mac. In a fork, set
+  `THREADBEAR_STORIES_IOS_HOST` to its SSH name. Mike's checkout defaults to
+  Tinker Desk. Keep tests of the rules in the kit.
   `DuoTests` run on an iPhone Duo and fold it (`XCUIDevice.shared.hinge`). That
   needs Xcode 27.3's own iOS: `xcodebuild -downloadPlatform iOS -buildVersion
   24C64`, once per Mac (27.0 and 27.2 have no Duo, and 27.1's can't be folded).

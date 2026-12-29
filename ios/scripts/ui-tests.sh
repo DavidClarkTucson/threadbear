@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Runs the iPhone app's UI tests (ios/ThreadbearUITests: real taps and scrolls
-# on the sample threads) in simulators of this checkout's own on Tinker Desk,
-# never on this Mac. Waits its turn there, as every heavy job does.
+# on the sample threads) in simulators of this checkout's own on a remote Mac.
+# In a fork, set THREADBEAR_STORIES_IOS_HOST to that Mac's SSH name.
 #
 #   ios/scripts/ui-tests.sh [test]     all of them, or one, as Suite/test
 #
@@ -10,8 +10,8 @@
 set -euo pipefail
 
 if [[ "${1:-}" == --here ]]; then
-  # On Tinker Desk, from this script's copy there.
-  ROOT=$2 ONLY=$3 NAME=$4 DEVICE=${5:-}
+  # On the test Mac, from this script's copy there.
+  ROOT=${2:A} ONLY=$3 NAME=$4 DEVICE=${5:-}
   cd "$ROOT/src/ios"
   # run <kind of iPhone, or none for a Pro Max> <xcodebuild's choice of tests>...
   run() {
@@ -38,10 +38,36 @@ if [[ "${1:-}" == --here ]]; then
 fi
 
 cd "$(dirname "$0")/../.."
-HOST=${THREADBEAR_STORIES_IOS_HOST:-tinker-desk}
-NAME="ui-tests-$(basename "$PWD")"
-ROOT=/Volumes/TinkerSSD/threadbear-stories/$NAME
-ssh "$HOST" "mkdir -p '$ROOT/src/scripts'"
-rsync -az --delete --exclude .build --exclude xcuserdata ios shared "$HOST:$ROOT/src/"
-rsync -az scripts/one-build.sh "$HOST:$ROOT/src/scripts/"
-ssh -o ServerAliveInterval=30 "$HOST" "\$HOME/.local/bin/heavy /bin/zsh '$ROOT/src/ios/scripts/ui-tests.sh' --here '$ROOT' 'ThreadbearUITests${1:+/$1}' 'Threadbear Stories $NAME' '${SIM_DEVICE:-}'"
+host=${THREADBEAR_STORIES_IOS_HOST:-}
+own=0
+# Git fetches from the first URL when origin has several.
+origin=$(git config --get-all remote.origin.url 2>/dev/null | sed -n '1p' || true)
+# Match GitHub URLs as repoKey does, before Git rewrites SSH aliases.
+upstream='^(https://([^/@]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)mikecann/threadbear(\.git)?/?$'
+if [[ ${origin:l} =~ $upstream ]]; then
+  own=1
+  host=${host:-tinker-desk}
+fi
+if [[ -z "$host" ]]; then
+  echo "Set THREADBEAR_STORIES_IOS_HOST to the SSH name of your test Mac." >&2
+  exit 2
+fi
+
+slot=${PWD:t}
+NAME="ui-tests-${slot//[^a-zA-Z0-9._-]/_}"
+queue=''
+if [[ $own == 1 && "${host##*@}" == tinker-desk ]]; then
+  ROOT=/Volumes/TinkerSSD/threadbear-stories/$NAME
+  queue='"$HOME/.local/bin/heavy" '
+else
+  # Two forks can both be checked out as threadbear on the same machine.
+  key=$(print -rn -- "$PWD" | cksum)
+  NAME="$NAME-${key%% *}"
+  ROOT=.cache/threadbear-stories/$NAME
+fi
+ssh "$host" "mkdir -p '$ROOT/src/scripts'"
+rsync -az --delete --exclude .build --exclude xcuserdata ios shared "$host:$ROOT/src/"
+rsync -az scripts/one-build.sh "$host:$ROOT/src/scripts/"
+ONLY="ThreadbearUITests${1:+/$1}"
+DEVICE=${SIM_DEVICE:-}
+ssh -o ServerAliveInterval=30 "$host" "${queue}/bin/zsh '$ROOT/src/ios/scripts/ui-tests.sh' --here '$ROOT' ${(qq)ONLY} 'Threadbear Stories $NAME' ${(qq)DEVICE}"
