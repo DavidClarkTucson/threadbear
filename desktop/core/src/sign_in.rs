@@ -114,9 +114,14 @@ pub fn script_named(account: &SignInAccount, cli_path: &str, command: &str, name
     let Some(sign_in) = Steps::of(account, cli_path, command, name) else {
         return unavailable();
     };
-    let Steps { says, cli, args } = sign_in;
+    let Steps {
+        says,
+        env,
+        binary,
+        args,
+    } = sign_in;
     format!(
-        "{SHELL}{PATH_LINE}{says}{cli} {args}\necho\necho \"Done. Go back to Threadbear and press Send again. You can close this window.\"\n"
+        "{SHELL}{PATH_LINE}{says}{env}{binary} {args}\necho\necho \"Done. Go back to Threadbear and press Send again. You can close this window.\"\n"
     )
 }
 
@@ -129,8 +134,10 @@ fn unavailable() -> String {
 struct Steps {
     /// The lines that say whose sign-in it is.
     says: String,
-    /// The CLI for that login: its folder's variable, then the program.
-    cli: String,
+    /// What has the CLI use that login's folder, and a space.
+    env: String,
+    /// The CLI.
+    binary: String,
     /// What it's asked to do.
     args: String,
 }
@@ -144,7 +151,11 @@ impl Steps {
         if account.provider == "codex" && !account.config_dir.is_empty() {
             env = format!("CODEX_HOME={} ", quoted(&account.config_dir));
         }
-        if is_claude(account) && account.id != "claude-main" && !account.config_dir.is_empty() {
+        if is_claude(account) && account.id == "claude-main" {
+            // One in the person's own shell would sign in another folder: the
+            // runner never has it for this login (signInEnv).
+            env = "env -u CLAUDE_CONFIG_DIR ".to_owned();
+        } else if is_claude(account) && !account.config_dir.is_empty() {
             env = format!("CLAUDE_CONFIG_DIR={} ", quoted(&account.config_dir));
         }
         // "claude auth login": the program, then what it's asked to do.
@@ -171,7 +182,8 @@ impl Steps {
         ));
         Some(Steps {
             says: format!("printf '%s\\n' {first}\necho\n"),
-            cli: format!("{env}{binary}"),
+            env,
+            binary,
             args: words.map(argument).collect::<Vec<_>>().join(" "),
         })
     }
@@ -192,34 +204,67 @@ pub fn token_script(account: &SignInAccount, cli_path: &str, home: &std::path::P
             "{SHELL}printf '%s\\n' 'A year-long token is only for Claude logins on this Mac.'\n"
         );
     }
-    format!("{SHELL}{PATH_LINE}{}", token_steps(account, cli_path, home))
+    let who = "'Sign in as that account on the page that opens.'";
+    format!(
+        "{SHELL}{PATH_LINE}{}",
+        token_steps(account, cli_path, home, who)
+    )
 }
 
-fn token_steps(account: &SignInAccount, cli_path: &str, home: &std::path::Path) -> String {
+/// `who`: the line that says whose page it is, as a word of shell.
+fn token_steps(
+    account: &SignInAccount,
+    cli_path: &str,
+    home: &std::path::Path,
+    who: &str,
+) -> String {
     let secrets = quoted(&format!("{}/secrets", home.display()));
-    let folder = if account.config_dir.trim().is_empty() {
-        "\"$HOME/.claude\"".to_owned()
-    } else {
-        quoted(account.config_dir.trim_end_matches('/'))
-    };
-    let binary = if cli_path.is_empty() {
-        "claude".to_owned()
-    } else {
-        quoted(cli_path)
-    };
     let first = quoted(&format!(
         "Making a year-long Claude token for Threadbear ({}).",
         one_line(&account.title)
     ));
     format!(
-        "printf '%s\\n' {first} 'Sign in as that account on the page that opens.'\necho\nhelper=$(cat <<'THREADBEAR_PY'\n{}THREADBEAR_PY\n)\n/usr/bin/python3 -I -c \"$helper\" {binary} {folder} {secrets}\n",
-        include_str!("claude_token.py")
+        "printf '%s\\n' {first} {who}\necho\nhelper=$(cat <<'THREADBEAR_PY'\n{}THREADBEAR_PY\n)\n/usr/bin/python3 -I -c \"$helper\" {} {} {secrets}\n",
+        include_str!("claude_token.py"),
+        claude_binary(cli_path),
+        claude_folder(account)
     )
 }
 
-/// Keys and tokens a person may have in their shell, with which the CLI calls
-/// itself signed in whatever the login's folder has.
-const NOT_A_SIGN_IN: &str = "ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN";
+fn claude_binary(cli_path: &str) -> String {
+    if cli_path.is_empty() {
+        "claude".to_owned()
+    } else {
+        quoted(cli_path)
+    }
+}
+
+fn claude_folder(account: &SignInAccount) -> String {
+    if account.config_dir.trim().is_empty() {
+        "\"$HOME/.claude\"".to_owned()
+    } else {
+        quoted(account.config_dir.trim_end_matches('/'))
+    }
+}
+
+/// Stops the script unless the CLI that's to make the token says somebody
+/// signed in to this very login (claude_signed_in.py), whatever the sign-in's
+/// own exit: given up, it can still end well. Leaves `who`, for `token_steps`:
+/// nothing can check whose token comes back, so the line before its page names
+/// the account that signed in.
+fn signed_in_steps(account: &SignInAccount, cli_path: &str, env: &str) -> String {
+    let beside = if account.id == "claude-main" {
+        " \"$HOME/.claude.json\""
+    } else {
+        ""
+    };
+    format!(
+        "helper=$(cat <<'THREADBEAR_PY'\n{}THREADBEAR_PY\n)\nemail=$({env}/usr/bin/python3 -I -c \"$helper\" {} {}{beside})\ncase $? in\n  0) ;;\n  3) not_signed_in ;;\n  *)\n    echo\n    echo 'Threadbear could not check that sign-in, so no year-long token was made.'\n    echo 'If the account works there, you can make one from its row in Usage. You can close this window.'\n    exit 1\n    ;;\nesac\nwho='Sign in as that account on the page that opens.'\nif [[ -n \"$email\" ]]; then who=\"Sign in as $email on the page that opens.\"; fi\n",
+        include_str!("claude_signed_in.py"),
+        claude_binary(cli_path),
+        claude_folder(account)
+    )
+}
 
 /// Sign in, then a year-long token for the same login, in one Terminal
 /// window: the setup cards' Sign in… and Add (Mike, 18 Nov: "Always, at
@@ -237,19 +282,18 @@ pub fn sign_in_for_a_year_script(
     if !is_claude(account) {
         return script_named(account, cli_path, command, name);
     }
-    let Some(Steps { says, cli, args }) = Steps::of(account, cli_path, command, name) else {
+    let Some(sign_in) = Steps::of(account, cli_path, command, name) else {
         return unavailable();
     };
-    // Given up, its own sign-in can still end well, so the CLI is asked too.
-    // Another command a runner names is taken at its word.
-    let mut failed = format!("! {cli} {args}");
-    if args == "auth login" {
-        failed.push_str(&format!(
-            " || ! ( unset {NOT_A_SIGN_IN}; {cli} auth status >/dev/null 2>&1 )"
-        ));
-    }
-    let token = token_steps(account, cli_path, home);
-    format!("{SHELL}{PATH_LINE}{says}if {failed}; then\n  echo\n  echo 'Not signed in. To try again, go back to Threadbear. You can close this window.'\n  exit 1\nfi\necho\nprintf '%s\\n' 'Now a token, so this login lasts a year rather than 28 days.'\n{token}echo\necho \"Done. Go back to Threadbear. You can close this window.\"\n")
+    let Steps {
+        says,
+        env,
+        binary,
+        args,
+    } = sign_in;
+    let signed_in = signed_in_steps(account, cli_path, &env);
+    let token = token_steps(account, cli_path, home, "\"$who\"");
+    format!("{SHELL}{PATH_LINE}not_signed_in() {{\n  echo\n  echo 'Not signed in. To try again, go back to Threadbear. You can close this window.'\n  exit 1\n}}\n{says}{env}{binary} {args} || not_signed_in\n{signed_in}echo\nprintf '%s\\n' 'Now a token, so this login lasts a year rather than 28 days.'\n{token}echo\necho \"Done. Go back to Threadbear. You can close this window.\"\n")
 }
 
 /// `sign_in_for_a_year_script` for a login being added (new_login.rs), from
@@ -322,10 +366,10 @@ mod tests {
             "/Users/x/.local/bin/claude",
         );
         assert!(
-            s.contains("\n'/Users/x/.local/bin/claude' auth login\n"),
+            s.contains("\nenv -u CLAUDE_CONFIG_DIR '/Users/x/.local/bin/claude' auth login\n"),
             "{s}"
         );
-        assert!(!s.contains("CLAUDE_CONFIG_DIR"));
+        assert!(!s.contains("CLAUDE_CONFIG_DIR="));
     }
 
     #[test]
@@ -421,13 +465,13 @@ mod tests {
             s.contains("setup-token") && s.contains("\nTHREADBEAR_PY\n)"),
             "the helper, whole"
         );
-        assert_eq!(
-            include_str!("claude_token.py")
-                .lines()
-                .filter(|l| *l == "THREADBEAR_PY")
-                .count(),
-            0
-        );
+        let helpers = [
+            include_str!("claude_token.py"),
+            include_str!("claude_signed_in.py"),
+        ];
+        assert!(helpers
+            .iter()
+            .all(|h| h.ends_with('\n') && h.lines().all(|l| l != "THREADBEAR_PY")));
         let main = token_script(
             &account("claude-main", "claude", "me@example.com", ""),
             "",

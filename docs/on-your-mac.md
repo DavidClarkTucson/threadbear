@@ -652,7 +652,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   adding (Add a Claude account in Usage), also when its `.claude.json`
   changes and, while the app waits for you to sign in, every 3 seconds.
   It reads only whether the login is signed
-  in, how, for which folder, and when its sign-in ends. The CLI answers from its own files without
+  in, how, for which folder, and when its sign-in ends. For an account you're
+  adding, a CLI that doesn't say which folder has it look in that folder's
+  `.claude.json` for an email. The CLI answers from its own files without
   going online, and the runner never reads the Keychain or the tokens. For a
   Codex login refused with an auth or expired refresh-token error, it records
   the refusal and only `stat`s `auth.json`'s modification time (`mtimeMs`,
@@ -1720,9 +1722,13 @@ output cannot renew image work. Rejected oversized output imports no images.
   `.threadbear-adding` (`runner/src/new-logins.ts`). The app reads that file
   to see it's the same folder, then opens Terminal on `claude auth login`
   there (`desktop/gpui/src/add_login.rs`). Once that has worked, the same
-  window runs `claude setup-token` through the Python helper described under
-  "A Claude login's year-long token", which keeps the token in
-  `secrets/claude-year-<hash>.json`. If you don't sign in, no token is made.
+  window asks `claude auth status --json` whether that folder is the one
+  signed in (`desktop/core/src/claude_signed_in.py`), and only then runs
+  `claude setup-token`, saying which email to sign in as. That goes through the
+  Python helper described under "A Claude login's year-long token", which
+  keeps the token in `secrets/claude-year-<hash>.json`. If you don't sign in,
+  or the answer can't be read, no token is made. Sign in… on the setup cards
+  does the same for a Claude login.
   The runner takes `.threadbear-adding` off when `claude auth status` says the
   folder is signed in. If you cancel or never finish, the folder stays, isn't
   listed anywhere, and is used again the next time you add an account.

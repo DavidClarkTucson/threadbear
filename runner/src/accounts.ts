@@ -206,16 +206,18 @@ export function loginFolders(cfg: DiscoveryConfig, onScanError?: () => void): Ma
   const dirOf = new Map<string, string>();
   for (const root of [cfg.tokenStatsAccountsDir, cfg.accountsDir]) {
     if (!root) continue;
-    let names: string[] = [];
-    try {
-      names = fs.readdirSync(root);
-    } catch (e) {
-      if (!isMissingDirError(e)) onScanError?.();
-      names = [];
-    }
-    for (const n of names) if (!dirOf.has(n)) dirOf.set(n, path.join(root, n));
+    for (const n of namesIn(root, onScanError)) if (!dirOf.has(n)) dirOf.set(n, path.join(root, n));
   }
   return dirOf;
+}
+
+function namesIn(root: string, onScanError?: () => void): string[] {
+  try {
+    return fs.readdirSync(root);
+  } catch (e) {
+    if (!isMissingDirError(e)) onScanError?.();
+    return [];
+  }
 }
 
 type LoginFolder = { id: string; dir: string };
@@ -227,9 +229,13 @@ function numbered(dirOf: Map<string, string>, prefix: string): LoginFolder[] {
     .map((m) => ({ id: m[0], dir: dirOf.get(m[0])! }));
 }
 
-/** The claude-N folders nobody has signed in to yet (new-logins.ts). */
-export function addingFolders(cfg: DiscoveryConfig): LoginFolder[] {
-  return numbered(loginFolders(cfg), 'claude').filter(({ dir }) => existsChecked(path.join(dir, ADDING_FILE)));
+/**
+ * The claude-N folders nobody has signed in to yet (new-logins.ts), in the data
+ * dir's accounts folder: one of Token Stats' by the same number doesn't hide it.
+ */
+export function addingFolders(accountsDir: string): LoginFolder[] {
+  const dirOf = new Map(namesIn(accountsDir).map((n) => [n, path.join(accountsDir, n)]));
+  return numbered(dirOf, 'claude').filter(({ dir }) => existsChecked(path.join(dir, ADDING_FILE)));
 }
 
 // claude-main is ~/.claude (its .claude.json sits at ~/.claude.json);

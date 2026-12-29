@@ -3,6 +3,7 @@
 //! know of it. The folder holds a marker until somebody has signed in there,
 //! which the runner puts in and takes off. The app writes nothing there and
 //! takes nothing away.
+use crate::logins::Account;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -40,18 +41,27 @@ impl NewLogin {
     pub fn from_answer(answer: &Value, home: &Path) -> Option<NewLogin> {
         let id = answer["accountId"].as_str()?;
         let config_dir = answer["configDir"].as_str()?;
+        let said = answer["marker"].as_str()?;
         let number = id.strip_prefix("claude-")?;
         let marker = Path::new(config_dir).join(MARKER);
         let here = !number.is_empty()
             && number.bytes().all(|b| b.is_ascii_digit())
             && same_folder(config_dir.as_ref(), &home.join("accounts").join(id))
             && std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() < 100)
-            && std::fs::read_to_string(&marker).ok().as_deref() == answer["marker"].as_str();
+            && std::fs::read_to_string(&marker).is_ok_and(|held| held == said);
         here.then(|| NewLogin {
             id: id.to_owned(),
             config_dir: config_dir.to_owned(),
             marker,
         })
+    }
+
+    /// Whether it's one of the runner's logins by now. Another folder can have
+    /// its number (Token Stats').
+    pub fn is_listed(&self, accounts: &[Account]) -> bool {
+        accounts
+            .iter()
+            .any(|a| a.id == self.id && a.config_dir == self.config_dir)
     }
 
     /// Whether Terminal is still on its sign-in, which holds a lock on the
@@ -114,6 +124,15 @@ mod tests {
         let login = answer("claude-2", &home.join("accounts"), &home).unwrap();
         assert_eq!(login.config_dir, path(home.join("accounts/claude-2")));
         assert!(!login.terminal_open());
+        let listed = |dir: &str| {
+            let account = json!({ "id": "claude-2", "provider": "claude", "configDir": dir });
+            login.is_listed(&[serde_json::from_value(account).unwrap()])
+        };
+        assert!(listed(&login.config_dir));
+        assert!(
+            !listed("/Token Stats/Accounts/claude-2"),
+            "another by that number"
+        );
         let no = [
             answer("claude-2", &other.join("accounts"), &other),
             answer("claude-2", &home.join("accounts"), &other),
@@ -122,6 +141,13 @@ mod tests {
             answer("../claude-2", &home.join("accounts"), &home),
         ];
         assert!(no.iter().all(Option::is_none), "{no:?}");
+        // An answer with no marker matches nothing, a file that can't be read
+        // as words included.
+        std::fs::write(&login.marker, [0xff, 0xfe]).unwrap();
+        let mut said = json!({ "accountId": "claude-2", "configDir": login.config_dir });
+        assert!(NewLogin::from_answer(&said, &home).is_none());
+        said["marker"] = Value::Null;
+        assert!(NewLogin::from_answer(&said, &home).is_none());
         std::fs::remove_file(&login.marker).unwrap();
         let added = answer("claude-2", &home.join("accounts"), &home);
         assert!(added.is_none(), "somebody's login by now");

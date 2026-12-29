@@ -14,7 +14,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ADDING_FILE, addingFolders, loginFolders, type DiscoveryConfig } from './accounts.ts';
+import { ADDING_FILE, addingFolders, loginFolders, readLoginProfile, type DiscoveryConfig } from './accounts.ts';
 import type { Account } from './protocol.ts';
 
 /** What accounts.add answers: where to sign in, and what its marker holds, for the app to see it's looking at the same folder. */
@@ -25,12 +25,24 @@ export type NewLogin = { accountId: string; configDir: string; marker: string };
 const MAKING = '.threadbear-new-login';
 const MARKER = /^[0-9a-f]{32}$/;
 
-// Sign-ins that aren't the folder's own: a key or token in the environment
-// or in managed settings makes the CLI call an empty folder signed in too
-// (2.1.358, 29 Dec 2026).
-const NOT_THE_FOLDERS = new Set(['none', 'oauth_token', 'api_key_helper', 'third_party']);
+// Token Stats gives a login of its own the first free number from 1 to 99,
+// looking only in its own folder (LimitsStore.addAccount), and its folder wins
+// a number both have (loginFolders): an account added here would go from the
+// list, and its threads to another login. So ours start past any number it can
+// take, whether it's here or comes later.
+const PAST_TOKEN_STATS = 101;
 
-/** Whether `claude auth status --json` says somebody signed in to this very folder. */
+// How `claude auth status` names a Console account's sign-in, kept in the login.
+const CONSOLE_KEY = '/login managed key';
+
+/**
+ * Whether `claude auth status --json` says somebody signed in to this very
+ * folder. A key, a token, a cloud provider or a helper, in the environment or
+ * in managed settings, makes the CLI call an empty folder signed in too
+ * (2.1.358, 29 Dec 2026), so only what's known to be a folder's own counts.
+ * desktop/core/src/claude_signed_in.py has the same rules, and
+ * shared/cases/signed-in.json holds both to them.
+ */
 export function signedInThere(stdout: string, configDir: string): boolean {
   let v: { loggedIn?: unknown; authMethod?: unknown; apiKeySource?: unknown; configDirectory?: unknown } | null;
   try {
@@ -38,9 +50,17 @@ export function signedInThere(stdout: string, configDir: string): boolean {
   } catch {
     return false;
   }
-  if (v?.loggedIn !== true || NOT_THE_FOLDERS.has(v.authMethod as string) || v.apiKeySource === 'ANTHROPIC_API_KEY') return false;
-  // An older CLI doesn't say which folder it read.
-  return typeof v.configDirectory !== 'string' || folderKey(v.configDirectory) === folderKey(configDir);
+  if (v?.loggedIn !== true) return false;
+  const consoleKey = v.apiKeySource === CONSOLE_KEY;
+  const own = v.authMethod === 'claude.ai' || (v.authMethod === 'api_key' && consoleKey) || (v.authMethod === undefined && (v.apiKeySource === undefined || consoleKey));
+  if (!own) return false;
+  if (typeof v.configDirectory === 'string') {
+    const key = folderKey(configDir);
+    return key !== undefined && folderKey(v.configDirectory) === key;
+  }
+  // An older CLI doesn't say which folder it read, and a wrapper may have read
+  // one of its own: this one has to show who signed in.
+  return readLoginProfile(path.join(configDir, '.claude.json'))?.email !== undefined;
 }
 
 function folderKey(dir: string): string | undefined {
@@ -68,29 +88,41 @@ export class NewLogins {
 
   /** The folders waiting for a sign-in, as the accounts they'd be. */
   waiting(): Account[] {
-    return addingFolders(this.cfg).map(({ id, dir }) => ({ id, provider: 'claude', title: id, configDir: dir }));
+    return addingFolders(this.folder).map(({ id, dir }) => ({ id, provider: 'claude', title: id, configDir: dir }));
   }
 
   /** The folder for the next sign-in: the one already waiting, else a new one. */
   add(): NewLogin {
+    let unread = false;
+    const folders = loginFolders(this.cfg, () => (unread = true));
+    if (unread) throw new Error("the folder your accounts are kept in couldn't be read, so nothing was made.");
     const hidden = new Set(this.cfg.hiddenLogins ?? []);
-    const waiting = this.waiting().find((a) => path.dirname(a.configDir) === this.folder && !hidden.has(a.id));
-    if (waiting) return { accountId: waiting.id, configDir: waiting.configDir, marker: markerIn(waiting.configDir) };
+    for (const { id: accountId, configDir } of this.waiting()) {
+      // One of Token Stats' by the same number is what would be listed.
+      if (hidden.has(accountId) || folders.get(accountId) !== configDir) continue;
+      const marker = readMarker(configDir);
+      // Without one by now, somebody has signed in: it's their login.
+      if (marker) return { accountId, configDir, marker };
+    }
     const making = path.join(this.folder, MAKING);
-    fs.mkdirSync(making, { recursive: true, mode: 0o700 });
-    const marker = markerIn(making);
-    const id = this.nextId();
-    const configDir = path.join(this.folder, id);
+    fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
+    if (!there(making)) fs.mkdirSync(making, { mode: 0o700 });
+    // Through a link, the marker would go in the login it points to and hide it.
+    if (!fs.lstatSync(making).isDirectory()) throw new Error(`${making} isn't a folder. Move it somewhere else, then try again.`);
+    const marker = readMarker(making) ?? writeMarker(making);
+    let n = this.nextNumber(folders.keys());
+    while (there(path.join(this.folder, `claude-${n}`))) n++;
+    const accountId = `claude-${n}`;
+    const configDir = path.join(this.folder, accountId);
     fs.renameSync(making, configDir);
-    return { accountId: id, configDir, marker };
+    return { accountId, configDir, marker };
   }
 
   // After every number there is or that something still goes by: a hidden
   // login's, a note's, and whatever else is in the folders by such a name.
-  private nextId(): string {
-    const ids = [...loginFolders(this.cfg).keys(), ...(this.cfg.hiddenLogins ?? []), ...Object.keys(this.cfg.accountNotes ?? {})];
-    const top = Math.max(0, ...ids.map((id) => Number(/^claude-(\d{1,9})$/i.exec(id)?.[1] ?? 0)));
-    return `claude-${top + 1}`;
+  private nextNumber(folders: Iterable<string>): number {
+    const ids = [...folders, ...(this.cfg.hiddenLogins ?? []), ...Object.keys(this.cfg.accountNotes ?? {})];
+    return Math.max(PAST_TOKEN_STATS, ...ids.map((id) => Number(/^claude-(\d{1,9})$/i.exec(id)?.[1] ?? 0) + 1));
   }
 
   /** The CLI's been asked about one of `waiting`. If it's signed in, it's a login from here on. */
@@ -123,16 +155,27 @@ function stampOf(configDir: string): string {
   }
 }
 
-// What the marker holds, written if it's new or can't be read.
-function markerIn(dir: string): string {
-  const file = path.join(dir, ADDING_FILE);
+/** Something by that name, a link to nothing included. */
+function there(file: string): boolean {
+  return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+}
+
+function readMarker(dir: string): string | undefined {
   try {
-    const text = fs.readFileSync(file, 'utf8');
-    if (MARKER.test(text)) return text;
+    const text = fs.readFileSync(path.join(dir, ADDING_FILE), 'utf8');
+    return MARKER.test(text) ? text : undefined;
   } catch {
-    // Written below.
+    return undefined;
   }
+}
+
+// Only in the folder being made: in one that's waiting, it going means
+// somebody has signed in. What can't be read goes first, as a link there would
+// have this written over the file it points to.
+function writeMarker(making: string): string {
   const marker = crypto.randomBytes(16).toString('hex');
-  fs.writeFileSync(file, marker, { mode: 0o600 });
+  const file = path.join(making, ADDING_FILE);
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, marker, { mode: 0o600, flag: 'wx' });
   return marker;
 }

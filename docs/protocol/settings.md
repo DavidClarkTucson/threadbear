@@ -804,7 +804,9 @@ thread to another login when the one it's on runs out of room.
 - **Being added.** Add a Claude account in the app's Usage, and Add on its
   setup cards, ask for a folder with `accounts.add`: `accounts/claude-N` in
   the data folder, its N after every login folder's, hidden login's and
-  note's (`runner/src/new-logins.ts`). It has a `.threadbear-adding` file
+  note's, and from 101, as the Token Stats app gives its own logins the first
+  free number to 99 without looking here, whenever it's installed
+  (`runner/src/new-logins.ts`). It has a `.threadbear-adding` file
   from before it gets that name until somebody has signed in there, and a
   folder with one isn't a login: `discoverAccounts` leaves it out, so it's
   in no list, pool or thread, isn't asked for its models or usage, and
@@ -812,7 +814,8 @@ thread to another login when the one it's on runs out of room.
   takes the file off when `claude auth status --json`, run in that folder,
   says it's signed in, with or without an email. The answer has to be about
   the folder's own sign-in: one from a key, a token, a cloud provider or a
-  helper of the person's own, or about another folder, doesn't count. It
+  helper of the person's own, about another folder, or that names no folder
+  while this one's `.claude.json` has no email, doesn't count. It
   asks when it starts, every 10 minutes, on `accounts.recheck`, and within
   10 seconds of the folder's `.claude.json` changing, so a sign-in finished
   after the app stopped waiting, or while it was closed, turns up by itself.

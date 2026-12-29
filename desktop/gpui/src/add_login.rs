@@ -129,7 +129,7 @@ async fn add(this: &WeakEntity<Threadbear>, run: u64, cx: &mut AsyncApp) -> Resu
                         cx.notify();
                     }
                 }
-                this.logins.account(&login.id).is_some()
+                login.is_listed(&this.logins.accounts)
             })
             .unwrap_or(true);
         if listed || closed && looked.is_ok() || began.elapsed() >= WAIT {
