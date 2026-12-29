@@ -532,11 +532,9 @@ fn waits(p: &AppPanel) -> String {
     )
 }
 
-/// A row as a panel's list draws it. A plugin's has no switch: a press would
-/// ask for one of a thread's.
+/// A row as a panel's list draws it.
 fn item(v: &Value) -> Option<PanelItem> {
-    let mut item: PanelItem = serde_json::from_value(v.clone()).ok()?;
-    item.toggle = None;
+    let item: PanelItem = serde_json::from_value(v.clone()).ok()?;
     (!item.title.trim().is_empty()).then_some(item)
 }
 
@@ -577,6 +575,10 @@ mod tests {
             .map(|i| json!({ "title": format!("Comment {i}") }))
             .collect();
         json!({ "items": items, "ageMs": 0, "nextMs": 5 * MIN })
+    }
+
+    fn tracker() -> Value {
+        json!([{ "plugin": "stats", "name": "tracker", "title": "Tracker", "hosts": ["api.tracker.example"], "how": "key", "key": "k1", "state": "out" }])
     }
 
     #[test]
@@ -794,8 +796,7 @@ mod tests {
     fn it_says_what_to_sign_in_to() {
         let mut s = with(json!({}));
         let first = ask(&mut s, 0);
-        let sign_in = json!([{ "plugin": "stats", "name": "tracker", "title": "Tracker", "hosts": ["api.tracker.example"], "how": "key", "key": "k1", "state": "out" }]);
-        let wants = json!({ "items": [], "error": "Sign in to fill this.", "signIn": sign_in, "nextMs": MIN });
+        let wants = json!({ "items": [], "error": "Sign in to fill this.", "signIn": tracker(), "nextMs": MIN });
         s.answered(&first, Ok(&wants), 0);
         let titles = |of: &[SignIn]| of.iter().map(|s| s.title.clone()).collect::<Vec<_>>();
         assert!(matches!(s.shows(KEY), Shows::SignIn(of) if titles(of) == ["Tracker"]));
@@ -818,13 +819,12 @@ mod tests {
     }
 
     #[test]
-    fn a_row_has_no_switch_and_asking_backs_off() {
+    fn a_row_needs_a_title_and_asking_backs_off() {
         let mut s = with(json!({}));
         let first = ask(&mut s, 0);
-        let row = json!({ "items": [{ "title": "x", "toggle": { "id": "a", "on": true } }, { "title": " " }], "ageMs": 0, "nextMs": 0 });
+        let row = json!({ "items": [{ "title": "x" }, { "title": " " }], "ageMs": 0, "nextMs": 0 });
         s.answered(&first, Ok(&row), 0);
         assert_eq!(s.rows(KEY).len(), 1);
-        assert_eq!(s.rows(KEY)[0].toggle, None);
         assert!(s.due(SOONEST_MS - 1, |_| true).is_empty());
         let second = ask(&mut s, SOONEST_MS);
         s.answered(&second, Err(NoAnswer::Failed("it timed out".into())), 0);
@@ -871,13 +871,10 @@ mod tests {
         let next = ask(&mut s, 1);
         s.answered(
             &next,
-            Ok(&json!({ "items": [], "signIn": [{ "title": "Tracker" }], "nextMs": MIN })),
+            Ok(&json!({ "items": [], "signIn": tracker(), "nextMs": MIN })),
             1,
         );
-        assert_eq!(
-            s.shows(KEY),
-            Shows::Note("Sign in to Tracker to fill this.".into(), Offers::SignIn)
-        );
+        assert!(matches!(s.shows(KEY), Shows::SignIn(_)));
 
         // Pressed, it keeps them till the answer, whatever that is.
         let mut s = with(count.clone());
