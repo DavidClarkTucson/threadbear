@@ -23,7 +23,7 @@ import { appRestartsPath } from '../../src/app-restarts.ts';
 
 const RUNNER_DIR = path.join(import.meta.dirname, '..', '..');
 
-function startRunner(home: string, port = 0): { proc: ChildProcess; out: () => string; listening: Promise<number>; exited: Promise<number | null> } {
+function startRunner(home: string, port = 0, env: NodeJS.ProcessEnv = {}): { proc: ChildProcess; out: () => string; listening: Promise<number>; exited: Promise<number | null> } {
   let out = '';
   const proc = spawn(process.execPath, ['src/main.ts'], {
     cwd: RUNNER_DIR,
@@ -40,6 +40,7 @@ function startRunner(home: string, port = 0): { proc: ChildProcess; out: () => s
       THREADBEAR_CODEX_MAIN_DIR: path.join(home, 'no-codex-main'),
       THREADBEAR_TOKEN_STATS_LIMITS: path.join(home, 'no-limits.json'),
       THREADBEAR_CLI_UPDATES: 'off',
+      ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -227,6 +228,7 @@ test("a runner tells Convex of thread search as runner.json has it, and that its
     });
   });
   await new Promise<void>((r) => convex.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(convex.address() as AddressInfo).port}`;
   try {
     for (const [experiments, want] of [
       [{ archiveSearch: true }, ['here', undefined]],
@@ -235,28 +237,33 @@ test("a runner tells Convex of thread search as runner.json has it, and that its
     ] as const) {
       beats.length = 0;
       const home = tmpDir();
-      fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { ...experiments, taskWorkspace: true }, sync: { url: `http://127.0.0.1:${(convex.address() as AddressInfo).port}`, runnerId: 'mini00000001' } }));
+      fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { ...experiments, taskWorkspace: true }, sync: { url, runnerId: 'mini00000001' } }));
       fs.mkdirSync(path.join(home, 'secrets'));
       fs.writeFileSync(path.join(home, 'secrets', 'convex-key'), 'tbr_test');
-      const r = startRunner(home);
+      // check.sh turns sync off for every test (THREADBEAR_SYNC); this one's goes to the Convex above alone.
+      const r = startRunner(home, 0, { THREADBEAR_SYNC: 'on', THREADBEAR_SYNC_URL: url });
+      const heard = async (cond: () => boolean, what: string) => {
+        await patiently(cond);
+        assert.ok(cond(), `${what}; heartbeats: ${JSON.stringify(beats)}\n${r.out()}\n${fs.readFileSync(path.join(home, 'runner.log'), 'utf8').slice(-4000)}`);
+      };
       try {
         await r.listening;
-        await patiently(() => beats.length > 0);
+        await heard(() => beats.length > 0, 'no heartbeat');
         // The first goes before Convex's version is known, so it says neither: an urgent task brings the next forward.
         const client = await connectOwner(await r.listening, readToken(home)!);
         await client.call('tasks.create', { projectId: 'unfiled', title: 'Now', priority: 'urgent' });
-        await patiently(() => beats.length > 1);
+        await heard(() => beats.length > 1, 'no second heartbeat');
         assert.deepEqual([beats.at(-1)!.threadSearch, beats.at(-1)!.sendsThreads], want);
         // Switched off: noted as it's written, not at the next minute's look, and Convex is told in seconds.
         const note = path.join(home, 'archive-search', 'shared');
         if (want[1]) {
           await client.call('runner.status', {});
-          await patiently(() => fs.existsSync(note));
+          await heard(() => fs.existsSync(note), 'no note of what Convex was told');
           assert.equal(fs.readFileSync(note, 'utf8'), 'held');
           const at = performance.now();
           await client.call('settings.update', { experiments: { archiveSearch: false } });
           assert.equal(fs.readFileSync(note, 'utf8'), 'telling');
-          await patiently(() => beats.at(-1)!.threadSearch === 'off');
+          await heard(() => beats.at(-1)!.threadSearch === 'off', 'not told it is off');
           assert.ok(performance.now() - at < 30_000);
         }
         client.close();
