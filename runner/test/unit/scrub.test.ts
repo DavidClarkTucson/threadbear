@@ -648,6 +648,92 @@ test('a folder looked at only once that did not answer is looked at again an hou
   assert.ok(!known.mask(value).includes(value));
 });
 
+// THREADBEAR-4D: a start with the event loop busy took over a minute to look
+// through some 300 folders one read at a time, and the thread index and the
+// sync gave up waiting.
+test('folders are looked at several at a time: one that is slow to answer does not hold up the others', async () => {
+  const home = path.join(tmpDir(), 'home');
+  const dirs = ['slow', 'one', 'two'].map((n) => path.join(home, n));
+  for (const d of dirs) files(d, { '.git/HEAD': 'x' });
+  // With a secrets folder to read first, as the runner has, all three are in the one look.
+  const known = new KnownValues({ env: {}, home, secretsDir: path.join(home, 'none'), folderMs: 60_000 });
+  const inner = known as unknown as { lookInFolder(dir: string): Promise<void> };
+  const real = inner.lookInFolder.bind(known);
+  let go = () => {};
+  const held = new Promise<void>((r) => (go = r));
+  inner.lookInFolder = async (dir) => {
+    if (dir === dirs[0]) await held;
+    return real(dir);
+  };
+  for (const d of dirs) known.noteFolder(d, true);
+  await known.answered(dirs.slice(1), 5000);
+  assert.deepEqual(dirs.map((d) => known.folderRead(d)), [false, true, true]);
+  assert.equal(await known.settled(0), false, 'and the slow one is still waited for');
+  go();
+  assert.equal(await known.settled(), true);
+  assert.deepEqual(dirs.map((d) => known.folderRead(d)), [true, true, true]);
+});
+
+test('with the event loop busy, a look takes far fewer turns of it than it has folders to read', async () => {
+  const home = path.join(tmpDir(), 'home');
+  const value = rand();
+  const dirs = Array.from({ length: 24 }, (_, i) => path.join(home, `r${i}`));
+  for (const d of dirs) files(d, { '.git/HEAD': 'x', ...Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`c${i}/x`, 'x'])) });
+  files(dirs[23]!, { 'c23/.env': `A_SECRET=${value}\n` });
+  const known = new KnownValues({ env: {}, home, folderMs: 60_000 });
+  let turns = 0;
+  let stop = false;
+  const spin = () => {
+    for (const end = performance.now() + 3; performance.now() < end; );
+    turns++;
+    if (!stop) setImmediate(spin);
+  };
+  for (const d of dirs) known.noteFolder(d, true);
+  spin();
+  const done = await known.settled();
+  stop = true;
+  assert.ok(done);
+  assert.ok(!known.mask(value).includes(value));
+  assert.ok(turns < 24 * 24, `600 folders read in ${turns} turns`);
+});
+
+test('a folder is not given up on because the event loop was held up: that time is not the folder\'s', async () => {
+  const home = path.join(tmpDir(), 'home');
+  const repo = path.join(home, 'old');
+  const value = rand();
+  files(repo, { '.git/HEAD': 'x', '.env': `A_SECRET=${value}\n` });
+  const known = new KnownValues({ env: {}, home, folderMs: 1000 });
+  known.noteFolder(repo, true);
+  for (const end = performance.now() + 1300; performance.now() < end; );
+  assert.equal(await known.settled(), true);
+  assert.equal(known.folderRead(repo), true);
+  assert.ok(!known.mask(value).includes(value));
+});
+
+test('folders looked at together keep their own values: a file gone from one takes only its own with it', async () => {
+  const home = path.join(tmpDir(), 'home');
+  const repo = path.join(home, 'repo');
+  const other = path.join(home, 'other');
+  const [mine, shared, others] = [rand(), rand(), rand()];
+  files(repo, { '.git/HEAD': 'x', '.env': `S_SECRET=${shared}\n`, 'a/.env': `A_SECRET=${mine}\n`, 'b/x': 'x' });
+  files(other, { '.git/HEAD': 'x', '.env': `B_SECRET=${others}\n` });
+  const known = new KnownValues({ env: {}, home });
+  const [a, b] = [path.join(repo, 'a'), path.join(repo, 'b')];
+  for (const d of [a, b, other]) known.noteFolder(d);
+  await known.settled();
+  for (const v of [mine, shared, others]) assert.ok(!known.mask(v).includes(v));
+  fs.rmSync(path.join(a, '.env'));
+  known.lookSoon(a);
+  await known.settled();
+  assert.ok(known.mask(mine).includes(mine), 'its file is gone');
+  for (const v of [shared, others]) assert.ok(!known.mask(v).includes(v));
+  fs.rmSync(path.join(repo, '.env'));
+  known.readAgain();
+  await known.settled();
+  assert.ok(known.mask(shared).includes(shared), 'the file they share is gone');
+  assert.ok(!known.mask(others).includes(others));
+});
+
 test('more folders than any limit are all looked at', async () => {
   const root = tmpDir();
   const home = path.join(root, 'home');
