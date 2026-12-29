@@ -122,7 +122,8 @@ mod tests {
             NewLogin::from_answer(&said, &home)
         };
         let login = answer("claude-2", &home.join("accounts"), &home).unwrap();
-        assert_eq!(login.config_dir, path(home.join("accounts/claude-2")));
+        let dir = home.join("accounts").join("claude-2");
+        assert_eq!(login.config_dir, path(dir));
         assert!(!login.terminal_open());
         let listed = |dir: &str| {
             let account = json!({ "id": "claude-2", "provider": "claude", "configDir": dir });
