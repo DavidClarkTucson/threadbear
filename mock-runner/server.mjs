@@ -6373,8 +6373,11 @@ function addDemoProjects() {
     ];
   }
 
-  // Its other folder's setup for new threads, trusted already.
-  threads.get('demo_button_colour')?.summary.patches?.push({
+  // The button colour thread's Convex panel is Walkies' too, with its other
+  // folder's setup for new threads, trusted already.
+  const colour = threads.get('demo_button_colour')?.summary;
+  for (const x of [...(colour?.panels ?? []), ...(colour?.patches ?? [])]) if (x.patch === 'convex' || x.id === 'convex') x.projectId = walkies.id;
+  colour?.patches?.push({
     id: 'walkies-backend:worktree-setup', source: 'project', file: '/Users/alex/dev/walkies-backend/.threadbear/worktree.json',
     folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id,
   });

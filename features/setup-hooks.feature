@@ -48,7 +48,7 @@ Feature: Setup and hooks waiting for a yes
   Scenario: What's waiting is said above the message box, and its chip opens it to read
     When I open the thread "Pick a colour for the new Share button"
     And I press the chip over the message box saying ".threadbear/setup.sh" changed
-    Then the pane shows Setup and hooks
+    Then the "Setup and hooks" button in the right rail is lit
 
   @setup.hooks
   Scenario: A project's heading in Setup and hooks opens the project

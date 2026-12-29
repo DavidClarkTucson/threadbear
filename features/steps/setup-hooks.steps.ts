@@ -6,7 +6,6 @@ import type { Dump } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 import { pane } from '../support/pane.ts';
 
-const SECTION = 'threadbear.patches';
 const waiting = (d: Dump, name: string) => pane(d)?.setupHooks?.find((r) => r.name === name);
 
 Then('{string} is waiting, saying {string}', async function (this: ThreadbearWorld, name: string, words: string) {
@@ -36,10 +35,6 @@ Then('the pane is back on Highlights', async function (this: ThreadbearWorld) {
 
 When('I press the chip over the message box saying {string} changed', async function (this: ThreadbearWorld, file: string) {
   await this.app.do({ cmd: 'click', tipPrefix: `Something that sets up new threads in walkies changed since you trusted it: ${file}` });
-});
-
-Then('the pane shows Setup and hooks', async function (this: ThreadbearWorld) {
-  await this.until('Setup and hooks in the pane', (d) => pane(d)?.section === SECTION);
 });
 
 When("I follow the project's heading in Setup and hooks", async function (this: ThreadbearWorld) {
