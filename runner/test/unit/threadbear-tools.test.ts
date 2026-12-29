@@ -3087,7 +3087,7 @@ test('the plugins line sends button, panel and check asks to a plugin, by the gu
   const line = pluginsLine('/Users/someone/threadbear/docs/guide.md', () => true);
   assert.ok(line.includes(path.join('/Users/someone/threadbear', 'docs', 'writing-plugins.md')), line);
   assert.match(line, /Only the user can turn it on/);
-  assert.match(line, /not a pin/);
+  assert.match(line, /Not a Claude Code plugin, .* or pin\./);
   assert.equal(pluginsLine('/nowhere/docs/guide.md', () => false), '');
   // Every thread is told it: nothing has to be switched on first.
   const said = serverInstructions('self', { one: true, bulletReplies: true, projects: true });

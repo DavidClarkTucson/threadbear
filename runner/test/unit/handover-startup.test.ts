@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { makeHarness } from '../helpers/fakes.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { patiently } from '../helpers/patience.ts';
-import { readToken, writeRunnerJson } from '../../src/config.ts';
+import { readToken } from '../../src/config.ts';
 import { PLUGIN_SCHEMA_V1 } from '../../src/agent-plugins.ts';
 import { engineProblem } from '../../src/plugin-engine.ts';
 import { PLUGIN_NAMESPACE } from '../../src/plugin-ui.ts';
@@ -155,10 +155,9 @@ test("a thread whose record can't be read as the real runner starts is said to b
   assert.deepEqual(await listed(client), [bad, fine].sort());
 });
 
-// Not a handover, but main.ts's own wiring again: the switch is the settings', and what it stops is a plugin's.
-test('switching the Plugins experiment off stops a command a section is running', { timeout: 240_000, skip: process.platform === 'win32' || engineProblem() }, async (t) => {
+// Not a handover, but main.ts's own wiring again: the switch is the plugin's, and what it stops is its section's.
+test('turning a plugin off stops a command a section of its is running', { timeout: 240_000, skip: process.platform === 'win32' || engineProblem() }, async (t) => {
   const { home } = makeHarness();
-  writeRunnerJson(home, { experiments: { plugins: true } });
   const root = fs.realpathSync(tmpDir('switched-off'));
   const [slow, pidFile, dir] = ['slow', 'pid', 'plugin'].map((f) => path.join(root, f)) as [string, string, string];
   // Well over what's waited for below, and under the 20 seconds a command may take.
@@ -178,7 +177,7 @@ test('switching the Plugins experiment off stops a command a section is running'
   const pid = Number.parseInt(fs.readFileSync(pidFile, 'utf8'), 10);
   assert.ok(groupAlive(pid));
   const at = performance.now();
-  await client.call('settings.update', { experiments: { plugins: false } });
+  await client.call('plugins.setEnabled', { id: plugin!.id, enabled: false });
   await read;
   await reached('stopped the command', () => !groupAlive(pid));
   assert.ok(performance.now() - at < 10_000, 'by the switch, not by running out of time');
