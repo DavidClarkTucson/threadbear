@@ -300,6 +300,29 @@ test('its own projects and their tasks it keeps up to date unasked, and a thread
   assert.equal((await s.call(null, 'update_project', { project: 'Mine', state: 'going' })).error, false);
 });
 
+test("emptying its own project's goals or notes, or cutting them by more than half, is asked about", async () => {
+  const s = setup();
+  const [goals, notes] = ['Ship it by the spring', 'One line of notes.\n\nAnother line of notes.\n\nA third.'];
+  const p = s.projects.create({ title: 'P', goals, notes, by: 'mike', threadIds: [s.me.id, s.other.id] });
+  for (const args of [
+    { goals: '' },
+    { goals: 'Ship it' },
+    { notes: '' },
+    { notes: 'One.', state: 'x' },
+    { notes: 'One.', appendNote: 'Two.' },
+    { editNotes: [{ old: 'One line of notes.\n\nAnother line of notes.', new: '' }] },
+  ]) await s.call('deny', 'update_project', { project: p.id, ...args });
+  const now = () => s.projects.find(p.id)!;
+  assert.deepEqual([now().goals, now().notes, now().state], [goals, notes, '']);
+  // The rest of it is its own to rewrite.
+  for (const args of [{ goals: 'Ship it by May' }, { state: 'x' }, { state: '' }, { editNotes: [{ old: 'Another line of notes.', new: '' }] }, { notes: 'One line of notes, and more.' }]) {
+    const r = await s.call(null, 'update_project', { project: p.id, ...args });
+    assert.equal(r.error, false, r.text);
+  }
+  await s.call('allow', 'update_project', { project: p.id, notes: '' });
+  assert.equal(now().notes, '');
+});
+
 test('with tasks shared across projects, one filed elsewhere too is asked about', async () => {
   const s = setup('full', { shared: true });
   const p = s.projects.create({ title: 'P', by: 'mike', threadIds: [s.me.id] });

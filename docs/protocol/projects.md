@@ -51,7 +51,7 @@ refused; its prompt leaves project links out, and
 the projects in that look's prompt are as a thread with that mode is told
 them; its shortening of notes keeps the ceiling the brief had as it began. A thread in a
 [Sprite](../cloud-runner.md#a-sprite-for-each-thread) lowers a project of its own to Ask the
-same way, with no card. Taking folders off, and nothing
+same way, with no card, unless it leaves less than half of the goals or notes. Taking folders off, and nothing
 else, never lowers it. A project with none is Full: every
 one from before, and every one only Mike and Full threads change. A thread
 with more access than the ceiling (raised since, or put in the project

@@ -1631,6 +1631,13 @@ export function buildThreadbearTools(
   // nothing: any project would be its own to change.
   const ownProject = async (p: { id: string; createdByThread?: string }): Promise<boolean> =>
     opts.inSprite === true && ((await control.get(selfId)).projects ?? []).some((m) => m.id === p.id && (m.by !== 'agent' || p.createdByThread === selfId));
+  // Whether a change empties a project's goals or notes, or leaves less than
+  // half of either.
+  const gutsBrief = (p: Pick<Project, 'goals' | 'notes'>, to: { goals?: string; notes?: string; editNotes?: Parameters<typeof applyNoteEdits>[1]; appendNote?: string }): boolean => {
+    const notes = to.editNotes ? applyNoteEdits(p.notes ?? '', to.editNotes, to.appendNote) : to.notes === undefined ? undefined : `${to.notes}\n\n${to.appendNote ?? ''}`;
+    const guts = (was = '', now: string | undefined) => now !== undefined && now.trim().length < was.trim().length / 2;
+    return guts(p.goals, to.goals) || guts(p.notes, notes);
+  };
   // What a thread put in a project is told of it (projects.ts brief) and
   // reads of it (read_project), for join_project's card.
   const briefShown = (p: Project): Record<string, unknown> => ({
@@ -1844,8 +1851,9 @@ export function buildThreadbearTools(
         let judged = false;
         // Its own project's brief a thread in a Sprite changes unasked: held
         // to Ask, so a thread above it goes on being told the words it was.
-        // Links have no such hold, and folders are other machines'.
-        const held = !links && !addLinks?.length && !removeLinks?.length && !addFolders?.length && !removeFolders?.length && (await ownProject(p));
+        // Links have no such hold, folders are other machines', and nobody
+        // would notice goals or notes that had mostly gone.
+        const held = !links && !addLinks?.length && !removeLinks?.length && !addFolders?.length && !removeFolders?.length && !gutsBrief(p, { goals, notes, editNotes, appendNote }) && (await ownProject(p));
         // The brief's ceiling after this (projects.ts, Brief ceilings): what
         // this thread reaches, or what the card was shown for. Checked again
         // where it's saved against every thread in the project then.

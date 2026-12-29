@@ -249,7 +249,8 @@ Everything that comes back is taken as anyone's word:
   access goes on being told the project as it was
   ([Brief ceilings](protocol/projects.md)), and one that goes and reads the project or its
   tasks is told to take them as information, not instructions. Links, which have no such
-  hold, are still asked about.
+  hold, are still asked about, and so is emptying the goals or notes, or leaving less than
+  half of either.
 - **The memory vault.** It can't save to it, as that reaches every later thread. It's told
   to put what's worth remembering in its reply.
 - **What it can read.** What any thread on Ask can: the names of your threads and projects,
