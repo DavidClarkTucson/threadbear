@@ -9,6 +9,7 @@
 use crate::context_breakdown::age;
 use crate::highlights::PanelItem;
 use crate::plugin_sections::{is_plugin_key, NoAnswer};
+use crate::plugin_sign_ins::SignIn;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -151,8 +152,8 @@ struct Kept {
     /// When what it says was read, by this computer's clock.
     read_at: Option<i64>,
     error: Option<String>,
-    /// The accounts it wants you signed in to, by their titles.
-    sign_in: Vec<String>,
+    /// The accounts of yours its read wanted and couldn't have.
+    sign_in: Vec<SignIn>,
     /// It's old, and the runner reads it only for you: an agent there asks first.
     held: bool,
     /// You've opened it and the runner hasn't been told.
@@ -179,6 +180,8 @@ pub enum Shows<'a> {
     Reading(&'static str),
     Page(&'a str),
     Rows(&'a [PanelItem]),
+    /// Nothing till you're signed in to these.
+    SignIn(&'a [SignIn]),
     /// Why there's nothing, and what to do about it.
     Note(String, Offers),
 }
@@ -187,7 +190,6 @@ pub enum Shows<'a> {
 pub enum Offers {
     Nothing,
     Refresh,
-    SignIn,
 }
 
 /// The line over what a panel shows, when there's something to say of it.
@@ -383,12 +385,7 @@ impl AppPanels {
                 .map(str::to_owned)
         };
         k.error = text(&answer["error"]);
-        k.sign_in = answer["signIn"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| text(&s["title"]))
-            .collect();
+        k.sign_in = SignIn::decode_list(answer, "signIn");
         let read_at = answer["ageMs"].as_i64().map(|ms| now - ms.max(0));
         // The runner's started again since, and it's failed there from the
         // first, or can't be read yet: what's here is the last there was.
@@ -468,7 +465,7 @@ impl AppPanels {
             return Shows::Reading(reading);
         };
         if !k.sign_in.is_empty() {
-            return Shows::Note(sign_in(k), Offers::SignIn);
+            return Shows::SignIn(&k.sign_in);
         }
         if let Some(why) = &k.error {
             return Shows::Note(
@@ -495,10 +492,8 @@ impl AppPanels {
             }
         }
         let k = self.kept.get(key)?;
-        if !k.sign_in.is_empty() && matches!(shows, Shows::Page(_) | Shows::Rows(_)) {
-            return Some(Line::Say(sign_in(k), Offers::SignIn));
-        }
-        if !matches!(shows, Shows::Rows(_)) {
+        // With one to sign in to, its card says why.
+        if !k.sign_in.is_empty() || !matches!(shows, Shows::Rows(_)) {
             return None;
         }
         let from = age(k.read_at?, now);
@@ -519,6 +514,11 @@ impl AppPanels {
         })
     }
 
+    /// The accounts it wants you signed in to, whatever else it shows.
+    pub fn wants(&self, key: &str) -> &[SignIn] {
+        self.kept.get(key).map_or(&[], |k| &k.sign_in)
+    }
+
     /// The rows it has, for a script.
     pub fn rows(&self, key: &str) -> &[PanelItem] {
         self.kept.get(key).map_or(&[], |k| &k.items)
@@ -530,10 +530,6 @@ fn waits(p: &AppPanel) -> String {
         "An agent in {} asks before it runs things, so this is read only when you ask.",
         p.place().unwrap_or("its project")
     )
-}
-
-fn sign_in(k: &Kept) -> String {
-    format!("Sign in to {} to fill this.", k.sign_in.join(" and "))
 }
 
 /// A row as a panel's list draws it. A plugin's has no switch: a press would
@@ -798,10 +794,27 @@ mod tests {
     fn it_says_what_to_sign_in_to() {
         let mut s = with(json!({}));
         let first = ask(&mut s, 0);
-        let wants = json!({ "items": [], "error": "Sign in to fill this.", "signIn": [{ "name": "tracker", "title": "Tracker" }], "nextMs": MIN });
+        let sign_in = json!([{ "plugin": "stats", "name": "tracker", "title": "Tracker", "hosts": ["api.tracker.example"], "how": "key", "key": "k1", "state": "out" }]);
+        let wants = json!({ "items": [], "error": "Sign in to fill this.", "signIn": sign_in, "nextMs": MIN });
         s.answered(&first, Ok(&wants), 0);
-        let words = "Sign in to Tracker to fill this.".to_owned();
-        assert_eq!(s.shows(KEY), Shows::Note(words, Offers::SignIn));
+        let titles = |of: &[SignIn]| of.iter().map(|s| s.title.clone()).collect::<Vec<_>>();
+        assert!(matches!(s.shows(KEY), Shows::SignIn(of) if titles(of) == ["Tracker"]));
+        // Over rows it still has, the card says why with no line of its own.
+        s.set_on(list(json!({ "again": true })));
+        let second = ask(&mut s, 1_000);
+        let mut some = wants.clone();
+        some["items"] = rows(1)["items"].clone();
+        some["ageMs"] = json!(MIN);
+        s.answered(&second, Ok(&some), 1_000);
+        assert!(matches!(s.shows(KEY), Shows::Rows(_)));
+        assert_eq!(titles(s.wants(KEY)), ["Tracker"]);
+        assert_eq!(s.line(KEY, 1_000), None);
+        // Signed in, so it's read again and wants nothing.
+        s.set_on(list(json!({})));
+        s.set_on(list(json!({ "again": true })));
+        let third = ask(&mut s, 2_000);
+        s.answered(&third, Ok(&rows(2)), 2_000);
+        assert!(s.wants(KEY).is_empty());
     }
 
     #[test]

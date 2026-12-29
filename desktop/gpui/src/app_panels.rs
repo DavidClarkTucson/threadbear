@@ -60,6 +60,9 @@ impl Render for AppPanelView {
             Shows::Rows(items) => Some(items.to_vec()),
             _ => None,
         };
+        let cards = sign_in_cards(t, &self.app, &self.key, cx);
+        // With none to show yet, its cards are where they'd be.
+        let rows = rows.or_else(|| (!cards.is_empty()).then(Vec::new));
         let body = match rows {
             Some(items) => {
                 // Only for whose files a row's are: this computer's, whatever
@@ -68,7 +71,7 @@ impl Render for AppPanelView {
                 let thread = crate::elsewhere::on_machine(thread, None);
                 let p = palette(cx);
                 self.side.update(cx, |side, cx| {
-                    side.render_list_panel(&thread, &self.key, items, p, cx)
+                    side.render_list_panel(&thread, &self.key, items, cards, p, cx)
                 })
             }
             None => render_instead(&self.app, &app.read(cx).app_panels, &self.key, cx),
@@ -260,6 +263,7 @@ impl Threadbear {
                 .size_full()
                 .bg(cx.theme().background)
                 .children(render_line(&app, &self.app_panels, key, cx))
+                .children(over_page(sign_in_cards(self, &app, key, cx), cx))
                 .child(div().flex_1().min_h_0().child(page))
                 .into_any_element();
         }
@@ -285,6 +289,7 @@ impl Threadbear {
                 Shows::Reading(words) => ("reading", Some(words.to_owned())),
                 Shows::Page(url) => ("page", Some(url.to_owned())),
                 Shows::Rows(_) => ("rows", None),
+                Shows::SignIn(_) => ("signIn", None),
                 Shows::Note(words, _) => ("note", Some(words)),
             };
             let line = state.line(&p.key, now_ms()).map(|line| match line {
@@ -296,8 +301,11 @@ impl Threadbear {
                 .iter()
                 .map(|i| i.title.as_str())
                 .collect();
+            let wants = self.still_wants(state.wants(&p.key));
+            let asks = wants.first().map(|s| self.asks_as(s, &p.title));
             json!({
                 "key": p.key,
+                "signIn": asks.map(|plugin| self.sign_ins_dump(&wants, plugin)),
                 "title": p.title,
                 "tip": p.tip(),
                 "badge": p.badge,
@@ -330,6 +338,35 @@ fn on_press(
     }
 }
 
+/// A card for each account it wants you signed in to and you aren't.
+fn sign_in_cards(
+    t: &Threadbear,
+    app: &WeakEntity<Threadbear>,
+    key: &str,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let wants = t.still_wants(t.app_panels.wants(key));
+    let title = t.app_panels.get(key).map_or("", |p| p.title.as_str());
+    t.small_sign_in_cards(&wants, title, app, cx)
+}
+
+/// Those cards over a page, which keeps the rest of the height.
+fn over_page(cards: Vec<AnyElement>, cx: &App) -> Option<AnyElement> {
+    (!cards.is_empty()).then(|| {
+        v_flex()
+            .id("app-panel-sign-ins")
+            .flex_none()
+            .w_full()
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .pt(px(8.))
+            .border_b_1()
+            .border_color(palette(cx).hairline)
+            .children(cards)
+            .into_any_element()
+    })
+}
+
 /// The button for what a line or a note offers.
 fn offered(
     offers: Offers,
@@ -348,22 +385,6 @@ fn offered(
                     cx,
                     on_press(app, key, |t, key, cx| t.refresh_app_panel(key, cx)),
                 ),
-        ),
-        Offers::SignIn => Some(
-            PushButton::new(
-                "app-panel-sign-in",
-                "Open in Plugins",
-                "Go to its page in Plugins, where you sign in",
-            )
-            .small()
-            .render(
-                cx,
-                on_press(app, key, |t, key, cx| {
-                    if let Some(id) = t.app_panels.get(key).map(|p| p.plugin.clone()) {
-                        t.show_plugin(id, cx);
-                    }
-                }),
-            ),
         ),
     }
 }
@@ -487,6 +508,8 @@ fn render_instead(
         (Shows::Start(of), Some(panel)) => render_start(app, state, panel, of, p, cx),
         (Shows::Note(words, offers), _) => middle(words, offered(offers, app, state, key, cx), p),
         (Shows::Reading(words), _) => middle(words.to_owned(), None, p),
+        // Signed in since it was read, so what it has is on its way.
+        (Shows::SignIn(_), _) => middle("Loading\u{2026}".to_owned(), None, p),
         // Drawn by who asked.
         (Shows::Start(_) | Shows::Rows(_) | Shows::Page(_), _) => div().into_any_element(),
     }

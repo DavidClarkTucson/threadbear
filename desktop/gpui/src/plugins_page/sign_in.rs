@@ -95,6 +95,12 @@ impl Threadbear {
             .clone()
     }
 
+    /// The ones a panel's read wanted that you're not signed in to by now.
+    pub(crate) fn still_wants(&self, of: &[SignIn]) -> Vec<SignIn> {
+        let now = of.iter().map(|s| self.sign_in_now(s));
+        now.filter(|s| !s.is_in()).collect()
+    }
+
     /// The name of the plugin that asks for one, or `title` for one that
     /// isn't on the list.
     pub(crate) fn asks_as<'a>(&'a self, s: &SignIn, title: &'a str) -> &'a str {
@@ -377,6 +383,32 @@ impl Threadbear {
 
     // ------------------------------------------------------------ the dump
 
+    /// The cards over what a panel shows, smaller than the page's. `title` is
+    /// the panel's own, for a plugin that isn't on the list.
+    pub(crate) fn small_sign_in_cards(
+        &self,
+        of: &[SignIn],
+        title: &str,
+        me: &WeakEntity<Self>,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        let card = |(i, s): (usize, &SignIn)| {
+            // 9 and its outline: the words start where the rows' do.
+            let small = look::card(cx)
+                .px(px(9.))
+                .py(px(10.))
+                .gap(px(8.))
+                .text_size(px(style::size::DETAIL))
+                .line_height(px(17.));
+            div()
+                .px(px(OUTER_INSET))
+                .pb(px(8.))
+                .child(self.sign_in_card(i, s, self.asks_as(s, title), small, me, cx))
+                .into_any_element()
+        };
+        of.iter().enumerate().map(card).collect()
+    }
+
     /// `of` as its cards and lines read, for the page or a panel.
     #[cfg(feature = "automation")]
     pub(crate) fn sign_ins_dump(&self, of: &[SignIn], plugin: &str) -> Value {
@@ -424,12 +456,8 @@ fn on_app(
 
 impl SidePane {
     pub(crate) fn panel_wants(&self, render: &PanelRender, cx: &App) -> Wants {
-        let mut of = render.sign_in.clone();
-        if let Some(app) = self.app.upgrade().filter(|_| !of.is_empty()) {
-            let app = app.read(cx);
-            of = of.iter().map(|s| app.sign_in_now(s)).collect();
-        }
-        of.retain(|s| !s.is_in());
+        let app = self.app.upgrade();
+        let of = app.map_or_else(Vec::new, |app| app.read(cx).still_wants(&render.sign_in));
         // Signed in to since it was read, so its rows are on their way.
         let reading = of.is_empty() && !render.sign_in.is_empty();
         let note = render.note.clone().filter(|_| !reading);
@@ -446,8 +474,7 @@ impl SidePane {
         }
     }
 
-    /// The cards over a panel's rows, smaller than the page's. `title` is the
-    /// panel's own, for a plugin that isn't on the list.
+    /// The cards over a panel's rows (`small_sign_in_cards`).
     pub(crate) fn panel_sign_in_cards(
         &self,
         of: &[SignIn],
@@ -457,22 +484,7 @@ impl SidePane {
         let Some(app) = self.app.upgrade() else {
             return Vec::new();
         };
-        let app = app.read(cx);
-        let card = |(i, s): (usize, &SignIn)| {
-            // 9 and its outline: the words start where the rows' do.
-            let small = look::card(cx)
-                .px(px(9.))
-                .py(px(10.))
-                .gap(px(8.))
-                .text_size(px(style::size::DETAIL))
-                .line_height(px(17.));
-            div()
-                .px(px(OUTER_INSET))
-                .pb(px(8.))
-                .child(app.sign_in_card(i, s, app.asks_as(s, title), small, &self.app, cx))
-                .into_any_element()
-        };
-        of.iter().enumerate().map(card).collect()
+        app.read(cx).small_sign_in_cards(of, title, &self.app, cx)
     }
 
     /// What a list panel shows besides its rows: the cards over them, or the
