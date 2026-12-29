@@ -12,11 +12,10 @@ import path from 'node:path';
 import { FAKE_PREFIX, FAKE_TOKEN, FakeSprites } from '../helpers/fake-sprites.ts';
 import { tmpDir } from '../helpers/tmp.ts';
 import { nullLogger } from '../../src/log.ts';
-import { SpritesClient, SpritesError } from '../../src/sprites-api.ts';
+import { isRefused, SpritesClient, SpritesError } from '../../src/sprites-api.ts';
 import { SpriteLostError, SpriteProcess, type SpriteProcessOptions } from '../../src/sprite-process.ts';
 
 const skip = process.platform === 'win32' ? 'a Sprite is Linux' : false;
-const SPEC = { cpus: 1, ramGb: 1, idleMs: 30_000, labels: [] };
 const sprites = new FakeSprites(path.join(tmpDir(), 'cloud'), path.join(tmpDir(), 'hub'));
 let base = '';
 let client: SpritesClient;
@@ -30,7 +29,7 @@ after(() => sprites.close());
 const FAST = { retryMs: 20, retryMaxMs: 100, answerMs: 5_000, killMs: 300 };
 let n = 0;
 async function start(script: string, over: Partial<SpriteProcessOptions> = {}, name = `${FAKE_PREFIX}${++n}`, mark = name) {
-  await client.create(name, SPEC);
+  await client.create(name);
   const errors: string[] = [];
   const proc = new SpriteProcess({
     client,
@@ -330,12 +329,25 @@ test('names are ours alone, and an error says only their short code', { skip }, 
   assert.equal(await code(client.run(`${FAKE_PREFIX}nowhere`, ['true'], { env: { K: 'sk-hidden' } })), 'not_found');
   assert.equal(await code(new SpritesClient({ access: async () => undefined, base }).list()), 'noKey');
   assert.equal(await code(new SpritesClient({ access: () => Promise.reject(new Error('sk-hidden')), base }).list()), 'keyUnknown');
-  assert.equal(await code(new SpritesClient({ access: async () => ({ token: 'fm2_fake_old', prefix: FAKE_PREFIX, expiresAt: 0 }), base }).list()), 'unauthorized');
-  assert.equal(await code(new SpritesClient({ access: async () => ({ token: 'fm2_fake_old', prefix: FAKE_PREFIX, expiresAt: 0 }), base }).socket(`${FAKE_PREFIX}1`, { argv: ['true'] })), 'unauthorized');
+  assert.equal(await code(new SpritesClient({ access: async () => ({ token: 'fm2_fake_old', prefix: FAKE_PREFIX, expiresAt: 0 }), base }).list()), 'refused');
+  assert.equal(await code(new SpritesClient({ access: async () => ({ token: 'fm2_fake_old', prefix: FAKE_PREFIX, expiresAt: 0 }), base }).socket(`${FAKE_PREFIX}1`, { argv: ['true'] })), 'refused');
   assert.equal(await code(new SpritesClient({ access, base: 'http://127.0.0.1:9/sk-hidden' }).list()), 'unreachable');
   assert.equal(await code(new SpritesClient({ access, base: 'http://127.0.0.1:9/sk-hidden' }).socket(`${FAKE_PREFIX}1`, { argv: ['true'] })), 'unreachable');
   sprites.refuse = () => ({ status: 429, code: 'Not a code: fm2_fake' });
   assert.equal(await code(client.list()), 'refused');
+  sprites.refuse = undefined;
+  // Never asked with a key that has run out.
+  const asked = sprites.calls.length;
+  assert.equal(await code(new SpritesClient({ access: async () => ({ token: FAKE_TOKEN, prefix: FAKE_PREFIX, expiresAt: 0, expired: true }), base }).list()), 'keyExpired');
+  assert.equal(sprites.calls.length, asked);
+  // Whether it's the key that won't do, by Fly's words for that, or the account (docs.fly.io/sprites/sprites-2).
+  for (const [status, body, key] of [
+    [401, { says: 'token expired' }, true], [403, { says: 'token does not allow this request: sprite_action_not_allowed (:stop)' }, true], [403, { says: 'this token cannot choose sprite labels' }, true],
+    [403, { code: 'sprite_spend_limit_reached' }, false], [403, { code: 'billing_required' }, false], [402, { code: 'free_plan_limit' }, false], [403, { says: 'Forbidden' }, false],
+  ] as const) {
+    sprites.refuse = () => ({ status, ...body });
+    assert.equal(isRefused(await client.list().catch((e: unknown) => e)), key, JSON.stringify([status, body]));
+  }
   sprites.refuse = undefined;
   // What isn't a whole list is never taken for one: a Sprite not in it would be taken for gone.
   for (const body of [{}, { sprites: null }, { sprites: [], has_more: true }]) {
@@ -349,7 +361,7 @@ test('names are ours alone, and an error says only their short code', { skip }, 
 
 test('made once however often it is asked, listed whole, gone when it is', { skip }, async () => {
   const names = [1, 2, 3, 4, 5].map((i) => `${FAKE_PREFIX}list-${i}`);
-  for (const name of [...names, names[0]!]) await client.create(name, SPEC);
+  for (const name of [...names, names[0]!]) await client.create(name);
   assert.deepEqual((await client.list()).filter((x) => x.includes('-list-')), names);
   for (const name of [...names, names[0]!]) await client.destroy(name);
   assert.equal(await client.get(names[0]!), undefined);

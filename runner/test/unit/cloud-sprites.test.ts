@@ -54,6 +54,13 @@ test('with none to be had the thread starts on Cloud itself, and nothing is left
   s.sprites.refuse = (method, at) => (method === 'POST' && at === '/sprites' ? { status: 402, code: 'spend_limit_reached' } : undefined);
   assert.match(((await s.own.make(s.id, REPO)) as { no: string }).no, /started on Cloud's own machine/);
   assert.deepEqual(s.list(), {});
+  // What's wrong is the account's: a new key wouldn't help.
+  for (const [status, code, says] of [[403, 'spend_limit_reached', /spending limit/], [402, 'free_plan_limit', /as many Sprites/], [403, 'billing_required', /plan or billing/]] as const) {
+    s.sprites.refuse = (method, at) => (method === 'POST' && at === '/sprites' ? { status, code } : undefined);
+    const { no } = (await s.own.make(s.id, REPO)) as { no: string };
+    assert.match(no, says);
+    assert.doesNotMatch(no, /key/);
+  }
   s.sprites.refuse = undefined;
   assert.match(((await s.own.make(s.id, { ...REPO, origin: 'https://github.com/me/secret' })) as { no: string }).no, /Cloud's own machine/);
   assert.equal(s.sprites.boxes.size, 0, 'one that came to nothing goes');
@@ -168,7 +175,7 @@ test('one nothing here knows is never taken for empty', { skip }, async () => {
   await s.own.make(s.id, REPO);
   s.threads.delete(s.id);
   const other = `${FAKE_PREFIX}not-a-thread`;
-  await s.client.create(other, { cpus: 1, ramGb: 1, idleMs: 1, labels: [] });
+  await s.client.create(other);
   // The list has gone, as from a volume that was lost.
   fs.rmSync(s.deps.file);
   const own = new CloudSprites(s.deps);

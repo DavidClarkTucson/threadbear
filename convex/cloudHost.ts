@@ -648,7 +648,7 @@ export const putKeys = internalMutation({
   },
 });
 
-/** The key for its threads' own Sprites, for the cloud runner itself (runner/src/sprites-key.ts), on its own key alone. Null: it has none. */
+/** The key for its threads' own Sprites, for the cloud runner itself (runner/src/sprites-key.ts), on its own key alone. Null: it has none. One that has run out is given all the same, as that isn't having none: `expiresAt` says so. */
 export const spritesKey = action({
   args: { key: v.string() },
   returns: v.union(v.null(), v.object({ token: v.string(), prefix: v.string(), expiresAt: v.number() })),
@@ -667,7 +667,7 @@ export const spritesFor = internalQuery({
   handler: async (ctx, { key }) => {
     const caller = await runnerAuth(ctx, key, 'spritesKey');
     const row = await ctx.db.query('cloudHosts').first();
-    if (caller.owner || !row || row.keyId !== caller.keyId || !row.sprites || row.sprites.expiresAt <= Date.now()) return null;
+    if (caller.owner || !row || row.keyId !== caller.keyId || !row.sprites) return null;
     // Not "it has none", which has its next thread share the machine: one being
     // set up asks again, and one on its way back may be about to be deleted, so
     // it starts nothing new.

@@ -20,7 +20,7 @@ test('asked for once a minute, answered from memory while the backend is away, a
   answer = async () => { throw new Error('fetch failed fm2_two'); };
   assert.equal((await access())!.token, 'fm2_two');
   clock.advance(29 * 60_000);
-  assert.equal(await access(), undefined, 'it has run out');
+  assert.equal((await access())!.expired, true, 'it has run out, which is said');
 });
 
 test("one Fly turns down is asked about again at once, and one the backend won't give is forgotten", async () => {

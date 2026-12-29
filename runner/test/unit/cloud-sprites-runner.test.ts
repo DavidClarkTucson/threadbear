@@ -242,6 +242,31 @@ test('Sprites that can not be reached are said, and tried again', { skip }, asyn
   assert.equal(await s.say('heard').then((h) => (JSON.parse(h) as string[]).at(-1)), 'heard', 'told once');
 });
 
+test("the user's files that can't go in don't keep its agent from starting", { skip }, async () => {
+  const s = await cloudRunner();
+  await s.start('say hi');
+  s.h.clock.advance(60_000);
+  await s.until('asleep', () => s.sprites.running(s.name) === 0);
+  // As a runner that has started again since, which puts them in anew.
+  const again = (): unknown => (s.runner.sprites = new CloudSprites(s.deps));
+  const rules = s.sprites.at(s.name, '/home/sprite/.claude/CLAUDE.md');
+  fs.rmSync(rules);
+  fs.mkdirSync(path.join(rules, 'mine'), { recursive: true });
+  again();
+  assert.equal(await s.say('say there'), 'there');
+  s.h.clock.advance(60_000);
+  await s.until('asleep again', () => s.sprites.running(s.name) === 0);
+  s.sprites.refuse = (_method, at) => (at.endsWith('/fs/write') ? { status: 507, code: 'disk_full' } : undefined);
+  again();
+  assert.equal(await s.say('say still'), 'still');
+  // Put right, they go in with its next one.
+  s.sprites.refuse = undefined;
+  fs.rmSync(rules, { recursive: true });
+  s.h.clock.advance(60_000);
+  await s.until('asleep once more', () => s.sprites.running(s.name) === 0);
+  assert.equal(await s.say('run cat ~/.claude/CLAUDE.md'), 'Be brief.');
+});
+
 test('its key renewed in the middle of a turn, and the old one ended, is nothing to see', { skip }, async () => {
   const s = await cloudRunner();
   await s.start('say hi');
@@ -262,12 +287,13 @@ test('its key run out, the thread waits and says what to do, and a new one share
   s.h.clock.advance(60_000);
   await s.until('asleep', () => s.sprites.running(s.name) === 0);
   const { answer } = s.key;
-  s.key.answer = async () => null;
+  s.key.answer = async () => ({ token: s.sprites.token, prefix: FAKE_PREFIX, expiresAt: s.key.clock.now() });
   s.key.clock.advance(61_000);
   s.runner.send(s.id, 'recall');
-  await s.until('said', () => /it has run out.*Renew the key in Settings/.test(JSON.stringify([s.events(), s.runner.get(s.id)])));
-  const other = (await s.folders.prepare({ id: crypto.randomUUID(), repo: REPO, logins: LOGINS })) as { state: string; cwd: string };
+  await s.until('said', () => /Cloud's key for Sprites has run out.*Renew the key in Settings/.test(JSON.stringify([s.events(), s.runner.get(s.id)])));
+  const other = (await s.folders.prepare({ id: crypto.randomUUID(), repo: REPO, logins: LOGINS })) as { state: string; cwd: string; note: string };
   assert.deepEqual([other.state, s.own.holds(other.cwd)], ['ready', false]);
+  assert.match(other.note, /has run out.*Renew the key in Settings/);
   s.key.answer = answer;
   s.key.clock.advance(61_000);
   const was = s.replies().length;

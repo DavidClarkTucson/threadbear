@@ -13,13 +13,13 @@ const STALE_MS = 60 * 60_000;
 /**
  * `ask`: cloudHost:spritesKey, or undefined from a backend that has none.
  * The answer: undefined when this Cloud has no key, so its threads share the
- * machine. It throws when the backend couldn't be asked, or wouldn't say, which
+ * machine. They do on one that has run out too, which they say. It throws when the backend couldn't be asked, or wouldn't say, which
  * isn't that.
  */
 export function spritesAccess(deps: { ask(): Promise<unknown> | undefined; clock: Clock }): AskSpritesKey {
   let had: { at: number; access: SpritesAccess | undefined } | undefined;
   let asking: Promise<SpritesAccess | undefined> | undefined;
-  const live = (a: SpritesAccess | undefined) => (a && a.expiresAt > deps.clock.now() ? a : undefined);
+  const live = (a: SpritesAccess | undefined) => (a && a.expiresAt <= deps.clock.now() ? { ...a, expired: true as const } : a);
   const ask = async () => {
     try {
       const access = accessFrom(await deps.ask());

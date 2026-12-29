@@ -59,7 +59,9 @@ test("a new thread waits while it isn't known whether there's a key, and shares 
   assert.equal(await s.own.make(s.id, REPO), undefined, 'none');
   s.key.clock.advance(61_000);
   s.key.answer = async () => ({ token: s.sprites.token, prefix: FAKE_PREFIX, expiresAt: s.key.clock.now() - 1 });
-  assert.equal(await s.own.make(s.id, REPO), undefined, 'or one that has run out');
+  assert.match(((await s.own.make(s.id, REPO)) as { no: string }).no, /has run out, so this started on Cloud's own machine\. Renew the key in Settings > Runners/);
+  assert.deepEqual([s.sprites.calls, s.deps.file && fs.existsSync(s.deps.file)], [[], false], 'nothing is asked of Fly, or left to clear up');
+  await s.own.sweep();
   s.key.clock.advance(61_000);
   s.key.answer = answer;
   assert.deepEqual(await s.own.make(s.id, REPO), { top: s.top });

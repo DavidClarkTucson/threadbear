@@ -188,7 +188,7 @@ isn't given an automatic code review, whose reviewer would need the same folder.
 - **Made** as the thread is asked for, under the prefix and the thread's id: up to 8
   CPUs and 8 GB, paid for as they're used. It takes about 8 seconds, with the same
   version of Claude Code as Cloud's own and your `CLAUDE.md`, rules, skills, commands
-  and agents. `settings.json` doesn't go, as its hooks and paths are Cloud's.
+  and agents. If those can't be put in (its disk is full, say) the thread works without. `settings.json` doesn't go, as its hooks and paths are Cloud's.
 - **Asleep** about a minute after its turn ends: the runner closes its Claude after
   20 quiet seconds, unless a background task of its own is still running, and Fly
   suspends it 30 seconds later. The next message wakes it in about 3 and the
@@ -340,8 +340,16 @@ thread's agent could read it. Nobody else is given it.
 
 - **Renewed**, the key before it is ended, and Cloud may still have that one. When Fly
   turns a key down Cloud asks for it again at once, so a thread at work doesn't notice.
-- **Run out, or none.** A new thread shares the machine. One that has a Sprite waits, and
-  says to renew the key. A key ended on fly.io is the same, and the new thread says so too.
+- **Run out**, or ended on fly.io. A new thread shares the machine, and says once that it
+  does and that the key needs renewing. One that has a Sprite waits, and says the same.
+  **None** at all is as before there were any: nothing is said.
+- **The Fly account is in the way**: a spending limit, a plan's limit or billing, which Fly
+  mostly answers with a 403 too. That's said as what it is, never as a bad key. Only a 401,
+  or a 403 whose words are about the token, is the key's.
+- **Too narrow for something** would be a 403 for everyone, so all Cloud asks for is in
+  [Fly's table of actions](https://docs.fly.io/sprites/sprites-2/scoped-tokens). A Sprite is
+  asked for by name alone, as a label or a URL setting needs `org_admin`, which the key
+  hasn't got. The tests' Fly holds the key to that table.
 - **Not known** isn't none. While the backend can't be reached the last key does for an
   hour, then threads that have a Sprite wait. A new one doesn't start on the shared
   machine: the Mac asks again for 4 minutes, then says why it couldn't.

@@ -91,8 +91,8 @@ export type CloudSpritesDeps = {
 
 /** The home folder in a Sprite. */
 const HOME = '/home/sprite';
-// As much as one may have, and only paid for while it's used.
-const SPEC = { cpus: 8, ramGb: 8, idleMs: 30_000, labels: ['threadbear'] };
+// How long Fly leaves a quiet one awake.
+const AWAKE_MS = 30_000;
 // What a Sprite's Claude is let go after, once quiet: it can't sleep before.
 export const SPRITE_IDLE_MS = 20_000;
 export const SPRITE_CLAUDE_ONLY = 'This folder is in a Sprite, which only Claude threads can work in for now. Pick a Claude login or pool, or start a new thread for this repo.';
@@ -126,26 +126,43 @@ const onGitHub = (origin: string) => /^https:\/\/github\.com\//i.test(origin);
 
 const RENEW = "Nothing in it is lost. Renew the key in Settings > Runners, and this carries on by itself.";
 
+// What of the Fly account is in the way, when that's what it is: its limits, its
+// plan or paying for it, which a new key wouldn't help.
+function accountTrouble(e: unknown): { why: string; fix: string } | undefined {
+  if (!(e instanceof SpritesError)) return undefined;
+  if (/spend_limit/.test(e.code)) return { why: "Fly's spending limit has been reached", fix: 'Raise it on fly.io to get Sprites going again.' };
+  if (e.code === 'org_limit_exceeded' || e.code === 'free_plan_limit') return { why: 'Your Fly account has as many Sprites as it may have at once', fix: 'Its plan on fly.io says how many.' };
+  if (e.status === 402 || (e.status === 403 && !isRefused(e))) return { why: `Fly won't run Sprites for your account just now (${e.code})`, fix: 'Its plan or billing may need a look on fly.io.' };
+  return undefined;
+}
+
+/** Why a new thread has none, for it to say. */
+function noneFor(e: unknown): string {
+  const here = "so this started on Cloud's own machine.";
+  if (e instanceof SpritesError && e.code === 'keyExpired') return `Cloud's key for Sprites has run out, ${here} Renew the key in Settings > Runners.`;
+  if (isRefused(e)) return `Fly turned down Cloud's key for Sprites, ${here} Renew the key in Settings > Runners.`;
+  const account = accountTrouble(e);
+  return account ? `${account.why}, ${here} ${account.fix}` : `Cloud couldn't get a Sprite ready, ${here}`;
+}
+
 /** In words for the thread, and whether trying again could help. */
 function spriteTrouble(e: unknown): Error {
   const lost = (text: string) => new SessionNetworkError(text, { cause: e });
   if (e instanceof SpriteLostError) return lost(`${e.message} The thread carries on by itself once it's back.`);
   if (!(e instanceof SpritesError)) return e instanceof Error ? e : new Error(String(e));
+  const account = accountTrouble(e);
   switch (e.code) {
     case 'keyUnknown':
       return lost("Cloud couldn't reach your backend for its Sprites key, so this thread's Sprite can't be reached yet. Nothing in it is lost, and it's tried again by itself.");
+    case 'keyExpired':
+      return lost(`Cloud's key for Sprites has run out, so this thread's Sprite can't be reached. ${RENEW}`);
     case 'noKey':
-      return lost(`Cloud has no key for Sprites now, or it has run out, so this thread's Sprite can't be reached. ${RENEW}`);
-    case 'sprite_spend_limit_reached':
-    case 'spend_limit_reached':
-      return lost("Fly's spending limit has been reached, so this thread's Sprite can't start. Nothing in it is lost. It's tried again by itself; raising the limit on Fly gets it going sooner.");
-    case 'org_limit_exceeded':
-    case 'free_plan_limit':
-      return lost('Your Fly account has as many Sprites as it may have at once. Nothing in this one is lost, and it\'s tried again by itself.');
+      return lost(`Cloud has no key for Sprites now, so this thread's Sprite can't be reached. ${RENEW}`);
     default:
       if (isGone(e)) return lost("This thread's Sprite isn't on Fly any more. The thread gets a fresh one, with its repo as origin has it.");
       return isRefused(e)
         ? lost(`Fly turned down Cloud's key for Sprites, so this thread's Sprite can't be reached. ${RENEW}`)
+        : account ? lost(`${account.why}, so this thread's Sprite can't start. Nothing in it is lost, and it's tried again by itself. ${account.fix}`)
         : lost(`This thread's Sprite can't be reached right now (${e.code}). Nothing in it is lost, and it's tried again by itself.`);
   }
 }
@@ -251,7 +268,13 @@ export class CloudSprites {
    */
   async make(id: string, repo: Repo): Promise<{ top: string; note?: string } | { no: string } | undefined> {
     if (!UUID.test(id) || !/^https:\/\/[^\s@]+$/i.test(repo.origin)) return undefined;
-    const prefix = await this.deps.client.prefix();
+    let prefix: string | undefined;
+    try {
+      prefix = await this.deps.client.prefix();
+    } catch (e) {
+      if (e instanceof SpritesError && e.code === 'keyExpired') return { no: noneFor(e) };
+      throw e;
+    }
     if (!prefix) return undefined;
     // Said once here rather than by Fly for each thread, as this is what's wrong with all of them.
     if (!fitsName(prefix + id)) {
@@ -274,7 +297,7 @@ export class CloudSprites {
       this.set(id, rec);
       let made = false;
       try {
-        made = await this.deps.client.create(rec.name, SPEC);
+        made = await this.deps.client.create(rec.name);
         const { on, sub } = await this.setUp(rec, [repo.baseBranch], repo.subfolder);
         const note = on === repo.baseBranch ? undefined : `${repo.baseBranch} isn't on origin, so this started ${on ? `on ${on}` : 'with no files'}.`;
         this.mark(rec.dir, sub ? repo.subfolder : '');
@@ -285,7 +308,7 @@ export class CloudSprites {
         // Just made, so there's nothing in it but what setting up put there. One
         // that was there before is looked into first (look).
         if (made || (await this.hasGone(rec.name).catch(() => false))) await this.destroy(id, rec).catch((e2: unknown) => this.deps.log.warn('could not remove a Sprite that came to nothing', { threadId: id, error: String(e2) }));
-        return { no: isRefused(e) ? "Fly turned down Cloud's key for Sprites, so this started on Cloud's own machine. Renew the key in Settings > Runners." : "Cloud couldn't get a Sprite ready, so this started on Cloud's own machine." };
+        return { no: noneFor(e) };
       }
     });
   }
@@ -484,7 +507,13 @@ export class CloudSprites {
               }
               await this.expire(id).catch((e: unknown) => this.deps.log.warn("could not clear a Sprite's old answers", { threadId, error: String(e) }));
               // The first of these wakes it.
-              const [cmd, env] = await Promise.all([this.claude(rec), this.gitHub(rec), this.userFiles(rec), share()]);
+              // What can't be put in, as with its disk full, doesn't keep its agent from being asked to see to that.
+              // (One that answers nothing at all is a wait, as ever.)
+              const without = (what: string) => async (e: unknown) => {
+                await this.bash(rec, 'true', [], { plain: true });
+                this.deps.log.warn(`could not put ${what} in a thread's Sprite; starting without`, { threadId, error: String(e) });
+              };
+              const [cmd, env] = await Promise.all([this.claude(rec), this.gitHub(rec), this.userFiles(rec).catch(without("the user's files for Claude")), share().catch(without("a thread's files"))]);
               started = true;
               // Another login's token isn't put beside what the last one's Claude left running.
               const fresh = this.all()[id]?.login !== on;
@@ -557,7 +586,7 @@ export class CloudSprites {
     const found = this.holding(dir);
     if (!found || found.rec.state !== 'ready') return [];
     const up = this.awake.get(found.rec.name);
-    if (!up || (!up.running && this.deps.now() - up.at > SPEC.idleMs / 2)) return this.loose.get(found.rec.name) ?? [];
+    if (!up || (!up.running && this.deps.now() - up.at > AWAKE_MS / 2)) return this.loose.get(found.rec.name) ?? [];
     const r = await this.bash(found.rec, LOOSE, [found.rec.dir], { plain: true });
     const m = /^(\d{1,9}) (\d{1,9})\s*$/.exec(r.stdout.toString('utf8'));
     if (!m) return [];
@@ -601,7 +630,7 @@ export class CloudSprites {
     const { client } = this.deps;
     try {
       // (Made with nothing in it yet: the turn sees to that.)
-      if (rec.state === 'gone') await this.inTurn(id, async () => (this.all()[id]?.state === 'gone' ? client.create(rec.name, SPEC) : undefined));
+      if (rec.state === 'gone') await this.inTurn(id, async () => (this.all()[id]?.state === 'gone' ? client.create(rec.name) : undefined));
       else if (rec.state === 'removing') await client.get(rec.name);
       else await this.bash(rec, 'true', [], { plain: true, timeoutMs: 20_000 });
       return true;
@@ -632,7 +661,7 @@ export class CloudSprites {
           this.set(id, (rec = { ...rec, state: 'gone', leaving: undefined }));
         }
         const { left, lost, secrets: _s, ...again } = rec;
-        await this.deps.client.create(rec.name, SPEC);
+        await this.deps.client.create(rec.name);
         const done = await this.setUp(rec, [...(left ? [left] : []), rec.branch], sub);
         this.mark(rec.dir, done.sub ? sub : '');
         this.set(id, { ...again, state: 'ready', at: this.deps.now(), leaving: undefined });

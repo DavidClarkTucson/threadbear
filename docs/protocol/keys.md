@@ -578,7 +578,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `renewCloudKeys` | owner only | new keys for the cloud runner that's there, in that turn: its app's, and one for its threads' own Sprites, sealed as `setUpCloud`'s are once Fly has said it's the narrow one. Why that one wasn't kept, or null (API 200) |
 | `moveCloud` | owner only | the Fly region the cloud runner is to be moved to once it's asleep, or none to call that off. At once if it can't be put back after another move (API 200) |
 | `cloudSprites` | owner only | the names of the Sprites the cloud runner's threads have (API 200); never a key |
-| `spritesKey` | its own | the cloud runner's own key: the key for its threads' Sprites, `{ token, prefix, expiresAt }`, or null when it has none, or for any other runner's key and the owner's. A conflict while that runner is being set up or put back on its old disk, which isn't having none (API 200) |
+| `spritesKey` | its own | the cloud runner's own key: the key for its threads' Sprites, `{ token, prefix, expiresAt }`, or null when it has none, or for any other runner's key and the owner's. One that has run out is given as it is, by its `expiresAt`, so a thread can say so. A conflict while that runner is being set up or put back on its old disk, which isn't having none (API 200) |
 
 `sync:claimUpload` and `sync:finishUpload` are internal, for
 `/runner/upload` (`phone:claimPhoneUpload`/`finishPhoneUpload` and

@@ -100,7 +100,12 @@ export function pretendSprites(login: (auth: string) => boolean, over: Over = {}
       const { token, child } = narrow(body, me);
       return json(201, { token, id: child.id, expires_at: new Date(child.expiresAt!).toISOString() });
     }
+    // (docs.fly.io/sprites/sprites-2/scoped-tokens, "Actions".)
+    const may = (action: string) => me.admin || (me.caveats.find((c) => c.type === 'Sprites')?.body as { sprites?: Record<string, string[]> } | undefined)?.sprites?.['*']?.includes(action);
+    const needs = method === 'POST' ? 'create' : method === 'DELETE' ? 'destroy' : 'read';
+    if (!may(needs)) return json(403, { error: `token does not allow this request: sprite_action_not_allowed (:${needs})` });
     if (path === '/sprites' && method === 'POST') {
+      if ('labels' in body && !me.admin) return json(403, { error: 'token does not allow this request: resource_unspecified' });
       if (over.otherName) return json(over.otherName.status, over.otherName.body);
       if (!String(body.name).startsWith(me.prefix ?? '')) return json(403, { error: 'token does not allow this request: sprite_name_prefix' });
       sprites.add(body.name);

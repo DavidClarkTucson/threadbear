@@ -18,13 +18,27 @@ import zlib from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { tmpDir } from './tmp.ts';
+import { SPRITE_ACTIONS } from '../../src/sprites-scope.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const FAKE_TOKEN = 'fm2_fake_key_never_shown';
 export const FAKE_PREFIX = 'tb-abcd1234-';
 const REPLAY = 16 * 1024;
+// What a key has to be allowed for each, by docs.fly.io/sprites/sprites-2/scoped-tokens
+// ("Actions") and the mint call's own words on labels. `fs` "also needs `exec`".
+function needs(method: string, at: string): string[] {
+  if (/^\/sprites\/?$/.test(at)) return method === 'GET' ? ['read'] : ['create'];
+  if (/^\/sprites\/[^/]+$/.test(at)) return method === 'GET' ? ['read'] : method === 'DELETE' ? ['destroy'] : ['update', 'org_admin'];
+  if (/^\/sprites\/[^/]+\/exec(\/[^/]+(\/kill)?)?$/.test(at)) return ['exec'];
+  if (at.endsWith('/fs/write')) return ['fs', 'exec'];
+  return ['org_admin'];
+}
+const said = (r: Refusal, message: string) => (r.says ? { error: r.says } : { error: { code: r.code, message } });
+const NOT_ALLOWED = 'token does not allow this request: ';
 const badArgs = (argv: string[]) => argv.length > 128 || argv.some((a) => !a || Buffer.byteLength(a) > 8192);
 
+// `says`: as Fly has most that are about the key: words alone, with no code.
+type Refusal = { status: number; code?: string; says?: string };
 type Session = { id: string; argv: string[]; proc: ChildProcess; sockets: Set<WebSocket>; said: Buffer[]; exited?: number; alone?: NodeJS.Timeout };
 // What a command run once is asked for with.
 type Command = { argv: string[]; env?: Record<string, string>; max_output_bytes: number };
@@ -38,8 +52,10 @@ export class FakeSprites {
   readonly calls: string[] = [];
   /** The only key it takes. */
   token = FAKE_TOKEN;
+  /** What that key may do: what Cloud's is made with (sprites-scope.ts). */
+  actions: readonly string[] = SPRITE_ACTIONS;
   /** Answers instead of doing it, while it returns something. */
-  refuse?: (method: string, at: string) => { status: number; code: string } | undefined;
+  refuse?: (method: string, at: string) => Refusal | undefined;
   /** Changes what a command says over a WebSocket. */
   mangle?: (bytes: Buffer) => Buffer;
   /** Every file put in one. */
@@ -88,7 +104,7 @@ export class FakeSprites {
       const had = session ? box?.sessions.get(session) : undefined;
       const answer = no ?? (!box || (session && !had) ? { status: 404, code: 'not_found' } : had?.exited !== undefined ? { status: 410, code: 'exec_session_exited' } : !session && badArgs(url.searchParams.getAll('cmd')) ? { status: 400, code: 'invalid_argv' } : undefined);
       if (answer) {
-        const body = JSON.stringify({ error: { code: answer.code, message: `no: ${req.url}` } });
+        const body = JSON.stringify(said(answer, `no: ${req.url}`));
         socket.end(`HTTP/1.1 ${answer.status} No\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`);
         return;
       }
@@ -218,12 +234,15 @@ export class FakeSprites {
     return url;
   }
 
-  private wrong(req: http.IncomingMessage, url: URL): { status: number; code: string } | undefined {
-    const no = this.refuse?.(req.headers.upgrade ? 'WS' : req.method!, url.pathname.replace('/v1', ''));
+  private wrong(req: http.IncomingMessage, url: URL): Refusal | undefined {
+    const at = url.pathname.replace('/v1', '');
+    const no = this.refuse?.(req.headers.upgrade ? 'WS' : req.method!, at);
     if (no) return no;
-    if (req.headers.authorization !== `Bearer ${this.token}`) return { status: 401, code: 'unauthorized' };
-    const name = /^\/v1\/sprites\/([^/]+)/.exec(url.pathname)?.[1];
-    return name && !name.startsWith(FAKE_PREFIX) ? { status: 403, code: 'forbidden' } : undefined;
+    if (req.headers.authorization !== `Bearer ${this.token}`) return { status: 401, says: 'authentication failed' };
+    const name = /^\/sprites\/([^/]+)/.exec(at)?.[1];
+    if (name && !name.startsWith(FAKE_PREFIX)) return { status: 403, says: `${NOT_ALLOWED}sprite_name_prefix` };
+    const not = needs(req.method!, at).find((a) => !this.actions.includes(a));
+    return not ? { status: 403, says: `${NOT_ALLOWED}sprite_action_not_allowed (:${not})` } : undefined;
   }
 
   private send(res: http.ServerResponse, status: number, body: unknown): void {
@@ -237,9 +256,10 @@ export class FakeSprites {
     const body = Buffer.concat(parts);
     const json = () => JSON.parse(body.toString('utf8')) as { name: string; config: unknown } & Command;
     // Its own errors say more than its caller may.
-    const fail = (status: number, code: string) => this.send(res, status, { error: { code, message: `${code} at ${req.url} for ${req.headers.authorization}` } });
+    const about = `at ${req.url} for ${req.headers.authorization}`;
+    const fail = (status: number, code: string) => this.send(res, status, said({ status, code }, `${code} ${about}`));
     const no = this.wrong(req, url);
-    if (no) return fail(no.status, no.code);
+    if (no) return this.send(res, no.status, said(no, about));
     const [, name, ...rest] = url.pathname.replace('/v1/sprites', '').split('/');
     const at = rest.join('/');
     if (!name) {
@@ -250,7 +270,9 @@ export class FakeSprites {
         return this.send(res, 200, { sprites: names.slice(from, from + 2).map((n) => ({ name: n, status: 'suspended' })), ...(names.length > from + 2 ? { has_more: true, next_continuation_token: String(from + 2) } : { has_more: false, next_continuation_token: null }) });
       }
       const spec = json();
-      if (!spec.name.startsWith(FAKE_PREFIX)) return fail(403, 'forbidden');
+      const not = (says: string) => this.send(res, 403, said({ status: 403, says }, ''));
+      if (!spec.name.startsWith(FAKE_PREFIX)) return not(`${NOT_ALLOWED}sprite_name_prefix`);
+      if (Object.keys(spec).some((k) => ['labels', 'url_settings', 'access_policy'].includes(k)) && !this.actions.includes('org_admin')) return not(`${NOT_ALLOWED}resource_unspecified`);
       if (this.boxes.has(spec.name)) return fail(409, 'already_exists');
       const dir = path.join(this.root, 'sprites', spec.name, 'box');
       for (const d of ['home/.claude', 'tmp', 'cloud']) fs.mkdirSync(path.join(dir, d), { recursive: true });

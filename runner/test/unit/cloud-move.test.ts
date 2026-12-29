@@ -701,7 +701,7 @@ test('the Sprites key: given to that cloud runner alone, and never said to anyon
   assert.deepEqual([said.sprites.prefix, said.sprites.org, Object.keys(said.sprites).length], [prefix, 'sam-1', 3]);
   assert.ok(Math.abs(said.sprites.expiresAt - Date.now() - 365 * DAY) < MIN, "when it runs out is Fly's word");
   for (const x of [said, s.rows('cloudHosts'), s.jobs, s.fly.machines]) assert.doesNotMatch(JSON.stringify(x), /spriteskey/);
-  await later(366 * DAY, async () => assert.equal(await call(s.a, cloudHost.spritesKey, { key: KEY }), null, 'run out'));
+  await later(366 * DAY, async () => assert.ok((await call(s.a, cloudHost.spritesKey, { key: KEY })).expiresAt < Date.now(), "run out, which isn't having none"));
   assert.equal(await call((await setup(t)).a, cloudHost.spritesKey, { key: KEY }), null, 'none was made');
 });
 

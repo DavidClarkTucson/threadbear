@@ -270,7 +270,7 @@ export class SpriteProcess extends EventEmitter implements SpawnedProcess {
         ws?.terminate();
         if (this.over) return;
         // It isn't there to go back to, or Sprites won't have it at all, or there's no key to ask with.
-        if (e instanceof SpritesError && (e.code === 'noKey' || (e.status !== undefined && e.status < 500 && e.status !== 408 && e.status !== 429))) throw again && (isGone(e) || e.code === 'exec_session_exited') ? new SpriteLostError(GONE, { cause: e }) : e;
+        if (e instanceof SpritesError && (e.code === 'noKey' || e.code === 'keyExpired' || (e.status !== undefined && e.status < 500 && e.status !== 408 && e.status !== 429))) throw again && (isGone(e) || e.code === 'exec_session_exited') ? new SpriteLostError(GONE, { cause: e }) : e;
       }
       await new Promise((r) => setTimeout(r, wait));
       wait = Math.min(wait * 2, this.timing.retryMaxMs);

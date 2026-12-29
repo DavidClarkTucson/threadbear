@@ -19,9 +19,11 @@ const MAX_OUTPUT = 10 * 1024 * 1024;
 // A command's answer: both, as base64 in JSON, twice over (each piece, then the whole).
 const MAX_ANSWER = 64 * 1024 * 1024;
 const NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+// A 403 whose words are about the key (docs.fly.io/sprites/sprites-2/scoped-tokens, "Errors"): it has no code.
+const NOT_ALLOWED = 'notAllowed';
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
 
-/** `code` is Sprites' own, or `unreachable`, `noKey`, `keyUnknown`, `badAnswer`. */
+/** `code` is Sprites' own, or `unreachable`, `noKey`, `keyExpired`, `keyUnknown`, `notAllowed`, `badAnswer`. */
 export class SpritesError extends Error {
   override name = 'SpritesError';
   code: string;
@@ -36,13 +38,12 @@ export class SpritesError extends Error {
 /** Sprites says there's no such thing, or that's what something else came of. */
 export const isGone = (e: unknown): boolean => (e instanceof SpritesError ? e.status === 404 : e instanceof Error && e.cause !== undefined && isGone(e.cause));
 
-/** Sprites won't take the key. */
-export const isRefused = (e: unknown): boolean => e instanceof SpritesError && (e.status === 401 || e.status === 403);
+/** Sprites won't take the key, or not for that. A 403 alone may be about a plan, billing or a spending limit instead. */
+export const isRefused = (e: unknown): boolean => e instanceof SpritesError && (e.status === 401 || e.code === NOT_ALLOWED);
 
 /** Whether Sprites would have this for a name. */
 export const fitsName = (name: string): boolean => NAME.test(name);
 
-export type SpriteSpec = { cpus: number; ramGb: number; idleMs: number; labels: string[] };
 export type SpriteState = { name: string; status: string };
 export type Ran = { code: number; stdout: Buffer; stderr: Buffer; truncated: boolean };
 export type RunOptions = { env?: Record<string, string>; dir?: string; timeoutMs?: number; maxOutput?: number };
@@ -58,7 +59,7 @@ function codeIn(body: string): string | undefined {
   try {
     const v = JSON.parse(body) as { error?: unknown; code?: unknown };
     const at = typeof v.error === 'object' && v.error ? (v.error as { code?: unknown }).code : undefined;
-    return [at, v.code, v.error].find((c): c is string => typeof c === 'string' && /^[a-z][a-z0-9_]{0,59}$/.test(c));
+    return [at, v.code, v.error].find((c): c is string => typeof c === 'string' && /^[a-z][a-z0-9_]{0,59}$/.test(c)) ?? (typeof v.error === 'string' && /\btoken\b/.test(v.error) ? NOT_ALLOWED : undefined);
   } catch {
     return undefined;
   }
@@ -83,9 +84,11 @@ export class SpritesClient {
     this.base = deps.base ?? BASE;
   }
 
-  /** What every name here starts with, or undefined while there's no key. Throws when that can't be told. */
+  /** What every name here starts with, or undefined while there's no key. Throws when that can't be told, or the key has run out. */
   async prefix(): Promise<string | undefined> {
-    return (await this.deps.access())?.prefix;
+    const access = await this.deps.access();
+    if (access?.expired) throw new SpritesError('keyExpired');
+    return access?.prefix;
   }
 
   private async key(name?: string, refused?: string): Promise<SpritesAccess> {
@@ -93,6 +96,7 @@ export class SpritesClient {
       throw new SpritesError('keyUnknown');
     });
     if (!access) throw new SpritesError('noKey');
+    if (access.expired) throw new SpritesError('keyExpired');
     // A name is only ever ours, whatever a file on disk says.
     if (name !== undefined && (!NAME.test(name) || !name.startsWith(access.prefix))) throw new SpritesError('notOurs');
     return access;
@@ -148,10 +152,15 @@ export class SpritesClient {
     throw new SpritesError('badAnswer');
   }
 
-  /** Makes one. One of that name already there is it, as names are ours alone, and then this is false. */
-  async create(name: string, spec: SpriteSpec): Promise<boolean> {
+  /**
+   * Makes one. One of that name already there is it, as names are ours alone, and
+   * then this is false. Its name is all that's said: a label or a URL setting needs
+   * more than Cloud's key may do, and what Fly gives by itself is what's wanted (8
+   * CPUs, 8 GB, suspended after 30 idle seconds).
+   */
+  async create(name: string): Promise<boolean> {
     try {
-      await this.ask('POST', '/sprites', { name, timeoutMs: 60_000, json: { name, config: { max_cpus: spec.cpus, max_ram_gb: spec.ramGb, idle_timeout_ms: spec.idleMs }, labels: spec.labels } });
+      await this.ask('POST', '/sprites', { name, timeoutMs: 60_000, json: { name } });
       return true;
     } catch (e) {
       if (e instanceof SpritesError && e.code === 'already_exists') return false;
