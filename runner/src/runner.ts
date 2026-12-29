@@ -204,6 +204,7 @@ import { heldMode, modeNewsLine, OUTSIDE_LIFTED_BY_MODE, outsidePart, type Outsi
 import { coldCompactPart, compactionResult, type ColdCompactPart, type Precompact } from './runner/cold-compact.ts';
 import { COPIED_REFUSAL, neutraliseCopied, realCopy } from './real-copy.ts';
 import type { YearTokenAnswer, YearTokenParams } from './year-token-maker.ts';
+import type { NewLogin, NewLogins } from './new-logins.ts';
 import { placeBucket, placeOf, type PlaceEvent } from './place.ts';
 import { reachedApi } from './net-wait.ts';
 import { allowed as waitMoveAllowed, waitStateOf, type WaitState } from './wait-state.ts';
@@ -337,7 +338,7 @@ export type AccountPicker = (accounts: Account[], lastUsedId: string | undefined
 // AccountRegistry, plus the onChange D adds (fired when a rescan finds a
 // different list).
 export type AccountSource = Pick<AccountRegistry, 'list' | 'get' | 'learn'> & { onChange?(fn: () => void): () => void };
-export type SignInSink = Pick<SignInState, 'noteRefused' | 'noteWorked' | 'onChange'> & Partial<Pick<SignInState, 'checkNow'>>;
+export type SignInSink = Pick<SignInState, 'noteRefused' | 'noteWorked' | 'onChange'> & Partial<Pick<SignInState, 'checkNow' | 'lookAtAdding'>>;
 
 // The Codex adapter reports the binaries its live processes run, so E only
 // deletes version folders nothing uses. Not on AgentAdapter, since only
@@ -927,6 +928,8 @@ export type RunnerDeps = {
   signIn?: SignInSink;
   // Year-long token… asked from another Mac (year-token-maker.ts).
   tokenMaker?: { step(account: Account, p: YearTokenParams): Promise<YearTokenAnswer>; stopAll(): void };
+  // Add a Claude account (new-logins.ts); without it accounts.add is unknown.
+  newLogins?: Pick<NewLogins, 'add' | 'folder'>;
   // Which account a thread made without one starts on; usage.ts's
   // pickAccount (the most room) unless a test swaps it.
   pickAccount?: AccountPicker;
@@ -1103,6 +1106,7 @@ export class Runner {
   usage?: UsageSink;
   signIn?: SignInSink;
   private tokenMaker?: RunnerDeps['tokenMaker'];
+  private newLogins?: RunnerDeps['newLogins'];
   // Each login and folder's slash commands, for the picker (runner/commands.ts).
   commandCache = new Map<string, { at: number; commands: SlashCommand[] }>();
   // Councils going on here, by the thread that asked (runner/council.ts).
@@ -1336,6 +1340,7 @@ export class Runner {
     this.usage = deps.usage;
     this.signIn = deps.signIn;
     this.tokenMaker = deps.tokenMaker;
+    this.newLogins = deps.newLogins;
     this.pickAccount = deps.pickAccount ?? pickByRoom;
     this.clock = deps.clock;
     this.folderCache = new FolderCache(FOLDER_CACHE_MS, () => this.clock.now());
@@ -1789,6 +1794,13 @@ export class Runner {
     return { accounts: this.safeAccounts() };
   }
 
+  // accounts.add (docs/protocol.md): the folder the app's Add a Claude account
+  // signs in to. Not a login until somebody has (new-logins.ts).
+  addLogin(): NewLogin {
+    if (!this.newLogins) throw new RpcError(ErrorCode.methodNotFound, "This runner can't add logins.");
+    return this.newLogins.add();
+  }
+
   // accounts.yearToken (docs/protocol.md): Year-long token… for one of this
   // runner's Claude logins, asked from a Mac's Settings > Runners.
   async yearToken(accountId: string, p: YearTokenParams): Promise<YearTokenAnswer> {
@@ -1810,6 +1822,7 @@ export class Runner {
     }
     const list = listed ?? [];
     if (listed) this.renewTokens(listed);
+    this.signIn?.lookAtAdding?.().catch((e: unknown) => this.log.warn('could not look at the login being added', { error: String(e) }));
     // New logins, ones whose list couldn't be read once it's time to try
     // again, ones whose install changed (an `agy` signed in where a
     // .par ran, which offers other models) and ones read over an hour ago
@@ -2564,7 +2577,7 @@ export class Runner {
 
   // --------------------------------------------------------------- queries
 
-  hello(): { runnerVersion: string; protocol: number; accounts: Account[]; providers: ProviderInfo[]; pools: Pool[]; defaults: RunnerDefaults; clis?: CliStatus[] } {
+  hello(): { runnerVersion: string; protocol: number; accounts: Account[]; providers: ProviderInfo[]; pools: Pool[]; defaults: RunnerDefaults; clis?: CliStatus[]; accountsDir?: string } {
     const accounts = this.accounts.list();
     const pools = this.pools(accounts);
     const defaults: RunnerDefaults = { cwd: this.cfg.defaults.cwd, accountId: this.defaultAccountId(accounts) };
@@ -2580,6 +2593,7 @@ export class Runner {
     const out: ReturnType<Runner['hello']> = { runnerVersion: RUNNER_VERSION, protocol: PROTOCOL_VERSION, accounts, providers: providersForHello(), pools, defaults };
     const clis = this.cliList();
     if (clis) out.clis = clis;
+    if (this.newLogins) out.accountsDir = this.newLogins.folder;
     return out;
   }
 

@@ -355,6 +355,8 @@ pub struct Threadbear {
     pub(crate) setup: crate::setup_panel::SetupState,
     /// The first launch's setup cards (hello.rs).
     pub(crate) hello: crate::hello::HelloState,
+    /// A Claude login being added from Usage or the setup cards (add_login.rs).
+    pub(crate) adding: crate::add_login::AddLoginState,
     _events: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -816,6 +818,7 @@ impl Threadbear {
             tour: crate::tour::TourState::new(),
             setup: Default::default(),
             hello: Default::default(),
+            adding: Default::default(),
             _events: events,
             _subs: vec![
                 appearance,
@@ -1153,6 +1156,7 @@ impl Threadbear {
                 let connected = matches!(status, Status::Connected { .. });
                 if let Status::Connected { hello, .. } = &status {
                     self.logins = RunnerLogins::from_hello(hello);
+                    self.see_where_logins_go(hello);
                     self.supports_persistent_once = hello["supportsPersistentOnce"] == true;
                     self.remote.experiments = hello["experiments"]
                         .as_array()

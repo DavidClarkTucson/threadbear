@@ -801,6 +801,24 @@ thread to another login when the one it's on runs out of room.
   `false` turns it off. It says which logins a thread's turns run on and no
   more: its messages still sync, other threads can still read it, and small
   jobs run on their own pool unless the folder is private too.
+- **Being added.** Add a Claude account in the app's Usage, and Add on its
+  setup cards, ask for a folder with `accounts.add`: `accounts/claude-N` in
+  the data folder, its N after every login folder's, hidden login's and
+  note's (`runner/src/new-logins.ts`). It has a `.threadbear-adding` file
+  from before it gets that name until somebody has signed in there, and a
+  folder with one isn't a login: `discoverAccounts` leaves it out, so it's
+  in no list, pool or thread, isn't asked for its models or usage, and
+  neither the phone, the website nor another runner hears of it. The runner
+  takes the file off when `claude auth status --json`, run in that folder,
+  says it's signed in, with or without an email. The answer has to be about
+  the folder's own sign-in: one from a key, a token, a cloud provider or a
+  helper of the person's own, or about another folder, doesn't count. It
+  asks when it starts, every 10 minutes, on `accounts.recheck`, and within
+  10 seconds of the folder's `.claude.json` changing, so a sign-in finished
+  after the app stopped waiting, or while it was closed, turns up by itself.
+  From then on it's a login like any other, signed out or not. Nothing
+  takes a folder away: one given up stays, and the next `accounts.add` answers
+  with it again, so there's one at most.
 - **Year-long tokens.** A Claude sign-in lasts about 28 days and can't be
   renewed; `claude setup-token` makes a token that lasts a year. Mike opts
   a login in with Year-long token… on its Usage row: the app opens

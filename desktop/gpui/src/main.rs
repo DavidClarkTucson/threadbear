@@ -24,6 +24,7 @@ mod a11y;
 mod about_window;
 mod activity;
 mod activity_panels;
+mod add_login;
 mod agent_browser;
 mod alert;
 mod app;

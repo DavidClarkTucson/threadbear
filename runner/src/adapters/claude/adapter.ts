@@ -82,6 +82,18 @@ function signInEnv(account: Account, base = process.env, platform = process.plat
   return env;
 }
 
+// What besides a sign-in makes `claude auth status` call a folder signed in
+// (2.1.358, 29 Dec 2026).
+const OTHER_CREDENTIALS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
+
+// For asking whether somebody has signed in to a login being added
+// (new-logins.ts): only that folder's own sign-in counts.
+export function newLoginEnv(account: Account, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = signInEnv(account, base);
+  for (const k of OTHER_CREDENTIALS) delete env[k];
+  return env;
+}
+
 // The MCP tools whose successful result ends a turn, for the CLI's
 // CLAUDE_CODE_TERMINAL_MCP_TOOLS (2.1.312; older CLIs ignore it). Without
 // it, a model that stops after a tool result with no text (end_turn is the

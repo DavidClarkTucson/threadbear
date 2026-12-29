@@ -207,7 +207,7 @@ impl Threadbear {
                 self.updates_dot() || matches!(self.next_version(), NextVersion::Ready)
             }
             Button::Usage => {
-                threadbear_core::usage::usage_dot(&self.settled_accounts(), crate::now_ms())
+                threadbear_core::usage::usage_dot(&self.logins.accounts, crate::now_ms())
             }
             Button::Quilt => self.has_new_square(),
             Button::Plugins => self.plugins_needing_you() > 0,

@@ -31,7 +31,6 @@ use std::collections::HashSet;
 use crate::style::px;
 use crate::tips::Tip as _;
 use serde_json::{json, Value};
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -597,11 +596,7 @@ impl Threadbear {
             |l| {
                 rules::thread_honey(
                     l.usage_pools.as_deref().unwrap_or(&l.pools),
-                    &if runner.is_none() {
-                        self.settled_accounts()
-                    } else {
-                        Cow::Borrowed(l.accounts.as_slice())
-                    },
+                    &l.accounts,
                     pool.as_deref(),
                     &account,
                     now_ms(),
@@ -658,9 +653,8 @@ impl Threadbear {
         let now = now_ms();
         let zone = Local;
         let p = palette(cx);
-        let settled = self.settled_accounts();
-        let accounts: &[Account] = &settled;
-        let adding = self.adding_login().is_some();
+        let accounts = &self.logins.accounts;
+        let adding = self.is_adding_login();
         let stats = self.usage.stats.as_ref();
         // Until it's been drawn once, about the width it docks at.
         let width = Some(self.usage.width.get())
@@ -719,18 +713,11 @@ impl Threadbear {
         // they're in a menu on its header too (`usage_panel_buttons`).
         let (open, finding, resetting) =
             (&self.usage.open, &self.usage.finding_work, &self.resetting);
-        let cards = rules::cards_named(
-            &self.logins.pools,
-            accounts,
-            stats,
-            self.usage.show_model_weeks,
-            now,
-            &zone,
-            |p| self.logins.provider_title(p),
-        );
-        let add_to = rules::add_account_card(&cards);
+        let (cards, add_to) = self.usage_cards(accounts, now);
+        let add_tip = rules::add_account_tip(self.logins.own_pools);
         for card in &cards {
-            let add = (add_to == Some(card.id.as_str())).then(|| add_account_row(adding, &p, cx));
+            let add = (add_to.as_deref() == Some(card.id.as_str()))
+                .then(|| add_account_row(adding, add_tip, &p, cx));
             column = column.child(pool_card(
                 card, accounts, open, finding, resetting, content, dark, now, add, &p, cx,
             ));
@@ -784,6 +771,24 @@ impl Threadbear {
             .into_any_element()
     }
 
+    /// The panel's cards, and the id of the one with Add a Claude account at
+    /// its foot. None where it isn't offered (add_login.rs).
+    fn usage_cards(&self, accounts: &[Account], now: i64) -> (Vec<Card>, Option<String>) {
+        let mut cards = rules::cards_named(
+            &self.logins.pools,
+            accounts,
+            self.usage.stats.as_ref(),
+            self.usage.show_model_weeks,
+            now,
+            &Local,
+            |p| self.logins.provider_title(p),
+        );
+        let add_to = self
+            .can_add_login()
+            .then(|| rules::add_account_card(&mut cards, &self.logins.provider_title("claude")));
+        (cards, add_to)
+    }
+
     /// The panel as the automation's `dump` reports it, in the Swift app's
     /// shape (AppDump.Usage): whether it's open, its lines, and what each part
     /// says.
@@ -791,9 +796,9 @@ impl Threadbear {
     pub(crate) fn usage_dump(&self, cx: &App) -> Value {
         let now = now_ms();
         let zone = Local;
-        let settled = self.settled_accounts();
-        let accounts: &[Account] = &settled;
+        let accounts = &self.logins.accounts;
         let stats = self.usage.stats.as_ref();
+        let (cards, add_to) = self.usage_cards(accounts, now);
         let icon = self.honey_icon();
         let mut notes = Vec::new();
         if rules::needs_newer_runner(accounts) {
@@ -819,7 +824,7 @@ impl Threadbear {
                 let c = rules::chart(s, accounts, self.usage.range, now, &zone);
                 json!({ "title": c.title, "range": c.range.name(), "key": c.spending.iter().map(|id| rules::login_label(id, accounts)).collect::<Vec<_>>(), "empty": c.empty })
             }),
-            "cards": rules::cards_named(&self.logins.pools, accounts, stats, self.usage.show_model_weeks, now, &zone, |p| self.logins.provider_title(p)).iter().map(|card| json!({
+            "cards": cards.iter().map(|card| json!({
                 "title": card.title,
                 "today": card.today.as_ref().map(|t| &t.0),
                 "logins": card.sections.iter().flat_map(|section| section.logins.iter().map(move |l| json!({
@@ -858,7 +863,8 @@ impl Threadbear {
                     "more": l.more,
                 }))).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "addAccount": rules::add_account_card(&rules::cards_named(&self.logins.pools, accounts, stats, self.usage.show_model_weeks, now, &zone, |p| self.logins.provider_title(p))).map(|card| json!({ "card": card, "busy": self.adding_login().is_some() })),
+            // The card with Add a Claude account at its foot, by its title.
+            "addAccount": cards.iter().find(|c| add_to.as_ref() == Some(&c.id)).map(|c| json!({ "card": c.title, "busy": self.is_adding_login() })),
             "notes": notes,
             // Settings › General › Usage's switch: what it says and whether
             // it's on, while some login has a model's own week to switch.
@@ -1600,7 +1606,14 @@ fn pool_card(
         .into_any_element()
 }
 
-fn add_account_row(adding: bool, p: &Palette, cx: &mut Context<Threadbear>) -> AnyElement {
+/// Add a Claude account at a card's foot (add_login.rs), drawn as a login's
+/// row is; while one's being added, a spinner and Cancel in its place.
+fn add_account_row(
+    adding: bool,
+    tip: &'static str,
+    p: &Palette,
+    cx: &mut Context<Threadbear>,
+) -> AnyElement {
     let words = |title: &'static str, detail: &'static str| {
         v_flex()
             .flex_1()
@@ -1619,7 +1632,7 @@ fn add_account_row(adding: bool, p: &Palette, cx: &mut Context<Threadbear>) -> A
                 div()
                     .text_size(px(11.))
                     .line_height(px(14.))
-                    .text_color(p.tertiary)
+                    .text_color(p.secondary)
                     .line_clamp(2)
                     .child(detail),
             )
@@ -1630,54 +1643,50 @@ fn add_account_row(adding: bool, p: &Palette, cx: &mut Context<Threadbear>) -> A
         .flex()
         .items_center()
         .justify_center();
+    let hover = p.bar_track;
     let row = h_flex()
         .w_full()
         .gap(px(10.))
         .items_center()
         .px(px(8.))
         .py(px(7.))
-        .rounded(px(6.));
+        .rounded(px(6.))
+        .bg(p.card);
     if adding {
-        let hover = p.bar_track;
+        let cancel = crate::highlights::tipped(
+            div()
+                .id("usage-add-account-cancel")
+                .flex_none()
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(p.fg)
+                .bg(p.divider)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover)),
+            "Stop waiting for this sign-in. If you finish it later, the account still turns up",
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_add_login(cx)))
+        .child("Cancel");
+        let spinner = crate::spinner::Spinner::new()
+            .with_size(px(16.))
+            .color(p.secondary);
         return row
-            .child(
-                mark.child(
-                    crate::spinner::Spinner::new()
-                        .with_size(px(16.))
-                        .color(p.secondary),
-                ),
-            )
+            .child(mark.child(spinner))
             .child(words(
                 "Adding a Claude account",
                 "Finish signing in in Terminal and your browser",
             ))
-            .child(
-                crate::highlights::tipped(
-                    div()
-                        .id("usage-add-account-cancel")
-                        .flex_none()
-                        .px(px(7.))
-                        .py(px(2.))
-                        .rounded(px(5.))
-                        .text_size(px(11.))
-                        .line_height(px(14.))
-                        .text_color(p.fg)
-                        .bg(p.divider)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover)),
-                    "Stop waiting and don't add this account",
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_add_login(cx)))
-                .child("Cancel"),
-            )
+            .child(cancel)
             .into_any_element();
     }
-    let hover = p.bar_track;
     crate::highlights::tipped(
         row.id("usage-add-account")
             .cursor_pointer()
             .hover(move |s| s.bg(hover)),
-        "Sign in to another Claude account in Terminal, for a year. Threads move to it when one runs low",
+        tip,
     )
     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_login(cx)))
     .child(

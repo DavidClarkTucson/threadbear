@@ -315,6 +315,31 @@ const publicAccounts = () => (oldRunner
   ? accounts.filter((a) => a.provider !== 'codex').map(({ usage: _u, note: _n, plan: _p, email: _e, defaultEffort: _d, ...rest }) => rest)
   : accounts);
 const providerOf = (accountId) => accounts.find((a) => a.id === accountId)?.provider ?? 'claude';
+// Claude logins being added (accounts.add), as runner/src/new-logins.ts has
+// them: a folder in <data-dir>/accounts with a marker in it, and no login until
+// it's signed in to (mock.signIn).
+const newLoginsDir = path.join(path.resolve(dataDir), 'accounts');
+const addingFile = (id) => path.join(newLoginsDir, id, '.threadbear-adding');
+function addLogin() {
+  fs.mkdirSync(newLoginsDir, { recursive: true });
+  const folders = fs.readdirSync(newLoginsDir);
+  let accountId = folders.find((id) => fs.existsSync(addingFile(id)));
+  if (!accountId) {
+    const numbers = [...folders, ...accounts.map((a) => a.id)].map((id) => Number(/^claude-(\d+)$/.exec(id)?.[1] ?? 0));
+    accountId = `claude-${Math.max(0, ...numbers) + 1}`;
+    fs.mkdirSync(path.join(newLoginsDir, accountId));
+    fs.writeFileSync(addingFile(accountId), Date.now().toString(16));
+  }
+  return { accountId, configDir: path.join(newLoginsDir, accountId), marker: fs.readFileSync(addingFile(accountId), 'utf8') };
+}
+function signInNewLogin({ accountId, email }) {
+  fs.unlinkSync(addingFile(accountId));
+  const login = { id: accountId, provider: 'claude', title: email, email, configDir: path.join(newLoginsDir, accountId), defaultModel: 'claude-opus-5-5', models };
+  accounts.splice(accounts.findLastIndex((a) => a.provider === 'claude') + 1, 0, login);
+  pools.find((p) => p.id === 'claude' && p.builtIn)?.accountIds.push(accountId);
+  broadcast('pools.updated', { pools });
+  broadcast('accounts.updated', { accounts: publicAccounts() });
+}
 // The synthetic fixtures live under a made-up /Users/alex, so the default
 // folder does too: the app only shows a folder chip away from the default.
 const defaults = {
@@ -1987,7 +2012,7 @@ async function dispatch(client, method, p) {
       }
       return {
         runnerVersion, protocol: 1, accounts: publicAccounts(),
-        defaults: oldRunner ? { ...defaults, poolId: undefined } : defaults, ...(oldRunner ? {} : { clis, updates, pools, supportsPersistentOnce: true, experiments: mockExperiments() }),
+        defaults: oldRunner ? { ...defaults, poolId: undefined } : defaults, ...(oldRunner ? {} : { accountsDir: newLoginsDir, clis, updates, pools, supportsPersistentOnce: true, experiments: mockExperiments() }),
       };
     // Moving a thread to another runner (docs/protocol.md): a guess from
     // "that runner", and a move that only marks the row, for the app's
@@ -2314,6 +2339,16 @@ async function dispatch(client, method, p) {
       }
       return {};
     }
+    case 'accounts.add':
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      return addLogin();
+    case 'accounts.recheck':
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      return { accounts: publicAccounts() };
+    // Somebody finishing the sign-in Terminal has open: { accountId, email }.
+    case 'mock.signIn':
+      signInNewLogin(p);
+      return { ok: true };
     case 'accounts.findWork': {
       const accountId = p.accountId;
       if (!accounts.some((a) => a.id === accountId)) throw rpcError(-32010, `No login ${accountId} on this runner.`);

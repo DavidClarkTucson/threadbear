@@ -7,13 +7,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Account, AccountUsage, UsageWindow } from '../../src/protocol.ts';
-import { AccountRegistry, discoverAccounts, readCodexConfig } from '../../src/accounts.ts';
+import { ADDING_FILE, AccountRegistry, discoverAccounts, readCodexConfig } from '../../src/accounts.ts';
+import { NewLogins, signedInThere } from '../../src/new-logins.ts';
+import { SignInState } from '../../src/sign-in-state.ts';
+import { newLoginEnv } from '../../src/adapters/claude/adapter.ts';
 import { UsageStore, accountRoom, parseLimitsJson, samePathKey, pickAccount, resetTime, usageLine } from '../../src/usage.ts';
 import { ClaudeNormalizer, rateLimitReading } from '../../src/adapters/claude/normalize.ts';
 import type { AdapterOutput } from '../../src/adapters/types.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { nullLogger } from '../../src/log.ts';
 import { tmpDir } from '../helpers/tmp.ts';
+import { makeHarness, tick } from '../helpers/fakes.ts';
 import { noFileWatches } from '../helpers/patience.ts';
 
 const FIX = path.join(import.meta.dirname, '..', 'fixtures');
@@ -867,6 +871,177 @@ test("Codex defaults from config.toml's top-level keys only", () => {
   registry.list();
   registry.learn('codex-main', { defaultModel: 'gpt-6-luna' });
   assert.equal(registry.get('codex-main')!.defaultModel, 'gpt-6-luna');
+});
+
+// ---- Add a Claude account: a login nobody has signed in to yet ----
+
+const OUT = { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty', loginExpiresAt: null };
+const IN = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', loginExpiresAt: null };
+
+function addingRoot(more: { hiddenLogins?: string[]; accountNotes?: Record<string, string> } = {}) {
+  const d = discoveryRoot();
+  const accountsDir = path.join(d.root, 'data', 'accounts');
+  const cfg = { ...d.cfg, accountsDir, accountNotes: {}, ...more };
+  const usage = new UsageStore({ limitsFile: path.join(d.root, 'none.json'), dataDir: path.join(d.root, 'data'), clock: new FakeClock(GENERATED), log: nullLogger });
+  const registry = new AccountRegistry(cfg, usage);
+  const logins = new NewLogins(cfg, accountsDir);
+  logins.onAdded = () => registry.rescanNow();
+  // What the CLI answers about each folder, and which it was asked about.
+  const says: Record<string, object> = {};
+  const asked: string[] = [];
+  const signIn = new SignInState({
+    claudePath: '/bin/claude',
+    accounts: () => registry.list(),
+    env: (a) => ({ WHERE: a.configDir }),
+    adding: { logins, env: (a) => ({ WHERE: a.configDir, NEW: '1' }) },
+    clock: new FakeClock(GENERATED),
+    log: nullLogger,
+    exec: async (_file, _args, env) => {
+      if (env.NEW) asked.push(path.basename(env.WHERE!));
+      return JSON.stringify(says[path.basename(env.WHERE!)] ?? OUT);
+    },
+  });
+  registry.signIn = signIn;
+  const listed = () => {
+    registry.rescanNow();
+    return registry.list().map((a) => a.id);
+  };
+  return { ...d, cfg, accountsDir, usage, registry, logins, signIn, says, asked, listed };
+}
+
+test('Add a Claude account: one folder at a time, given again until somebody signs in, and never a login before', () => {
+  const d = addingRoot({ hiddenLogins: ['claude-6'], accountNotes: { 'claude-3': 'gone, but noted' } });
+  fs.mkdirSync(path.join(d.accts, 'claude-4'), { recursive: true });
+  const first = d.logins.add();
+  assert.equal(first.accountId, 'claude-7', "after Token Stats', hidden and noted numbers");
+  assert.equal(first.configDir, path.join(d.accountsDir, 'claude-7'));
+  assert.equal(fs.readFileSync(path.join(first.configDir, ADDING_FILE), 'utf8'), first.marker, 'for the app to see it is the same folder');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(first.configDir).mode & 0o777, 0o700);
+  assert.deepEqual(d.listed(), ['claude-main', 'claude-4']);
+  assert.equal(d.registry.get('claude-7'), undefined);
+  // Cancelled, the runner restarted, added again: the same folder, with what the CLI left in it.
+  fs.writeFileSync(path.join(first.configDir, '.claude.json'), '{}');
+  assert.deepEqual(new NewLogins(d.cfg, d.accountsDir).add(), first);
+  assert.deepEqual(fs.readdirSync(d.accountsDir), ['claude-7']);
+  assert.ok(fs.existsSync(path.join(first.configDir, '.claude.json')));
+  // Token Stats has a login by that number now, and its folder is the one the
+  // runner reads: another number, or the sign-in would go unseen.
+  fs.mkdirSync(path.join(d.accts, 'claude-7'));
+  assert.equal(d.logins.add().accountId, 'claude-8');
+  assert.deepEqual(d.listed(), ['claude-main', 'claude-4', 'claude-7']);
+});
+
+test("a runner that stopped while making the folder leaves nothing that's taken for a login", () => {
+  const d = addingRoot();
+  const making = path.join(d.accountsDir, '.threadbear-new-login');
+  fs.mkdirSync(making, { recursive: true });
+  assert.deepEqual(d.listed(), ['claude-main']);
+  assert.equal(d.logins.add().accountId, 'claude-1');
+  assert.deepEqual(fs.readdirSync(d.accountsDir), ['claude-1']);
+});
+
+test("only the folder's own sign-in, in the CLI's word, makes it a login", () => {
+  const dir = tmpDir('tb-new-login-');
+  const other = tmpDir('tb-other-login-');
+  const there = (v: object) => signedInThere(JSON.stringify(v), dir);
+  assert.equal(there(IN), true, 'with no email');
+  assert.equal(there({ ...IN, configDirectory: dir }), true);
+  assert.equal(there({ loggedIn: true }), true, "an older CLI's answer");
+  assert.equal(there({ ...IN, authMethod: 'api_key', apiKeySource: '/login managed key' }), true, 'a Console account');
+  assert.equal(there(OUT), false);
+  assert.equal(there({ ...IN, configDirectory: other }), false, 'another folder');
+  // What 2.1.358 says of an empty folder with a key about.
+  assert.equal(there({ ...IN, authMethod: 'api_key', apiKeySource: 'ANTHROPIC_API_KEY' }), false);
+  for (const authMethod of ['oauth_token', 'api_key_helper', 'third_party']) assert.equal(there({ ...IN, authMethod }), false, authMethod);
+  assert.equal(signedInThere('Not JSON', dir), false);
+  const env = newLoginEnv({ id: 'claude-1', provider: 'claude', title: '', configDir: dir }, { HOME: '/h', ANTHROPIC_API_KEY: 'x', ANTHROPIC_AUTH_TOKEN: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'x', CLAUDE_CODE_USE_BEDROCK: '1' });
+  assert.equal(env.CLAUDE_CONFIG_DIR, dir);
+  assert.equal(env.HOME, '/h');
+  assert.deepEqual(Object.keys(env).filter((k) => /^ANTHROPIC|TOKEN$|BEDROCK/.test(k)), []);
+});
+
+test("a sign-in finished late turns up by itself, and it's a login for good", async () => {
+  const d = addingRoot();
+  const { accountId: id, configDir } = d.logins.add();
+  let changes = 0;
+  d.signIn.onChange(() => changes++);
+  // The app's looks while it waits, and the runner's own at its start.
+  await d.signIn.checkNow(id);
+  await d.signIn.checkAll();
+  assert.deepEqual(d.listed(), ['claude-main']);
+  // Looked at again only when the CLI has written there.
+  d.asked.length = 0;
+  await d.signIn.lookAtAdding();
+  assert.deepEqual(d.asked, []);
+  d.says[id] = { ...IN, loginExpiresAt: new Date(GENERATED + 86_400_000).toISOString() };
+  fs.writeFileSync(path.join(configDir, '.claude.json'), '{"oauthAccount":{}}');
+  changes = 0;
+  await d.signIn.lookAtAdding();
+  assert.deepEqual(d.asked, [id]);
+  assert.equal(changes, 1);
+  assert.ok(!fs.existsSync(path.join(configDir, ADDING_FILE)));
+  const login = d.registry.get(id)!;
+  assert.equal(login.signedOut, undefined);
+  assert.ok(login.loginEndsAt, 'its end is known at once');
+  // Signed out again: still a login, and the next Add makes another.
+  d.says[id] = OUT;
+  await d.signIn.checkNow(id);
+  assert.equal(d.registry.get(id)!.signedOut, true);
+  assert.equal(d.logins.add().accountId, 'claude-2');
+  assert.deepEqual(d.listed(), ['claude-main', 'claude-1']);
+});
+
+test('a sign-in with only a Keychain item, and the CLI failing, at the sweep', async () => {
+  const d = addingRoot();
+  const { accountId: id } = d.logins.add();
+  Object.defineProperty(d.says, id, { configurable: true, enumerable: true, get: () => { throw new Error('no CLI'); } });
+  await d.signIn.checkAll();
+  assert.deepEqual(d.listed(), ['claude-main'], 'not on no answer');
+  Object.defineProperty(d.says, id, { value: IN });
+  await d.signIn.checkAll();
+  assert.deepEqual(d.listed(), ['claude-main', id]);
+});
+
+test("a thread is never given a login that's being added, with every other one used up", async () => {
+  const d = addingRoot();
+  const { accountId: id } = d.logins.add();
+  const h = makeHarness(tmpDir(), { accountNotes: {} }, { accounts: d.registry, usage: d.usage, signIn: d.signIn, newLogins: d.logins });
+  const probed: string[] = [];
+  h.adapter.models = async (a) => {
+    probed.push(a.id);
+    return [];
+  };
+  try {
+    const seen = () => {
+      const hello = h.runner.hello();
+      return { accounts: hello.accounts.map((a) => a.id), pools: hello.pools.flatMap((p) => p.accountIds), start: hello.defaults.accountId };
+    };
+    const before = { accounts: ['claude-main'], pools: ['claude-main'], start: 'claude-main' };
+    assert.deepEqual(seen(), before);
+    assert.equal(h.runner.hello().accountsDir, d.accountsDir);
+    // The one login runs out in the middle of a turn, and the next thread starts there too.
+    const { thread } = h.runner.create({ text: 'hello', poolId: 'claude' });
+    assert.equal(thread.accountId, 'claude-main');
+    d.usage.record('claude-main', { windows: [{ kind: 'five_hour', title: '5-hour', remainingPercent: 0 }], blocked: true, blockedUntil: GENERATED + 3600_000 });
+    h.adapter.last.result('failed', undefined, "You've hit your usage limit", { errorKind: 'usageLimit' });
+    await tick();
+    assert.equal(h.runner.get(thread.id).accountId, 'claude-main', 'it waits there rather than moving');
+    assert.equal(h.runner.create({ text: 'hello', poolId: 'claude' }).thread.accountId, 'claude-main');
+    assert.throws(() => h.runner.create({ text: 'hello', accountId: id }), /account/i);
+    await h.runner.probeModels();
+    await h.runner.recheckAccounts();
+    await tick();
+    assert.deepEqual(seen(), before);
+    assert.deepEqual(probed, ['claude-main']);
+    // Signed in: the app's next look has it, and it's in the pool with room.
+    d.says[id] = IN;
+    const answer = await h.runner.recheckAccounts(id);
+    assert.deepEqual(answer.accounts.map((a) => a.id), ['claude-main', id]);
+    assert.deepEqual(seen().pools, ['claude-main', id]);
+    assert.equal(h.runner.create({ text: 'hello', poolId: 'claude' }).thread.accountId, id);
+  } finally {
+    await h.runner.shutdown();
+  }
 });
 
 test('registry: titles, email and plan from limits.json, usage on every account, rescans reported', () => {

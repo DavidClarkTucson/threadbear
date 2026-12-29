@@ -65,6 +65,7 @@ pub mod milestones;
 pub mod navigation;
 pub mod navigation_swipe;
 pub mod nested;
+pub mod new_login;
 pub mod new_thread;
 pub mod new_thread_stats;
 pub mod older_pages;

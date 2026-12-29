@@ -1,6 +1,6 @@
 // The Usage panel and the activity bar's honey pot (features/usage.feature).
 // The app's dump says what each part of the panel draws, under `usage`.
-import { Then, When } from '@cucumber/cucumber';
+import { Given, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import { okValue } from '../support/driver.ts';
 import type { Dump } from '../support/driver.ts';
@@ -197,7 +197,7 @@ When('{string} is signed in again', async function (this: ThreadbearWorld, accou
 });
 
 Then('the {string} card offers to add an account', async function (this: ThreadbearWorld, card: string) {
-  await this.until(`Add a Claude account on the ${card} card`, (d) => usage(d)?.addAccount?.card === card.toLowerCase() && !usage(d)?.addAccount?.busy);
+  await this.until(`Add a Claude account on the ${card} card`, (d) => usage(d)?.addAccount?.card === card && !usage(d)?.addAccount?.busy);
 });
 
 When('I add a Claude account in Usage', async function (this: ThreadbearWorld) {
@@ -208,18 +208,59 @@ Then("Usage is waiting for the new account's sign-in", async function (this: Thr
   await this.until('Usage waiting for a sign-in', (d) => usage(d)?.addAccount?.busy);
 });
 
-Then('Terminal was opened to sign in to {string}', async function (this: ThreadbearWorld, id: string) {
+/** The scripts opened so far, by world: each run's has a name of its own. */
+const signInScripts = new WeakMap<ThreadbearWorld, Set<string>>();
+
+async function openedSignIn(world: ThreadbearWorld, id: string) {
+  const before = signInScripts.get(world) ?? new Set<string>();
   const seen: string[] = [];
-  await this.until(`the sign-in script for ${id} opened`, async () => {
-    seen.push(...(JSON.parse(okValue(await this.app.do({ cmd: 'opened' }))) as string[]));
-    return seen.some((url) => url.endsWith(`/threadbear-sign-in-${id}.command`));
+  await world.until(`a new sign-in script for ${id} opened`, async () => {
+    seen.push(...(JSON.parse(okValue(await world.app.do({ cmd: 'opened' }))) as string[]));
+    return seen.some((url) => new RegExp(`/threadbear-sign-in-${id}-\\d+-\\d+\\.command$`).test(url) && !before.has(url));
   });
+  signInScripts.set(world, new Set([...before, ...seen]));
+}
+
+Then('Terminal was opened to sign in to {string}', async function (this: ThreadbearWorld, id: string) {
+  await openedSignIn(this, id);
 });
 
-When('the runner lists {string} as signed out', async function (this: ThreadbearWorld, id: string) {
-  const { accounts } = answer(await this.app.do({ cmd: 'mock', method: 'accounts', params: {} })) as { accounts: object[] };
-  accounts.push({ id, provider: 'claude', title: id, configDir: `/accounts/${id}`, signedOut: true });
-  await this.app.do({ cmd: 'mock', method: 'accounts', params: { accounts } });
+Then('Terminal was opened again to sign in to {string}', async function (this: ThreadbearWorld, id: string) {
+  assert.ok(signInScripts.get(this)?.size, "it hasn't been opened before");
+  await openedSignIn(this, id);
+});
+
+/** The logins the mock has now. */
+async function runnerLogins(world: ThreadbearWorld) {
+  return (answer(await world.app.do({ cmd: 'mock', method: 'accounts', params: {} })) as { accounts: { id: string; provider: string }[] }).accounts;
+}
+
+Given('the runner is an older one', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'accounts', params: { old: true } });
+  await this.app.do({ cmd: 'mock', method: 'restart', params: {} });
+  await this.until('the connection to drop', (d) => d.connection !== 'connected');
+  await this.until('the app connected again', (d) => d.connection === 'connected', 30_000);
+});
+
+Then('the {string} card is there, with no offer to add an account', async function (this: ThreadbearWorld, card: string) {
+  await this.until(`the ${card} card with no Add`, (d) => usage(d)?.cards.some((c) => c.title === card) && !usage(d)?.addAccount);
+});
+
+Given('the runner has only Codex logins', async function (this: ThreadbearWorld) {
+  const accounts = (await runnerLogins(this)).filter((a) => a.provider === 'codex');
+  const pools = [
+    { id: 'claude', title: 'Claude', accountIds: [], builtIn: true },
+    { id: 'codex', title: 'Codex', accountIds: accounts.map((a) => a.id), builtIn: true },
+  ];
+  await this.app.do({ cmd: 'mock', method: 'accounts', params: { accounts, pools } });
+});
+
+When('{string} is signed in to in Terminal as {string}', async function (this: ThreadbearWorld, accountId: string, email: string) {
+  await this.app.do({ cmd: 'mock', method: 'signIn', params: { accountId, email } });
+});
+
+Then('in the {string} card, {string} has a row', async function (this: ThreadbearWorld, card: string, name: string) {
+  await this.until(`${name} in the ${card} card`, (d) => login(d, card, name));
 });
 
 Then('the {string} card has no row for {string}', async function (this: ThreadbearWorld, card: string, id: string) {
@@ -230,7 +271,7 @@ Then('the {string} card has no row for {string}', async function (this: Threadbe
 });
 
 When('I cancel adding the account', async function (this: ThreadbearWorld) {
-  await this.app.do({ cmd: 'click', tipPrefix: 'Stop waiting and don' });
+  await this.app.do({ cmd: 'click', tipPrefix: 'Stop waiting for this sign-in' });
 });
 
 When("{string}'s plan has ended", async function (this: ThreadbearWorld, account: string) {

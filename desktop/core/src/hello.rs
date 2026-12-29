@@ -223,33 +223,6 @@ pub fn any_ready(accounts: &[Account]) -> bool {
         .any(|r| r.state == AgentState::Ready)
 }
 
-/// The folder for another Claude login: the next `claude-N` after the ones
-/// there are, in the runner's `accounts` folder (how anyone adds a login,
-/// docs/guide.md, "Accounts, pools and Usage"). A hidden login has a folder
-/// but isn't in `accounts`, hence `taken`.
-pub fn next_login_id(accounts: &[Account], taken: impl Fn(&str) -> bool) -> String {
-    let top = accounts
-        .iter()
-        .filter_map(|a| a.id.strip_prefix("claude-")?.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
-    (top + 1..)
-        .map(|n| format!("claude-{n}"))
-        .find(|id| !taken(id))
-        .unwrap_or_default()
-}
-
-/// `claude auth status` writes a `.claude.json` with no account in it, so the
-/// file being there isn't enough. An unreadable one counts as an account, as
-/// a folder without one gets deleted.
-pub fn has_account(claude_json: Option<&str>) -> bool {
-    claude_json.is_some_and(|text| {
-        serde_json::from_str::<serde_json::Value>(text).map_or(true, |v| {
-            v.get("oauthAccount").is_some_and(|a| !a.is_null())
-        })
-    })
-}
-
 /// The line under the logins once a pool holds two or more of one
 /// provider's, so a thread moves on when one runs low: "Claude: 2 logins in
 /// one pool". The built-in pools gather every login of a provider by
@@ -412,43 +385,6 @@ mod tests {
         assert!(!any_ready(&[]));
         assert!(!any_ready(&[account("claude-1", "claude", None)]));
         assert!(any_ready(&[account("claude-1", "claude", Some("a@b.c"))]));
-    }
-
-    #[test]
-    fn another_login_takes_the_next_number() {
-        assert_eq!(next_login_id(&[], |_| false), "claude-1");
-        assert_eq!(
-            next_login_id(&[account("claude-main", "claude", None)], |_| false),
-            "claude-1"
-        );
-        assert_eq!(
-            next_login_id(
-                &[
-                    account("claude-1", "claude", None),
-                    account("claude-3", "claude", None),
-                    account("codex-7", "codex", None)
-                ],
-                |_| false
-            ),
-            "claude-4"
-        );
-        assert_eq!(
-            next_login_id(&[account("claude-1", "claude", None)], |id| id
-                == "claude-2"),
-            "claude-3",
-            "a hidden login keeps its folder"
-        );
-    }
-
-    #[test]
-    fn only_a_folder_with_no_account_in_it_can_go() {
-        assert!(!has_account(None));
-        assert!(!has_account(Some(r#"{"firstStartTime":"x","userID":"y"}"#)));
-        assert!(!has_account(Some(r#"{"oauthAccount":null}"#)));
-        assert!(has_account(Some(
-            r#"{"oauthAccount":{"emailAddress":"alex@example.com"}}"#
-        )));
-        assert!(has_account(Some("{half writ")));
     }
 
     #[test]

@@ -194,18 +194,15 @@ function isCodexLogin(dir: string, onScanError?: () => void): boolean {
 export type DiscoveryConfig = Pick<Config, 'claudeMainDir' | 'claudeMainJson' | 'tokenStatsAccountsDir' | 'userHome' | 'pathEnv'> &
   Partial<Pick<Config, 'codexMainDir' | 'accountNotes' | 'hiddenLogins' | 'claudeLogins' | 'accountsDir' | 'home' | 'cursorPath' | 'opencodePath' | 'grokPath' | 'antigravityPath'>>;
 
-// claude-main is ~/.claude (its .claude.json sits at ~/.claude.json);
-// codex-main is ~/.codex. Token Stats' Accounts folder holds claude-N and
-// codex-N, each its own CLAUDE_CONFIG_DIR or CODEX_HOME. Claude accounts
-// come first, so the first account is Claude's.
-export function discoverAccounts(cfg: DiscoveryConfig, onScanError?: () => void): Account[] {
-  const out: Account[] = [];
-  if (isDirectoryChecked(cfg.claudeMainDir, onScanError)) {
-    const own = readLoginProfile(cfg.claudeMainJson);
-    out.push(claudeAccount('claude-main', cfg.claudeMainDir, own?.email ? own : readLoginProfile(path.join(cfg.claudeMainDir, '.claude.json'))));
-  }
-  // Token Stats' folder (Mike's app), then the data dir's own accounts
-  // folder, which is how anyone else adds a login; the first with an id wins.
+// In a login's folder from when Add a Claude account makes it until somebody
+// has signed in there (new-logins.ts). Until then it isn't a login, here or
+// anywhere: this is the only place that decides it.
+export const ADDING_FILE = '.threadbear-adding';
+
+// What's in the folders logins are found in, by name: Token Stats' (Mike's
+// app), then the data dir's own accounts folder, which is how anyone else
+// adds a login; the first with an id wins.
+export function loginFolders(cfg: DiscoveryConfig, onScanError?: () => void): Map<string, string> {
   const dirOf = new Map<string, string>();
   for (const root of [cfg.tokenStatsAccountsDir, cfg.accountsDir]) {
     if (!root) continue;
@@ -218,17 +215,39 @@ export function discoverAccounts(cfg: DiscoveryConfig, onScanError?: () => void)
     }
     for (const n of names) if (!dirOf.has(n)) dirOf.set(n, path.join(root, n));
   }
-  const numbered = (prefix: string) =>
-    [...dirOf.keys()]
-      .map((n) => new RegExp(`^${prefix}-(\\d+)$`).exec(n))
-      .filter((m): m is RegExpExecArray => m !== null)
-      .sort((a, b) => Number(a[1]) - Number(b[1]))
-      .map((m) => ({ id: m[0], dir: dirOf.get(m[0])! }));
-  for (const { id, dir } of numbered('claude')) {
-    if (isDirectoryChecked(dir, onScanError)) out.push(claudeAccount(id, dir, readLoginProfile(path.join(dir, '.claude.json'))));
+  return dirOf;
+}
+
+type LoginFolder = { id: string; dir: string };
+function numbered(dirOf: Map<string, string>, prefix: string): LoginFolder[] {
+  return [...dirOf.keys()]
+    .map((n) => new RegExp(`^${prefix}-(\\d+)$`).exec(n))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .sort((a, b) => Number(a[1]) - Number(b[1]))
+    .map((m) => ({ id: m[0], dir: dirOf.get(m[0])! }));
+}
+
+/** The claude-N folders nobody has signed in to yet (new-logins.ts). */
+export function addingFolders(cfg: DiscoveryConfig): LoginFolder[] {
+  return numbered(loginFolders(cfg), 'claude').filter(({ dir }) => existsChecked(path.join(dir, ADDING_FILE)));
+}
+
+// claude-main is ~/.claude (its .claude.json sits at ~/.claude.json);
+// codex-main is ~/.codex. Token Stats' Accounts folder holds claude-N and
+// codex-N, each its own CLAUDE_CONFIG_DIR or CODEX_HOME. Claude accounts
+// come first, so the first account is Claude's.
+export function discoverAccounts(cfg: DiscoveryConfig, onScanError?: () => void): Account[] {
+  const out: Account[] = [];
+  if (isDirectoryChecked(cfg.claudeMainDir, onScanError)) {
+    const own = readLoginProfile(cfg.claudeMainJson);
+    out.push(claudeAccount('claude-main', cfg.claudeMainDir, own?.email ? own : readLoginProfile(path.join(cfg.claudeMainDir, '.claude.json'))));
+  }
+  const dirOf = loginFolders(cfg, onScanError);
+  for (const { id, dir } of numbered(dirOf, 'claude')) {
+    if (isDirectoryChecked(dir, onScanError) && !existsChecked(path.join(dir, ADDING_FILE), onScanError)) out.push(claudeAccount(id, dir, readLoginProfile(path.join(dir, '.claude.json'))));
   }
   const codex = cfg.codexMainDir ? [{ id: 'codex-main', dir: cfg.codexMainDir }] : [];
-  for (const { id, dir } of [...codex, ...numbered('codex')]) {
+  for (const { id, dir } of [...codex, ...numbered(dirOf, 'codex')]) {
     if (isCodexLogin(dir, onScanError)) out.push(codexAccount(id, dir));
   }
   const acp = acpAccounts({ home: cfg.userHome, pathEnv: cfg.pathEnv, paths: { cursor: cfg.cursorPath, opencode: cfg.opencodePath, grok: cfg.grokPath, antigravity: cfg.antigravityPath } });

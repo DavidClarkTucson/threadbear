@@ -1303,6 +1303,10 @@ export class RpcServer {
       case 'accounts.refreshModels':
         r.refreshPickerModels();
         return {};
+      // Add a Claude account's folder (new-logins.ts). The app's, never a
+      // thread's: the gate refuses it.
+      case 'accounts.add':
+        return r.addLogin();
       // The app's, after its Sign in… (never a thread's: the gate refuses it).
       case 'accounts.recheck':
         return r.recheckAccounts(optString(p, 'accountId'));

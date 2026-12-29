@@ -106,50 +106,79 @@ pub fn script_with_command(account: &SignInAccount, cli_path: &str, command: &st
     )
 }
 
-const DONE_TAIL: &str =
-    "echo\necho \"Done. Go back to Threadbear and press Send again. You can close this window.\"\n";
+/// What every script starts with: a login shell, for the person's own PATH.
+const SHELL: &str = "#!/bin/zsh -l\n";
+const PATH_LINE: &str = "export PATH=\"$HOME/.local/bin:$PATH\"\n";
 
 pub fn script_named(account: &SignInAccount, cli_path: &str, command: &str, name: &str) -> String {
-    if !account.can_sign_in() || command.trim().is_empty() {
-        return "#!/bin/zsh -l\nprintf '%s\\n' 'Sign-in is unavailable for this login. Refresh the accounts in Threadbear.'\n".into();
-    }
-    let codex = account.provider == "codex";
-    let mut env = String::new();
-    if codex && !account.config_dir.is_empty() {
-        env = format!("CODEX_HOME={} ", quoted(&account.config_dir));
-    }
-    if (account.provider == "claude" || account.provider.is_empty())
-        && account.id != "claude-main"
-        && !account.config_dir.is_empty()
-    {
-        env = format!("CLAUDE_CONFIG_DIR={} ", quoted(&account.config_dir));
-    }
-    // "claude auth login": the program, then what it's asked to do.
-    let mut words = command.split_whitespace();
-    let program = words.next().unwrap_or("claude");
-    let argument = |s: &str| {
-        if !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
-        {
-            s.to_owned()
-        } else {
-            quoted(s)
-        }
+    let Some(sign_in) = Steps::of(account, cli_path, command, name) else {
+        return unavailable();
     };
-    let command = words.map(argument).collect::<Vec<_>>().join(" ");
-    let binary = if cli_path.is_empty() {
-        argument(program)
-    } else {
-        quoted(cli_path)
-    };
-    let first = quoted(&format!(
-        "Signing in to {name} for Threadbear ({}).",
-        one_line(&account.title)
-    ));
+    let Steps { says, cli, args } = sign_in;
     format!(
-        "#!/bin/zsh -l\nexport PATH=\"$HOME/.local/bin:$PATH\"\nprintf '%s\\n' {first}\necho\n{env}{binary} {command}\n{DONE_TAIL}"
+        "{SHELL}{PATH_LINE}{says}{cli} {args}\necho\necho \"Done. Go back to Threadbear and press Send again. You can close this window.\"\n"
     )
+}
+
+fn unavailable() -> String {
+    format!("{SHELL}printf '%s\\n' 'Sign-in is unavailable for this login. Refresh the accounts in Threadbear.'\n")
+}
+
+/// A sign-in's parts, each one shell source with everything from outside the
+/// app quoted in it.
+struct Steps {
+    /// The lines that say whose sign-in it is.
+    says: String,
+    /// The CLI for that login: its folder's variable, then the program.
+    cli: String,
+    /// What it's asked to do.
+    args: String,
+}
+
+impl Steps {
+    fn of(account: &SignInAccount, cli_path: &str, command: &str, name: &str) -> Option<Steps> {
+        if !account.can_sign_in() || command.trim().is_empty() {
+            return None;
+        }
+        let mut env = String::new();
+        if account.provider == "codex" && !account.config_dir.is_empty() {
+            env = format!("CODEX_HOME={} ", quoted(&account.config_dir));
+        }
+        if is_claude(account) && account.id != "claude-main" && !account.config_dir.is_empty() {
+            env = format!("CLAUDE_CONFIG_DIR={} ", quoted(&account.config_dir));
+        }
+        // "claude auth login": the program, then what it's asked to do.
+        let mut words = command.split_whitespace();
+        let program = words.next().unwrap_or("claude");
+        let argument = |s: &str| {
+            if !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
+            {
+                s.to_owned()
+            } else {
+                quoted(s)
+            }
+        };
+        let binary = if cli_path.is_empty() {
+            argument(program)
+        } else {
+            quoted(cli_path)
+        };
+        let first = quoted(&format!(
+            "Signing in to {name} for Threadbear ({}).",
+            one_line(&account.title)
+        ));
+        Some(Steps {
+            says: format!("printf '%s\\n' {first}\necho\n"),
+            cli: format!("{env}{binary}"),
+            args: words.map(argument).collect::<Vec<_>>().join(" "),
+        })
+    }
+}
+
+fn is_claude(account: &SignInAccount) -> bool {
+    account.provider == "claude" || account.provider.is_empty()
 }
 
 /// Year-long token…: Terminal on `claude setup-token` for one Claude login,
@@ -158,9 +187,15 @@ pub fn script_named(account: &SignInAccount, cli_path: &str, command: &str, name
 /// nothing a runner says picks what runs; the login's folder and the CLI's
 /// path are quoted, as in `script`.
 pub fn token_script(account: &SignInAccount, cli_path: &str, home: &std::path::Path) -> String {
-    if account.provider != "claude" && !account.provider.is_empty() || !account.can_sign_in() {
-        return "#!/bin/zsh -l\nprintf '%s\\n' 'A year-long token is only for Claude logins on this Mac.'\n".into();
+    if !is_claude(account) || !account.can_sign_in() {
+        return format!(
+            "{SHELL}printf '%s\\n' 'A year-long token is only for Claude logins on this Mac.'\n"
+        );
     }
+    format!("{SHELL}{PATH_LINE}{}", token_steps(account, cli_path, home))
+}
+
+fn token_steps(account: &SignInAccount, cli_path: &str, home: &std::path::Path) -> String {
     let secrets = quoted(&format!("{}/secrets", home.display()));
     let folder = if account.config_dir.trim().is_empty() {
         "\"$HOME/.claude\"".to_owned()
@@ -177,16 +212,21 @@ pub fn token_script(account: &SignInAccount, cli_path: &str, home: &std::path::P
         one_line(&account.title)
     ));
     format!(
-        "#!/bin/zsh -l\nexport PATH=\"$HOME/.local/bin:$PATH\"\nprintf '%s\\n' {first} 'Sign in as that account on the page that opens.'\necho\nhelper=$(cat <<'THREADBEAR_PY'\n{}THREADBEAR_PY\n)\n/usr/bin/python3 -I -c \"$helper\" {binary} {folder} {secrets}\n",
+        "printf '%s\\n' {first} 'Sign in as that account on the page that opens.'\necho\nhelper=$(cat <<'THREADBEAR_PY'\n{}THREADBEAR_PY\n)\n/usr/bin/python3 -I -c \"$helper\" {binary} {folder} {secrets}\n",
         include_str!("claude_token.py")
     )
 }
 
+/// Keys and tokens a person may have in their shell, with which the CLI calls
+/// itself signed in whatever the login's folder has.
+const NOT_A_SIGN_IN: &str = "ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN";
+
 /// Sign in, then a year-long token for the same login, in one Terminal
 /// window: the setup cards' Sign in… and Add (Mike, 18 Nov: "Always, at
 /// sign-in"). The sign-in gives the login its address; the token keeps it
-/// running for a year rather than 28 days. Anything but a Claude login
-/// gets the plain sign-in.
+/// running for a year rather than 28 days. A sign-in that failed or was given
+/// up is the end of it: no token is made. Anything but a Claude login gets the
+/// plain sign-in.
 pub fn sign_in_for_a_year_script(
     account: &SignInAccount,
     cli_path: &str,
@@ -194,17 +234,67 @@ pub fn sign_in_for_a_year_script(
     name: &str,
     home: &std::path::Path,
 ) -> String {
-    let sign_in = script_named(account, cli_path, command, name);
-    if !(account.provider == "claude" || account.provider.is_empty()) || !account.can_sign_in() {
-        return sign_in;
+    if !is_claude(account) {
+        return script_named(account, cli_path, command, name);
     }
-    let Some(head) = sign_in.strip_suffix(DONE_TAIL) else {
-        return sign_in;
+    let Some(Steps { says, cli, args }) = Steps::of(account, cli_path, command, name) else {
+        return unavailable();
     };
-    let token = token_script(account, cli_path, home);
-    // The token script without its own first two lines (#! and PATH).
-    let body = token.splitn(3, '\n').nth(2).unwrap_or_default();
-    format!("{head}echo\nprintf '%s\\n' 'Now a token, so this login lasts a year rather than 28 days.'\n{body}echo\necho \"Done. Go back to Threadbear. You can close this window.\"\n")
+    // Given up, its own sign-in can still end well, so the CLI is asked too.
+    // Another command a runner names is taken at its word.
+    let mut failed = format!("! {cli} {args}");
+    if args == "auth login" {
+        failed.push_str(&format!(
+            " || ! ( unset {NOT_A_SIGN_IN}; {cli} auth status >/dev/null 2>&1 )"
+        ));
+    }
+    let token = token_steps(account, cli_path, home);
+    format!("{SHELL}{PATH_LINE}{says}if {failed}; then\n  echo\n  echo 'Not signed in. To try again, go back to Threadbear. You can close this window.'\n  exit 1\nfi\necho\nprintf '%s\\n' 'Now a token, so this login lasts a year rather than 28 days.'\n{token}echo\necho \"Done. Go back to Threadbear. You can close this window.\"\n")
+}
+
+/// `sign_in_for_a_year_script` for a login being added (new_login.rs), from
+/// `file`. It holds a lock on the folder's `marker` for as long as it runs, so
+/// a second Terminal on the same folder stops, and the app can tell whether
+/// one's still open. The marker goes once the login is signed in: a script
+/// opened after that signs nothing in. `file` goes after the lock is held, as
+/// it going is how the app knows Terminal has got this far.
+///
+/// Nothing in here may open `marker` again: a process that closes any handle
+/// on a file gives up its lock on it.
+pub fn sign_in_new_login_script(
+    account: &SignInAccount,
+    cli_path: &str,
+    command: &str,
+    name: &str,
+    home: &std::path::Path,
+    marker: &std::path::Path,
+    file: &std::path::Path,
+) -> String {
+    let script = sign_in_for_a_year_script(account, cli_path, command, name, home);
+    let marker = quoted(&marker.to_string_lossy());
+    let away = removing(file);
+    starting_with(
+        &script,
+        &format!(
+            "marker={marker}\nzmodload zsh/system\nzsystem flock -t 0 -f adding \"$marker\" 2>/dev/null\nlocked=$?\n{away}if [[ ! -e \"$marker\" ]]; then\n  echo 'This account has been added already, so there is nothing to sign in to here.'\n  echo 'To add another, click Add a Claude account in Usage. You can close this window.'\n  exit 1\nfi\nif (( locked )); then\n  echo 'This sign-in is already open in another Terminal window. Finish it there.'\n  echo 'You can close this window.'\n  exit 1\nfi\n"
+        ),
+    )
+}
+
+/// `script` from `file`, which takes itself away as it starts: each run has a
+/// file of its own, and they'd pile up.
+pub fn once(script: &str, file: &std::path::Path) -> String {
+    starting_with(script, &removing(file))
+}
+
+fn removing(file: &std::path::Path) -> String {
+    format!("/bin/rm -f -- {}\n", quoted(&file.to_string_lossy()))
+}
+
+/// `lines` before anything else `script` does.
+fn starting_with(script: &str, lines: &str) -> String {
+    let rest = script.strip_prefix(SHELL).unwrap_or(script);
+    format!("{SHELL}{lines}{rest}")
 }
 
 #[cfg(test)]

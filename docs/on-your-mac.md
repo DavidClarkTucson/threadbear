@@ -648,8 +648,11 @@ output cannot renew image work. Rejected oversized output imports no images.
 - **Whether each Claude or Codex login is signed in** (`runner/src/sign-in-state.ts`):
   when the runner starts, every 10 minutes, and after a turn the login
   refused, it runs `claude auth status --json` once per Claude login, in
-  that login's own config folder. It reads only whether the login is signed
-  in and when its sign-in ends. The CLI answers from its own files without
+  that login's own config folder. It does the same for an account you're
+  adding (Add a Claude account in Usage), also when its `.claude.json`
+  changes and, while the app waits for you to sign in, every 3 seconds.
+  It reads only whether the login is signed
+  in, how, for which folder, and when its sign-in ends. The CLI answers from its own files without
   going online, and the runner never reads the Keychain or the tokens. For a
   Codex login refused with an auth or expired refresh-token error, it records
   the refusal and only `stat`s `auth.json`'s modification time (`mtimeMs`,
@@ -1711,10 +1714,25 @@ output cannot renew image work. Rejected oversized output imports no images.
 - The GPUI app's setup cards, the first time it opens (or from Help > Set
   Up Threadbear): which account GitHub's CLI is signed in as, by running
   `gh auth status` once, and nothing else of `gh`'s. Add on its Your agents
-  card, and Add a Claude account in Usage, make an empty `accounts/claude-N`
-  folder in the data folder and open Terminal on `claude auth login` there.
-  On Cancel, or after 15 minutes, the folder is deleted if its `.claude.json`
-  has no account in it (`desktop/gpui/src/hello.rs`).
+  card is Add a Claude account, next.
+- Add a Claude account, in Usage and on the setup cards. The runner makes an
+  `accounts/claude-N` folder in the data folder with a small file in it,
+  `.threadbear-adding` (`runner/src/new-logins.ts`). The app reads that file
+  to see it's the same folder, then opens Terminal on `claude auth login`
+  there (`desktop/gpui/src/add_login.rs`). Once that has worked, the same
+  window runs `claude setup-token` through the Python helper described under
+  "A Claude login's year-long token", which keeps the token in
+  `secrets/claude-year-<hash>.json`. If you don't sign in, no token is made.
+  The runner takes `.threadbear-adding` off when `claude auth status` says the
+  folder is signed in. If you cancel or never finish, the folder stays, isn't
+  listed anywhere, and is used again the next time you add an account.
+  Threadbear never deletes it. To be rid of one, delete the `claude-N` folder
+  that has `.threadbear-adding` in it.
+- Every Sign in… the Mac app opens, that one included, is a script it writes
+  to your temporary folder, `threadbear-sign-in-<login>-<numbers>.command`,
+  readable only by you. It has the login's name and folder in it, and no
+  password or token, and deletes itself as it starts
+  (`desktop/core/src/sign_in.rs`, `desktop/gpui/src/header.rs`).
 - Your first name, from your Mac account's full name (`id -F`), so its
   agents know what to call you (`runner/src/user-name.ts`). It stays in
   the instructions your own threads get.

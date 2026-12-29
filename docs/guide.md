@@ -2895,13 +2895,21 @@ that's still warm, a shorter one, a slash command and Codex threads are
 left alone.
 
 To add another Claude account, such as a second subscription, open Usage
-and click **Add a Claude account** at the bottom of the Claude card. It
-opens Terminal to sign in, then makes a token so the login lasts a year.
-The row waits until you've signed in, and the account then shows in the
-card and the account menu. Cancel stops waiting and takes the unfinished
-login away; so does 15 minutes without a sign-in.
+on your Mac and click **Add a Claude account** at the bottom of the Claude
+card. It opens Terminal to sign in, then makes a token so the login lasts a
+year. The row waits until you've signed in, and the account then shows in
+Usage and the account menu. If you've made pools of your own it starts
+under Not in a pool: add it to one in Settings > Pools.
 
-To add a Codex login, or a Claude one by hand, give it a folder of its own
+Cancel, closing Terminal or 15 minutes without a sign-in stops the wait. An
+account nobody has signed in to isn't listed anywhere and no thread is given
+it. The next time you add one, it carries on with that sign-in. If you
+finish it in Terminal after cancelling, or with Threadbear closed, the
+account turns up by itself.
+
+The row is only there when the app and its runner are on the same Mac and
+both up to date. The app on Windows and Linux doesn't have it yet. There, for a Codex
+login, or to add a Claude one by hand, give it a folder of its own
 under `accounts` in Threadbear's data folder, named `codex-1` or `claude-1`
 (then `claude-2` and so on), and sign in there in Terminal:
 
