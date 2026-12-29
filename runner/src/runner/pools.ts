@@ -1663,7 +1663,8 @@ export const poolsPart = {
     const tail = log.read(tailStart, log.lastSeq);
     const windowGapAfterSeq = tailStart > headEnd + 1 ? headEnd : undefined;
     const events = [...head, ...tail];
-    const skipSeqs = new Set(rt.turn?.recoveredMessages);
+    // (Those the message itself brings along are in it already.)
+    const skipSeqs = new Set([...(rt.turn?.recoveredMessages ?? []), ...(rt.turn?.unheardBrought ?? [])]);
     for (const e of events) if (cutOut(rec, e.seq)) skipSeqs.add(e.seq);
     // Nor a message the user said wasn't what the thread waited for ("Not it,
     // keep waiting"): this session never had it. That's said before the next

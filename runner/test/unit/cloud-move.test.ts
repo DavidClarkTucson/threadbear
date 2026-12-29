@@ -652,6 +652,20 @@ test('a message that comes as it moves waits, takes nothing on the way, and goes
   assert.equal((await call(s.ctx, sync.pendingCommands, { key: KEY, runnerId: RUNNER })).length, 1);
 });
 
+test("Fly's word on a machine it had before says nothing of the one it has", async (t) => {
+  const s = await setup(t);
+  await s.move('iad');
+  await s.sleep();
+  await s.beat(s.other()!);
+  const commandId = await call(s.ctx, relay.queueCommand, { key: OWNER, runnerId: RUNNER, kind: 'create', args: { text: 'hi' } });
+  const refused = (machineId: string) => later(2 * MIN, () => call(s.ctx, cloudRunner.dispatch, { commandId, keyId: s.row().keyId, machineId, attempt: 0, refusedUntil: s.row().keyExpiresAt }));
+  await later(MIN + 1000, async () => { await s.ctx.db.patch((await s.ctx.db.query('runners').first())!._id, { lastSeenAt: 0 }); });
+  await refused(s.old.id);
+  assert.equal((s.rows('commands')[0] as Thing).state, 'pending');
+  await refused(s.other()!.id);
+  assert.equal((s.rows('commands')[0] as Thing).state, 'failed');
+});
+
 test('a hibernation that runs out during a move or a delete starts no machine, and the one it ends up with ends it', async (t) => {
   // Cloud asleep and about to go to iad, with a thread back in five minutes. `due`: that look, `ms` from now, and the starts it asked Fly for.
   const world = async (refused?: string) => {

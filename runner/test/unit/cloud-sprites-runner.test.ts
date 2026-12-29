@@ -429,6 +429,32 @@ test('its Sprite going in the middle of a turn is a new one, with what was asked
   assert.match(await heard(s), /slow 60000/);
 });
 
+test('a new Sprite lost before its Claude heard anything: the next one is still told the conversation so far', { skip }, async () => {
+  const s = await cloudRunner();
+  await s.start('say it is teal');
+  s.h.clock.advance(60_000);
+  await s.until('asleep', () => s.sprites.running(s.name) === 0);
+  await s.client.destroy(s.name);
+  await s.own.reachable(s.top);
+  // Its session has gone with it, and the line goes as the one made for it is started.
+  const { rec } = s.runner.mustGet(s.id);
+  let session = rec.nativeSessionId;
+  Object.defineProperty(rec, 'nativeSessionId', { enumerable: true, configurable: true, get: () => session, set: (is: string) => { session = is; s.sprites.deaf = true; } });
+  s.runner.send(s.id, 'say after all');
+  await until(() => s.sprites.missed !== '');
+  Object.defineProperty(rec, 'nativeSessionId', { enumerable: true, configurable: true, writable: true, value: session });
+  await cutOff(s);
+  const all = await heard(s);
+  assert.match(all, /it is teal/);
+  assert.equal(all.split('after all').length, 2, 'and what was asked, once');
+  // Heard now, so it's never said again.
+  s.sprites.deaf = true;
+  s.runner.send(s.id, 'say one more');
+  await until(() => s.sprites.missed.includes('say one more'));
+  await cutOff(s);
+  assert.equal((await heard(s)).split('say it is teal').length, all.split('say it is teal').length);
+});
+
 test('one that can not be made again yet is a wait too, and what was asked is kept', { skip }, async () => {
   const s = await cloudRunner();
   await s.start('say hi');
@@ -748,6 +774,19 @@ test('a login that is out of room is found to be, and the thread moves on by its
   await s.until('its folder is gone', () => !fs.existsSync(cwd));
   for (const name of ['RUNNER_ONLY_SECRET', 'THREADBEAR_HOME', 'ANTHROPIC_API_KEY']) assert.equal(name in run!.env, false, name);
   for (const arg of ['--model=claude-opus-5-6', '--tools=', '--max-turns=1', '--setting-sources=', '--strict-mcp-config', '--no-session-persistence']) assert.ok(run!.args.includes(arg), arg);
+});
+
+test('something said in the thread meanwhile does not stop it finding out', { skip }, async () => {
+  const s = await claimsTried('answer');
+  s.cloudSays(`limit ${Math.floor(s.h.clock.now() / 1000) + 2 * 3600}`);
+  const st = s.runner.mustGet(s.id);
+  const { tryLogin } = s.runner;
+  s.runner.tryLogin = (...args) => {
+    s.runner.emit(st, { type: 'system.note', text: 'A card was answered.' });
+    return tryLogin.apply(s.runner, args);
+  };
+  s.runner.send(s.id, 'out limit');
+  await s.until('carried on, on the other', () => s.runner.get(s.id).accountId === 'claude-second' && s.replies().length === 2);
 });
 
 test('one that is signed out, likewise', { skip }, async () => {

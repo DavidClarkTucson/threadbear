@@ -47,9 +47,9 @@ export const spriteLoginsPart = {
       delete rec.limitHitKind;
       this.markDirty(st);
     }
-    const after = rec.lastSeq;
-    // Whatever goes next, it goes without this.
-    const over = () => rt.deleted || rt.turn || rec.queue.length > 0 || rec.accountId !== id || rec.lastSeq !== after || this.bucket(rec) !== 'inbox';
+    // Whatever goes next, it goes without this. Only a turn: a note or a card answered meanwhile changes nothing.
+    const after = rec.lastTurnCompletedSeq;
+    const over = () => rt.deleted || rt.turn || rec.queue.length > 0 || rec.accountId !== id || rec.lastTurnCompletedSeq !== after || this.bucket(rec) !== 'inbox';
     if (over()) return;
     if (this.spriteLoginOut(st, model)) return this.leaveSpriteLogin(st, model);
     this.loginLooks++;

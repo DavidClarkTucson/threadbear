@@ -497,6 +497,9 @@ export type Turn = {
   recoveredMessages?: number[];
   recoveryInput?: string;
   inputs?: Map<string, number>;
+  // What its message told a new session of the thread so far, to tell again if
+  // that never got there (runner/unheard.ts).
+  handoff?: ThreadRecord['handoff'];
   // The earlier messages its own brought along (runner/unheard.ts), until the
   // agent is known to have it.
   unheardBrought?: number[];
@@ -4079,6 +4082,7 @@ export class Runner {
         // in front of one: why the thread last woke is told again.
         this.retellWakeNews(rec);
         const handoff = this.handoffNote(st, account, text, images);
+        if (rt.turn) rt.turn.handoff = rec.handoff;
         text = handoff.text;
         images = handoff.images;
         this.emit(st, { type: 'system.note', text: `Started a new session in ${rec.cwd} on ${account.title}.` }, msg.turnId);
@@ -5978,6 +5982,7 @@ export class Runner {
             this.retellPressesFrom(rec, 0, true);
           } else {
             const handoff = this.handoffNote(st, account, text, images);
+            turn.handoff = rec.handoff;
             text = handoff.text;
             images = handoff.images;
             delete rec.handoff;

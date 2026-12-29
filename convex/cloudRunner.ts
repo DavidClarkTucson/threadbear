@@ -53,7 +53,8 @@ export const dispatch = machines.internalMutation({
     const place = await cloudPlace(ctx);
     // It may have moved to another machine since: the same runner, by its key.
     const job = place?.keyId === asked.keyId ? { ...asked, machineId: place.machineId } : asked;
-    if (refusedUntil !== undefined && place?.expiresAt !== refusedUntil) return null; // replaced while in flight
+    // A no for another key, or a machine it no longer has: the next check is armed, and asks of this one.
+    if (refusedUntil !== undefined && (place?.expiresAt !== refusedUntil || (place.keyId === asked.keyId && place.machineId !== asked.machineId))) return null;
     const why = await problem(ctx, c, job);
     if (!why && place?.updating && Date.now() - c.createdAt < place.holdMs) {
       // From the first attempt again once that's over. (A refusal has its next check armed.)

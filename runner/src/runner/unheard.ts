@@ -45,6 +45,8 @@ export const unheardPart = {
       const ceiling = turn.ceilings?.get(id);
       kept.push({ seq, ...(ceiling !== undefined ? { ceiling } : {}), ...(turn.outside ? { outside: turn.outside } : {}) });
     }
+    // Nor has the session it went to heard of the thread so far: the next is told.
+    if (turn.handoff && !heard(turn.turnId)) rec.handoff ??= turn.handoff;
     turn.unheardBrought = undefined;
     if (kept.length) rec.unheard = kept;
     else delete rec.unheard;

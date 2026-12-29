@@ -256,6 +256,23 @@ test('a login Sprites turns down is followed by the next, and no words of Fly’
   await assert.rejects(mintSpritesKey({ ...o, logins: [] }), /can't be used for Sprites/);
 });
 
+test('a login that may look at the organization but not make a key is followed by the next too', async () => {
+  const s = setup();
+  const asked: string[] = [];
+  const own = (async (url: string, init: RequestInit) => {
+    const auth = new Headers(init.headers).get('authorization')!;
+    if (init.method === 'POST' && url.endsWith('/organizations/sam-1/tokens')) asked.push(auth);
+    if (!auth.startsWith('FlyV1 fm2_own')) return s.answer(url, init);
+    if (init.method !== 'GET') return new Response(JSON.stringify({ error: 'no' }), { status: 403 });
+    return s.answer(url, { ...init, headers: { ...(init.headers as object), Authorization: 'FlyV1 fm2_login' } });
+  }) as typeof fetch;
+  const mint = (logins: string[]) => mintSpritesKey({ logins, org, prefix: PREFIX, slot: '9f8e7d6c', pauseMs: 0, now: () => Date.now(), fetch: own });
+  const { key } = await mint(['fm2_own', 'fm2_login']);
+  assert.ok(s.works(key.token));
+  assert.deepEqual(asked, ['FlyV1 fm2_own', 'FlyV1 fm2_login']);
+  await assert.rejects(mint(['fm2_own', 'fm2_own2']), /answered 403/);
+});
+
 test('the parts of a login Sprites takes, and the names a runner id gives', () => {
   assert.equal(macaroonsOf('FlyV1 fm2_a,fo1_b,fm1a_c'), 'fm2_a,fm1a_c');
   assert.equal(macaroonsOf('fo1_b'), undefined);

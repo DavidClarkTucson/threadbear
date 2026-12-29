@@ -101,10 +101,12 @@ export async function mintSpritesKey(o: { logins: string[]; org: SpritesOrg; pre
   const remove = (names: string[]) => `remove ${listed(names)} in ${o.org.name}'s Sprites tokens on fly.io.`;
   let login: string | undefined;
   let seen: Answer | undefined;
-  for (const l of o.logins) {
-    seen = await ask(`FlyV1 ${l}`, 'GET', at);
-    login = l;
-    if (seen.status !== 401 && seen.status !== 403) break;
+  const more = [...o.logins];
+  const no = (a: Answer) => a.status === 401 || a.status === 403;
+  while (more.length) {
+    login = more.shift()!;
+    seen = await ask(`FlyV1 ${login}`, 'GET', at);
+    if (!no(seen)) break;
   }
   if (!login || !seen) throw new Error("Fly's sign-in can't be used for Sprites.");
   if (seen.status !== 200) throw answered(seen);
@@ -119,6 +121,11 @@ export async function mintSpritesKey(o: { logins: string[]; org: SpritesOrg; pre
   while (!parent) {
     name = rootName(o.prefix, o.slot);
     const made = await ask(`FlyV1 ${login}`, 'POST', `${at}/tokens`, { description: name }).catch(() => undefined);
+    // One can be let look at an organization and not make keys for it.
+    if (made && no(made) && more.length) {
+      login = more.shift()!;
+      continue;
+    }
     if (made && made.status >= 400 && made.status < 500) throw new LeftOnFly(answered(made).message, lost.length ? `Fly may still have made a key for it: if it's there, ${remove(lost)}` : undefined);
     if (typeof made?.json.token === 'string' && made.json.token) parent = made.json.token;
     else if (lost.push(name) === 2) throw new LeftOnFly("Fly's Sprites didn't answer. Try again in a minute.", `Fly may still have made keys for it: if they're there, ${remove(lost)}`);
