@@ -42,7 +42,7 @@ import type { Lane, TrustOffThread } from './trust-off-thread.ts';
 import { aheadFails, lookAhead, type AheadLook } from './look-ahead.ts';
 import { hashFileCached, isBinary, isStandardRuntimeBinary, looksRunnable, MAX_READ_BYTES, reachOf, reachOfCommand, Reads, type FollowOptions, type ScriptReach, type Writes, writeProblem } from './script-trust.ts';
 import { describeChanges, fileShas, TrustedVersions, versionKey, type FileShas, type PatchChanges } from './patch-changes.ts';
-import { clicksOnly, IS_WINDOWS, realPathSync } from './platform.ts';
+import { clicksOnly, IS_WINDOWS, pathNamedIn, realPathSync } from './platform.ts';
 import { followOptions, isFile, MAX_PATH, namedPaths, PICTURES, realpath, repoTop, resolveHelper, scriptScan } from './module-scan.ts';
 import { folderEntries, folderFp, folderScan, MAX_ENTRIES, RepoStore, type RepoRecord } from './patch-repos.ts';
 import { exposure } from './patch-exposure.ts';
@@ -267,7 +267,7 @@ function gitStateStamp(folder: string): string | undefined {
           }
           if (target.isFile()) {
             const p = gitdirLine(readHead(dotGit));
-            if (p) gitDir = path.resolve(dir, p);
+            if (p && !(gitDir = pathNamedIn(dir, p))) return undefined;
           }
         } catch {
           return undefined;
@@ -289,10 +289,11 @@ function gitStateStamp(folder: string): string | undefined {
       return code === 'ENOENT' || code === 'ENOTDIR' ? { ok: true } : { ok: false };
     }
   };
-  let commonDir = gitDir;
+  let commonDir: string | undefined = gitDir;
   const commonRead = readOptional(path.join(gitDir, 'commondir'));
   if (!commonRead.ok) return undefined;
-  if (commonRead.text) commonDir = path.resolve(gitDir, commonRead.text);
+  if (commonRead.text) commonDir = pathNamedIn(gitDir, commonRead.text);
+  if (!commonDir) return undefined;
   const statStamp = (p: string): string => {
     try {
       const st = fs.statSync(p);
@@ -1907,7 +1908,8 @@ export function worktreeOf(dir: string): { top: string; main: string } | undefin
 // file (never a symlink, which would read some other worktree's), and the
 // path named back must be that entry: `<top>/.git`, with only the folder
 // part's symlinks resolved. Comparing the two entries' real paths took a
-// symlinked .git as the worktree it points at (Gautam's scan, 6 Nov).
+// symlinked .git as the worktree it points at (Gautam's scan, 6 Nov). None of
+// the three is looked at when it names another computer (pathNamedIn).
 export function worktreeCommonDir(top: string): string | undefined {
   try {
     const realTop = realPathSync(top);
@@ -1915,10 +1917,11 @@ export function worktreeCommonDir(top: string): string | undefined {
     if (!fs.lstatSync(dotGit).isFile()) return undefined;
     const named = gitdirLine(readHead(dotGit));
     if (!named) return undefined;
-    const gitdir = path.resolve(realTop, named);
-    const back = path.resolve(gitdir, readHead(path.join(gitdir, 'gitdir')).trim());
-    if (path.basename(back) !== '.git' || realPathSync(path.dirname(back)) !== realTop) return undefined;
-    const common = path.resolve(gitdir, readHead(path.join(gitdir, 'commondir')).trim());
+    const gitdir = pathNamedIn(realTop, named);
+    const back = gitdir && pathNamedIn(gitdir, readHead(path.join(gitdir, 'gitdir')).trim());
+    if (!back || path.basename(back) !== '.git' || realPathSync(path.dirname(back)) !== realTop) return undefined;
+    const common = pathNamedIn(gitdir, readHead(path.join(gitdir, 'commondir')).trim());
+    if (!common) return undefined;
     const name = path.relative(path.join(common, 'worktrees'), gitdir);
     if (!name || name.startsWith('..') || name.includes(path.sep)) return undefined;
     // No link in the last two parts: git goes through one, so its `../..` can

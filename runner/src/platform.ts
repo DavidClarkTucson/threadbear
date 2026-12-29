@@ -142,6 +142,17 @@ export function isLocalPath(p: string, windows: boolean = IS_WINDOWS): boolean {
   return !p.split(/[\\/]/).some((part) => /^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(\.|:|$)/i.test(part));
 }
 
+// What `named`, a path in a file in `dir` (a .git file's), leads to, or
+// undefined for one isLocalPath keeps clear of: on Windows, another computer.
+// From a folder that's on a share already, the same share will do.
+export function pathNamedIn(dir: string, named: string, windows: boolean = IS_WINDOWS): string | undefined {
+  const P = windows ? path.win32 : path.posix;
+  const to = P.resolve(dir, named);
+  if (isLocalPath(to, windows)) return to;
+  const share = (p: string) => P.parse(p).root.toLowerCase();
+  return !isLocalPath(dir, windows) && share(dir) === share(to) && isLocalPath(to.slice(1), windows) ? to : undefined;
+}
+
 // npm beside a Node: its `npm` link elsewhere, and on Windows its script,
 // npm-cli.js, as the npm.cmd there can't be started without a shell. A
 // caller runs a .js path on Node (runOnNode).

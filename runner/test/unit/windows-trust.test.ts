@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpDir } from '../helpers/tmp.ts';
 import { makePng } from '../helpers/png.ts';
 import { aliasedDir, IS_WINDOWS, NO_SHORT_NAMES, shortPathOf } from '../helpers/short-names.ts';
-import { realPath, realPathSync } from '../../src/platform.ts';
+import { pathNamedIn, realPath, realPathSync } from '../../src/platform.ts';
 import { fingerprint, looksRunnable, programName, windowsSpelling } from '../../src/script-trust.ts';
 import { trustNow } from '../helpers/trust.ts';
 import { WORKTREE, WT_JSON, wtJson } from '../helpers/worktrees-git.ts';
@@ -53,6 +53,18 @@ test("realPath: a path that isn't there is given back on macOS and Linux; on Win
   // What is there is simply made real.
   assert.equal(realPath('C:\\Users\\RUNNER~1', { platform: 'win32', native }), 'C:\\Users\\runneradmin');
   assert.equal(realPath('/a/b', { platform: 'darwin', plain: (p) => `/private${p}` }), '/private/a/b');
+});
+
+test("what a .git file names isn't followed onto another computer on Windows, bar the share it's on itself", () => {
+  const named = (dir: string, to: string) => pathNamedIn(dir, to, true);
+  assert.equal(named('C:\\dev\\wt', 'C:/dev/main/.git/worktrees/wt'), 'C:\\dev\\main\\.git\\worktrees\\wt');
+  assert.equal(named('C:\\dev\\wt', '../main/.git/worktrees/wt'), 'C:\\dev\\main\\.git\\worktrees\\wt');
+  for (const to of ['//host/share/.git/worktrees/wt', '\\\\host\\share\\.git\\worktrees\\wt', '\\\\?\\UNC\\host\\share\\.git\\worktrees\\wt', '\\\\.\\pipe\\x', 'C:\\dev\\con']) assert.equal(named('C:\\dev\\wt', to), undefined, to);
+  assert.equal(named('\\\\nas\\code\\wt', '//NAS/code/main/.git/worktrees/wt'), '\\\\NAS\\code\\main\\.git\\worktrees\\wt');
+  assert.equal(named('\\\\nas\\code\\wt', '//host/code/main/.git/worktrees/wt'), undefined);
+  assert.equal(named('\\\\nas\\code\\wt', '//nas/other/main/.git/worktrees/wt'), undefined);
+  assert.equal(named('\\\\nas\\code\\wt', '//nas/code/con'), undefined);
+  assert.equal(pathNamedIn('/dev/wt', '//host/share/x', false), '/host/share/x');
 });
 
 test('a folder is the same real path by its short name and its long one, which fs.realpathSync leaves apart', { skip: IS_WINDOWS ? false : 'Needs Windows' }, (t) => {
