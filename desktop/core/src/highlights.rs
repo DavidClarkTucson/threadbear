@@ -1742,6 +1742,8 @@ pub struct PanelRender {
     pub image: Option<crate::reducer::ImageRef>,
     pub items: Option<Vec<PanelItem>>,
     pub note: Option<String>,
+    /// The accounts a plugin's read wanted and couldn't have.
+    pub sign_in: Vec<crate::plugin_sign_ins::SignIn>,
 }
 
 impl PanelRender {
@@ -1754,6 +1756,7 @@ impl PanelRender {
                     .collect()
             }),
             note: v.get("note").and_then(Value::as_str).map(str::to_owned),
+            sign_in: crate::plugin_sign_ins::SignIn::decode_list(v, "signIn"),
         }
     }
 }

@@ -118,6 +118,9 @@ pub struct PluginSection {
     pub digest: String,
     pub title: &'static str,
     pub icon: &'static str,
+    /// Goes up as you sign in or out of something its plugin uses
+    /// (plugin_sign_ins.rs). None from a runner that never says.
+    pub account: i64,
 }
 
 impl PluginSection {
@@ -144,6 +147,7 @@ impl PluginSection {
                 icon: text("icon")
                     .and_then(|i| ICONS.keep(i))
                     .unwrap_or(PLUGIN_ICON),
+                account: v["account"].as_i64().unwrap_or_default(),
             });
         }
         out
@@ -234,6 +238,9 @@ struct Kept {
     refreshing: bool,
     offline: bool,
     fails: u32,
+    /// The rows are from before you signed in or out, so whatever's answered
+    /// next takes their place, even that it couldn't be read.
+    before: bool,
     /// All its rows, past the first few.
     all: bool,
 }
@@ -261,7 +268,8 @@ impl PluginSections {
     }
 
     /// The ones that are on now. One that isn't any more is forgotten with
-    /// its rows; one at another version starts again.
+    /// its rows; one at another version starts again. One whose account has
+    /// changed is due at once, and an answer from before then isn't wanted.
     pub fn set_on(&mut self, on: Vec<PluginSection>) {
         for k in self.kept.values_mut().filter(|k| k.offline) {
             k.offline = false;
@@ -278,6 +286,17 @@ impl PluginSections {
                     .any(|h| h.key == *key && h.digest == s.digest)
             })
         });
+        for s in &on {
+            let had = self.on.iter().find(|h| h.key == s.key);
+            let moved = had.is_some_and(|h| h.account != s.account);
+            if let Some(k) = self.kept.get_mut(s.key).filter(|_| moved) {
+                k.asking = None;
+                k.refreshing = false;
+                k.before = true;
+                k.fails = 0;
+                k.due = 0;
+            }
+        }
         self.on = on;
         self.changes += 1;
     }
@@ -365,7 +384,8 @@ impl PluginSections {
         let read_at = answer["ageMs"].as_i64().map(|ms| now - ms.max(0));
         // The runner's started again since and it's failed there from the
         // first: what's here is the last there was.
-        if k.error.is_none() || read_at.is_some() {
+        if k.error.is_none() || read_at.is_some() || std::mem::take(&mut k.before) {
+            k.before = false;
             k.rows = answer["rows"]
                 .as_array()
                 .into_iter()
@@ -373,7 +393,7 @@ impl PluginSections {
                 .filter_map(SectionRow::decode)
                 .take(ROWS_KEPT)
                 .collect();
-            k.read_at = read_at.or(Some(now));
+            k.read_at = read_at.or(k.error.is_none().then_some(now));
         }
         let next = answer["nextMs"].as_i64().unwrap_or(RETRY_LATEST_MS);
         k.due = now + next.clamp(SOONEST_MS, LATEST_MS);
@@ -629,6 +649,42 @@ mod tests {
         assert!(s.refreshing(KEY));
         assert!(s.answered(&fresh, Ok(&rows(3)), 40));
         assert!(!s.refreshing(KEY));
+        assert_eq!(s.count(KEY), Some(3));
+    }
+
+    #[test]
+    fn signing_in_or_out_reads_again_at_once() {
+        let with = |account: Option<i64>| {
+            let mut v = list("d1");
+            if let Some(account) = account {
+                v["sections"][0]["account"] = account.into();
+            }
+            PluginSection::decode(&v)
+        };
+        let mut s = on();
+        let first = ask(&mut s, 0);
+        s.answered(&first, Ok(&rows(2)), 0);
+        s.set_on(with(None));
+        assert!(s.due(1_000, |_| true).is_empty(), "it never said");
+        s.set_on(with(Some(1)));
+        let before = ask(&mut s, 1_000);
+        s.set_on(with(Some(2)));
+        let after = ask(&mut s, 1_100);
+        assert!(!s.answered(&before, Ok(&rows(4)), 1_200));
+        assert_eq!(s.count(KEY), Some(2), "what it had, till there's word");
+        // Signed out: those rows aren't anyone's to see now.
+        let out = json!({ "rows": [], "error": "Sign in to Tracker on its page in Plugins.", "nextMs": 60_000 });
+        assert!(s.answered(&after, Ok(&out), 1_300));
+        assert_eq!((s.count(KEY), s.shown(KEY).0.len()), (None, 0));
+        assert!(s.draws(KEY));
+        s.set_on(with(Some(2)));
+        assert!(
+            s.due(2_000, |_| true).is_empty(),
+            "once each time it goes up"
+        );
+        s.set_on(with(Some(3)));
+        let again = ask(&mut s, 2_100);
+        assert!(s.answered(&again, Ok(&rows(3)), 2_200));
         assert_eq!(s.count(KEY), Some(3));
     }
 

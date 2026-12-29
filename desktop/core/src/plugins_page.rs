@@ -15,6 +15,7 @@ use crate::highlights::PanelItem;
 use crate::inbox::{folder_name, ThreadSummary};
 use crate::new_thread::abbreviate_home;
 use crate::open_policy::visible;
+use crate::plugin_sign_ins::{explained, SignIn};
 use chrono::{DateTime, Datelike as _, TimeZone};
 use serde_json::{json, Value};
 
@@ -194,6 +195,10 @@ pub enum ReachKind {
     Git,
     Thread,
     Links,
+    /// A site it asks by itself, and sends what it's read.
+    Fetch,
+    /// An account of yours it uses.
+    SignIn,
     Prompt,
     Open,
     Page,
@@ -223,6 +228,8 @@ impl Reach {
             "git" => ReachKind::Git,
             "thread" => ReachKind::Thread,
             "links" => ReachKind::Links,
+            "fetch" => ReachKind::Fetch,
+            "signIn" => ReachKind::SignIn,
             "prompt" => ReachKind::Prompt,
             "open" => ReachKind::Open,
             "page" => ReachKind::Page,
@@ -276,7 +283,8 @@ impl Reach {
                 ReachKind::Thread => "bubble.left",
                 ReachKind::Links => "link",
                 ReachKind::Prompt => "paperplane",
-                ReachKind::Open | ReachKind::Page => "globe",
+                ReachKind::SignIn => "person.crop.circle",
+                ReachKind::Fetch | ReachKind::Open | ReachKind::Page => "globe",
                 ReachKind::Other => "exclamationmark.triangle",
             }),
             text: if text.is_empty() {
@@ -541,6 +549,8 @@ pub struct Installed {
     pub held: Option<VersionRef>,
     pub versions: Vec<Version>,
     pub read_problem: Option<String>,
+    /// The accounts of yours it uses, for one that's on.
+    pub sign_ins: Vec<SignIn>,
     /// It's somebody else's, from the directory.
     pub shared: Option<Shared>,
     pub repo_at: Option<RepoAt>,
@@ -572,6 +582,7 @@ impl Installed {
             && access == Access::Limited
             && base.trust_state == TrustState::Changed;
         let ui_problem = words(v, "uiProblem");
+        let sign_ins = SignIn::decode_list(v, "signIns");
         let shown = |s: &Vec<String>| s.iter().map(|s| line(s)).collect();
         Some(Self {
             name: words(v, "title").unwrap_or_else(|| line(&base.name)),
@@ -606,6 +617,7 @@ impl Installed {
             held,
             versions: list(v, "versions").filter_map(Version::decode).collect(),
             read_problem: words(v, "readProblem"),
+            sign_ins,
             shared: string(&v["from"], "listing").and_then(|id| Shared::decode(&v["from"], &id)),
             repo_at: RepoAt::decode(v),
             id: base.id,
@@ -676,6 +688,19 @@ impl Installed {
         self.first_time()
             || self.blocked().is_some()
             || (self.trust.needs_trust() && (self.full() || !has))
+    }
+
+    /// Why its last read failed, unless that's a sign-in's to say.
+    fn read_failed(&self) -> Option<&str> {
+        let why = self.read_problem.as_deref()?;
+        (!explained(&self.sign_ins, why)).then_some(why)
+    }
+
+    /// Its last read had to do without an account you're not signed in to.
+    fn wants_sign_in(&self) -> bool {
+        self.read_problem.is_some()
+            && self.read_failed().is_none()
+            && self.sign_ins.iter().any(|s| !s.is_in())
     }
 
     pub fn group(&self) -> Group {
@@ -798,7 +823,9 @@ impl Installed {
             } else {
                 "What it adds isn't working"
             })
-        } else if self.read_problem.is_some() {
+        } else if self.wants_sign_in() {
+            Some("Needs you to sign in")
+        } else if self.read_failed().is_some() {
             Some("Its last read didn't work")
         } else {
             None
@@ -985,6 +1012,12 @@ impl Snapshot {
     /// How many want your OK to reach more: the left bar's dot.
     pub fn needs_you(&self) -> usize {
         self.installed.iter().filter(|p| p.needs_you()).count()
+    }
+
+    /// Every plugin's accounts of yours.
+    pub fn sign_ins(&self) -> Vec<SignIn> {
+        let of = self.installed.iter().flat_map(|p| &p.sign_ins);
+        of.cloned().collect()
     }
 
     pub fn plugin(&self, id: &str) -> Option<&Installed> {
@@ -1416,6 +1449,9 @@ pub struct Detail {
     pub full: bool,
     /// It wants something of you: what, and how things stand till then.
     pub waits: Option<String>,
+    /// The accounts of yours it uses: a card for each you're not signed in
+    /// to, a quiet line for the rest.
+    pub sign_ins: Vec<SignIn>,
     /// What's wrong, in orange.
     pub problems: Vec<String>,
     pub notes: Vec<String>,
@@ -1454,13 +1490,15 @@ fn by_risk<'a>(reach: impl IntoIterator<Item = &'a Reach>, new: bool) -> Vec<Lin
         ReachKind::Run => 2,
         ReachKind::Turn => 3,
         ReachKind::Press => 4,
-        ReachKind::Prompt => 5,
-        ReachKind::Page => 6,
-        ReachKind::Open => 7,
-        ReachKind::Links => 8,
-        ReachKind::Git => 9,
-        ReachKind::Thread => 10,
-        ReachKind::Section | ReachKind::AppPanel => 11,
+        ReachKind::SignIn => 5,
+        ReachKind::Fetch => 6,
+        ReachKind::Prompt => 7,
+        ReachKind::Page => 8,
+        ReachKind::Open => 9,
+        ReachKind::Links => 10,
+        ReachKind::Git => 11,
+        ReachKind::Thread => 12,
+        ReachKind::Section | ReachKind::AppPanel => 13,
     });
     of.into_iter().map(|r| r.shown(new)).collect()
 }
@@ -1530,18 +1568,27 @@ fn limits(reach: &[Reach]) -> ((&'static str, &'static str), Vec<&'static str>) 
     if has(&[ReachKind::Page]) {
         notes.push("A page is a website, and works like one.");
     }
+    if has(&[ReachKind::SignIn]) {
+        notes.push("You sign in after it's on, and Threadbear keeps the sign-in: the plugin never sees it.");
+    }
+    let asks_sites = has(&[ReachKind::Fetch, ReachKind::SignIn]);
     // Its git questions name files, though never what's in them.
     let words = if has(&[ReachKind::Other]) {
         (
             "It can't do anything that isn't listed here.",
             "None of them can do anything that isn't listed here.",
         )
+    } else if runs && asks_sites {
+        (
+            "It can't run anything else, or read your files or go anywhere else online by itself.",
+            "None of them can run anything else, or read your files or go anywhere else online by itself.",
+        )
     } else if runs {
         (
             "It can't run anything else, or read your files or go online by itself.",
             "None of them can run anything else, or read your files or go online by itself.",
         )
-    } else if has(&[ReachKind::Page, ReachKind::Open, ReachKind::Links]) {
+    } else if asks_sites || has(&[ReachKind::Page, ReachKind::Open, ReachKind::Links]) {
         (
             "It can't read what's in your files, run commands or go anywhere else online.",
             "None of them can read what's in your files, run commands or go anywhere else online.",
@@ -1692,6 +1739,7 @@ pub fn suggested_detail(s: &Suggested) -> Detail {
         line: s.description.clone().or_else(|| s.why.clone()),
         full,
         waits: None,
+        sign_ins: Vec::new(),
         problems: s
             .problem
             .iter()
@@ -1876,7 +1924,7 @@ pub fn installed_detail<Tz: TimeZone>(p: &Installed, home: &str, now: &DateTime<
             format!("None of what it adds works: {why}")
         });
     }
-    if let Some(why) = p.read_problem.as_ref().filter(|_| p.enabled && !first) {
+    if let Some(why) = p.read_failed().filter(|_| p.enabled && !first) {
         problems.push(format!("Its last read didn't work: {why}"));
     }
     let mut notes: Vec<String> = p
@@ -1953,6 +2001,11 @@ pub fn installed_detail<Tz: TimeZone>(p: &Installed, home: &str, now: &DateTime<
         line: p.description.clone(),
         full,
         waits: asks.then(|| waits_for(p)).flatten(),
+        sign_ins: if p.enabled {
+            p.sign_ins.clone()
+        } else {
+            Vec::new()
+        },
         problems,
         notes,
         about: p.page.about.clone(),
@@ -2532,6 +2585,64 @@ mod tests {
             of(&["run", "camera"]).0,
             "It can't do anything that isn't listed here."
         );
+        for (kind, said) in [("fetch", 0), ("signIn", 1)] {
+            assert_eq!(of(&[kind]).0, of(&["links"]).0, "it goes online by itself");
+            assert_eq!(of(&[kind]).1, said);
+            assert_eq!(
+                of(&[kind, "press"]).0,
+                "It can't run anything else, or read your files or go anywhere else online by itself."
+            );
+        }
+    }
+
+    #[test]
+    fn an_account_and_a_site_it_asks_come_before_the_links_it_shows() {
+        let kinds = ["links", "fetch", "prompt", "signIn", "press"];
+        let of: Vec<Reach> = kinds
+            .iter()
+            .map(|k| Reach::decode(&reach(k, k, None)).unwrap())
+            .collect();
+        let lines: Vec<(String, &str)> = by_risk(&of, false)
+            .into_iter()
+            .map(|l| (l.text, l.icon.unwrap()))
+            .collect();
+        let lines: Vec<(&str, &str)> = lines.iter().map(|(t, i)| (t.as_str(), *i)).collect();
+        assert_eq!(
+            lines,
+            [
+                ("press", "terminal"),
+                ("signIn", "person.crop.circle"),
+                ("fetch", "globe"),
+                ("prompt", "paperplane"),
+                ("links", "link")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_read_that_only_wants_a_sign_in_isnt_a_problem() {
+        let says = |state: &str, why: &str| {
+            let p = plugin(with(
+                weather(),
+                json!({ "readProblem": why, "signIns": [{
+                    "plugin": "weather", "name": "w", "title": "Rainfall", "hosts": ["api.rain.example"],
+                    "how": "key", "key": "k", "state": state
+                }] }),
+            ));
+            (p.row_line(), detail(&p).problems.len())
+        };
+        let on = "On".to_owned();
+        assert_eq!(
+            says("out", "not signed in to Rainfall"),
+            ("Needs you to sign in".to_owned(), 0)
+        );
+        // The runner has the words till it reads again.
+        assert_eq!(says("in", "not signed in to Rainfall"), (on, 0));
+        assert_eq!(
+            says("in", "It took over 25 seconds"),
+            ("Its last read didn't work".to_owned(), 1)
+        );
+        assert!(plugin(weather()).sign_ins.is_empty());
     }
 
     /// A suggestion with a page of its own.

@@ -79,6 +79,7 @@ pub mod person_wait;
 pub mod picture_zoom;
 pub mod pinned_panels;
 pub mod plugin_sections;
+pub mod plugin_sign_ins;
 pub mod plugins_find;
 pub mod plugins_listed;
 pub mod plugins_page;
