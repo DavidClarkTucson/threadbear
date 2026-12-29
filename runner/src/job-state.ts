@@ -362,7 +362,7 @@ function commonGitDir(cwd: string): string | undefined {
     const git = path.join(dir, '.git');
     try {
       if (fs.statSync(git).isDirectory()) return git;
-      const own = /^gitdir: (.+)$/m.exec(fs.readFileSync(git, 'utf8'))?.[1];
+      const own = /^gitdir: (.+)$/m.exec(fs.readFileSync(git, 'utf8'))?.[1]?.trim();
       if (!own) return undefined;
       const gitDir = pathNamedIn(dir, own);
       return gitDir && pathNamedIn(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());

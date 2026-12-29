@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import tfs, { digestOf } from './trusted-fs.ts';
 import os from 'node:os';
 import path from 'node:path';
-import { realPath } from './platform.ts';
+import { pathNamedIn, realPath } from './platform.ts';
 import { plainShell } from './system-tools.ts';
 import type { WorktreePatch } from './patches.ts';
 import { inBackground } from './background.ts';
@@ -4821,8 +4821,9 @@ export function worktreeFolderNow(w: WorktreeRecord, head = `ref: refs/heads/${w
   const real = realpath(w.path);
   const dotGit = readPlainFile(path.join(real, '.git'), 8192);
   const named = dotGit?.split('\n').find((l) => l.startsWith('gitdir:'))?.slice('gitdir:'.length).trim();
-  if (!named) return undefined;
-  const now = readPlainFile(path.join(path.resolve(real, named), 'HEAD'), 8192);
+  const gitDir = named && pathNamedIn(real, named);
+  if (!gitDir) return undefined;
+  const now = readPlainFile(path.join(gitDir, 'HEAD'), 8192);
   return now?.trim() === head ? real : undefined;
 }
 

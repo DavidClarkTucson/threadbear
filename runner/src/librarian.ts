@@ -26,6 +26,7 @@ import type { ProjectRecord, Projects } from './projects.ts';
 import { LINKS_MAX, NOTES_LONG, WHY_MAX } from './projects.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { findUp, isInside } from './patches.ts';
+import { pathNamedIn } from './platform.ts';
 import { SYMBOLS, fileHash, findIcons, storeIcon, storedIconOk } from './project-icons.ts';
 import { userLine } from './user-name.ts';
 import { MERGE_MIN_ENTRIES, MERGE_SYSTEM, PRUNE_SYSTEM, foldGroups, mergeEntries, mergePlan, mergePrompt, pruneCandidates, prunePicks, prunePrompt, pruneTopics } from './dream-merge.ts';
@@ -3084,7 +3085,7 @@ function gitdirOf(text: string, dir: string): string | undefined {
   const line = nl < 0 ? text : text.slice(0, nl);
   if (!line.startsWith('gitdir:')) return undefined;
   const target = line.slice('gitdir:'.length).trim();
-  return target ? path.resolve(dir, target) : undefined;
+  return target ? pathNamedIn(dir, target) : undefined;
 }
 
 // Up to `max` bytes from the start of a file. Throws as readFileSync does,
