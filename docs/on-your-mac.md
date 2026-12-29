@@ -470,8 +470,14 @@ output cannot renew image work. Rejected oversized output imports no images.
   Threadbear window is showing your threads and the section isn't hidden. Its commands
   run as you, so they can go online (`gh` asks GitHub, say), in `<home>/plugin-empty`:
   a read-only folder Threadbear makes with nothing in it, that only you can
-  open, never one of your projects. Turning the plugin off, or the Plugins
-  experiment, stops one that's running. Its rows are kept in memory only, and no agent is given them.
+  open, never one of your projects. Turning the plugin off stops one that's
+  running. Its rows are kept in memory only, and no agent is given them.
+  A plugin's panel that's in no thread (`runner/src/plugin-app-panels.ts`) is read when you
+  open it, and while it's open. One marked live is read by itself as well, closed or not, but only
+  while the desktop app is connected, at most every 20 seconds. One for a project runs your commands in that
+  project's main checkout, and nothing before you've pressed its Start. After that it's by itself only while no thread
+  there is below Full access. To find the project it looks for the file the plugin names in your Threadbear
+  projects' folders and your threads'. One in no project runs its commands in `<home>/plugin-empty`, as a section does.
   For the Plugins page the runner reads each plugin's own folder, and the
   `.git/config` of the clone it's in, for the GitHub repo it came from
   (`runner/src/plugin-repo.ts`), to link to it. Nothing is asked of GitHub.
@@ -2021,7 +2027,7 @@ and pass trusted `mcp.json` servers into new threads. Turning a plugin off or
 removing it removes its Threadbear-managed skill symlinks and stops injecting
 its MCP servers.
 
-A plugin can add buttons, panels, checks after a turn and sections in the thread list too
+A plugin can add buttons, panels (beside a thread, or beside every one), checks after a turn and sections in the thread list too
 (docs/protocol/plugins.md). `agent-plugins.json` then also holds what you allowed
 each to reach, the projects you've pressed its Start in and its last ten versions, with a
 read-only copy of each version in `agent-plugins-snapshots/`. A server a panel's Start button

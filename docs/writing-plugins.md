@@ -1,7 +1,7 @@
 # Writing a plugin
 
 How to make a Threadbear plugin that adds buttons above the message box, panels beside a
-thread, a section in the thread list, or a check that runs after an agent's turn. Written for agents as much as people. Every field is in
+thread or beside every one, a section in the thread list, or a check that runs after an agent's turn. Written for agents as much as people. Every field is in
 [protocol/plugins.md](protocol/plugins.md); this is how to get one working.
 
 ## Start one
@@ -31,7 +31,8 @@ it runs whatever that project's files say. Read git with `git` rather than a com
 which files a check is about, and there's nothing to press.
 
 A [section in the thread list](#a-section-in-the-thread-list) isn't in a thread, so none of that is
-for it: it's there while the plugin is on, with no `where` but `platform` and no Start.
+for it: it's there while the plugin is on, with no `where` but `platform` and no Start. A
+[panel that's in no thread](#a-panel-thats-in-no-thread) is beside every thread, and has its Start in it.
 
 ## Where to put it
 
@@ -42,7 +43,7 @@ for it: it's there while the plugin is on, with no `where` but `platform` and no
   { "suggests": [{ "path": "./.threadbear/plugins/build-times", "why": "How long each build took" }] }
   ```
 
-  It's on only in that repo, being in its `.threadbear` folder, so it can't add a section to the thread list. Threadbear reads the main checkout's copy. Written in a worktree, it shows up once it lands
+  It's on only in that repo, being in its `.threadbear` folder, so it can't add a section to the thread list, or a panel that's in no thread. Threadbear reads the main checkout's copy. Written in a worktree, it shows up once it lands
   on main, so use `preview` until then.
 - **For only you:** in your home folder, at `~/.threadbear/plugins/<name>/`, with a line in
   `~/.threadbear/plugins.json`. It's suggested to you and nobody else. If it's about one
@@ -288,6 +289,61 @@ export async function read({ panel, run }) {
 - If a command fails, let it throw. The last rows stay with a small warning that
   says why, and it's tried less and less often.
 - `tb plugin preview` runs one in an empty folder too, and says where each row would go. Name it with `--panel`.
+- It's only in the desktop app, for a plugin on the computer it's running on.
+
+## A panel that's in no thread
+
+One panel, on the right whichever thread is open, and with none: the comments on your videos, the
+state of your servers. Going from thread to thread leaves it as it is, scrolled where it was.
+`"scope": "app"` makes a panel one of these:
+
+```json
+{
+  "reach": { "run": { "waiting": ["node", "scripts/comments.mjs", "--waiting", "--json"] }, "links": ["www.youtube.com"] },
+  "contributions": [
+    { "id": "waiting", "kind": "panel", "scope": "app", "title": "Video comments", "icon": "bubble.left",
+      "where": { "files": ["scripts/comments.mjs"] }, "needs": ["panel.app", "where.path"],
+      "read": { "script": "app.mikecann.threadbear/comments.js", "cacheMs": 300000, "live": true } }
+  ]
+}
+```
+
+Its script is a panel's, but with nothing in `thread`. It can be a page too, with a `url`, and a `read`
+beside that for a count.
+
+**Which to pick:**
+
+- **It's about the work in front of you** (this branch, this project's builds): a panel in the
+  thread. It shows in that project's threads, says what's true there, and is out of the way in the rest.
+- **You'd look at it whatever you're working on, and want to see all of it**, or it's a page: this.
+  A button for it is on the right in every thread, so it's a lot to ask for something you look at once a week.
+- **It's a few things waiting for you, each somewhere else to go**: a
+  [section](#a-section-in-the-thread-list), which you see without opening anything.
+
+**For a project, or for none:**
+
+- **With `where.files` it's for one project**, the first with a file like that among your Threadbear
+  projects and threads, wherever you are. Its commands and `git()` run in that project's main
+  checkout. The panel says whose it is and shows Start with every command it would run. Press it there, or on
+  **Start <your plugin>** in one of that project's threads: it's the same one.
+- **Without, it's in no project**, and its commands are a section's: by name in the panel's own `run`
+  rather than `reach.run`, each naming the program that does the work, in an empty folder, with no `git()` and
+  `cacheMs` in whole minutes. There's no Start, so the user says yes to how often as well.
+
+  ```json
+  { "id": "servers", "kind": "panel", "scope": "app", "title": "Server health", "icon": "cloud", "needs": ["panel.app"],
+    "run": { "status": ["uptime-check", "--json"] },
+    "read": { "script": "app.mikecann.threadbear/servers.js", "cacheMs": 300000, "live": true } }
+  ```
+
+- List `panel.app` in `needs`, always. A Threadbear from before 29 Dec 2026 would make it a panel in every thread.
+- `"live": true` keeps its badge fresh while it's closed. There's only one of it, so that costs
+  less than in a thread's panel, but it's still a command every few minutes all day.
+- While an agent that asks first (anything below Full access) is at work in the project's own checkout, or a
+  folder that holds it, it's read only as the user opens it or presses Refresh. That agent could have changed the script.
+- It can't have a `server`, replace a patch, use `{threadId}`, or be in a repo's own `.threadbear`
+  folder. Put it in `~/.threadbear/plugins`, with a `where` that names a file only that project has.
+- `tb plugin preview` draws it: from the project's folder (or `--in` it), or in an empty one if it's in none.
 - It's only in the desktop app, for a plugin on the computer it's running on.
 
 ## A check after each turn

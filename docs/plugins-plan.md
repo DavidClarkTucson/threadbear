@@ -75,6 +75,7 @@ your settings and other plugins may refer to it.
 | `panel` with `read` | Rows, a badge and a summary from the plugin's script | Yes, held to its list |
 | `afterTurn` | A command after a turn that changed matching files | Yes, by itself, where the agent has Full access |
 | `section` | A section of its own in the thread list, with rows | Yes, by itself, held to its list, in no project |
+| `panel` with `"scope": "app"` | A panel in no thread, on the right whichever is open | Yes, held to its list: in one project once you've pressed Start in it, or in none |
 
 ```json
 {
@@ -475,9 +476,8 @@ about four months, some by outside authors, so a directory grows slowly.
    are ordinary built-in features. The trust they had lives on only for
    `.threadbear/worktree.json`, Claude settings and schedule checks (docs/protocol/trust.md).
 
-Later, with no change to the design: row toggles, app-wide pages (a
-contribution with no thread), background checks (a `read` on a timer), and
-panels on the phone and website.
+Later, with no change to the design: row toggles, background checks (a `read` on a timer), and
+panels on the phone and website. App-wide pages came on 29 Dec 2026 ("Panels in no thread").
 
 ## Sections in the thread list
 
@@ -520,6 +520,31 @@ open, and what was settled:
 
 Not built: the phone and website (a section would have to go through the mirror, sealed), another
 computer's sections, moving or hiding threads, buttons on a row.
+
+## Panels in no thread
+
+Mike asked on 29 Dec 2026 for his YouTube comments panel to be openable from the rail whichever
+thread he's in. `"scope": "app"` on a panel, rather than a kind of its own, as it's a panel in every
+other way. How it works is docs/protocol/plugins.md, "A panel in no thread". What was settled:
+
+- **Whose code does it run?** One project's, or nobody's. His reads a script in one repo, so it's for the
+  project with that file, wherever he is, and waits for that project's Start as any plugin
+  does. One about no project (a server's health) follows a section's rules and has no Start.
+- **Nobody says which project.** The plugin names a file and the runner looks for it, as `where` always
+  has. A worktree isn't one: it would change from day to day, and an agent is usually in it.
+- **Where's the Start?** In the panel, with the project's name, its folder and every command. Otherwise you'd have to find a
+  thread of that project's to press it in, which is what the panel is there to save.
+- **The agents there still count.** With no thread to have an access of its own, it's by every agent in that
+  checkout: while one asks before it runs things, it could have changed the script, so nothing's read by itself.
+- **The runner reads live ones, not the app**, so a count on the rail is right with the panel closed. Only
+  while an app is connected, and once for all of them, where a thread's panel is once per thread.
+- **It's asked for apart.** What a plugin was allowed to do in a thread's panel or a section isn't what it's
+  allowed here, so updating one to have such a panel always waits for a yes.
+- **An agent can show it** (`show_panel`) but that isn't you opening it, and one below Full access can't
+  open one that runs commands.
+
+Not built: the phone, the website and another computer's; a dev server's page with its own Start and Stop
+(`server`); more than one project's at once; finding one in ⌘K.
 
 ## What Mike's patches showed
 
