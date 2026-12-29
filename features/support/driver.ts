@@ -106,6 +106,8 @@ export type Dump = {
     stickySection?: string | null;
     /** Vertical scroll offset of the Threads sidebar list in points (GPUI only). */
     scrollTop?: number;
+    /** Whether a section is folding, or a row still on its way to its place (GPUI only). */
+    moving?: boolean;
   };
   /** The line under the bar when the thread can't go on where it is (LimitBanner). */
   limit?: { text: string; button?: string | null; carryOn?: string | null } | null;

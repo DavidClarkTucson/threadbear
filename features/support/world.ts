@@ -60,6 +60,15 @@ export class ThreadbearWorld extends World {
     }
   }
 
+  /**
+   * Waits for the thread list to stop moving: a section folding, rows gliding
+   * to their places. What's pressed, dragged or scrolled to before then has
+   * gone from where it was looked for, which a fast Mac does every time.
+   */
+  async listAtRest(): Promise<void> {
+    await this.until('the thread list at rest', (d) => !d.sidebar.moving);
+  }
+
   thread(d: Dump, title: string): Thread | undefined {
     for (const s of d.sidebar.sections) {
       // Or nested under the thread that started it, in its open group.

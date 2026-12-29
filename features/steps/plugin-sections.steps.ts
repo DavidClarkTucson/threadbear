@@ -44,12 +44,14 @@ When('I click the row {string} in a plugin\'s section', async function (this: Th
 When('I refresh the {string} section', async function (this: ThreadbearWorld, name: string) {
   const d = await this.until(`the ${name} section`, (x) => (has(x, name) ? x : undefined));
   const collapsed = d.sidebar.sections.find((s) => s.name === name)?.collapsed;
+  await this.listAtRest();
   const [x, y] = okValue(await this.app.do({ cmd: 'label-point', label: `${collapsed ? 'Show' : 'Hide'} ${name}`, prefix: true })).split(/\s+/).map(Number);
   await this.app.do({ cmd: 'click-at', x, y, right: true });
   await this.app.do({ cmd: 'menu-popover', click: 'Refresh' });
 });
 
 When('I click {string}', async function (this: ThreadbearWorld, tip: string) {
+  await this.listAtRest();
   await this.app.do({ cmd: 'click', tip });
 });
 
