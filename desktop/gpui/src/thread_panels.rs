@@ -135,6 +135,30 @@ impl Threadbear {
         self.set_threads_collapsed(false, cx);
     }
 
+    /// Whether clicking the lit view's icon in the activity bar would change
+    /// nothing, so it folds the list away instead, as ⌘/ does (David Clark's
+    /// idea; Mike picked "top first, then fold", 29 Dec 2026). Not while its
+    /// list is out of sight, scrolled down (Threads), or something is open
+    /// that the click closes to get back to the view's own page.
+    pub(crate) fn lit_view_is_settled(&self, cx: &App) -> bool {
+        if !self.threads_showing(cx)
+            || !self.dock.read(cx).is_showing(THREADS)
+            || self.quilt.is_open()
+        {
+            return false;
+        }
+        if self.mode == SidebarMode::Inbox {
+            return !self.shows_home && self.sidebar_at_top();
+        }
+        self.shows_home
+            && self.projects.open.is_none()
+            && match self.mode {
+                SidebarMode::Scheduled => self.scheduled.detail.is_none(),
+                SidebarMode::LivePages => self.live_pages.picked.is_none(),
+                _ => true,
+            }
+    }
+
     // ---------------------------------------------------------------- a thread in a panel of its own
 
     /// The pane of a thread open in a panel of its own, once it's drawn.

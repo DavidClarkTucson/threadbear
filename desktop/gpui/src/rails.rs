@@ -536,6 +536,8 @@ fn rail_button(
     let tip_for_tooltip = tip_text;
     let badge_key = button.id.clone();
     let tapped = button.id.clone();
+    // The quilt is lit like a view but has no list of its own.
+    let lit_view = button.view && button.active && button.id != "rail-quilt";
     let named = button.label.is_some();
     let face = match button.face {
         Some(face) => face,
@@ -601,6 +603,10 @@ fn rail_button(
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if !cx.reduce_motion() {
                 TAPS.with(|t| t.borrow_mut().insert(tapped.clone(), Instant::now()));
+            }
+            if lit_view && this.lit_view_is_settled(cx) {
+                this.set_threads_collapsed(true, cx);
+                return;
             }
             on_click(this, window, cx)
         }))

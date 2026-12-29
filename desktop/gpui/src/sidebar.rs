@@ -3183,6 +3183,10 @@ impl Threadbear {
         self.notify_threads_panel(cx);
     }
 
+    pub(crate) fn sidebar_at_top(&self) -> bool {
+        f32::from(self.sidebar.scroll.offset().y) > -1.
+    }
+
     /// Which open section header should pin to the top of the sidebar right now.
     fn sticky_section_for(
         &self,

@@ -133,7 +133,7 @@ section, its heading pins to the top of the list (click it to fold the section
 and snap back to the top, or press the up arrow on the right to scroll to the
 top without folding), alongside a fading overlay scrollbar; clicking the
 Threads icon in the left rail while already on Threads also jumps back to the
-top. Folding Archived resets its list back to the newest 20 rows.
+top, and at the top it folds the list away. Folding Archived resets its list back to the newest 20 rows.
 
 With Tasks on, the Inbox can list tasks too, above its threads.
 On desktop, right-click the list, open **Tasks in the Inbox** and tick the views whose
@@ -1656,8 +1656,11 @@ ordinary panel back.
 The View menu has the rest: Show or Hide Threads (⌃⌘S) for the list,
 Collapse or Expand Threads (⌘/), which folds the list away while the bar
 of icons on the left stays, gives its room to the thread, and brings it
-back at the same width (clicking Threads, Scheduled, Projects or
-Librarian in that bar brings it back too),
+back at the same width. The icons in that bar do it too: click the one
+that's lit to fold its list away, and any of them to bring the list back.
+If you've scrolled down Threads or opened something from the list, the
+first click goes back to the top or closes it, and the next one folds.
+Then there's
 Show or Hide Sidebar Panels (⇧⌘B), which closes
 whichever of Updates, Usage or Setup are open and
 keeps the list, then brings the same ones back,
