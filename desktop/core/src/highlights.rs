@@ -1503,6 +1503,9 @@ pub struct Panel {
     pub note: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub badge: Option<i64>,
+    /// What its plugin's script last said of it, in a line or two.
+    #[serde(default, deserialize_with = "crate::wire::field")]
+    pub summary: Option<String>,
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub project_id: Option<String>,
     /// The built-in Convex panel's deployment: shown as Convex's embedded
@@ -1520,6 +1523,14 @@ impl Panel {
             panel.kind = "url".into();
         }
         Some(panel)
+    }
+
+    /// Its tooltip: `name`, which says where it came from, over what's in it.
+    pub fn tip(&self, name: String) -> String {
+        match self.summary.as_deref().or(self.note.as_deref()) {
+            Some(said) if !said.trim().is_empty() => format!("{name}\n{said}"),
+            _ => name,
+        }
     }
 }
 
@@ -2679,6 +2690,29 @@ mod tests {
             "its own icon, and its tone's shape beside"
         );
         assert!(render.note.is_none());
+    }
+
+    #[test]
+    fn a_panels_tip_says_what_its_plugin_last_said_of_it() {
+        let tip = |more: Value| {
+            let mut v = json!({ "id": "plugin.trees.trees", "title": "Worktrees", "kind": "list", "patch": "plugin:trees" });
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            Panel::from_value(&v)
+                .unwrap()
+                .tip("Worktrees, from the trees plugin".to_owned())
+        };
+        let name = "Worktrees, from the trees plugin";
+        assert_eq!(tip(json!({})), name);
+        assert_eq!(
+            tip(json!({ "note": "What's not on main" })),
+            format!("{name}\nWhat's not on main")
+        );
+        assert_eq!(
+            tip(json!({ "note": "What's not on main", "summary": "2 with work not on main" })),
+            format!("{name}\n2 with work not on main")
+        );
     }
 
     #[test]

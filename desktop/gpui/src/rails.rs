@@ -1354,12 +1354,14 @@ impl Threadbear {
         for (panel, shown) in panels {
             // Its own icon, with where it came from in the corner and in the
             // tip ("Convex, from the Threadbear project"), as the Swift rail.
+            let name = crate::panel_icons::panel_tip(&panel, &thread);
             let mut b = RailButton::new(
                 SharedString::from(format!("rail-panel-{}", panel.id)),
                 "square.dashed",
-                crate::panel_icons::panel_tip(&panel, &thread),
+                panel.tip(name.clone()),
                 shown,
             );
+            b.aria = Some(name);
             b.face = Some(crate::panel_icons::panel_face(
                 &panel,
                 &thread,

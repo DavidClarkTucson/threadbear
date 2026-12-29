@@ -166,7 +166,7 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 | Running section | `section.running` | Yes | Yes | Yes |
 | Hibernating section | `section.hibernating` | Yes | Yes | Yes |
 | Archived section | `section.archived` | Yes | Yes | Yes |
-| A section a plugin adds, with rows of its own (the Plugins experiment) | `section.plugin` | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. |
+| A section a plugin adds, with rows of its own | `section.plugin` | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. |
 
 ## An inbox row's status (RowStatus, sidebar.rs)
 

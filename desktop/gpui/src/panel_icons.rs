@@ -252,7 +252,8 @@ pub(crate) fn project_title(
     of.find(|p| p.id == id).map(|p| p.title.clone())
 }
 
-/// "Convex, from the Threadbear project": the rail button's and the tab's tip.
+/// "Convex, from the Threadbear project": what a screen reader calls the rail
+/// button, and the first line of its tip.
 pub(crate) fn panel_tip(
     panel: &threadbear_core::highlights::Panel,
     thread: &threadbear_core::inbox::ThreadSummary,
