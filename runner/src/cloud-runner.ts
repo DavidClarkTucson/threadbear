@@ -15,7 +15,7 @@ import { CONVEX_BIN } from './convex-keys.ts';
 import { convexScratchDir } from './runner-keys.ts';
 import type { Clock, TimerHandle } from './clock.ts';
 
-type Cloud = { runnerId: string; name: string; org: string; region: string; createdAt: number; keyExpiresAt: number; app: string; size?: string; state: string; error?: string; refused?: true };
+type Cloud = { runnerId: string; name: string; org: string; region: string; createdAt: number; keyExpiresAt: number; app: string; size?: string; commit?: string; failedCommit?: string; state: string; error?: string; refused?: true };
 const SIZES: readonly unknown[] = ['small', 'medium', 'large'];
 /** `sizes`: how big it is can be chosen. `logins`: this Mac's Claude logins it would get; `sharing`: whether it does (login-share.ts). */
 export type CloudRunnerState = { fly: FlyState; runner?: Cloud; sizes?: true; logins: string[]; sharing: boolean; github?: { code: string; url: string } };
@@ -25,6 +25,8 @@ export type CloudRunnerDeps = {
   on(): boolean;
   // The backend takes a size.
   sizes(): boolean;
+  // The backend moves it to the release this Mac runs.
+  releases(): boolean;
   call(kind: 'action' | 'query' | 'mutation', fn: string, args: Record<string, unknown>): Promise<unknown>;
   fly: FlyConnect;
   runnerId: string;
@@ -42,6 +44,8 @@ export type CloudRunnerDeps = {
 };
 
 const LOOK_MS = 3000;
+// The backend changes its release about once a day, so what's offered needn't be to the minute.
+const OFFER_MS = 60 * 60_000;
 const bad = (message: string) => new RpcError(ErrorCode.badParams, message);
 
 type Cli = (args: string[], input?: string) => Promise<string>;
@@ -82,6 +86,10 @@ export class CloudRunner {
   private making = false;
   private said = '';
   private timer?: TimerHandle;
+  private offers?: TimerHandle;
+  private offersOver = false;
+  // The last release seen on the public main, which it stays on.
+  private onMain?: string;
   private stopped = false;
   constructor(deps: CloudRunnerDeps) {
     this.deps = deps;
@@ -124,6 +132,36 @@ export class CloudRunner {
     this.timer = this.deps.clock.setTimeout(() => this.look(), LOOK_MS);
   }
 
+  /** This release has shown it stays up: Cloud is offered it, and again each hour, as it may be made or the backend updated since. */
+  startOffers(): void {
+    if (this.offersOver) return;
+    this.offers = this.deps.clock.setTimeout(() => this.startOffers(), OFFER_MS);
+    // Tried again within the hour, whatever went wrong.
+    void this.offer().catch(() => {});
+  }
+
+  /** Another runner has taken over: what this Mac runs is its to say. */
+  stopOffers(): void {
+    this.offersOver = true;
+    this.offers?.cancel();
+  }
+
+  /** The release this Mac runs, for the backend to move Cloud to while it's asleep: only one that's on the public main. */
+  async offer(): Promise<void> {
+    const commit = this.deps.commit();
+    if (!commit || !this.deps.on() || !this.deps.releases()) return;
+    const { runner } = await this.cloud();
+    if (runner?.state !== 'ready' || runner.commit === commit || runner.failedCommit === commit) return;
+    if (this.onMain !== commit) {
+      // Not only that GitHub has it: it gives out a fork's commits under this repo's name too.
+      const r = await (this.deps.fetch ?? fetch)(`https://api.github.com/repos/mikecann/threadbear/compare/${commit}...main?per_page=1&page=2`, { signal: AbortSignal.timeout(20_000) });
+      const { status } = r.ok ? ((await r.json()) as { status?: unknown }) : {};
+      if (status !== 'ahead' && status !== 'identical') return;
+      this.onMain = commit;
+    }
+    if (!this.offersOver) await this.deps.call('mutation', 'cloudHost:offerRelease', { commit });
+  }
+
   /** The page on fly.io to open. */
   async connect(): Promise<{ url: string }> {
     this.mustBeOn();
@@ -139,6 +177,7 @@ export class CloudRunner {
   async stop(): Promise<void> {
     this.stopped = true;
     this.timer?.cancel();
+    this.stopOffers();
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([this.deps.fly.cancel(), new Promise((resolve) => (timer = setTimeout(resolve, 5_000)))]);
     clearTimeout(timer);

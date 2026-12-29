@@ -1404,7 +1404,8 @@ async function main(): Promise<void> {
     elsewhereThread: (id) => peers.find(id),
     movedAway: (id) => (movesRef?.gone(id) ?? false) || movingPacked(runner.threads.get(id)?.rt.moving),
     version: RUNNER_VERSION,
-    release: RELEASE.release,
+    // A cloud runner's is the commit it was started on: how the backend knows an update came up (convex/cloudControl.ts releaseName).
+    release: RELEASE.release ?? (cloudMachineId && process.env.RUNNER_COMMIT ? `cloud-${process.env.RUNNER_COMMIT.slice(0, 12)}` : undefined),
     startedAt,
     clock: realClock,
     log,
@@ -2539,6 +2540,7 @@ async function main(): Promise<void> {
   const cloudRunner = new CloudRunner({
     on: () => experimentOn(cfg.home, 'cloudRunner') && sync.cloudHostReady(),
     sizes: () => sync.cloudSizesReady(),
+    releases: () => sync.cloudReleasesReady(),
     call: (kind, fn, args) => sync.ownerCall(kind, fn, args),
     fly: new FlyConnect({ changed: () => cloudRunner.look() }),
     runnerId: syncRunnerId,
@@ -3094,6 +3096,7 @@ async function main(): Promise<void> {
     reinstaller.consider();
     upstream.start();
     swiftChanges.start();
+    if (!copyOfReal && !draining) cloudRunner.startOffers();
   });
   // Only once listening: a runner that can't listen exits, and the next
   // one should still find the resume.
@@ -3255,6 +3258,7 @@ async function main(): Promise<void> {
       // The new runner sends shared logins from here on, from the same file.
       loginSharer.stop();
       cloudStarts.stop();
+      cloudRunner.stopOffers();
       runner.onAccountsChanged = undefined;
       updater.stop();
       reinstaller.stop();

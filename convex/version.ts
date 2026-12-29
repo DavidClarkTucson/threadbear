@@ -1009,4 +1009,10 @@
 //    it; archive:allowTextUploads is gone). It ends an earlier no of the main
 //    Mac's. One allowed before stays so. archive:clearRunnerArchive refuses
 //    (`badArgs`) a runner that's sending.
-export const API_VERSION = 195;
+// 196: the owner's cloud runner keeps itself on a current release.
+//    cloudHost:offerRelease({ key, commit }), the owner's alone, says which
+//    release the main Mac runs; the backend moves the machine to it while
+//    it's asleep, and back if it doesn't come up. cloudHost:cloud says its
+//    `commit` and `failedCommit`. A runner offers one only to 196 or later
+//    (CLOUD_RELEASE_API_VERSION).
+export const API_VERSION = 196;

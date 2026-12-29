@@ -88,7 +88,7 @@ can reach the machine and its disk, so they can act as the runner.
 ### Lifecycle
 
 [cloudHostMachine.ts](../convex/cloudHostMachine.ts) holds it: `creating`,
-`booting`, `ready`, `removing` and `failed`. Each step on Fly lists what's
+`booting`, `ready`, `updating`, `reverting`, `removing` and `failed`. Each step on Fly lists what's
 there first, so a lost answer never makes a second machine.
 
 - Making it is tried again every 90 seconds for up to 10 minutes.
@@ -153,6 +153,39 @@ has taken a command, Convex won't hand it out again. A crash between the
 take and saving the message can leave delivery uncertain. Check the thread
 and the result of any external action before retrying.
 
+## Keeping it current
+
+It moves to the release your main Mac runs, by itself, while it's asleep. The
+backend does it ([cloudHost.ts](../convex/cloudHost.ts), `considerUpdate`), so
+it reaches a machine whose own runner knows nothing of this.
+
+1. A Mac release that has stayed up for a minute is offered to the backend, then
+   again every hour ([cloud-runner.ts](../runner/src/cloud-runner.ts)). Only
+   one GitHub says is on `mikecann/threadbear`'s main, and only with the
+   owner key.
+2. The backend looks when it's offered one and 45 seconds after Cloud goes to sleep.
+   It goes on only if Cloud is asleep, nothing is waiting for it, the release is
+   another than it runs and not one that failed, and the last update began over
+   20 hours ago.
+3. It changes the commit in the machine's settings through Fly, if Fly says
+   the machine is stopped, and starts it. The boot step downloads the
+   release beside the old one, as a first boot does. The disk isn't touched.
+4. The first heartbeat naming that release makes it the one Cloud is on. With
+   nothing to do it goes back to sleep after five minutes.
+
+If that heartbeat hasn't come in ten minutes, the old commit is put back and
+the machine left asleep. The one that failed isn't tried again; the next
+release is, a day later. The disk keeps the release it runs and the one
+before ([fly-runner.sh](../runner/scripts/fly-runner.sh)). A release that comes up
+and breaks later isn't gone back from: the next one replaces it.
+
+**What it costs a message.** Nothing is added to an ordinary wake, which never
+updates. One sent during an update waits for the rest of the download and
+start, a few minutes at most when it works and about 11 when the release never
+comes up. Each update is also up to ten minutes of the machine being on.
+
+A schedule that keeps Cloud awake also keeps it on the release it has.
+
 ## Private usage estimate
 
 Convex reads [Fly machine events](https://fly.io/docs/machines/api/machines-resource/)
@@ -183,6 +216,5 @@ backups and discounts. Fly's invoice is authoritative.
 
 - The buttons in the app, signing in to Claude, Codex and GitHub on the
   machine, and cloning a thread's repo there.
-- Moving the runner to a newer release: it stays on the one it was made with.
 - Renewing the app's Fly key before its year is up.
 - Its threads stay listed after it's deleted, on a runner that's offline.

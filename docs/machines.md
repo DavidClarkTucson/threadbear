@@ -495,6 +495,21 @@ there.
 In use: asleep when idle, and woken by a
 message (cloudRunner.ts).
   end note
+  state "updating" as updating
+  updating : machineId, commit, retryAt, giveUpAt, tries
+  note right of updating
+Being started on another release, which
+it downloads as it boots. Messages for
+it wait.
+  end note
+  state "reverting" as reverting
+  reverting : machineId, commit, retryAt, tries
+  note right of reverting
+The new release never came up: the last
+one that worked, still on its disk, is
+being put back. That one isn't tried
+again.
+  end note
   state "removing" as removing
   removing : settledAt, retryAt, tries, error?, refused?
   note right of removing
@@ -524,7 +539,18 @@ that put it here.
   booting --> ready : READY (runner) / ready
   booting --> removing : BOOT_TIMEOUT at giveUpAt / bootTimeout
   booting --> removing : REMOVE (owner) / remove
+  ready --> updating : UPDATE(commit) (server) / update
   ready --> removing : REMOVE (owner) / remove
+  updating --> ready : READY (runner) / updated
+  updating --> ready : AWAKE (server) / leftAlone
+  updating --> reverting : FAILED(error) (server) / revert
+  updating --> updating : RETRY at retryAt [1. timeLeft] / updateAgain
+  updating --> reverting : RETRY at retryAt [else] / revert
+  updating --> removing : REMOVE (owner) / remove
+  reverting --> ready : REVERTED (server) / reverted
+  reverting --> ready : READY (runner) [betweenSteps] / updated
+  reverting --> reverting : RETRY at retryAt / revertAgain
+  reverting --> removing : REMOVE (owner) / remove
   removing --> failed : GONE (server) [1. neverCameUp] / gone
   removing --> removed : GONE (server) [2. settled] / removed
   removing --> removing : REFUSED (server) / refused
@@ -556,7 +582,26 @@ From `booting`:
 
 From `ready`:
 
+- `UPDATE(commit) (server)` → `updating`. It is asleep with nothing waiting for it, and the main Mac runs another release: it is started on that one.
 - `REMOVE (owner)` → `removing`. The owner deletes it, with everything on its disk.
+
+From `updating`:
+
+- The clock sends `RETRY` at retryAt. It hasn't checked in on that release yet.
+- `READY (runner)` → `ready`. Its first heartbeat on the new release, which is now the one to go back to.
+- `AWAKE (server)` → `ready`. Fly says it's on after all, so nothing was changed. It's updated another time.
+- `FAILED(error) (server)` → `reverting`. Fly said no in a way that trying again won't change.
+- `RETRY at retryAt` [1. timeLeft] stays put. Fly is looked at again, and started if it stopped.
+- `RETRY at retryAt` [else] → `reverting`. Ten minutes, and the new release never checked in.
+- `REMOVE (owner)` → `removing`. The owner deletes it.
+
+From `reverting`:
+
+- The clock sends `RETRY` at retryAt. Fly hasn't said the old release is back.
+- `REVERTED (server)` → `ready`. Asleep on the release it had, and woken by the next message as before.
+- `READY (runner)` [betweenSteps] → `ready`. The new release came up late, before anything was put back, so it is kept.
+- `RETRY at retryAt` stays put. Fly is asked again.
+- `REMOVE (owner)` → `removing`. The owner deletes it.
 
 From `removing`:
 

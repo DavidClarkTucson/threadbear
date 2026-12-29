@@ -343,6 +343,7 @@ export const ACCESS: Record<string, Access> = {
   // main Mac's to make and delete. cloudHost:exchange takes a boot token.
   setUpCloud: 'owner',
   removeCloud: 'owner',
+  offerRelease: 'owner',
   cloud: 'owner',
 };
 

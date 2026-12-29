@@ -4,7 +4,11 @@
 // being billed, and its keys are never where they could be read.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
 import { actionCtx, later, OWNER, SEAL_KEY } from '../helpers/action-backend.ts';
 
@@ -44,17 +48,23 @@ function pretendFly() {
     }) as typeof fetch,
   };
   let disks = 0;
+  let versions = 0;
   const handle = (method: string, path: string, body?: Thing): Response => {
     if (!s.app) return new Response('', { status: 404 });
-    const [, kind, id] = path.split('/');
+    const [, kind, id, what] = path.split('/');
     if (!kind) return method === 'DELETE' ? ((s.app = false), Response.json({}, { status: 202 })) : Response.json({});
     const list = kind === 'machines' ? s.machines : s.volumes;
     const one = list.find((x) => x.id === id);
     if (id && !one) return new Response('', { status: 404 });
     if (method === 'GET') return Response.json(one ?? list);
+    // An update leaves a stopped machine stopped, and stops a running one with skip_launch.
+    if (method === 'POST' && one && !what) {
+      if (body!.current_version !== one.instance_id) return new Response('', { status: 412 });
+      return Response.json(Object.assign(one, { config: body!.config, instance_id: `v${++versions}`, ...(body!.skip_launch ? { state: 'stopped' } : {}) }));
+    }
     if (method === 'POST' && one) return Response.json(Object.assign(one, { state: 'started' }));
     if (method === 'POST') {
-      const made = { ...body, id: kind === 'machines' ? 'abcdef0123456' : `vol_${++disks}`, state: kind === 'machines' ? 'started' : 'created' };
+      const made = { ...body, id: kind === 'machines' ? 'abcdef0123456' : `vol_${++disks}`, state: kind === 'machines' ? 'started' : 'created', ...(kind === 'machines' ? { instance_id: 'v0' } : {}) };
       list.push(made);
       return Response.json(made);
     }
@@ -80,7 +90,7 @@ async function setup(t: TestContext) {
     for (let n = 0; n < 20 && jobs.length; n++) {
       const job = jobs.shift()!;
       const name = job.fn.split('.').at(-1)!;
-      if (job.fn.includes('cloudHost')) await call(['provision', 'destroy'].includes(name) ? a : b.ctx, cloudHost[name], job.args);
+      if (job.fn.includes('cloudHost')) await call(['provision', 'destroy', 'changeRelease'].includes(name) ? a : b.ctx, cloudHost[name], job.args);
     }
   };
   // The state machine's timers due within `ms`, then what they start.
@@ -96,7 +106,7 @@ async function setup(t: TestContext) {
   const bootToken = (): string => fly.machines[0]!.config.env.RUNNER_BOOT_TOKEN;
   // As fly-runner.sh does it: the key is the machine's own.
   const exchange = async (key = KEY, token = bootToken()): Promise<string> => (await call(b.ctx, cloudHost.exchange, { bootToken: token, keyHash: crypto.createHash('sha256').update(key).digest('hex') }), key);
-  const beat = (key: string, runnerId = RUNNER) => call(b.ctx, sync.heartbeat, { key, runner: { runnerId, name: 'Cloud', version: 'v', draining: false, threadCount: 0, startedAt: new Date().toISOString() } });
+  const beat = (key: string, runnerId = RUNNER, release?: string) => call(b.ctx, sync.heartbeat, { key, runner: { ...(release ? { release: `cloud-${release.slice(0, 12)}` } : {}), runnerId, name: 'Cloud', version: 'v', draining: false, threadCount: 0, startedAt: new Date().toISOString() } });
   const seen = async () => (await call(b.ctx, cloudHost.cloud, { key: OWNER })).runner;
   return { ...b, a, fly, ask, jobs, run, pass, row, state, bootToken, exchange, beat, seen };
 }
@@ -469,4 +479,168 @@ test("a step that overran doesn't end the next one's turn", async (t) => {
   assert.equal(await call(s.ctx, cloudHost.begin, { hostId, state: 'creating' }), null);
   await call(s.ctx, cloudHost.report, { hostId, lease });
   assert.ok(await call(s.ctx, cloudHost.begin, { hostId, state: 'creating' }));
+});
+
+const NEW = 'b'.repeat(40);
+const NEWER = 'c'.repeat(40);
+
+// One that's up on the release it was made with, then asleep, as it says goodbye.
+async function asleep(t: TestContext) {
+  const s = await setup(t);
+  await s.ask();
+  await s.run();
+  const key = await s.exchange();
+  await s.beat(key);
+  const machine = s.fly.machines[0]!;
+  const sleep = async () => { machine.state = 'stopped'; await call(s.ctx, sync.bye, { key, runnerId: RUNNER }); };
+  await sleep();
+  await s.run();
+  const offer = async (commit = NEW) => { await call(s.ctx, cloudHost.offerRelease, { key: OWNER, commit }); await s.run(); };
+  s.fly.seen.length = 0;
+  return { ...s, key, machine, sleep, offer, env: () => machine.config.env as Thing };
+}
+
+test('asleep, it is started on the release the Mac runs, keeping the one it had on its disk', async (t) => {
+  const s = await asleep(t);
+  const before = structuredClone(s.machine.config);
+  await s.offer();
+  assert.deepEqual([s.state(), s.machine.state, s.row()!.commit], ['updating', 'started', spec.commit]);
+  assert.deepEqual(s.machine.config, { ...before, env: { ...before.env, RUNNER_COMMIT: NEW, RUNNER_PREVIOUS: spec.commit } }, 'nothing else changes, its disk least of all');
+  assert.equal((await s.seen()).state, 'ready', "the apps aren't told of a state they don't know");
+  assert.ok((await s.beat(s.key)).cloudIdle);
+  assert.equal(s.state(), 'updating', 'a heartbeat that is not from the new release says nothing');
+  await s.beat(s.key, RUNNER, NEW);
+  assert.deepEqual([s.state(), s.row()!.commit, (await s.seen()).commit], ['ready', NEW, NEW]);
+
+  await s.sleep();
+  s.fly.seen.length = 0;
+  await s.offer(NEWER);
+  assert.deepEqual([s.state(), s.fly.seen], ['ready', []], 'once a day is enough');
+  await later(21 * 3600_000, () => s.offer(NEWER));
+  assert.deepEqual([s.env().RUNNER_COMMIT, s.env().RUNNER_PREVIOUS], [NEWER, NEW]);
+});
+
+test('it is not touched while it is on or has something waiting for it, and tries once it sleeps', async (t) => {
+  const s = await asleep(t);
+  await s.beat(s.key);
+  s.machine.state = 'started';
+  await s.offer();
+  assert.deepEqual([s.state(), s.fly.seen], ['ready', []]);
+  // It has said goodbye, but Fly says it hasn't stopped.
+  await call(s.ctx, sync.bye, { key: s.key, runnerId: RUNNER });
+  await s.run();
+  assert.deepEqual([s.state(), s.fly.seen, s.env().RUNNER_COMMIT], ['ready', ['GET machines'], spec.commit]);
+  await s.ctx.db.insert('threads', { threadId: 'B', runnerId: RUNNER } as never);
+  const commandId = await call(s.ctx, load('relay').queueCommand, { key: OWNER, runnerId: RUNNER, threadId: 'B', kind: 'send', args: { text: 'hi' } });
+  await s.sleep();
+  await s.run();
+  assert.equal(s.state(), 'ready', 'the message comes first');
+  await s.ctx.db.delete(commandId);
+  await s.beat(s.key);
+  await s.sleep();
+  await s.run();
+  assert.equal(s.env().RUNNER_COMMIT, NEW);
+});
+
+test('a release that never comes up: back on the last one that worked, and not tried again', async (t) => {
+  const s = await asleep(t);
+  await s.offer();
+  s.machine.state = 'stopped'; // it crashed until Fly gave up
+  await s.pass(2 * 60_000);
+  assert.equal(s.machine.state, 'started', 'a download that failed gets another go');
+  s.fly.answer = (line) => (line === 'POST machines' ? 503 : undefined);
+  await s.pass(11 * 60_000);
+  assert.deepEqual([s.state(), s.row()!.commit], ['reverting', spec.commit]);
+  s.fly.answer = () => undefined;
+  await s.pass(16 * 60_000);
+  assert.deepEqual([s.state(), s.machine.state, s.env().RUNNER_COMMIT, 'RUNNER_PREVIOUS' in s.env()], ['ready', 'stopped', spec.commit, false]);
+  assert.equal((await s.seen()).failedCommit, NEW);
+  s.fly.seen.length = 0;
+  await later(30 * 3600_000, () => s.offer());
+  assert.deepEqual([s.state(), s.fly.seen], ['ready', []]);
+  await later(30 * 3600_000, () => s.offer(NEWER));
+  assert.deepEqual([s.state(), s.env().RUNNER_COMMIT], ['updating', NEWER], 'the next one is');
+});
+
+test('an update whose answer was lost is found done, not taken for a machine in use', async (t) => {
+  const s = await asleep(t);
+  let once = true;
+  s.fly.answer = (line) => (line === 'POST machines' && once ? ((once = false), 'lost') : undefined);
+  await s.offer();
+  assert.deepEqual([s.state(), s.machine.state, s.env().RUNNER_COMMIT], ['updating', 'stopped', NEW]);
+  await s.pass(91_000);
+  assert.equal(s.machine.state, 'started');
+  await s.beat(s.key, RUNNER, NEW);
+  assert.equal(s.state(), 'ready');
+});
+
+test('one that comes up late is kept, unless the old one is on its way back', async (t) => {
+  const s = await asleep(t);
+  await s.offer();
+  const giveUp = async () => { for (const minutes of [2, 11]) await later(minutes * 60_000, async () => {
+    for (const timer of s.pendingTimers().filter((x: { at: number }) => x.at <= Date.now())) { await call(s.ctx, machinesModule.deliver, timer.args); s.timerRan(timer.id); }
+  }); };
+  await giveUp();
+  assert.equal(s.state(), 'reverting');
+  const { lease } = await call(s.ctx, cloudHost.beginRelease, { hostId: s.row()!._id });
+  await s.beat(s.key, RUNNER, NEW);
+  assert.equal(s.state(), 'reverting', 'Fly is being asked to put the old one back');
+  await call(s.ctx, cloudHost.report, { hostId: s.row()!._id, lease });
+  await s.beat(s.key, RUNNER, NEW);
+  assert.deepEqual([s.state(), s.row()!.commit], ['ready', NEW]);
+  await s.run();
+  assert.equal(s.env().RUNNER_COMMIT, NEW, 'a step that was already asked for finds nothing to do');
+});
+
+test('a message that comes as it updates waits for it, and has its time to wake it after', async (t) => {
+  const s = await asleep(t);
+  await s.offer();
+  await s.ctx.db.insert('threads', { threadId: 'B', runnerId: RUNNER } as never);
+  const commandId = await call(s.ctx, load('relay').queueCommand, { key: OWNER, runnerId: RUNNER, threadId: 'B', kind: 'send', args: { text: 'hi' } });
+  const g = await cloudHost.openGrant(s.a);
+  const job = { commandId, machineId: g.machineId, keyId: g.keyId };
+  s.fly.seen.length = 0;
+  await call(s.a, cloudRunner.wake, job);
+  assert.deepEqual(s.fly.seen, [], 'nothing else starts it');
+  const dispatch = (minutes: number, attempt = 0) => later(minutes * 60_000, async () => { s.jobs.length = 0; await call(s.ctx, cloudRunner.dispatch, { ...job, attempt }); return s.jobs.map((j) => j.fn.split('.').at(-1)); });
+  assert.deepEqual(await dispatch(9), ['dispatch']);
+  await s.pass(2 * 60_000);
+  await s.pass(11 * 60_000);
+  await later(11 * 60_000, async () => { await call(s.a, cloudHost.changeRelease, { hostId: s.row()!._id }); });
+  assert.equal(s.state(), 'ready');
+  assert.deepEqual(await dispatch(11.5), ['dispatch', 'wake']);
+  assert.equal((await s.ctx.db.get(commandId))!.state, 'pending');
+  await dispatch(14);
+  assert.equal((await s.ctx.db.get(commandId))!.state, 'failed', 'but no longer than any other');
+});
+
+test('only the owner says which release, only a whole commit, and a deletion wins', async (t) => {
+  const s = await asleep(t);
+  for (const key of [s.key, 'tbr_nope']) assert.equal(await outcome(call(s.ctx, cloudHost.offerRelease, { key, commit: NEW })), key === s.key ? 'forbidden' : 'auth');
+  assert.equal(await outcome(s.offer('main')), 'badArgs');
+  assert.equal(s.row()!.release, undefined);
+  await call(s.ctx, cloudHost.offerRelease, { key: OWNER, commit: NEW });
+  await call(s.ctx, cloudHost.considerUpdate, {});
+  assert.equal(s.state(), 'updating');
+  assert.equal(await outcome(call(s.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: RUNNER })), 'conflict');
+  await call(s.ctx, cloudHost.removeCloud, { key: OWNER, runnerId: RUNNER });
+  await s.run();
+  await s.pass(5 * 60_000);
+  assert.deepEqual([s.row(), s.fly.machines], [undefined, []]);
+  await s.offer();
+});
+
+test('its disk keeps the release it runs and the one to go back to', (t) => {
+  const script = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'scripts', 'fly-runner.sh'), 'utf8');
+  const step = /^release=[\s\S]*?^fi$/m.exec(script)![0];
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-fly-data-'));
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  for (const c of ['a', 'b', 'c']) fs.mkdirSync(path.join(data, `release-${c}`, 'runner'), { recursive: true });
+  fs.mkdirSync(path.join(data, 'work'));
+  // Waits for the deletion, which the real one leaves going.
+  const run = (env: Record<string, string>) => execFileSync('bash', ['-euo', 'pipefail', '-c', step.replaceAll('/data/', `${data}/`).replace('2>&1 &)', '2>&1)')], { env: { PATH: process.env.PATH, ...env } });
+  run({ RUNNER_COMMIT: 'b' });
+  assert.deepEqual(fs.readdirSync(data), ['release-a', 'release-b', 'release-c', 'work'], 'with nothing said to keep, all are');
+  run({ RUNNER_COMMIT: 'c', RUNNER_PREVIOUS: 'b' });
+  assert.deepEqual(fs.readdirSync(data), ['release-b', 'release-c', 'work']);
 });

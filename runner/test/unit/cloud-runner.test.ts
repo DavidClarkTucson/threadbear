@@ -7,7 +7,7 @@ import type { FlyConnect } from '../../src/fly-connect.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { tick } from '../helpers/fakes.ts';
 
-function make(over: { on?: boolean; canSeal?: boolean; state?: string; published?: boolean; full?: boolean; refuse?: boolean; url?: string; kept?: boolean; sizes?: boolean } = {}) {
+function make(over: { on?: boolean; canSeal?: boolean; state?: string; published?: boolean; full?: boolean; refuse?: boolean; url?: string; kept?: boolean; sizes?: boolean; onMain?: string; runs?: string } = {}) {
   const did: string[] = [];
   let sent: Record<string, unknown> = {};
   const shared = new Set<string>();
@@ -16,9 +16,10 @@ function make(over: { on?: boolean; canSeal?: boolean; state?: string; published
   const deps: CloudRunnerDeps = {
     on: () => over.on ?? true,
     sizes: () => over.sizes ?? true,
+    releases: () => true,
     call: async (_kind, fn, args) => {
       did.push(fn);
-      if (fn === 'cloudHost:cloud') return { canSeal: over.canSeal ?? true, full: over.full ?? false, ...(over.state ? { runner: { runnerId: 'cloud-1', state: over.state } } : {}) };
+      if (fn === 'cloudHost:cloud') return { canSeal: over.canSeal ?? true, full: over.full ?? false, ...(over.state ? { runner: { runnerId: 'cloud-1', state: over.state, commit: over.runs } } : {}) };
       if (fn === 'cloudHost:removeCloud') return args.runnerId === 'cloud-1';
       sent = args;
       if (over.refuse) throw new Error('no');
@@ -32,7 +33,7 @@ function make(over: { on?: boolean; canSeal?: boolean; state?: string; published
     } as unknown as FlyConnect,
     runnerId: 'm5', url: over.url ?? 'https://x.convex.cloud', commit: () => 'a'.repeat(40),
     setSealKey: async () => void did.push('setSealKey'),
-    fetch: (async () => new Response(null, { status: over.published === false ? 404 : 200 })) as typeof fetch,
+    fetch: (async (url: string) => (url.includes('/compare/') ? (did.push('compare'), Response.json({ status: over.onMain ?? 'ahead' })) : new Response(null, { status: over.published === false ? 404 : 200 }))) as typeof fetch,
     logins: { emails: () => ['me@example.com'], on: (id) => shared.has(id), want: (id) => void shared.add(id), forget: (id) => void shared.delete(id) },
     changed: (state) => void said.push(state), code: () => undefined, clock,
   };
@@ -134,4 +135,25 @@ test('each change is said once, and one being made is looked at until it is read
   s.clock.advance(60_000);
   await tick();
   assert.equal(s.did.length, asked, 'nothing more to look for');
+});
+
+test("Cloud is offered this Mac's release, only once it's on the public main, and not by a runner that handed over", async () => {
+  const s = make({ state: 'ready', runs: 'b'.repeat(40) });
+  await s.cloud.offer();
+  assert.deepEqual([s.did, s.sent()], [['cloudHost:cloud', 'compare', 'cloudHost:offerRelease'], { commit: 'a'.repeat(40) }]);
+  s.cloud.startOffers();
+  s.clock.advance(3600_000);
+  await tick();
+  assert.equal(s.did.filter((d) => d === 'cloudHost:offerRelease').length, 3);
+  assert.equal(s.did.filter((d) => d === 'compare').length, 1, 'it stays on main');
+  s.cloud.stopOffers();
+  const asked = s.did.length;
+  s.clock.advance(3 * 3600_000);
+  await tick();
+  assert.equal(s.did.length, asked);
+  for (const over of [{ state: 'ready', onMain: 'diverged' }, { state: 'ready', runs: 'a'.repeat(40) }, { state: 'booting' }, {}, { on: false, state: 'ready' }]) {
+    const no = make(over);
+    await no.cloud.offer();
+    assert.equal(no.did.includes('cloudHost:offerRelease'), false);
+  }
 });

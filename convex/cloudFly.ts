@@ -30,6 +30,7 @@ if [[ ! -d "$release" ]]; then
 fi
 exec bash "$release/runner/scripts/fly-runner.sh"
 `;
+const bootStep = { files: [{ guest_path: '/boot-runner.sh', raw_value: btoa(boot) }], init: { cmd: ['bash', '/boot-runner.sh'] } };
 
 /** The machine sizes offered, and what each is on Fly: shared CPUs take up to 2 GB each. The app says what they cost (desktop/core/src/cloud.rs). */
 export const GUESTS = {
@@ -41,7 +42,7 @@ export type HostSize = keyof typeof GUESTS;
 // No size: one asked for before there was a choice, which was small.
 export type HostSpec = { app: string; region: string; runnerId: string; url: string; commit: string; disk: string; size?: HostSize };
 type Volume = { id: string; name: string; state: string; encrypted: boolean };
-type Machine = { id: string; state: string; config?: { metadata?: Record<string, string>; mounts?: { volume: string }[] } };
+type Machine = { id: string; state: string; instance_id?: string; config?: { metadata?: Record<string, string>; env?: Record<string, string>; mounts?: { volume: string }[] } };
 
 /** Fly said no, by its status alone: its own words can quote what it was sent. */
 export class FlyRefusal extends Error {
@@ -101,10 +102,9 @@ export async function provision(s: HostSpec, token: string, bootToken: string, r
       image, guest: GUESTS[s.size ?? 'small'],
       metadata: { tb_runner: s.disk },
       mounts: [{ volume: volume.id, path: '/data' }],
-      files: [{ guest_path: '/boot-runner.sh', raw_value: btoa(boot) }],
+      ...bootStep,
       // The boot token is worth nothing once the runner has checked in.
       env: { RUNNER_ID: s.runnerId, SYNC_URL: s.url, RUNNER_COMMIT: s.commit, RUNNER_BOOT_TOKEN: bootToken, THREADBEAR_SENTRY: 'off' },
-      init: { cmd: ['bash', '/boot-runner.sh'] },
       // A crash after a take has no pending command to wake the runner.
       restart: crashPolicy, auto_destroy: false, services: [],
     },
@@ -121,6 +121,39 @@ async function dropSpares(s: HostSpec, token: string, used: string, request: typ
   const volumes = await ask<Volume[]>(s, token, 'GET', '/volumes', request);
   if (!volumes) throw refusal(404);
   for (const v of volumes.filter((x) => KEPT(x) && x.name === s.disk && x.id !== used)) await ask(s, token, 'DELETE', `/volumes/${encodeURIComponent(v.id)}`, request);
+}
+
+/**
+ * Puts the machine on a release, by the commit in its settings: its boot step
+ * downloads that one if its disk hasn't got it. The disk isn't touched, and
+ * the rest of its settings stay as Fly has them. `previous`: the release to
+ * leave on the disk with it. Doing it again does only what's left to do.
+ *
+ * `start`: it's asleep, and wakes on that release. 'awake' if it wasn't, and
+ * nothing was changed. Without `start` it ends up asleep, whatever it was doing.
+ */
+export async function putOnRelease(g: CloudTarget, token: string, to: { commit: string; previous?: string; start: boolean }, request: typeof fetch = fetch): Promise<'done' | 'awake'> {
+  const at = '/machines/' + encodeURIComponent(g.machineId);
+  const m = await ask<Machine>(g, token, 'GET', at, request);
+  if (!m) throw new FlyRefusal('Its machine has gone from Fly.');
+  if (!matchesMachine(g, m)) throw notAlone();
+  let asleep = m.state === 'stopped';
+  if (m.config!.env!.RUNNER_COMMIT !== to.commit) {
+    if (to.start && !asleep) return 'awake';
+    const { RUNNER_PREVIOUS: _previous, ...env } = m.config!.env!;
+    const changed = await ask<Machine>(g, token, 'POST', at, request, {
+      // Refused if anything else has changed it since that look.
+      ...(m.instance_id ? { current_version: m.instance_id } : {}),
+      skip_launch: true,
+      config: { ...m.config, ...bootStep, env: { ...env, RUNNER_COMMIT: to.commit, ...(to.previous ? { RUNNER_PREVIOUS: to.previous } : {}) } },
+    });
+    if (!changed) throw refusal(404);
+    // Fly turns down a start while it's still changing over.
+    await ask(g, token, 'GET', `${at}/wait?state=stopped&timeout=15`, request);
+    asleep = true;
+  }
+  if (to.start && asleep) await ask(g, token, 'POST', at + '/start', request, {});
+  return 'done';
 }
 
 /**

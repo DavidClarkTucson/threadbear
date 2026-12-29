@@ -10,9 +10,9 @@ import { ConvexError, v } from 'convex/values';
 import { internal } from './_generated/api';
 import type { Id } from './_generated/dataModel';
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from './_generated/server';
-import { cloudPlace, type CloudGrant } from './cloudControl';
-import { hostSizeV } from './cloudHostStates';
-import { destroy as destroyOnFly, FlyRefusal, provision as provisionOnFly } from './cloudFly';
+import { cloudPlace, requestsCompute, type CloudGrant, type CloudTarget } from './cloudControl';
+import { hostSizeV, UPDATE_EVERY_MS } from './cloudHostStates';
+import { destroy as destroyOnFly, FlyRefusal, provision as provisionOnFly, putOnRelease } from './cloudFly';
 import { actionAuth, checkRunnerId, runnerAuth, sha256 } from './lib';
 import { cloudHost as host, machines } from './machines';
 import { seal, sealKey, unseal } from './sealing';
@@ -124,7 +124,7 @@ export const cloud = query({
     full: v.boolean(),
     runner: v.optional(v.object({
       runnerId: v.string(), name: v.string(), org: v.string(), region: v.string(), createdAt: v.number(), keyExpiresAt: v.number(),
-      app: v.string(), size: hostSizeV, state: v.string(), error: v.optional(v.string()), refused: v.optional(v.literal(true)),
+      app: v.string(), size: hostSizeV, commit: v.string(), failedCommit: v.optional(v.string()), state: v.string(), error: v.optional(v.string()), refused: v.optional(v.literal(true)),
     })),
   }),
   handler: async (ctx, { key }) => {
@@ -133,9 +133,10 @@ export const cloud = query({
     const full = await runnerKeysFull(ctx);
     const row = await ctx.db.query('cloudHosts').first();
     if (!row) return { canSeal, full };
-    const { kind } = row.hostState;
+    // Changing release is its own business: to the apps it's in use.
+    const kind = ['updating', 'reverting'].includes(row.hostState.kind) ? 'ready' : row.hostState.kind;
     const error = 'error' in row.hostState ? row.hostState.error : undefined;
-    return { canSeal, full, runner: { runnerId: row.runnerId, name: row.name, org: row.org, region: row.region, createdAt: row.createdAt, keyExpiresAt: row.keyExpiresAt, app: row.app, size: row.size ?? 'small', state: kind, ...(error ? { error } : {}), ...('refused' in row.hostState && row.hostState.refused ? { refused: true as const } : {}) } };
+    return { canSeal, full, runner: { runnerId: row.runnerId, name: row.name, org: row.org, region: row.region, createdAt: row.createdAt, keyExpiresAt: row.keyExpiresAt, app: row.app, size: row.size ?? 'small', commit: row.commit, ...(row.release?.failed ? { failedCommit: row.release.failed } : {}), state: kind, ...(error ? { error } : {}), ...('refused' in row.hostState && row.hostState.refused ? { refused: true as const } : {}) } };
   },
 });
 
@@ -226,7 +227,7 @@ export const destroy = internalAction({
 
 // A step is over, with what came of it if that changes anything.
 export const report = machines.internalMutation({
-  args: { hostId: v.id('cloudHosts'), lease: v.number(), event: v.optional(v.union(v.object({ type: v.literal('CREATED'), machineId: v.string() }), v.object({ type: v.literal('FAILED'), error: v.string() }), v.object({ type: v.literal('GONE') }), v.object({ type: v.literal('REFUSED') }))) },
+  args: { hostId: v.id('cloudHosts'), lease: v.number(), event: v.optional(v.union(v.object({ type: v.literal('CREATED'), machineId: v.string() }), v.object({ type: v.literal('FAILED'), error: v.string() }), v.object({ type: v.literal('GONE') }), v.object({ type: v.literal('REFUSED') }), v.object({ type: v.literal('AWAKE') }), v.object({ type: v.literal('REVERTED') }))) },
   returns: v.null(),
   handler: async (ctx, { hostId, lease, event }) => {
     const row = await ctx.db.get('cloudHosts', hostId);
@@ -249,6 +250,85 @@ export const dropKey = internalMutation({
   handler: async (ctx, { runnerId, keyId }) => {
     const key = await ctx.db.get('runnerKeys', keyId);
     if (key && !key.revokedAt) await endRunnerKey(ctx, runnerId);
+    return null;
+  },
+});
+
+// ------------------------------------------------------------ keeping it current
+
+/**
+ * The release the main Mac runs, for the cloud runner to move to
+ * (cloud-runner.ts, which checks it's on the public main). Only noted here:
+ * it changes while the runner is asleep, about once a day at most.
+ */
+export const offerRelease = mutation({
+  args: { key: v.string(), commit: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { key, commit }) => {
+    await runnerAuth(ctx, key, 'offerRelease');
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw bad("That isn't a release.");
+    const row = await ctx.db.query('cloudHosts').first();
+    if (!row || ['removing', 'failed', 'removed'].includes(row.hostState.kind)) return null;
+    if (row.release?.wanted !== commit) await ctx.db.patch('cloudHosts', row._id, { release: { ...row.release, wanted: commit } });
+    await ctx.scheduler.runAfter(0, internal.cloudHost.considerUpdate, {});
+    return null;
+  },
+});
+
+// Whether to move it to the release wanted now, asked when the main Mac
+// offers one and just after it falls asleep. Never as it's woken: a message
+// would have to wait for the download.
+export const considerUpdate = machines.internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    const row = await ctx.db.query('cloudHosts').first();
+    const place = await cloudPlace(ctx);
+    const { wanted, failed, triedAt = 0 } = row?.release ?? {};
+    if (!row || !place || place.updating || !wanted || wanted === row.commit || wanted === failed || Date.now() - triedAt < UPDATE_EVERY_MS || !await canWake(ctx, place)) return null;
+    // Asleep: it said goodbye, or hasn't been heard from for three heartbeats. Fly is asked too.
+    const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', row.runnerId)).unique();
+    if (runner && Date.now() - runner.lastSeenAt < 3 * 60_000) return null;
+    for await (const c of ctx.db.query('commands').withIndex('by_runner_state', (q) => q.eq('runnerId', row.runnerId).eq('state', 'pending'))) if (requestsCompute(c.kind, c.args)) return null;
+    await host.send(ctx, row._id, { type: 'UPDATE', commit: wanted });
+    return null;
+  },
+});
+
+export const beginRelease = internalMutation({
+  args: { hostId: v.id('cloudHosts') },
+  returns: v.any(),
+  handler: async (ctx, { hostId }) => {
+    const row = await ctx.db.get('cloudHosts', hostId);
+    const state = row?.hostState;
+    if (!row || (state?.kind !== 'updating' && state?.kind !== 'reverting') || row.busyUntil > Date.now() || row.url !== process.env.CONVEX_CLOUD_URL) return null;
+    const lease = Date.now() + STEP_MS;
+    await ctx.db.patch('cloudHosts', hostId, { busyUntil: lease });
+    const target: CloudTarget = { app: row.app, runnerId: row.runnerId, url: row.url, disk: row.disk, keyId: row.keyId, machineId: state.machineId };
+    const back = state.kind === 'reverting';
+    return { lease, sealed: row.sealed, target, back, first: state.tries === 0, to: back ? { commit: row.commit, start: false } : { commit: state.commit, previous: row.commit, start: true } };
+  },
+});
+
+export const changeRelease = internalAction({
+  args: { hostId: v.id('cloudHosts') },
+  returns: v.null(),
+  handler: async (ctx, { hostId }) => {
+    const s = (await ctx.runMutation(internal.cloudHost.beginRelease, { hostId })) as { lease: number; sealed: string; target: CloudTarget; back: boolean; first: boolean; to: { commit: string; previous?: string; start: boolean } } | null;
+    if (!s) return null;
+    let event: { type: 'AWAKE' } | { type: 'REVERTED' } | { type: 'FAILED'; error: string } | undefined;
+    try {
+      const { fly } = await open(s.sealed, s.target.runnerId);
+      const went = await putOnRelease(s.target, fly, s.to);
+      if (s.back) event = { type: 'REVERTED' };
+      // Only the first look can say so: a later one may be seeing an update whose answer was lost.
+      else if (went === 'awake' && s.first) event = { type: 'AWAKE' };
+    } catch (e) {
+      // Anything passing is tried again by the machine's timer. What Fly won't
+      // hear of again can't be put back either, and waking it says why.
+      if (e instanceof FlyRefusal && !e.passing) event = s.back ? { type: 'REVERTED' } : { type: 'FAILED', error: e.message };
+    }
+    await ctx.runMutation(internal.cloudHost.report, { hostId, lease: s.lease, ...(event ? { event } : {}) });
     return null;
   },
 });

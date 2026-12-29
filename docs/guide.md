@@ -2759,6 +2759,10 @@ shows a code: Copy code and open GitHub takes you to the page to type it on.
 Run on this Mac, on that card and while a thread waits for the setup, starts
 the thread here instead.
 
+Cloud keeps itself up to date with your Mac's Threadbear, at most once a day
+and only while it's asleep. That turns it on for a few minutes, which costs
+less than a cent. A message sent in the middle of one waits for it.
+
 Settings > Runners says how Cloud is, who pays for it and where it is.
 Delete Cloud… there deletes the machine and everything on its disk, so push
 work you want to keep first. If Fly stops taking Threadbear's key, it names

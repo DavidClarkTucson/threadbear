@@ -4,18 +4,26 @@
 import type { QueryCtx } from './_generated/server';
 
 export type CloudTarget = { app: string; runnerId: string; url: string; machineId: string; disk: string; keyId: string };
-/** `expiresAt`: when its Fly key does. */
-export type CloudPlace = CloudTarget & { expiresAt: number };
+/**
+ * `expiresAt`: when its Fly key does. `updating`: it's changing release, so
+ * nothing else starts it. `since`: when it was last free to be started.
+ */
+export type CloudPlace = CloudTarget & { expiresAt: number; updating: boolean; since: number };
 export type CloudGrant = CloudPlace & { token: string };
+
+/** What a cloud runner on that commit calls its release in its heartbeats (runner/src/main.ts), in the form the apps shorten. */
+export const releaseName = (commit: string) => `cloud-${commit.slice(0, 12)}`;
 
 /** The cloud runner messages can wake, once it has checked in. There's one at most. */
 export async function cloudPlace(ctx: QueryCtx): Promise<CloudPlace | null> {
   const row = await ctx.db.query('cloudHosts').first();
   // Its own deployment only: a copy of the data restored elsewhere has no say over the machine.
-  if (!row || row.hostState.kind !== 'ready' || row.url !== process.env.CONVEX_CLOUD_URL) return null;
+  if (!row || row.url !== process.env.CONVEX_CLOUD_URL) return null;
+  const state = row.hostState;
+  if (state.kind !== 'ready' && state.kind !== 'updating' && state.kind !== 'reverting') return null;
   return {
     app: row.app, runnerId: row.runnerId, url: row.url, disk: row.disk, keyId: row.keyId, expiresAt: row.keyExpiresAt,
-    machineId: row.hostState.machineId,
+    machineId: state.machineId, updating: state.kind !== 'ready', since: state.kind === 'ready' ? state.at : 0,
   };
 }
 
@@ -36,7 +44,7 @@ export function restartsAfterCrash(restart?: { policy: string; max_retries?: num
 }
 
 type Machine = {
-  name: string; id: string; state: string;
+  name: string; id: string; state: string; instance_id?: string;
   config?: { metadata?: Record<string, string>; env?: Record<string, string>; mounts?: { volume: string; path: string }[]; services?: unknown[]; restart?: { policy: string; max_retries?: number } };
 };
 

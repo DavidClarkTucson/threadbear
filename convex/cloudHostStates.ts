@@ -15,6 +15,11 @@ export const HOST_BOOT_MS = 15 * 60_000;
 // Deleting never gives up, as what's left is billed: from a try's length
 // up to an hour apart.
 export const REMOVE_MAX_MS = 60 * 60_000;
+// From an update being asked for to its runner's first heartbeat on the new
+// release: it downloads the release and its packages, but has the CLIs.
+export const UPDATE_MS = 10 * 60_000;
+// It's paid for while it updates, and the Mac can have many releases a day.
+export const UPDATE_EVERY_MS = 20 * 60 * 60_000;
 
 /** How big its machine is: cloudFly.ts GUESTS has what each is on Fly. */
 export const hostSizeV = v.union(v.literal('small'), v.literal('medium'), v.literal('large'));
@@ -24,6 +29,11 @@ export const hostStateV = v.union(
   v.object({ kind: v.literal('creating'), retryAt: v.number(), giveUpAt: v.number() }),
   v.object({ kind: v.literal('booting'), machineId: v.string(), giveUpAt: v.number() }),
   v.object({ kind: v.literal('ready'), machineId: v.string(), at: v.number() }),
+  // It was asleep, and is being started on another release (`commit`). The
+  // row's own commit is the last that worked, until this one checks in.
+  v.object({ kind: v.literal('updating'), machineId: v.string(), commit: v.string(), retryAt: v.number(), giveUpAt: v.number(), tries: v.number() }),
+  // That one (`commit`) never checked in: the row's own is being put back.
+  v.object({ kind: v.literal('reverting'), machineId: v.string(), commit: v.string(), retryAt: v.number(), tries: v.number() }),
   // Its machine, disk and app are being deleted, whether the owner asked or
   // it never came up (`error`). `settledAt`: when no earlier try can still
   // be making something. `refused`: Fly won't take the app's key any more,

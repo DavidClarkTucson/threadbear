@@ -541,8 +541,12 @@ export const appSchema = defineSchema({
     // How big its machine is (cloudFly.ts GUESTS). None on one from before there was a choice: small.
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- set once when it's made, whatever its state; rows from before API 194 have none
     size: v.optional(hostSizeV),
-    // The release its first boot installs.
+    // The release it runs: the one its first boot installs, then each it has checked in on.
     commit: v.string(),
+    // Keeping it current (cloudHost.ts considerUpdate): the release the main
+    // Mac runs, when an update was last begun, and one that never came up.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- kept across states, and rows from before API 196 have none
+    release: v.optional(v.object({ wanted: v.optional(v.string()), triedAt: v.optional(v.number()), failed: v.optional(v.string()) })),
     // The app's Fly key and the machine's boot token, under BOX_SEAL_KEY
     // (cloudHost.ts). Empty once there's nothing on Fly to reach.
     sealed: v.string(),

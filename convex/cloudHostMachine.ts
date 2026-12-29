@@ -1,6 +1,7 @@
 // A personal cloud runner's machine on Fly as a state machine
 // (docs/cloud-runner.md, docs/lifecycles.md): made once, woken for each
-// message after that (cloudRunner.ts), and deleted. Whatever goes wrong
+// message after that (cloudRunner.ts), moved to newer releases while it's
+// asleep, and deleted. Whatever goes wrong
 // before its runner checks in ends in `removing`, so a setup that failed
 // never leaves a machine or disk being billed.
 //
@@ -14,7 +15,7 @@ import { appSchema } from './schema';
 import { internal } from './_generated/api';
 import type { Id } from './_generated/dataModel';
 import type { MutationCtx } from './_generated/server';
-import { CREATE_MS, HOST_BOOT_MS, REMOVE_MAX_MS, TRY_MS } from './cloudHostStates';
+import { CREATE_MS, HOST_BOOT_MS, REMOVE_MAX_MS, TRY_MS, UPDATE_MS } from './cloudHostStates';
 
 // Its key stops working at once. A try at making it that's still out there
 // (or was late to start) is over by `settledAt`. The first look at Fly is now, and it's
@@ -39,10 +40,11 @@ export const cloudHost = defineMachine(
     events: {
       owner: { CREATE: {}, REMOVE: {}, FORGET: {} },
       runner: { READY: {} },
-      server: { CREATED: { machineId: v.string() }, FAILED: { error: v.string() }, GONE: {}, REFUSED: {} },
+      server: { CREATED: { machineId: v.string() }, FAILED: { error: v.string() }, GONE: {}, REFUSED: {}, UPDATE: { commit: v.string() }, AWAKE: {}, REVERTED: {} },
     },
     guards: {
       timeLeft: 'It has been tried for less than ten minutes.',
+      betweenSteps: 'Nothing is being asked of Fly just now, so the old release is not on its way back.',
       settled: 'No earlier try at making it can still be under way.',
       outOfReach: "Fly doesn't take the app's key any more, or this is a copy of another deployment's data, so it can't be deleted from here.",
       neverCameUp: 'It is being deleted because it never came up, not because the owner asked.',
@@ -73,7 +75,34 @@ export const cloudHost = defineMachine(
       },
       ready: {
         description: 'In use: asleep when idle, and woken by a message (cloudRunner.ts).',
-        on: { REMOVE: { to: 'removing', effect: 'remove', description: 'The owner deletes it, with everything on its disk.' } },
+        on: {
+          UPDATE: { to: 'updating', effect: 'update', description: 'It is asleep with nothing waiting for it, and the main Mac runs another release: it is started on that one.' },
+          REMOVE: { to: 'removing', effect: 'remove', description: 'The owner deletes it, with everything on its disk.' },
+        },
+      },
+      updating: {
+        description: 'Being started on another release, which it downloads as it boots. Messages for it wait.',
+        timers: { RETRY: { at: 'retryAt', description: "It hasn't checked in on that release yet." } },
+        on: {
+          READY: { to: 'ready', effect: 'updated', description: 'Its first heartbeat on the new release, which is now the one to go back to.' },
+          AWAKE: { to: 'ready', effect: 'leftAlone', description: "Fly says it's on after all, so nothing was changed. It's updated another time." },
+          FAILED: { to: 'reverting', effect: 'revert', description: "Fly said no in a way that trying again won't change." },
+          RETRY: [
+            { guard: 'timeLeft', effect: 'updateAgain', description: 'Fly is looked at again, and started if it stopped.' },
+            { to: 'reverting', effect: 'revert', description: 'Ten minutes, and the new release never checked in.' },
+          ],
+          REMOVE: { to: 'removing', effect: 'remove', description: 'The owner deletes it.' },
+        },
+      },
+      reverting: {
+        description: "The new release never came up: the last one that worked, still on its disk, is being put back. That one isn't tried again.",
+        timers: { RETRY: { at: 'retryAt', description: "Fly hasn't said the old release is back." } },
+        on: {
+          REVERTED: { to: 'ready', effect: 'reverted', description: 'Asleep on the release it had, and woken by the next message as before.' },
+          READY: { to: 'ready', guard: 'betweenSteps', effect: 'updated', description: 'The new release came up late, before anything was put back, so it is kept.' },
+          RETRY: { effect: 'revertAgain', description: 'Fly is asked again.' },
+          REMOVE: { to: 'removing', effect: 'remove', description: 'The owner deletes it.' },
+        },
       },
       removing: {
         description: 'Its key is dead, and its machine, disk and app are being deleted. This goes on until Fly says they are gone.',
@@ -99,6 +128,7 @@ export const cloudHost = defineMachine(
     callers: { owner: () => true, runner: () => true },
     guards: {
       timeLeft: (_ctx, { state }) => state.giveUpAt > Date.now(),
+      betweenSteps: (_ctx, { row }) => row.busyUntil <= Date.now(),
       settled: (_ctx, { state }) => state.settledAt <= Date.now(),
       outOfReach: (_ctx, { row, state }) => state.refused === true || row.url !== process.env.CONVEX_CLOUD_URL,
       neverCameUp: (_ctx, { state }) => state.error !== undefined && state.settledAt <= Date.now(),
@@ -120,6 +150,38 @@ export const cloudHost = defineMachine(
       },
       bootTimeout: async (ctx, { row }) => remove(ctx as unknown as MutationCtx, row, Date.now(), "The machine started, but its runner didn't check in within 15 minutes."),
       remove: async (ctx, { row }) => remove(ctx as unknown as MutationCtx, row, Date.now()),
+      // `triedAt` before anything is asked of Fly, so one that goes wrong isn't begun again at once.
+      update: async (ctx, { id, row, state, event }) => {
+        await ctx.db.patch('cloudHosts', id, { release: { ...row.release, triedAt: Date.now() } });
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        return { kind: 'updating' as const, machineId: state.machineId, commit: event.commit, retryAt: Date.now() + TRY_MS, giveUpAt: Date.now() + UPDATE_MS, tries: 0 };
+      },
+      updateAgain: async (ctx, { id, state }) => {
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        return { ...state, tries: state.tries + 1, retryAt: Date.now() + TRY_MS };
+      },
+      updated: async (ctx, { id, row, state }) => {
+        const { failed: _failed, ...release } = row.release ?? {};
+        await ctx.db.patch('cloudHosts', id, { commit: state.commit, release });
+        return { kind: 'ready' as const, machineId: state.machineId, at: Date.now() };
+      },
+      leftAlone: async (ctx, { id, row, state }) => {
+        const { triedAt: _triedAt, ...release } = row.release ?? {};
+        await ctx.db.patch('cloudHosts', id, { release });
+        return { kind: 'ready' as const, machineId: state.machineId, at: Date.now() };
+      },
+      revert: async (ctx, { id, state }) => {
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        return { kind: 'reverting' as const, machineId: state.machineId, commit: state.commit, retryAt: Date.now() + TRY_MS, tries: 0 };
+      },
+      revertAgain: async (ctx, { id, state }) => {
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        return { ...state, tries: state.tries + 1, retryAt: Date.now() + TRY_MS };
+      },
+      reverted: async (ctx, { id, row, state }) => {
+        await ctx.db.patch('cloudHosts', id, { release: { ...row.release, failed: state.commit } });
+        return { kind: 'ready' as const, machineId: state.machineId, at: Date.now() };
+      },
       refused: async (_ctx, { state }) => ({ ...state, refused: true }),
       removeAgain: async (ctx, { id, state }) => {
         await ctx.scheduler.runAfter(0, internal.cloudHost.destroy, { hostId: id });

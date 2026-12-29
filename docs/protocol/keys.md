@@ -572,7 +572,8 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `moveDropChunks` | owner only | the main Mac's own chunks for a move that ended before it was packed: deletes those no going move names and nothing else uses |
 | `setUpCloud` | owner only | asks for the owner's cloud runner on Fly: its app's Fly key, sealed under `BOX_SEAL_KEY`, who pays and where (`convex/cloudHost.ts`, API 172, [cloud runner](../cloud-runner.md)) |
 | `removeCloud` | owner only | deletes the cloud runner's machine, disk and app, and its key stops working at once (API 172) |
-| `cloud` | owner only | the cloud runner's state, who pays, and what went wrong if it never came up (API 172); never a key |
+| `cloud` | owner only | the cloud runner's state, who pays, and what went wrong if it never came up (API 172), and the release it runs (API 196); never a key |
+| `offerRelease` | owner only | the release the main Mac runs, for the cloud runner to move to while it's asleep (API 196) |
 
 `sync:claimUpload` and `sync:finishUpload` are internal, for
 `/runner/upload` (`phone:claimPhoneUpload`/`finishPhoneUpload` and

@@ -9,7 +9,7 @@ import { boundedReviewResult } from './reviewResult';
 import { ConvexError, v, type GenericValidator, type Infer } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { cloudPlace, type CloudPlace } from './cloudControl';
+import { cloudPlace, releaseName, type CloudPlace } from './cloudControl';
 import { internal } from './_generated/api';
 import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
@@ -2101,9 +2101,11 @@ export const heartbeat = mutation({
       runner = kept.length ? { ...rest, agentFinished: kept } : rest;
     }
     const row = { ...runner, name, lastSeenAt: Date.now(), ...(caller.owner ? { byOwner: true } : {}) };
-    // A new cloud runner's first heartbeat: it's up (cloudHostMachine.ts).
+    // A new cloud runner's first heartbeat, or its first on the release it's
+    // being moved to: it's up (cloudHostMachine.ts).
     const booting = !caller.owner && caller.keyId ? await ctx.db.query('cloudHosts').first() : null;
-    if (!caller.owner && booting?.hostState.kind === 'booting' && booting.keyId === caller.keyId) await cloudHost.send(ctx, booting._id, { type: 'READY' });
+    const up = booting && (booting.hostState.kind === 'booting' || ((booting.hostState.kind === 'updating' || booting.hostState.kind === 'reverting') && runner.release === releaseName(booting.hostState.commit)));
+    if (!caller.owner && up && booting.keyId === caller.keyId) await cloudHost.send(ctx, booting._id, { type: 'READY' });
     const grant = await cloudPlace(ctx);
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
     // The authenticated runner can still idle when Fly access expires.
@@ -2295,6 +2297,7 @@ export const bye = mutation({
     if (existing?.lastSeenAt && !caller.owner && grant?.runnerId === runnerId && grant.keyId === caller.keyId && await canWake(ctx, grant)) {
       // The runner still has to exit before Fly reports the stop.
       await ctx.scheduler.runAfter(20_000, internal.cloudRunner.sample, { machineId: grant.machineId, keyId: grant.keyId });
+      await ctx.scheduler.runAfter(45_000, internal.cloudHost.considerUpdate, {});
     }
     if (existing) await ctx.db.patch(existing._id, { lastSeenAt: 0 });
     return null;
@@ -5432,7 +5435,7 @@ export const revokeRunnerKey = mutation({
 // so it would stay awake, and be paid for. Deleting it ends the key too.
 async function notTheCloudRunner(ctx: MutationCtx, runnerId: string): Promise<void> {
   const row = await ctx.db.query('cloudHosts').first();
-  if (row?.runnerId === runnerId && row.url === process.env.CONVEX_CLOUD_URL && ['creating', 'booting', 'ready'].includes(row.hostState.kind)) {
+  if (row?.runnerId === runnerId && row.url === process.env.CONVEX_CLOUD_URL && ['creating', 'booting', 'ready', 'updating', 'reverting'].includes(row.hostState.kind)) {
     throw new ConvexError({ kind: 'conflict', message: "That's your cloud runner. Delete it instead: its key stops working at once, and so does its machine." });
   }
 }
