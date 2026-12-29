@@ -2720,7 +2720,8 @@ for its disk.
 To set it up, start a new thread and pick Cloud under Runs on (it says "Set
 up…" until it's ready). A window takes you through it, with the bear:
 
-1. What it is says how Cloud differs from running threads on this Mac.
+1. What it is says how Cloud differs from running threads on this Mac, and
+   that all your Cloud threads share one machine.
 2. Where it runs is Fly, the only provider for now, and how big a machine:
    small (2 CPUs, 2 GB), medium (4 CPUs, 4 GB, about 5 cents an hour) or
    large (8 CPUs, 8 GB, about 10 cents). To change the size later, delete

@@ -683,6 +683,7 @@ fn intro(state: &CloudState, picks: &Picks) -> Setup {
         Page::What => Setup {
             rows: vec![
                 fact("Whose it is", "Yours. It's in your own account, and you pay the provider directly."),
+                fact("Shared by", "All your Cloud threads. They don't get a machine each."),
                 fact("When idle", "It goes to sleep. Your next message wakes it in about 15 seconds."),
                 fact("Your code", "It gets its own copy of the repo, so push work you want it to see."),
             ],
