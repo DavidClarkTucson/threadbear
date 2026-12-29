@@ -1827,6 +1827,8 @@ async function scripting(keepSeat = true) {
   reply(h, c.picker!.threadId, PICK);
   await tick();
   assert.equal(c.phase, 'script');
+  // Asked for by its agent, so the thread waits on it after each turn.
+  c.by = { why: 'Asked.' };
   h.runner.sendTo(h.runner.threads.get(id)!, 'Carry on building.', [], { origin: 'schedule', queue: true });
   await tick();
   assert.ok(h.runner.threads.get(id)!.rt.turn, 'its agent is at work');
@@ -1845,14 +1847,14 @@ test('council: a stage that ends on a runner handing over waits for the next one
   await until("the seat's handover", () => handed.includes(seat));
   // This runner can start no thread. It once took that for no login having
   // room, and ended the council there (29 Dec 2026).
-  assert.equal(c.phase, 'script', c.why);
+  assert.equal(c.phase, 'script', String(c.why));
   assert.ok(c.seats.every((s) => !s.attacks), 'nobody was asked for anything');
   const waits = () => h.said(id).filter((n) => /^Council · waiting: Threadbear is updating/.test(n)).length;
   assert.equal(waits(), 1, 'and the thread says so');
   // Its agent works on for longer than the council had left.
   h.clock.advance(90 * 60_000);
   await tick();
-  assert.equal(c.phase, 'script', c.why);
+  assert.equal(c.phase, 'script', String(c.why));
   assert.equal(waits(), 1, 'once');
 
   const next = nextRunner(h, [id]);
