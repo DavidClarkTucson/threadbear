@@ -253,16 +253,27 @@ test("from the moment Codex says it was approved it can't be stopped, and the an
   assert.deepEqual(await answer, { state: 'failed', attempt: run.id, reason: 'other' });
 });
 
-test('one that Codex never ends is stopped, says it ran out, and no longer keeps this machine up', async () => {
+test('one that Codex never ends is stopped, says it ran out, and no longer keeps this machine up', async (ctx) => {
+  // The clock only moves once Codex is up and asked: on a busy Windows machine
+  // starting it can take longer than any short limit here, and one stopped
+  // before it said hello is a process the test waits for and never gets.
+  const pass = (ms: number) => {
+    ctx.mock.timers.tick(ms);
+    ctx.mock.timers.reset();
+  };
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
   const s = await make([], { lifeMs: 300 });
   const run = await s.coded();
   assert.equal(s.signIn.waiting(), true);
+  pass(300);
   await run.c.closed;
   assert.equal(s.signIn.waiting(), false);
   assert.deepEqual(await s.signIn.signIn({ action: 'check', attempt: run.id }), { state: 'failed', attempt: run.id, reason: 'expired' });
   // Nor one that never gave a code.
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
   const t = await make([], { codeMs: 300 });
   const stuck = await t.start();
+  pass(300);
   await stuck.c.closed;
   assert.deepEqual(said(await stuck.answer), { state: 'failed', reason: 'other' });
   assert.equal(t.signIn.waiting(), false);
