@@ -1,6 +1,6 @@
-//! The panels plugins add that are in no thread (docs/protocol/plugins.md, "A
-//! panel in no thread"): which there are (`plugins.list`,
-//! `plugins.panelsUpdated`), what each shows, and when it's asked for again
+//! The panels plugins add that are in no thread
+//! (docs/protocol/plugins.md, "A panel in no thread"): which there are
+//! (`plugins.list`, `plugins.panelsUpdated`), what each shows, and when it's asked for again
 //! (`plugins.readPanel`). There's one of each, whichever thread is open, so
 //! nothing here knows of a thread. The runner decides what may run and when:
 //! this only says when it was you who opened one. Drawn by the GPUI app's

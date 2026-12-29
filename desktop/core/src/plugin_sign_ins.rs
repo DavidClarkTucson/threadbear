@@ -1,5 +1,5 @@
-//! The accounts of yours a plugin uses (docs/protocol/plugins.md, "Signing
-//! in"): what the runner says of each, and every word about one on the
+//! The accounts of yours a plugin uses
+//! (docs/protocol/plugins.md, "Signing in"): what the runner says of each, and every word about one on the
 //! plugin's page, in its panel and on the sheet a key is pasted into. The
 //! views are gpui/src/plugins_page/sign_in.rs.
 //!
