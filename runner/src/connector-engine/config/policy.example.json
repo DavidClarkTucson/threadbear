@@ -13,6 +13,7 @@
     { "tool": "*__*share*", "action": "deny" },
     { "tool": "*__*permission*", "action": "deny" },
     { "tool": "*__*invite*", "action": "deny" },
+    { "tool": "gdrive__update_file", "ifArgs": ["writersCanShare", "inheritedPermissionsDisabled"], "action": "deny" },
     { "tool": "gcal__*event*", "ifArgs": ["attendees"], "action": "deny" }
   ]
 }

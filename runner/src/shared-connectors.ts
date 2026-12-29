@@ -9,7 +9,7 @@ import { z } from 'zod';
 import type { RunnerMcpServer } from './agent-plugins.ts';
 import { atomicWriteFileSync } from './fsutil.ts';
 import { makeLayout, type Layout } from './connector-engine/src/layout.ts';
-import { loadConfig, type AgentConfig, type UpstreamConfig } from './connector-engine/src/config.ts';
+import { googleAccountOf, loadConfig, type AgentConfig, type UpstreamConfig } from './connector-engine/src/config.ts';
 import { loadSettings } from './connector-engine/src/settings.ts';
 import { deleteTokens, oauthFilePath, redirectUrlFor, staticClientPath } from './connector-engine/src/oauth.ts';
 import { writeSecretFile } from './connector-engine/src/secretFiles.ts';
@@ -45,6 +45,8 @@ const preferences = z.object({
   // The thread Set up with an agent last started for each service: the
   // only thread that may save its keys.
   setups: z.record(z.string(), z.string()).default({}),
+  // Logins held to a list of services (configure's limitLogin).
+  logins: z.record(z.string(), z.array(z.string())).default({}),
 });
 type Preferences = z.infer<typeof preferences>;
 type Host =
@@ -54,7 +56,7 @@ type Host =
   | { state: 'running'; server: RunningServer; scope: ReturnType<typeof providerAccess> }
   | { state: 'error'; error: string };
 type Match = { id: string; service: string; provider: string; action: string; evidence: string; login: string; address: string; checkedAt: number };
-type Grant = { threadId: string; agent: AgentConfig; key: string };
+type Grant = { threadId: string; login?: string; agent: AgentConfig; key: string };
 export type ProbeCodex = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 const digest = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
 // How long a reload waits for running calls other than long polls, which
@@ -67,6 +69,12 @@ const RELOAD_WAIT_MS = 30_000;
 type OwnApp = {
   // The service's own MCP server: keys go only to a catalog entry for it.
   url: string;
+  // Its guide in connector-setups/, when it isn't named after the service.
+  guide?: string;
+  // Services on the same app and sign-in, added along with it.
+  together?: string[];
+  // Where its keys are shown, for an error about one that looks wrong.
+  keysAt: string;
   // What its client IDs look like, so a secret can't pass as one (an ID
   // goes in the sign-in page's address).
   clientId: RegExp;
@@ -75,6 +83,7 @@ type OwnApp = {
 const ownApps: Record<string, OwnApp> = {
   slack: {
     url: 'https://mcp.slack.com/mcp',
+    keysAt: "the app's Basic Information page",
     clientId: /^\d{1,20}\.\d{1,20}$/,
     fill: (s, redirect) => ({
     // Slack's "Create an app" page, filled in from this manifest: the user
@@ -92,11 +101,23 @@ const ownApps: Record<string, OwnApp> = {
     }),
   },
 };
-const setupGuide = (id: string) => path.join(import.meta.dirname, 'connector-setups', id + '.md');
+// Google's own servers for Drive, Docs and Sheets: one app, one sign-in.
+const GOOGLE_FILES = { gdrive: 'drivemcp', gdocs: 'docsmcp', gsheets: 'sheetsmcp' };
+for (const [id, host] of Object.entries(GOOGLE_FILES))
+  ownApps[id] = {
+    url: 'https://' + host + '.googleapis.com/mcp/v1self',
+    guide: 'google-drive',
+    together: Object.keys(GOOGLE_FILES),
+    keysAt: "the client's page in Google Cloud",
+    clientId: /^\d{1,30}-[a-z0-9]{1,64}\.apps\.googleusercontent\.com$/,
+    fill: () => ({}),
+  };
+const setupGuide = (id: string) => path.join(import.meta.dirname, 'connector-setups', (ownApps[id].guide ?? id) + '.md');
+// Whose files under secrets/ hold its app keys and sign-in.
+const keysOf = (s: UpstreamConfig) => googleAccountOf(s) ?? s.id;
 const ownApp = (s: UpstreamConfig) =>
   s.type === 'http' &&
-  s.auth.type === 'oauth' &&
-  s.auth.client === 'static' &&
+  ((s.auth.type === 'oauth' && s.auth.client === 'static') || s.auth.type === 'google') &&
   Object.hasOwn(ownApps, s.id) &&
   s.url === ownApps[s.id].url &&
   fs.existsSync(setupGuide(s.id));
@@ -108,8 +129,11 @@ function signedIn(layout: Layout, id: string) {
   const file = oauthFilePath(layout, id);
   if (!fs.existsSync(file)) return false;
   try {
-    const tokens = z.object({ tokens: z.record(z.string(), z.unknown()).optional() }).parse(JSON.parse(fs.readFileSync(file, 'utf8'))).tokens;
-    return !!tokens && Object.keys(tokens).length > 0;
+    const saved = z
+      .object({ tokens: z.record(z.string(), z.unknown()).optional(), refreshToken: z.unknown() })
+      .parse(JSON.parse(fs.readFileSync(file, 'utf8')));
+    // refreshToken: a Google sign-in's file.
+    return !!saved.refreshToken || Object.keys(saved.tokens ?? {}).length > 0;
   } catch {
     // Unreadable: treat as signed in, so only the user replaces its app.
     return true;
@@ -214,7 +238,7 @@ export class SharedConnectors {
           const { id, title } = u;
           const s = live.find((c) => c.id === id);
           // Needs an app of the user's own before it can be added.
-          const setup = !this.prefs.existingHost && ownApp(u) && !fs.existsSync(staticClientPath(layout, id)) ? { setup: 'agent' as const } : {};
+          const setup = !this.prefs.existingHost && ownApp(u) && !fs.existsSync(staticClientPath(layout, keysOf(u))) ? { setup: 'agent' as const } : {};
           return { id, title, state: s?.state ?? 'disabled', enabled: this.prefs.services.includes(id), message: s?.message, tools: s?.tools, ...setup };
         });
       // Keep Remove available even if the next start can't load provider rules.
@@ -317,6 +341,22 @@ export class SharedConnectors {
         case 'open':
           await this.openSignIn(id);
           break;
+        // For a runner with no browser of its own: the user opens the
+        // address elsewhere, through a private tunnel to this port. Threads
+        // can't call configure (rpc-gate.ts), so none ever sees it.
+        case 'link':
+          return { ...this.status(), signInUrl: await this.signInUrl(id) };
+        // Which services threads on one login get: a list, or null for no
+        // limit. For a work login that shouldn't reach a personal account.
+        case 'limitLogin': {
+          const login = z.string().min(1).max(100).parse(p.login);
+          const allowed = z.array(z.string()).nullable().parse(p.services);
+          const { [login]: _old, ...rest } = current.logins;
+          this.save({ ...current, logins: allowed ? { ...rest, [login]: allowed } : rest });
+          // Sessions already open keep no more than the new limit.
+          for (const g of this.grants.values()) if (g.login === login) g.agent = { ...g.agent, upstreams: this.limited(g.agent.upstreams, login) };
+          break;
+        }
         case 'setup': {
           // A thread that walks the user through making the service's app,
           // then saves its keys with connectors.saveClient.
@@ -331,7 +371,7 @@ export class SharedConnectors {
           if (current.existingHost) throw new Error('This service is managed in the existing host profile.');
           const service = this.catalog().upstreams.find((s) => s.id === id);
           if (!service) throw new Error('Unknown service.');
-          if (p.action === 'enable' && ownApp(service) && !fs.existsSync(staticClientPath(this.layout(), id)))
+          if (p.action === 'enable' && ownApp(service) && !fs.existsSync(staticClientPath(this.layout(), keysOf(service))))
             throw new Error(service.title + ' needs an app of your own first: choose Set up with an agent.');
           if (p.action === 'enable') providerAccess(this.root);
           const services = new Set(current.services);
@@ -358,7 +398,19 @@ export class SharedConnectors {
   }
 
   private async openSignIn(id: string) {
-    if (this.host.state !== 'running' || !this.prefs.services.includes(id) || !this.opts.open) throw new Error('Connect the service first.');
+    if (!this.opts.open) throw new Error('Connect the service first.');
+    const url = await this.signInUrl(id);
+    try {
+      await this.opts.open(url);
+    } catch {
+      throw new Error('Could not open the service in your browser.');
+    }
+  }
+
+  // The page openSignIn opens. In local mode it carries a code that lets
+  // one browser in, once, within two minutes.
+  private async signInUrl(id: string) {
+    if (this.host.state !== 'running' || !this.prefs.services.includes(id)) throw new Error('Connect the service first.');
     const { server } = this.host;
     const next = '/admin/connect/' + encodeURIComponent(id);
     const url = new URL(next, server.settings.publicUrl);
@@ -368,11 +420,7 @@ export class SharedConnectors {
       url.searchParams.set('next', next);
       url.searchParams.set('code', AdminSessions.createCode(server.store));
     }
-    try {
-      await this.opts.open(url.href);
-    } catch {
-      throw new Error('Could not open the service in your browser.');
-    }
+    return url.href;
   }
 
   private ownAppService(id: string) {
@@ -443,12 +491,13 @@ export class SharedConnectors {
       const id = typeof p.id === 'string' ? p.id : '';
       const s = this.ownAppService(id);
       const layout = this.layout();
+      const keys = keysOf(s);
       const byThread = typeof p.byThread === 'string' ? p.byThread : undefined;
       const fromThread = p.byThread !== undefined;
       const already = () => new Error(s.title + ' is already signed in. To use a different app, the user first clicks Manage beside it in Settings › Connectors, then Disconnect.');
       if (fromThread && this.prefs.setups[id] !== byThread)
         throw new Error('Only the thread Set up with an agent started for ' + s.title + ' can save its keys. Start it again from Settings › Connectors.');
-      if (fromThread && signedIn(layout, id)) throw already();
+      if (fromThread && signedIn(layout, keys)) throw already();
       const files: string[] = [];
       const answer = (key: string, what: string) => {
         const a = this.readAnswer(p[key], what, fromThread ? (byThread ?? '') : undefined);
@@ -458,8 +507,8 @@ export class SharedConnectors {
       const clientId = p.clientIdFile !== undefined ? answer('clientIdFile', 'Client ID') : typeof p.clientId === 'string' ? p.clientId.trim() : '';
       // The app, or tb outside a thread, may pass the secret itself.
       const secret = !fromThread && typeof p.clientSecret === 'string' ? p.clientSecret.trim() : answer('secretFile', 'Client Secret');
-      if (!ownApps[id].clientId.test(clientId)) throw new Error("That Client ID doesn't look right: copy it again from the app's Basic Information page.");
-      if (!KEY.test(secret)) throw new Error("That Client Secret doesn't look right: copy it again from the app's Basic Information page.");
+      if (!ownApps[id].clientId.test(clientId)) throw new Error("That Client ID doesn't look right: copy it again from " + ownApps[id].keysAt + '.');
+      if (!KEY.test(secret)) throw new Error("That Client Secret doesn't look right: copy it again from " + ownApps[id].keysAt + '.');
       providerAccess(this.root);
       if (this.host.state === 'running') {
         await this.host.server.gateway.drain(RELOAD_WAIT_MS, { longPolls: false });
@@ -475,15 +524,17 @@ export class SharedConnectors {
         // A sign-in, or a change to the service list, may have come in
         // while calls drained.
         this.ownAppService(id);
-        if (fromThread && signedIn(layout, id)) throw already();
+        if (fromThread && signedIn(layout, keys)) throw already();
         // New keys need a new sign-in: tokens from another app don't carry
         // over. An unreadable sign-in file goes whole.
         try {
+          // A Google sign-in's file holds nothing else worth keeping.
+          if (googleAccountOf(s)) throw new Error('whole file');
           deleteTokens(layout, id);
         } catch {
-          fs.rmSync(oauthFilePath(layout, id), { force: true });
+          fs.rmSync(oauthFilePath(layout, keys), { force: true });
         }
-        writeSecretFile(staticClientPath(layout, id), JSON.stringify({ client_id: clientId, client_secret: secret }) + '\n');
+        writeSecretFile(staticClientPath(layout, keys), JSON.stringify({ client_id: clientId, client_secret: secret }) + '\n');
         for (const f of files) {
           for (const x of [f, f + '.askpass']) fs.rmSync(x, { force: true });
           this.opts.answerUsed?.(path.basename(f));
@@ -491,7 +542,10 @@ export class SharedConnectors {
         // Its setup thread is done: changing the app again is the user's,
         // or a new setup thread's.
         const { [id]: _done, ...setups } = this.prefs.setups;
-        this.save({ ...this.prefs, dismissed: true, services: [...new Set([...this.prefs.services, id])], setups });
+        const together = this.catalog()
+          .upstreams.filter((u) => ownApps[id].together?.includes(u.id) && ownApp(u) && keysOf(u) === keys)
+          .map((u) => u.id);
+        this.save({ ...this.prefs, dismissed: true, services: [...new Set([...this.prefs.services, id, ...together])], setups });
       } finally {
         await this.start();
       }
@@ -585,6 +639,8 @@ export class SharedConnectors {
   servers(threadId: string, provider: string, login?: string): Record<string, RunnerMcpServer> {
     if (this.stopped || !threadId || this.opts.canUse?.(threadId) === false) return {};
     if (this.host.state === 'remote') {
+      // A shared host can't be told the login, so a limited one gets nothing.
+      if (login !== undefined && Object.hasOwn(this.prefs.logins, login)) return {};
       const client = this.host.client;
       const thread = 'thread-' + digest(threadId).slice(0, 24);
       const key = client.sign(thread, provider === 'grok' ? '_' : '__', provider);
@@ -602,7 +658,7 @@ export class SharedConnectors {
     const agent: AgentConfig = {
       id: 'thread-' + digest(threadId).slice(0, 24),
       title: provider + ' in Threadbear',
-      upstreams: this.host.scope?.(provider) ?? ['*'],
+      upstreams: this.limited(this.host.scope?.(provider) ?? ['*'], login),
       toolSeparator: provider === 'grok' ? '_' : '__',
     };
     if (provider === 'codex' && login) {
@@ -613,10 +669,16 @@ export class SharedConnectors {
       if (match && gmail?.state === 'ready' && gmail.accountEmail?.toLowerCase() === match.address) agent.omitFromList = 'gmail__list_labels';
     }
     const key = crypto.randomBytes(32).toString('base64url');
-    const grant = { threadId, agent, key };
+    const grant = { threadId, login, agent, key };
     this.byThread.set(threadId, grant);
     this.grants.set(key, grant);
     return { threadbear_shared: { kind: 'http', url: this.host.server.url + '/mcp', headers: { Authorization: 'Bearer ' + key } } };
+  }
+
+  private limited(services: string[], login?: string) {
+    const allowed = login !== undefined && Object.hasOwn(this.prefs.logins, login) ? this.prefs.logins[login] : undefined;
+    if (!allowed) return services;
+    return services.includes('*') ? allowed : services.filter((id) => allowed.includes(id));
   }
 
   private async closeHost() {

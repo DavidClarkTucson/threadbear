@@ -114,6 +114,22 @@ project-step note once, with a second call taken as it is.
   message or wake note is handed over (1 Dec 2026: a second reply buried the
   first).
 
+## Connectors
+
+Extends [panels.md](panels.md), `connectors.configure`. Two more actions are
+for `tb` outside a thread. `link` with an `id` returns the status plus
+`signInUrl`, the page Open would show, for a runner with no browser (in local
+mode its code works once, for two minutes). `limitLogin` with `login` and
+`services` (a list of ids, or null for no limit) holds that login's threads
+to those services, kept in `choices.json` as `logins`.
+
+`setup: "agent"` also marks Google Drive, Docs and Sheets, which share one
+client and sign-in and are added together. `connectors.saveClient` takes a
+client ID ending in `.apps.googleusercontent.com` for them, writes
+`secrets/clients/google-drive.json`, and accepts keys only for a catalog entry
+on Google's own server (`https://drivemcp.googleapis.com/mcp/v1self` and its
+docs and sheets twins).
+
 ## Projects and slash commands
 
 Extends [projects.md](projects.md), "Projects": an empty `editNotes` list

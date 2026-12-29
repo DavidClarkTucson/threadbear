@@ -162,7 +162,7 @@ export type ClaudeAdapterDeps = {
   queryFn?: typeof sdkQuery;
   // In-process MCP servers for a thread's session (the threadbear tools).
   replaceGateway?: (configDir: string, cwd: string) => boolean;
-  mcpServersFor?: (threadId: string) => Record<string, McpServerConfig>;
+  mcpServersFor?: (threadId: string, login?: string) => Record<string, McpServerConfig>;
   // Tools that ask Mike even in a thread with full access.
   alwaysAsk?: Set<string>;
   // Tools that never ask, whatever the mode (NEVER_ASK_TOOLS).
@@ -718,7 +718,7 @@ function sessionOptions(opts: StartSessionOptions, deps: ClaudeAdapterDeps, oneR
   };
   // Kept in step with ClaudeSession's own options (its constructor), which
   // also adds the sandbox; a ping refuses every tool, so it needs none.
-  const servers = deps.mcpServersFor?.(opts.threadId);
+  const servers = deps.mcpServersFor?.(opts.threadId, opts.account.id);
   if (servers && Object.keys(servers).length) options.mcpServers = servers;
   if (servers?.threadbear_shared && deps.replaceGateway?.(opts.account.configDir, opts.cwd)) options.disallowedTools = ['mcp__connectors'];
   if (opts.model) options.model = opts.model;
@@ -946,7 +946,7 @@ class ClaudeSession implements AgentSession {
       abortController: this.abort,
       spawnClaudeCodeProcess: groupSpawner(deps.registry, deps.log, (line) => this.stderr(line), opts.threadId),
     };
-    const servers = deps.mcpServersFor?.(opts.threadId);
+    const servers = deps.mcpServersFor?.(opts.threadId, opts.account.id);
     if (servers && Object.keys(servers).length) options.mcpServers = servers;
     this.threadbearServer = servers?.threadbear;
     if (servers?.threadbear_shared && deps.replaceGateway?.(opts.account.configDir, opts.cwd)) options.disallowedTools = ['mcp__connectors'];

@@ -148,6 +148,47 @@ while that login has room, so there's no cold start from moving back. If a
 thread's login runs out, it moves as usual, to the preferred login first
 when it has room.
 
+## Google Drive, Docs and Sheets
+
+Extends [shared-connectors.md](shared-connectors.md). Settings > Connectors
+also has Google Drive, Docs and Sheets, through
+[Google's own MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers),
+so any agent Threadbear runs can use them. They need a Google Cloud client of
+your own, so they have **Set up with an agent**, as Slack does. One client and
+one sign-in cover all three, apart from Gmail and Calendar's. Agents can then
+read every file in your Drive, and make new ones and edit those. They can't
+change files you already had: the sign-in asks for `drive.readonly` and
+`drive.file`, nothing wider. The default rules also stop them sharing files,
+putting them in the trash or changing who can share them. Make the Google app
+Internal, or publish it: in Testing, Google ends the sign-in after 7 days.
+
+**Signing in on a runner with no browser.** Connect opens the sign-in page on
+the runner's own computer. For a server, forward its port to a computer with
+a browser and ask for the address on the runner, outside a thread:
+
+```
+ssh -L 8796:127.0.0.1:8796 <runner>
+tb rpc connectors.configure '{"action":"link","id":"gdrive"}'
+```
+
+Open the `signInUrl` it prints within two minutes. It lets one browser in,
+once. Nothing is opened to the network. For a runner in a container with no
+published port, the forward has to end inside the container.
+
+**Keeping a login away from them.** To stop one login's threads using some
+services (a work login that shouldn't reach your personal Drive), run this on
+the runner, outside a thread:
+
+```
+tb rpc connectors.configure '{"action":"limitLogin","login":"claude-work","services":[]}'
+```
+
+`services` lists what that login's threads may use, and `null` takes the
+limit off. Open sessions are cut down at once, and get wider access only when
+they restart. A runner using a shared host gives a limited login none of the
+host's services. What a thread already read stays in it if the thread moves
+to another login.
+
 ## Jira ticket titles
 
 A thread whose first message names a Jira ticket (`MACG-3375 tech design`)
@@ -220,6 +261,11 @@ against it.
   `secrets/jira.json` in the data folder, the runner asks that Jira site for
   the summary of a ticket a new thread's first message names (up to three
   keys tried), never for a thread in a private folder.
+- **Google Drive, Docs and Sheets**, only once you set them up: the client is
+  kept in the connectors' `secrets/clients/google-drive.json` and the sign-in
+  in `secrets/oauth/google-drive.json`, both owner-only. Both go only to
+  Google (its sign-in pages and `drivemcp`, `docsmcp` and
+  `sheetsmcp.googleapis.com`). Calls are logged as other connectors' are.
 - **`asks-later.json`** in the data folder, once an Auto thread is refused
   something: the rules you saved in Permission requests and the questions
   waiting there (each with the thread's title and the command or file it
@@ -249,6 +295,7 @@ against it.
 | The fork's end_turn notes (the long-thread offer and the same card sent straight back, an unanswered start request) | `runner/src/fork-notes.ts`, one call in each end_turn handler in `runner/src/threadbear-mcp.ts`; `AFTER_END_TURN` in `runner/src/adapters/claude/adapter.ts` | Always on | Delete the file and its import and calls; Mike's notes are untouched. |
 | Cache pings (keeping waiting threads' prompt cache warm) | `runner/src/cache-keepalive.ts` (which threads, when), `runner/src/runner/keep-warm.ts` (and its timer), `pingCache` in `runner/src/adapters/claude/adapter.ts`, `addCall` in `token-tally.ts` | `cacheKeepAlive: false` in `runner.json`; on by default, Phoenix hours by default | Self-contained: delete the two files, the timer's two lines in `main.ts` and `pingCache`, and the part from `runner.ts`'s fork list. |
 | Login caps, spare and preferred logins | `accountCaps`, `spareAccounts` and `preferredAccounts` in `runner/src/config.ts`; `runner/src/pools.ts`, `runner/src/usage.ts` (`windowRoom`), `runner/src/accounts.ts` | Unset in `runner.json` | Medium: the pool picks read them. |
+| Google Drive, Docs and Sheets, sign-in links, and limiting a login's services | `googleAccountOf` in `runner/src/connector-engine/src/config.ts`, the Google parts of `upstreams.ts` beside it, the three entries in `config/upstreams.example.json` and the `gdrive` rules in `policy.example.json`; `link` and `limitLogin` in `runner/src/shared-connectors.ts`; `runner/src/connector-setups/google-drive.md` | Not added until you set them up in Settings > Connectors | Medium: `upstreams.ts` and `shared-connectors.ts` have lines among Mike's. Worth offering Mike. |
 | Silent turns and sleep notes | `runner/src/silent-turns.ts`, `runner/src/runner/stopped-work.ts`, started in `main.ts` | Always on | Self-contained: the file and its lines in `main.ts`. |
 | Jira ticket titles | `runner/src/jira.ts`, `runner/src/runner/titles.ts`, `TICKET_TITLE_PROMPT` in `runner/src/runner/messages.ts` | No `secrets/jira.json` | Self-contained. |
 | `aws` in schedule checks | `awsReads` in `runner/src/script-trust.ts`, `runner/src/patch-trust.ts` | Always on | Self-contained. |
