@@ -158,7 +158,7 @@ import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARR
 export { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NETWORK, CARRY_ON_RESTART, CARRY_ON_SIGNED_OUT, WROTE_INSTEAD };
 import { askedLine, checkImages, checkVideos, cleanTitle, fromMike, isAutomaticInput, oneLine, scheduledMessageId, titleFrom, userMessage } from './runner/messages.ts';
 export { askedLine, cleanTitle, oneLine, scheduledMessageId, titleFrom };
-import { antigravityBestGroupRoom, antigravityRunsBothGroups, effortTitle, explicitModelKind, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, viewForModel, type AntigravityModelGroup } from './runner/models.ts';
+import { antigravityBestGroupRoom, antigravityRunsBothGroups, effortTitle, explicitModelKind, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, viewForModel, worksInSprite, type AntigravityModelGroup } from './runner/models.ts';
 import { newRuntime } from './runner/runtime.ts';
 import { FolderCache } from './folder-cache.ts';
 import { worktreesPart, type WorktreesPart } from './runner/worktrees.ts';
@@ -191,7 +191,7 @@ import { hibernationPart, leastAuthority, type HibernationPart } from './runner/
 import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
 import { newThreadsPart, type NewThreadsPart } from './runner/new-threads.ts';
 import { unheardPart, type UnheardPart } from './runner/unheard.ts';
-import { spriteLoginsPart, worksInSprite, type SpriteLoginsPart } from './runner/sprite-logins.ts';
+import { spriteLoginsPart, type SpriteLoginsPart } from './runner/sprite-logins.ts';
 import { warmStartPart, type WarmStartPart, type Spare } from './runner/warm-start.ts';
 import { councilPart, type CouncilPart, type CouncilRun } from './runner/council.ts';
 import { COUNCIL_PATCH, councilProgress } from './council.ts';
@@ -1896,7 +1896,7 @@ export class Runner {
   ownCopies?: Pick<CloudFolders, 'copyAt' | 'restore' | 'leave'>;
   // And the Sprites of their own some work in (cloud-sprites.ts). A folder in
   // one is empty here, and a thread in one never starts a CLI here.
-  sprites?: Pick<CloudSprites, 'holds' | 'host' | 'place' | 'looseEnds' | 'gitHubRepo' | 'reachable' | 'owner' | 'has' | 'beside' | 'startBeside'>;
+  sprites?: Pick<CloudSprites, 'holds' | 'host' | 'place' | 'looseEnds' | 'gitHubRepo' | 'reachable' | 'owner' | 'has' | 'beside' | 'startBeside' | 'goesHere' | 'forgo'>;
   // Threads deleted there whose copy hasn't been looked at yet: whether the
   // CLI has let go, and where each went (delete's `movedTo`).
   deletedInCopy = new Map<ThreadState, { stopped: boolean; movedTo?: string }>();
@@ -3721,7 +3721,10 @@ export class Runner {
     rt.turn.skipIdleCompaction = Boolean(maintenance);
     if (msg.origin === 'runner' && maintenance?.[1]?.toLowerCase() === 'compact') rt.turn.idleCompaction = true;
     rt.turn.inputs = new Map([[msg.turnId, messageSeq]]);
-    if (!isCarryOn(msg)) rt.turn.newWork = true;
+    if (!isCarryOn(msg)) {
+      rt.turn.newWork = true;
+      delete rec.roomUnknownSince;
+    }
     if (fromMike(msg.text, msg)) rt.turn.byMike = true;
     if (msg.byOwner) rec.lastMikeSeq = Math.max(rec.lastMikeSeq ?? 0, messageSeq);
     if (msg.byOwner && this.crossThreadOn?.()) this.tellActivity({ kind: 'owner-message', threadId: rec.id });
@@ -5197,6 +5200,7 @@ export class Runner {
     } else if (outcome === 'completed' && !turn.local) {
       rt.authRefused?.clear();
       delete rt.loginNotOut;
+      delete rec.roomUnknownSince;
       if (!rt.sprite) this.signIn?.noteWorked(ranOn);
     }
     // Still in an outage: losing the line now, or a turn that never reached

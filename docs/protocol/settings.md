@@ -1064,6 +1064,9 @@ thread to another login when the one it's on runs out of room.
   joined the pool set a wait though that login had 81% left). Any
   message that starts a turn ends the wait (and goes through the before-a-
   turn check). The wait is kept in `thread.json`, so it survives a restart.
+  With no reset known the half hours end a day after the first
+  (`roomUnknownSince`, kept over the turns they start): the thread says it
+  won't carry on by itself any more, and a message starts it over.
 - **A pinned thread at its limit** (since 10 Nov 2026). A thread with no
   pool never moves, but a turn of its that ends `failed` with `errorKind:
   "usageLimit"` waits the same way for its own login: `waitingForRoom: {

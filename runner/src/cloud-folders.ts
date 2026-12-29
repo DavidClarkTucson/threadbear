@@ -56,7 +56,7 @@ export type CloudFoldersDeps = {
   // Where Linux lists what's running.
   proc?: string;
   // A machine of the thread's own to work in, rather than a copy here (cloud-sprites.ts).
-  sprites?: Pick<CloudSprites, 'make' | 'holds' | 'copyAt' | 'restore' | 'forgo' | 'leave' | 'sweep' | 'busy'>;
+  sprites?: Pick<CloudSprites, 'make' | 'holds' | 'copyAt' | 'restore' | 'owner' | 'leave' | 'sweep' | 'busy'>;
 };
 
 // An answer goes back well inside the main Mac's wait for one.
@@ -225,17 +225,16 @@ export class CloudFolders {
     return found && { dir: found.copy.dir, base: found.copy.base, gone: !found.there };
   }
 
-  /** A folder in a copy that has gone, made again as origin has it now: where, on which branch, and where in it its thread works (`dir`, unless that's not a folder in it any more). Throws when it can't be. */
+  /** A folder in a copy that has gone, made again as origin has it now: where, on which branch, and where in it its thread works (`dir`, unless that's not a folder in it any more). Throws when it can't be. A new thread's that's here rather than in a Sprite is to be saved there before the list of those forgets it (`forgo`). */
   async restore(dir: string): Promise<Restored | undefined> {
     const { sprites } = this.deps;
     if (sprites?.holds(dir)) {
-      const back = await sprites.restore(dir);
+      const back = await sprites.restore(dir, Boolean(this.copies.all()[sprites.owner(dir) ?? '']));
       if (!back || !('repo' in back)) return back;
       // A new thread that can't have a Sprite: a copy here, as `own` gives one.
       const { id, repo, no } = back;
       const folder = await this.inTurn(() => this.copyFor(id, repo));
       if (!('top' in folder)) throw new Error('failed' in folder ? folder.failed : signIn(repo.origin));
-      sprites.forgo(id);
       const at = within(folder.top, repo.subfolder);
       const there = at !== undefined && fs.statSync(at, { throwIfNoEntry: false })?.isDirectory();
       const note = [no, folder.note].filter(Boolean).join(' ');

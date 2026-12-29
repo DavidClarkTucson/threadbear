@@ -322,6 +322,10 @@ export type ThreadRecord = {
   // itself at `until` (an ISO time). Kept here so the wait survives a
   // restart; start() re-arms its timer.
   waitingForRoom?: WaitingForRoom;
+  // When it began waiting with nothing to say when there'll be room, looking
+  // again each half hour. Kept over those looks and the turns they start,
+  // until one goes through or someone writes (pools.ts startWait).
+  roomUnknownSince?: string;
   // Mike turned off carrying on by itself once its login has room again
   // (the limit box by the composer). Absent: on, the default.
   carryOnAtReset?: false;

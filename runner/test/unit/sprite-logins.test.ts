@@ -41,6 +41,7 @@ function setup({ pools }: { pools?: Pool[] } = {}) {
     looseEnds: async () => [],
     gitHubRepo: () => undefined,
     reachable: async () => true,
+    goesHere: () => false,
   } as unknown as NonNullable<Runner['sprites']>;
   const start = (cwd = sprites, accountId = 'claude-3', poolId: string | undefined = 'mix') => {
     const { thread } = h.runner.create({ text: 'go', cwd, accountId, permissionMode: 'full' });

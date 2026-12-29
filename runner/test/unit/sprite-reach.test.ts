@@ -36,6 +36,7 @@ function setup(mode: PermissionMode = 'full', { shared = false } = {}) {
     looseEnds: async () => [],
     gitHubRepo: () => undefined,
     reachable: async () => true,
+    goesHere: () => false,
     has: (id: string) => id === owner(),
   } as unknown as NonNullable<Runner['sprites']>;
   const place: SpritePlace = { home: '/home/sprite', dir: sprites, cwd: sprites, mediaDir: path.join(home, 'media'), read: async () => undefined, clean: (b) => b, giveSecret: async () => {} };

@@ -33,7 +33,7 @@ import { SessionNetworkError, type SpriteHost } from './adapters/types.ts';
 import { fitsName, isGone, isRefused, SpritesError, type Ran, type SpritesClient } from './sprites-api.ts';
 import { SpriteLostError, SpriteProcess } from './sprite-process.ts';
 import { CLAUDE, claudeAt, EXPIRE, KEPT, LOOSE, MISSING, READ, SETUP, STAGED, UNPACK, WHY } from './sprite-scripts.ts';
-import type { LooseEnd } from './protocol.ts';
+import type { Account, LooseEnd } from './protocol.ts';
 import type { SpritePlace } from './sprite-tools.ts';
 
 // `mine`: the agent's own, wherever it goes.
@@ -52,6 +52,8 @@ type SpriteRecord = {
   // Not made yet, and for a thread started in the folder of the one with this
   // id: it starts where that one is.
   beside?: string;
+  // Why that one works on Cloud's own machine instead, when its login can't in a Sprite.
+  here?: string;
   // What its thread was told of how it starts.
   note?: string;
   // When its thread last asked for it, or it was last looked at to go.
@@ -144,6 +146,12 @@ function accountTrouble(e: unknown): { why: string; fix: string } | undefined {
   if (e.status === 402 || (e.status === 403 && !isRefused(e))) return { why: `Fly won't run Sprites for your account just now (${e.code})`, fix: 'Its plan or billing may need a look on fly.io.' };
   return undefined;
 }
+
+/** Why a new thread on this login has none, for it to say. */
+export const noneOn = (a: Account): string =>
+  a.provider === 'claude'
+    ? `${a.title} has no year-long token on Cloud, which a Sprite needs, so this started on Cloud's own machine. Make one with Year-long token\u2026 on its row in Settings.`
+    : "Only Claude works in a Sprite for now, so this started on Cloud's own machine.";
 
 /** Why a new thread has none, for it to say. */
 function noneFor(e: unknown): string {
@@ -278,10 +286,15 @@ export class CloudSprites {
     return found && UUID.test(id) && !this.has(id) ? path.join(this.root, id, path.relative(path.join(this.root, found.id), path.resolve(dir))) : undefined;
   }
 
-  /** That thread is there: its first turn makes the Sprite (restore). */
-  startBeside(dir: string, id: string): void {
+  /** That thread is there: its first turn makes the Sprite (restore), or gives it a copy on Cloud's own machine for the reason in `here`. */
+  startBeside(dir: string, id: string, here?: string): void {
     const { id: other, rec } = this.holding(dir)!;
-    this.set(id, { name: rec.name.slice(0, -36) + id, dir: path.join(this.root, id, path.basename(rec.dir)), origin: rec.origin, branch: rec.branch, state: 'gone', beside: other, at: this.deps.now() });
+    this.set(id, { name: rec.name.slice(0, -36) + id, dir: path.join(this.root, id, path.basename(rec.dir)), origin: rec.origin, branch: rec.branch, state: 'gone', beside: other, ...(here ? { here } : {}), at: this.deps.now() });
+  }
+
+  /** Whether a new thread's folder is only where it was started: it works on Cloud's own machine. */
+  goesHere(dir: string): boolean {
+    return this.holding(dir)?.rec.here !== undefined;
   }
 
   /**
@@ -676,7 +689,7 @@ export class CloudSprites {
   }
 
   // The first one of a thread started in another's folder, on the branch that one is on.
-  private async first(id: string, rec: SpriteRecord, dir: string): Promise<Restored | { no?: string; id: string; repo: Repo }> {
+  private async first(id: string, rec: SpriteRecord, dir: string, copied: boolean): Promise<Restored | { no?: string; id: string; repo: Repo }> {
     // Whether there's a key can't be told: it waits.
     await this.deps.client.prefix().catch((e: unknown) => {
       if (!(e instanceof SpritesError)) throw spriteTrouble(new SpritesError('keyUnknown'));
@@ -684,6 +697,7 @@ export class CloudSprites {
     const other = this.all()[rec.beside!];
     const on = (other && (await this.branchOf(other)).left) ?? rec.branch;
     const repo: Repo = { origin: rec.origin, baseBranch: on, subfolder: path.relative(rec.dir, path.resolve(dir)) };
+    if (copied || rec.here) return { id, repo, no: rec.here };
     const made = await this.make(id, repo, rec.branch);
     if (!made || !('top' in made)) return { id, repo, ...made };
     return { dir: made.top, cwd: fs.existsSync(dir) ? dir : made.top, first: true, ...(made.note ? { note: made.note } : { branch: on }) };
@@ -695,12 +709,12 @@ export class CloudSprites {
     if (rec?.beside !== undefined) this.forget(id, rec);
   }
 
-  /** One that has gone, made again as origin has its repo now. Throws, in words, when it can't be yet. A new thread's that can't be had: why, if that's worth saying, and what it was for. */
-  async restore(dir: string): Promise<Restored | { no?: string; id: string; repo: Repo } | undefined> {
+  /** One that has gone, made again as origin has its repo now. Throws, in words, when it can't be yet. A new thread's that can't be had: why, if that's worth saying, and what it was for. `copied`: it has a copy on Cloud's own machine already. */
+  async restore(dir: string, copied = false): Promise<Restored | { no?: string; id: string; repo: Repo } | undefined> {
     const found = this.holding(dir);
     if (!found) return undefined;
     const { id } = found;
-    if (found.rec.beside !== undefined) return this.first(id, found.rec, dir);
+    if (found.rec.beside !== undefined) return this.first(id, found.rec, dir, copied);
     this.asked(id);
     return this.inTurn(id, async () => {
       let rec = this.all()[id];

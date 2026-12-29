@@ -201,6 +201,11 @@ export const worktreesPart = {
       this.emit(st, { type: 'system.note', text }, turnId);
       rec.agentNotice = movedNotice(rec.agentNotice, `[Threadbear] You're in ${rec.cwd}, a fresh checkout of the repo${on}. The thread this was started from works in a Sprite of its own, so its folder isn't here, nor anything it hasn't pushed.`);
       this.markDirty(st);
+      if (!fresh) {
+        // In that order, so one stopped in between still finds its folder.
+        this.store.save(rec);
+        this.sprites?.forgo(rec.id);
+      }
       return;
     }
     const lost = back.lost ? "Your Sprite wasn't on Fly any more, so you've been given a new one. Whatever wasn't on origin is lost, and so is everything you installed" : undefined;

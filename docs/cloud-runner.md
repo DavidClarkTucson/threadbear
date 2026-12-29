@@ -167,7 +167,8 @@ A thread started in the folder of one in a Sprite gets its own too, for the same
 and part of it: a follow-up from the done card, a button, a schedule, another thread's
 sub-thread, or one started there from the Mac or phone. It's on the branch the first one
 is on, as origin has it, or the one that thread started from. Its first turn makes it, and
-says so. If that can't be, the turn gets a copy, as above. A council, or a reviewer from
+says so. If that can't be, or its login can't work in one, the turn gets a copy, as above.
+With no login named, one that can is picked first. A council, or a reviewer from
 another lab, can't work in a Sprite, so neither starts in one.
 
 **Nothing of Threadbear runs in a Sprite.** The runner stays on Cloud's machine
@@ -470,11 +471,14 @@ have awake, with its note, unread mark and notification. The backend never ends 
 A thread waiting for something else is started for in the same way, unless it's archived
 or hibernating:
 
-- **Its login's limit** (`waitingForRoom`): when that resets, as the row says.
+- **Its login's limit** (`waitingForRoom`): when that resets, as the row says. With no reset known it looks every half hour, and stops after a day
+  ([Pools](protocol/settings.md)).
 - **A connection or a key** (`waitingForNetwork`): Cloud stays up for the first half hour,
   trying about once a minute. Then it may sleep, and is started 90 minutes after the wait
   began and every hour from then, for a day (`cloudTidy.ts` `nextTry`). The last of those is for
   the thread to say it has stopped trying. Each try books the next, whatever comes of it.
+  Cloud tries for every waiting thread when it starts, so one start in an hour is the try of
+  them all, and the next is an hour after it.
   New keys for its Sprites are tried at once if any thread waits (`wakeWaiting`).
 
 ## Tidying while it's asleep
@@ -656,10 +660,12 @@ fly.io isn't kept, whichever way it goes.
 
 One that failed isn't tried again until it's asked for, and Settings says why it
 failed. What it made is deleted, now and in an hourly look (`cloudHost:tidy`) that also
-removes the old disk when its 14 days are up. That look also deletes any other disk with
-one of our names in the app, by Fly's id for it, that no machine has and that isn't an old
-one being kept, once it has seen it spare twice an hour apart: a disk whose making was
-asked for twice can be listed long after. A lost answer or a crash at any step is picked up
+removes the old disk when its 14 days are up. That look also deletes any other disk a move
+made, by Fly's id for it, that no machine has and that isn't an old one being kept, once it
+has seen it spare twice an hour apart: a disk whose making was asked for twice can be listed
+long after. Fly gives a copy you make by hand the same name, so a name is never enough: a
+move's are those Fly says were made while one was going (`moves` on the row). A Cloud that
+never moved deletes none. A lost answer or a crash at any step is picked up
 by the state's timer, which looks at what's on Fly first.
 
 **Its threads' Sprites stay where they are.** They aren't on Cloud's machine, and the list

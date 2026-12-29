@@ -70,10 +70,10 @@ export const unheardPart = {
     return { text: e.text, images: e.images ?? [] };
   },
 
-  // The next message, with what wasn't heard in front of it.
+  // The next message, with what wasn't heard in front of it, wherever the thread works by now.
   withUnheard(this: Runner, st: ThreadState, input: UserInput): UserInput {
     const { rec, rt } = st;
-    if (!rec.unheard?.length || !this.inSprite(rec) || this.commandPlan(st, input.text)) return input;
+    if (!rec.unheard?.length || this.commandPlan(st, input.text)) return input;
     const missed: { text: string; images: ImageRef[] }[] = [];
     const brought: UnheardMessage[] = [];
     for (const u of rec.unheard) {
@@ -104,7 +104,7 @@ export const unheardPart = {
     const said = missed.map((m) => `${m.text}${m.images.length ? `\n[with ${m.images.length === 1 ? 'a picture' : `${m.images.length} pictures`}, after any of this message's own]` : ''}`);
     return {
       ...input,
-      text: `[Threadbear] Your Sprite was out of reach, so ${missed.length === 1 ? 'this earlier message' : 'these earlier messages'} may not have got to you. If you did get ${missed.length === 1 ? 'it' : 'any of them'}, don't act on it twice:\n\n${said.join('\n\n')}\n\n[Threadbear] And now:\n\n${input.text}`,
+      text: `[Threadbear] ${this.inSprite(rec) ? 'Your Sprite was' : 'Sprites were'} out of reach, so ${missed.length === 1 ? 'this earlier message' : 'these earlier messages'} may not have got to you. If you did get ${missed.length === 1 ? 'it' : 'any of them'}, don't act on it twice:\n\n${said.join('\n\n')}\n\n[Threadbear] And now:\n\n${input.text}`,
       images: [...input.images, ...missed.flatMap((m) => m.images)],
     };
   },

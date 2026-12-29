@@ -12,7 +12,7 @@ import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
 import { ceilingMode, higherMode, LOWERED_SINCE, raises } from '../access.ts';
 import { poolLoginNote } from '../place-notes.ts';
-import { SPRITE_CLAUDE_ONLY, SPRITE_ONE_THREAD } from '../cloud-sprites.ts';
+import { noneOn, SPRITE_CLAUDE_ONLY, SPRITE_ONE_THREAD } from '../cloud-sprites.ts';
 import { poolAccounts, standInFor } from '../pools.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import type { SendOptions, ThreadState } from '../runner.ts';
 import { checkImages, checkVideos, oneLine, titleFrom, userMessage } from './messages.ts';
 import type { PhoneVideoInput } from '../media.ts';
-import { effortTitle, explicitModelKind, modelRow, modelTitle, ModelListsPending, nativeModelProvider } from './models.ts';
+import { effortTitle, explicitModelKind, modelRow, modelTitle, ModelListsPending, nativeModelProvider, worksInSprite } from './models.ts';
 import { newRuntime } from './runtime.ts';
 import { providerInfo, providerName } from '../providers.ts';
 import { cutSafely } from '../safe-cut.ts';
@@ -377,7 +377,7 @@ export const newThreadsPart = {
     const spare = this.claimSpare(warm?.id);
     const { rec, account, poolId, notes, loginNote, lost, beside } = draft;
     try {
-      if (beside) this.sprites!.startBeside(beside, rec.id);
+      if (beside) this.sprites!.startBeside(beside, rec.id, worksInSprite(account) ? undefined : noneOn(account));
       this.store.create(rec);
     } catch (e) {
       spare?.session.kill();
@@ -448,7 +448,7 @@ export const newThreadsPart = {
     const scheduleFallback = Boolean(params.origin === 'schedule' && params.poolId && params.model && params.modelFallback === true && !accountId);
     const allowFallback = Boolean(model && !accountId && !strictModel);
     if (accountId === undefined && (params.poolId !== undefined || !peekRunnerJson(this.cfg.home).defaults?.keepAccount)) {
-      const picked = this.pickForNew({ poolId: params.poolId, cwd, model, modelFallback: allowFallback, scheduleFallback, provider: params.provider, onlyProvider: params.onlyProvider, probed });
+      const picked = this[this.sprites?.holds(cwd) ? 'pickBeside' : 'pickForNew']({ poolId: params.poolId, cwd, model, modelFallback: allowFallback, scheduleFallback, provider: params.provider, onlyProvider: params.onlyProvider, probed });
       if (picked) {
         ({ poolId, accountId } = picked);
         usesFallback = picked.useDefaultModel === true;
@@ -480,7 +480,6 @@ export const newThreadsPart = {
     if (model && account.models === undefined && account.provider !== 'claude' && account.provider !== 'codex') throw new ModelListsPending([account]);
     // (A copy that went with an archived thread's is made again for its first turn.)
     if (!isDirectory(cwd) && !this.ownCopies?.copyAt(cwd)?.gone) throw new RpcError(ErrorCode.badParams, `Folder not found: ${cwd}`);
-    if (account.provider !== 'claude' && this.sprites?.holds(cwd)) throw new RpcError(ErrorCode.badParams, SPRITE_CLAUDE_ONLY);
     // A folder the old sandbox experiment shut threads in (config.ts).
     const retired = this.retiredSandbox(cwd);
     if (retired) throw new RpcError(ErrorCode.badParams, retired);
@@ -493,7 +492,7 @@ export const newThreadsPart = {
       if (!own) throw new RpcError(ErrorCode.badParams, SPRITE_ONE_THREAD);
       beside = cwd;
       cwd = own;
-    }
+    } else if (account.provider !== 'claude' && this.sprites?.holds(cwd)) throw new RpcError(ErrorCode.badParams, SPRITE_CLAUDE_ONLY);
     const permissionMode = params.permissionMode ?? this.cfg.defaults.permissionMode ?? 'full';
     const rec: ThreadRecord = {
       id,

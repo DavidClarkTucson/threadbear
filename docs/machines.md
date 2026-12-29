@@ -610,6 +610,7 @@ that put it here.
   removing --> failed : GONE (server) [1. neverCameUp] / gone
   removing --> removed : GONE (server) [2. settled] / removed
   removing --> removing : GONE (server) [3. mayMakeSprites] / goneOnce
+  removing --> removing : APP_GONE (server) [appWasThere] / appHasGone
   removing --> removing : SPRITES_REFUSED (server) / spritesRefused
   removing --> removing : REFUSED (server) / refused
   removing --> removing : RETRY at retryAt / removeAgain
@@ -698,6 +699,7 @@ From `removing`:
 - `GONE (server)` [1. neverCameUp] → `failed`. Nothing is left on Fly. What went wrong is kept for the owner.
 - `GONE (server)` [2. settled] → `removed`. Nothing is left on Fly, and the row goes in this step.
 - `GONE (server)` [3. mayMakeSprites] stays put. Nothing is left, but a Sprite that was being made as its machine went may not be listed yet: they are looked for again a few minutes later.
+- `APP_GONE (server)` [appWasThere] stays put. Fly says the app has gone, whatever comes of its Sprites. Its key isn't used again, as it can stop working then.
 - `SPRITES_REFUSED (server)` stays put. Its machine, disk and app have gone, but its Sprites can't be deleted with the key for them: the owner is asked to delete those on fly.io. It goes on being tried.
 - `REFUSED (server)` stays put. Fly turned the app's key down: the owner is asked to delete the app on fly.io. Its Sprites are deleted all the same. It goes on being tried.
 - `RETRY at retryAt` stays put. Fly is asked again.

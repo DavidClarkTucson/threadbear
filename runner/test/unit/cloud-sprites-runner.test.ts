@@ -94,7 +94,7 @@ async function cloudRunner({ claudePath = '/nonexistent/claude' } = {}) {
   };
   const say = (text: string, images: never[] = []) => turn(() => runner.send(s.id, text, images));
   const login = (id: string) => accounts.get(id)!;
-  return { ...s, h, runner, login, folders, events, replies, done, until, turn, start, say, later, account, clones: () => clones };
+  return { ...s, h, runner, login, folders, events, replies, done, until, turn, start, say, later, account, accounts, clones: () => clones };
 }
 
 test('a thread works in its Sprite: its files, its login and nothing of this machine', { skip }, async () => {
@@ -350,11 +350,35 @@ test('with no Sprites to be had, a new thread starts on this machine and says so
   assert.equal(s.runner.inSprite({ cwd: r.cwd }), false);
 });
 
-test('only Claude works in one', { skip }, async () => {
-  const s = await cloudRunner();
-  await s.start('say hi');
-  const codex = s.runner.safeAccounts().find((a) => a.provider === 'codex')!;
-  assert.throws(() => s.runner.create({ text: 'x', cwd: path.join(s.top, 'web'), accountId: codex.id }), /only Claude threads/);
+// A new thread in the first one's folder that ends up on Cloud's own machine.
+async function sharing(s: Awaited<ReturnType<typeof cloudRunner>>, o: { accountId?: string; model?: string; provider?: 'codex' }) {
+  const { thread } = s.runner.create({ text: 'x', cwd: path.join(s.top, 'web'), ...o });
+  const said = () => JSON.stringify(s.runner.events(thread.id).events);
+  await until(() => said().includes("started on Cloud's own machine"));
+  const { cwd, accountId } = s.runner.get(thread.id);
+  assert.ok(!s.own.holds(cwd) && fs.existsSync(path.join(cwd, 'one')));
+  assert.deepEqual([s.sprites.boxes.size, s.own.has(thread.id)], [1, false]);
+  return { id: thread.id, said, cwd, accountId };
+}
+
+test("a new thread on a login that can't work in a Sprite shares Cloud's machine and says why, and one that can is picked first", { skip }, async () => {
+  const s = await cloudRunner({ claudePath: process.execPath });
+  s.push('two', 'feature');
+  await s.start('run git fetch -q && git checkout -q feature');
+  const codex = await sharing(s, { accountId: s.runner.safeAccounts().find((a) => a.provider === 'codex')!.id });
+  assert.match(codex.said(), /Only Claude works in a Sprite/);
+  assert.ok(fs.existsSync(path.join(codex.cwd, 'two')), 'on the same branch');
+  const { base } = s.accounts;
+  s.accounts.base = base.map((a) => (a.id === 'claude-main' ? { ...a, yearToken: undefined } : a));
+  assert.match((await sharing(s, { accountId: 'claude-main' })).said(), /me@example\.com has no year-long token on Cloud/);
+  // Nobody said which, or only which model.
+  for (const o of [{}, { model: 'opus' }, { poolId: 'both' }]) {
+    const { thread } = s.runner.create({ text: 'run pwd', cwd: path.join(s.top, 'web'), ...o });
+    assert.deepEqual([s.runner.get(thread.id).accountId, s.own.owner(thread.cwd)], ['claude-second', thread.id], JSON.stringify(o));
+  }
+  // None that can has room, or it's another's that was asked for.
+  s.accounts.base = base.map((a) => (a.provider === 'claude' ? { ...a, yearToken: undefined } : a));
+  assert.equal(s.runner.get(s.runner.create({ text: 'x', cwd: s.top }).thread.id).provider, 'claude');
 });
 
 // Its Sprite goes out of reach in the middle of a turn, and comes back.
@@ -539,6 +563,33 @@ test("a follow-up shares Cloud's machine when no Sprite can be made, and waits w
   await until(() => /has run out, so this started on Cloud's own machine/.test(JSON.stringify(shared.events())));
   assert.ok(!s.own.holds(shared.cwd()) && fs.existsSync(path.join(shared.cwd(), 'one')));
   assert.equal(s.own.has(shared.id), false);
+});
+
+test("a follow-up's first message goes with what's sent once it shares Cloud's machine instead, and its new folder is saved before its place in a Sprite is dropped", { skip }, async () => {
+  const at = tmpDir();
+  const claudePath = path.join(at, 'claude.mjs');
+  fs.copyFileSync(path.join(import.meta.dirname, '../helpers/fake-cloud-claude.mjs'), claudePath);
+  fs.chmodSync(claudePath, 0o755);
+  fs.writeFileSync(path.join(at, 'says'), 'answer');
+  const s = await cloudRunner({ claudePath });
+  await s.start('say hi');
+  s.key.answer = () => Promise.reject(Object.assign(new Error('no'), { data: { kind: 'conflict' } }));
+  s.key.clock.advance(61_000);
+  const next = await followUp(s, 'paint the shed');
+  await next.replied();
+  assert.match(JSON.stringify(next.events()), /couldn't reach your backend for its Sprites key/);
+  const saved: boolean[] = [];
+  const forgo = s.own.forgo.bind(s.own);
+  s.own.forgo = (id) => (saved.push(s.own.holds((JSON.parse(fs.readFileSync(path.join(s.runner.store.threadDir(id), 'thread.json'), 'utf8')) as { cwd: string }).cwd)), forgo(id));
+  s.key.answer = async () => ({ token: s.sprites.token, prefix: FAKE_PREFIX, expiresAt: s.key.clock.now() });
+  s.key.clock.advance(61_000);
+  const seen = () => (fs.existsSync(path.join(at, 'seen')) ? fs.readFileSync(path.join(at, 'seen'), 'utf8') : '');
+  for (let i = 0; i < 200 && !seen(); i++) await s.later();
+  assert.ok(!s.own.holds(next.cwd()));
+  assert.match(seen(), /paint the shed/);
+  assert.doesNotMatch(seen(), /Your Sprite was out of reach/, 'it has none');
+  assert.deepEqual([saved, s.own.has(next.id)], [[false], false]);
+  await until(() => s.runner.get(next.id).status === 'idle');
 });
 
 test('a council is refused in one, in words', { skip }, async () => {

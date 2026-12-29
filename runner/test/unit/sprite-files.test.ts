@@ -30,7 +30,7 @@ function setup() {
   fs.writeFileSync(path.join(media, 'own.html'), PAGE);
   fs.symlinkSync(path.join(cloud, 'private.png'), path.join(media, 'link.png'));
   fs.symlinkSync(cloud, path.join(media, 'folder'));
-  h.runner.sprites = { holds: () => true, owner: () => thread.id, looseEnds: async () => [], gitHubRepo: () => undefined, reachable: async () => true, has: () => true, place: () => undefined, host: () => assert.fail('not started'), beside: () => undefined, startBeside: () => {} };
+  h.runner.sprites = { holds: () => true, owner: () => thread.id, looseEnds: async () => [], gitHubRepo: () => undefined, reachable: async () => true, has: () => true, place: () => undefined, host: () => assert.fail('not started'), beside: () => undefined, startBeside: () => {}, goesHere: () => false, forgo: () => {} };
   // Every way to name one of this machine's.
   const theirs = (name: string) => [path.join(cloud, name), `file://${path.join(cloud, name)}`, path.join(media, '..', '..', '..', path.relative(path.resolve(media, '../../..'), path.join(cloud, name))), path.join(media, 'folder', name)];
   const session = h.adapter.sessions.at(-1)!;

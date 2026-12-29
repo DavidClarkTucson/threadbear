@@ -16,20 +16,17 @@ import type { Account } from '../protocol.ts';
 import { refusalHoldMs } from '../sign-in-state.ts';
 import type { ThreadRecord } from '../store.ts';
 import { CARRY_ON_MOVED, CARRY_ON_NOT_OUT, CARRY_ON_SIGNED_OUT } from './carry-on.ts';
-import { exhaustedModelWindow, modelLoginOk, viewForModel } from './models.ts';
+import { exhaustedModelWindow, modelLoginOk, viewForModel, worksInSprite } from './models.ts';
 import { claudeModelLimit } from './pools.ts';
-
-/** Whether a thread in a Sprite can run on it: a Claude login with a year-long token, all that a Sprite is given of one. */
-export const worksInSprite = (a: Account): boolean => a.provider === 'claude' && a.yearToken !== undefined;
 
 // A login is tried once in this long on each model, whoever asks, so a
 // hostile Sprite that says it's out over and over spends next to nothing.
 const TRY_AGAIN_MS = 10 * 60_000;
 
 export const spriteLoginsPart = {
-  // Those of these logins a thread can run on where it works.
+  // Those of these logins a thread can run on where it works, or will.
   loginsFor(this: Runner, rec: ThreadRecord, accounts: Account[]): Account[] {
-    return this.inSprite(rec) ? accounts.filter(worksInSprite) : accounts;
+    return this.inSprite(rec) && !this.sprites?.goesHere(rec.cwd) ? accounts.filter(worksInSprite) : accounts;
   },
 
   // A turn in a Sprite failed as its Claude said the login it's on is out of
