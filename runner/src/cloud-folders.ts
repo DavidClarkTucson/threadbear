@@ -15,7 +15,7 @@ import { realpath } from './worktrees.ts';
 import { ASKED, CopyList, defaultBranch, fetchFrom, folderId, inside, isCopy, isThere, makeCopy, programIn, whyKept, whyKeptHere, type Copy } from './cloud-copies.ts';
 import type { Account } from './protocol.ts';
 import type { Repo } from './clone-repo.ts';
-import type { CloudSprites } from './cloud-sprites.ts';
+import type { CloudSprites, Restored } from './cloud-sprites.ts';
 import { readYearToken } from './year-token.ts';
 
 export type Prepared =
@@ -56,7 +56,7 @@ export type CloudFoldersDeps = {
   // Where Linux lists what's running.
   proc?: string;
   // A machine of the thread's own to work in, rather than a copy here (cloud-sprites.ts).
-  sprites?: Pick<CloudSprites, 'make' | 'holds' | 'copyAt' | 'restore' | 'leave' | 'sweep' | 'busy'>;
+  sprites?: Pick<CloudSprites, 'make' | 'holds' | 'copyAt' | 'restore' | 'forgo' | 'leave' | 'sweep' | 'busy'>;
 };
 
 // An answer goes back well inside the main Mac's wait for one.
@@ -91,6 +91,8 @@ function within(top: string, subfolder: string): string | undefined {
   const at = path.join(realpath(up), path.relative(up, asked));
   return inside(at, top) ? at : undefined;
 }
+
+const signIn = (origin: string) => `This thread's copy of ${repoName(origin)} can't be made until Cloud is signed in to GitHub. Start a new thread there for that repo, which asks you to.`;
 
 // Its own folder, and not a link someone put in its place, which could lead anywhere.
 const isReal = (dir: string) => folderId(dir) !== undefined && realpath(dir) === dir;
@@ -224,14 +226,27 @@ export class CloudFolders {
   }
 
   /** A folder in a copy that has gone, made again as origin has it now: where, on which branch, and where in it its thread works (`dir`, unless that's not a folder in it any more). Throws when it can't be. */
-  async restore(dir: string): Promise<{ dir: string; cwd: string; branch?: string; lost?: true } | undefined> {
-    if (this.deps.sprites?.holds(dir)) return this.deps.sprites.restore(dir);
+  async restore(dir: string): Promise<Restored | undefined> {
+    const { sprites } = this.deps;
+    if (sprites?.holds(dir)) {
+      const back = await sprites.restore(dir);
+      if (!back || !('repo' in back)) return back;
+      // A new thread that can't have a Sprite: a copy here, as `own` gives one.
+      const { id, repo, no } = back;
+      const folder = await this.inTurn(() => this.copyFor(id, repo));
+      if (!('top' in folder)) throw new Error('failed' in folder ? folder.failed : signIn(repo.origin));
+      sprites.forgo(id);
+      const at = within(folder.top, repo.subfolder);
+      const there = at !== undefined && fs.statSync(at, { throwIfNoEntry: false })?.isDirectory();
+      const note = [no, folder.note].filter(Boolean).join(' ');
+      return { dir: folder.top, cwd: there ? at : folder.top, first: true, ...(note ? { note } : {}) };
+    }
     return this.inTurn(async () => {
       const found = this.copies.holding(dir);
       if (!found || found.there || this.putBack(found.threadId)) return undefined;
       const { threadId, copy } = found;
       const base = await this.base({ origin: copy.origin, subfolder: '', baseBranch: copy.branch });
-      if (!('top' in base)) throw new Error('failed' in base ? base.failed : `This thread's copy of ${repoName(copy.origin)} can't be made again until Cloud is signed in to GitHub. Start a new thread there for that repo, which asks you to.`);
+      if (!('top' in base)) throw new Error('failed' in base ? base.failed : signIn(copy.origin));
       // What the thread pushed may not be in what's here.
       if (base.note) throw new Error(`Cloud couldn't fetch ${repoName(copy.origin)}, so this thread's copy of it can't be made again yet. Send your message again in a moment.`);
       const { left, ...again } = copy;

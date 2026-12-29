@@ -123,6 +123,7 @@ import { applyShared, LoginSharer, mergedList, openShared, type SharedLogin } fr
 import { CloudArrivals } from './cloud-arrivals.ts';
 import { CloudFolders, type Prepared } from './cloud-folders.ts';
 import { CloudSprites } from './cloud-sprites.ts';
+import { isInside } from './patches.ts';
 import { SpritesClient } from './sprites-api.ts';
 import { spritesAccess } from './sprites-key.ts';
 import { GitHubSignIn, type GitHubState } from './github-sign-in.ts';
@@ -1353,7 +1354,8 @@ async function main(): Promise<void> {
     claudeVersion: () => runner.cliList?.()?.find((c) => c.provider === 'claude')?.installedVersion,
     claudeDir: cfg.claudeMainDir,
     answers: () => runner.secrets.dirs(),
-    uses: (dir, except) => runner.folderUse(dir, except),
+    // (A schedule that starts threads there needs it known which repo that was.)
+    uses: (dir, except) => runner.folderUse(dir, except) ?? (scheduler.list().some((s) => s.cwd && isInside(path.resolve(expandHome(s.cwd)), dir)) ? 'away' : undefined),
     thread: threadHere,
     machine: cloudMachineId,
   }) : undefined;

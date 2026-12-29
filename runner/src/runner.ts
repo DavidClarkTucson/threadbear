@@ -1893,7 +1893,7 @@ export class Runner {
   ownCopies?: Pick<CloudFolders, 'copyAt' | 'restore' | 'leave'>;
   // And the Sprites of their own some work in (cloud-sprites.ts). A folder in
   // one is empty here, and a thread in one never starts a CLI here.
-  sprites?: Pick<CloudSprites, 'holds' | 'host' | 'place' | 'looseEnds' | 'gitHubRepo' | 'reachable' | 'owner' | 'has'>;
+  sprites?: Pick<CloudSprites, 'holds' | 'host' | 'place' | 'looseEnds' | 'gitHubRepo' | 'reachable' | 'owner' | 'has' | 'beside' | 'startBeside'>;
   // Threads deleted there whose copy hasn't been looked at yet: whether the
   // CLI has let go, and where each went (delete's `movedTo`).
   deletedInCopy = new Map<ThreadState, { stopped: boolean; movedTo?: string }>();

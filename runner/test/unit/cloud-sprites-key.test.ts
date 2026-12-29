@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { FAKE_PREFIX } from '../helpers/fake-sprites.ts';
 import { closeSprites, DAY, git, makeCloud, REPO } from '../helpers/sprite-cloud.ts';
 import { AWAY } from '../../src/cloud-starts.ts';
-import { CloudSprites } from '../../src/cloud-sprites.ts';
+import { CloudSprites, type Restored } from '../../src/cloud-sprites.ts';
 import { spritesPrefix } from '../../src/sprites-mint.ts';
 import { fitsName, SpritesError } from '../../src/sprites-api.ts';
 
@@ -143,7 +143,7 @@ test('on an older disk, a thread that had none by its list comes back to what it
   const own = old(s, 'gone');
   await own.sweep();
   assert.equal(await own.reachable(s.top), true);
-  assert.equal((await own.restore(s.top))?.branch, 'since');
+  assert.equal(((await own.restore(s.top)) as Restored).branch, 'since');
   assert.equal(fs.existsSync(s.there('mine')), true);
   // One it was in the middle of making, too, though getting it ready goes wrong.
   const again = old(s, 'making');

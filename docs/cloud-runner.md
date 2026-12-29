@@ -106,7 +106,8 @@ These work in `~/work/<repo>` itself, as every thread did before:
   ([thread-worktrees.md](thread-worktrees.md)), which is made from there.
 
 A thread started on Cloud any other way (its sub-threads, one from the phone)
-works in the folder it's given, which can be another thread's copy.
+works in the folder it's given, which can be another thread's copy. Given a folder in
+another thread's Sprite, it gets [a Sprite of its own](#a-sprite-for-each-thread).
 
 When a thread is archived or deleted its copy goes, to leave room on the
 disk, once nothing of it is still running and origin itself has been asked what
@@ -162,6 +163,13 @@ Otherwise, or if Fly won't make one, it gets [a copy](#a-copy-for-each-thread)
 as before, and one that couldn't be made says so under its first message. Codex
 threads always do.
 
+A thread started in the folder of one in a Sprite gets its own too, for the same repo
+and part of it: a follow-up from the done card, a button, a schedule, another thread's
+sub-thread, or one started there from the Mac or phone. It's on the branch the first one
+is on, as origin has it, or the one that thread started from. Its first turn makes it, and
+says so. If that can't be, the turn gets a copy, as above. A council, or a reviewer from
+another lab, can't work in a Sprite, so neither starts in one.
+
 **Nothing of Threadbear runs in a Sprite.** The runner stays on Cloud's machine
 and starts the thread's Claude in there, where it would start one here
 ([sprite-process.ts](../runner/src/sprite-process.ts)). Threadbear's own tools and
@@ -178,8 +186,8 @@ it never got there. When nothing says whether it ran, the thread says so.
 **One thread to a Sprite, and one Claude at a time.** Before a Claude starts, whatever
 one that was cut off left is stopped, things it started with `sudo` too. Before one starts
 on another login, or since Cloud moved to another machine, so is whatever the last login's left, a dev server too. Another thread can't
-work in its folder, as the first one's login can be read there: starting one there, or
-moving one in, is refused in words. A thread in a Sprite can't start others yet, and
+work in its folder, as the first one's login can be read there: one started there gets
+its own, and moving one in is refused in words. A thread in a Sprite can't start others yet, and
 isn't given an automatic code review, whose reviewer would need the same folder.
 
 [cloud-sprites.ts](../runner/src/cloud-sprites.ts) holds each one's life, and

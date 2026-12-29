@@ -375,8 +375,9 @@ export const newThreadsPart = {
       throw e;
     }
     const spare = this.claimSpare(warm?.id);
-    const { rec, account, poolId, notes, loginNote, lost } = draft;
+    const { rec, account, poolId, notes, loginNote, lost, beside } = draft;
     try {
+      if (beside) this.sprites!.startBeside(beside, rec.id);
       this.store.create(rec);
     } catch (e) {
       spare?.session.kill();
@@ -421,12 +422,12 @@ export const newThreadsPart = {
     detached?: boolean;
     id?: string;
     fromMac?: FromMac;
-  }, ids?: { id: string; sessionId: string }, probed?: ReadonlySet<string>): { rec: ThreadRecord; account: Account; poolId?: string; notes: string[]; loginNote?: string; lost?: string } {
+  }, ids?: { id: string; sessionId: string }, probed?: ReadonlySet<string>): { rec: ThreadRecord; account: Account; poolId?: string; notes: string[]; loginNote?: string; lost?: string; beside?: string } {
     if (params.id !== undefined && (!params.fromMac || this.threads.has(params.id))) throw new RpcError(ErrorCode.badParams, 'Only the main Mac names the id of a new thread.');
     // New threads belong on the new release.
     if (this.draining) throw new RpcError(ErrorCode.busy, 'This runner is handing over to a new one; start the thread there.');
     // A blank folder means the default, not the runner's own folder.
-    const cwd = path.resolve(expandHome(params.cwd?.trim() ? params.cwd.trim() : this.cfg.defaults.cwd));
+    let cwd = path.resolve(expandHome(params.cwd?.trim() ? params.cwd.trim() : this.cfg.defaults.cwd));
     // An accountId pins the thread to that login. Otherwise a pool picks
     // the login (docs/protocol/settings.md, "Pools"), except on a dev runner whose
     // keepAccount pins new threads to its own account.
@@ -485,7 +486,14 @@ export const newThreadsPart = {
     if (retired) throw new RpcError(ErrorCode.badParams, retired);
     const now = this.isoNow();
     const id = params.id ?? ids?.id ?? crypto.randomUUID();
-    if (this.sprites?.holds(cwd) && this.sprites.owner(cwd) !== id) throw new RpcError(ErrorCode.badParams, SPRITE_ONE_THREAD);
+    // Another thread's Sprite: this one gets one of its own, for the same repo.
+    let beside: string | undefined;
+    if (this.sprites?.holds(cwd) && this.sprites.owner(cwd) !== id) {
+      const own = this.sprites.beside(cwd, id);
+      if (!own) throw new RpcError(ErrorCode.badParams, SPRITE_ONE_THREAD);
+      beside = cwd;
+      cwd = own;
+    }
     const permissionMode = params.permissionMode ?? this.cfg.defaults.permissionMode ?? 'full';
     const rec: ThreadRecord = {
       id,
@@ -549,7 +557,7 @@ export const newThreadsPart = {
       // Only means something for a thread another thread started.
       if (params.detached && startedBy.kind === 'thread' && startedBy.threadId) rec.detached = true;
     }
-    return { rec, account, ...(poolId ? { poolId } : {}), notes: checked.notes, loginNote, ...(lost ? { lost } : {}) };
+    return { rec, account, ...(poolId ? { poolId } : {}), notes: checked.notes, loginNote, ...(lost ? { lost } : {}), ...(beside ? { beside } : {}) };
   },
 
   // An account whose CLI this runner can't drive (a Codex login found

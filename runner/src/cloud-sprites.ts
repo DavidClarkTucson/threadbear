@@ -49,6 +49,9 @@ type SpriteRecord = {
   // or is about to be told to, and nothing starts there. `gone`: made again if
   // its thread comes back.
   state: 'making' | 'ready' | 'removing' | 'gone';
+  // Not made yet, and for a thread started in the folder of the one with this
+  // id: it starts where that one is.
+  beside?: string;
   // What its thread was told of how it starts.
   note?: string;
   // When its thread last asked for it, or it was last looked at to go.
@@ -64,6 +67,9 @@ type SpriteRecord = {
   // The machine and login its last Claude ran on, by id. None while another's first is on its way.
   login?: string;
 };
+
+/** What a thread's folder is once made: where, where in it the thread works, and on which branch. `first`: it had none before. */
+export type Restored = { dir: string; cwd: string; branch?: string; lost?: true; first?: true; note?: string };
 
 export type CloudSpritesDeps = {
   client: Pick<SpritesClient, 'prefix' | 'create' | 'get' | 'destroy' | 'list' | 'run' | 'put' | 'socket' | 'kill'>;
@@ -121,6 +127,9 @@ const MAX_SHARED_FILES = 2_000;
 const MAX_SECRET = 1024 * 1024;
 // git asks this for GitHub's token, which is only in the environment.
 const GITHUB_HELPER = '!f() { [ "$1" = get ] && printf "username=x-access-token\\npassword=%s\\n" "$GH_TOKEN"; }; f';
+
+// There's none yet, or no more: its thread's next turn makes it.
+const unmade = (r: SpriteRecord) => r.state === 'gone' || r.beside !== undefined;
 
 const onGitHub = (origin: string) => /^https:\/\/github\.com\//i.test(origin);
 
@@ -257,16 +266,32 @@ export class CloudSprites {
   /** The Sprite's checkout a folder is in, and whether it has gone. */
   copyAt(dir: string): { dir: string; base: string; gone: boolean } | undefined {
     const found = this.holding(dir);
-    return found && { dir: found.rec.dir, base: found.rec.dir, gone: found.rec.state === 'gone' || found.rec.state === 'removing' };
+    return found && { dir: found.rec.dir, base: found.rec.dir, gone: unmade(found.rec) || found.rec.state === 'removing' };
+  }
+
+  /**
+   * Where a new thread started in another's folder works instead: the same part
+   * of the repo, in a Sprite of its own. By its path alone: nothing is made.
+   */
+  beside(dir: string, id: string): string | undefined {
+    const found = this.holding(dir);
+    return found && UUID.test(id) && !this.has(id) ? path.join(this.root, id, path.relative(path.join(this.root, found.id), path.resolve(dir))) : undefined;
+  }
+
+  /** That thread is there: its first turn makes the Sprite (restore). */
+  startBeside(dir: string, id: string): void {
+    const { id: other, rec } = this.holding(dir)!;
+    this.set(id, { name: rec.name.slice(0, -36) + id, dir: path.join(this.root, id, path.basename(rec.dir)), origin: rec.origin, branch: rec.branch, state: 'gone', beside: other, at: this.deps.now() });
   }
 
   /**
    * A Sprite for a new thread: its folder, or why there's none, for it to
    * start on Cloud's own machine instead (undefined when there's no key at
    * all, which isn't worth saying). Throws when it can't be told whether there
-   * is, so that it waits. Asked again, it's the same one.
+   * is, so that it waits. Asked again, it's the same one. `other`: the branch
+   * to start on when origin hasn't the repo's.
    */
-  async make(id: string, repo: Repo): Promise<{ top: string; note?: string } | { no: string } | undefined> {
+  async make(id: string, repo: Repo, other?: string): Promise<{ top: string; note?: string } | { no: string } | undefined> {
     if (!UUID.test(id) || !/^https:\/\/[^\s@]+$/i.test(repo.origin)) return undefined;
     let prefix: string | undefined;
     try {
@@ -293,21 +318,21 @@ export class CloudSprites {
       if (had?.state === 'ready') return { no: "This thread's Sprite has something else in it, so this started on Cloud's own machine." };
       const base = path.basename(repo.origin.replace(/\.git\/?$/i, '').replace(/\/+$/, '')).replace(/[^\w.-]/g, '').replace(/^[.-]+/, '') || 'repo';
       // Known before it's there, so none is ever left that nothing clears up.
-      const rec: SpriteRecord = { name: `${prefix}${id}`, dir: path.join(this.root, id, base), origin: repo.origin, branch: repo.baseBranch, state: 'making', at: this.deps.now() };
+      const rec: SpriteRecord = { name: `${prefix}${id}`, dir: path.join(this.root, id, base), origin: repo.origin, branch: repo.baseBranch, state: 'making', ...(had?.beside ? { beside: had.beside } : {}), at: this.deps.now() };
       this.set(id, rec);
       let made = false;
       try {
         made = await this.deps.client.create(rec.name);
-        const { on, sub } = await this.setUp(rec, [repo.baseBranch], repo.subfolder);
+        const { on, sub } = await this.setUp(rec, [repo.baseBranch, ...(other ? [other] : [])], repo.subfolder);
         const note = on === repo.baseBranch ? undefined : `${repo.baseBranch} isn't on origin, so this started ${on ? `on ${on}` : 'with no files'}.`;
         this.mark(rec.dir, sub ? repo.subfolder : '');
-        this.set(id, { ...rec, state: 'ready', ...(note ? { note } : {}), at: this.deps.now() });
+        this.set(id, { ...rec, state: 'ready', beside: undefined, ...(note ? { note } : {}), at: this.deps.now() });
         return { top: rec.dir, ...(note ? { note } : {}) };
       } catch (e) {
         this.deps.log.warn('could not make a Sprite for a thread', { threadId: id, error: String(e) });
         // Just made, so there's nothing in it but what setting up put there. One
         // that was there before is looked into first (look).
-        if (made || (await this.hasGone(rec.name).catch(() => false))) await this.destroy(id, rec).catch((e2: unknown) => this.deps.log.warn('could not remove a Sprite that came to nothing', { threadId: id, error: String(e2) }));
+        if (made || (await this.hasGone(rec.name).catch(() => false))) await this.destroy(id, rec, rec.beside !== undefined).catch((e2: unknown) => this.deps.log.warn('could not remove a Sprite that came to nothing', { threadId: id, error: String(e2) }));
         return { no: noneFor(e) };
       }
     });
@@ -629,6 +654,8 @@ export class CloudSprites {
     const { id, rec } = found;
     const { client } = this.deps;
     try {
+      // (Without one, its turn starts it on Cloud's own machine: only a key it can't tell of is worth the wait.)
+      if (rec.beside !== undefined) return await client.prefix().then(() => true, (e: unknown) => e instanceof SpritesError && e.code === 'keyExpired');
       // (Made with nothing in it yet: the turn sees to that.)
       if (rec.state === 'gone') await this.inTurn(id, async () => (this.all()[id]?.state === 'gone' ? client.create(rec.name) : undefined));
       else if (rec.state === 'removing') await client.get(rec.name);
@@ -641,11 +668,39 @@ export class CloudSprites {
     return this.all()[id]?.state === 'gone' && this.reachable(dir);
   }
 
-  /** One that has gone, made again as origin has its repo now. Throws, in words, when it can't be yet. */
-  async restore(dir: string): Promise<{ dir: string; cwd: string; branch?: string; lost?: true } | undefined> {
+  // The branch a Sprite's checkout is on, or was as it went.
+  private async branchOf(rec: SpriteRecord): Promise<{ left?: string }> {
+    if (rec.state !== 'ready' || !rec.dir) return rec.left ? { left: rec.left } : {};
+    const r = await this.bash(rec, 'git -C "$1" symbolic-ref --quiet --short HEAD', [rec.dir], { plain: true, timeoutMs: 20_000 }).catch(() => undefined);
+    return this.branch(rec, 'left', r?.stdout.toString('utf8').trim());
+  }
+
+  // The first one of a thread started in another's folder, on the branch that one is on.
+  private async first(id: string, rec: SpriteRecord, dir: string): Promise<Restored | { no?: string; id: string; repo: Repo }> {
+    // Whether there's a key can't be told: it waits.
+    await this.deps.client.prefix().catch((e: unknown) => {
+      if (!(e instanceof SpritesError)) throw spriteTrouble(new SpritesError('keyUnknown'));
+    });
+    const other = this.all()[rec.beside!];
+    const on = (other && (await this.branchOf(other)).left) ?? rec.branch;
+    const repo: Repo = { origin: rec.origin, baseBranch: on, subfolder: path.relative(rec.dir, path.resolve(dir)) };
+    const made = await this.make(id, repo, rec.branch);
+    if (!made || !('top' in made)) return { id, repo, ...made };
+    return { dir: made.top, cwd: fs.existsSync(dir) ? dir : made.top, first: true, ...(made.note ? { note: made.note } : { branch: on }) };
+  }
+
+  /** Its thread works on Cloud's own machine instead. */
+  forgo(id: string): void {
+    const rec = this.all()[id];
+    if (rec?.beside !== undefined) this.forget(id, rec);
+  }
+
+  /** One that has gone, made again as origin has its repo now. Throws, in words, when it can't be yet. A new thread's that can't be had: why, if that's worth saying, and what it was for. */
+  async restore(dir: string): Promise<Restored | { no?: string; id: string; repo: Repo } | undefined> {
     const found = this.holding(dir);
     if (!found) return undefined;
     const { id } = found;
+    if (found.rec.beside !== undefined) return this.first(id, found.rec, dir);
     this.asked(id);
     return this.inTurn(id, async () => {
       let rec = this.all()[id];
@@ -737,7 +792,7 @@ export class CloudSprites {
     // Nothing of it is wanted, as far as this list knows: its thread went, or it
     // was never ready. One there all the same is looked into.
     if (rec.state === 'gone' || rec.state === 'making') {
-      if (rec.state === 'gone' ? thread || used : now - rec.at < LOOK_AGAIN_MS) return;
+      if (unmade(rec) ? thread || used : now - rec.at < LOOK_AGAIN_MS) return;
       if (await this.hasGone(rec.name)) this.forget(id, rec);
       else this.found(id, rec.name);
       return;
@@ -750,7 +805,7 @@ export class CloudSprites {
     // (One that was going as this runner stopped is looked into like the rest.)
     if (now - rec.leaving < LEAVE_MS || (rec.at > rec.leaving && now - rec.at < LOOK_AGAIN_MS)) return;
     const asks = this.asks.get(id);
-    const left = rec.dir ? await this.bash(rec, 'git -C "$1" symbolic-ref --quiet --short HEAD', [rec.dir], { plain: true }).then((r) => r.stdout.toString('utf8').trim(), () => '') : '';
+    const left = await this.branchOf(rec);
     const why = await this.whyKept(id, rec);
     // From here to the mark that it's going, nothing is waited for, so nothing
     // can start in it, and nothing does once it's marked.
@@ -761,7 +816,7 @@ export class CloudSprites {
       this.deps.log.info("kept a thread's Sprite", { threadId: id, sprite: rec.name, why });
       return;
     }
-    const going: SpriteRecord = { ...rec, state: 'removing', ...this.branch(rec, 'left', left) };
+    const going: SpriteRecord = { ...rec, state: 'removing', ...left };
     this.set(id, going);
     await this.destroy(id, going, Boolean(rec.dir && (thread || used)));
     this.deps.log.info("removed a thread's Sprite", { threadId: id, sprite: rec.name });

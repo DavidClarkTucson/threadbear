@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FAKE_PREFIX } from '../helpers/fake-sprites.ts';
 import { closeSprites, DAY, GH, git, makeCloud, REPO } from '../helpers/sprite-cloud.ts';
-import { CloudSprites } from '../../src/cloud-sprites.ts';
+import { CloudSprites, type Restored } from '../../src/cloud-sprites.ts';
 import { SpritesClient } from '../../src/sprites-api.ts';
 import { SessionNetworkError } from '../../src/adapters/types.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -241,7 +241,7 @@ test('one asked for while it is looked into, or as it goes, does not go from und
   };
   await t.own.sweep();
   assert.ok(refused instanceof SessionNetworkError);
-  assert.equal((await back)?.dir, t.top);
+  assert.equal(((await back) as Restored).dir, t.top);
   assert.equal(t.sprites.boxes.size, 1);
   assert.equal(t.list()[t.id]!.state, 'ready');
 });
@@ -319,7 +319,7 @@ test('one that has gone is only worth a try once another can be made, and one th
   await assert.rejects(s.own.restore(s.top), (e) => e instanceof SessionNetworkError && /tried again by itself/.test(e.message));
   fs.renameSync(`${s.bare}-away`, s.bare);
   assert.equal(await s.own.reachable(s.top), true);
-  assert.equal((await s.own.restore(s.top))?.lost, true);
+  assert.equal(((await s.own.restore(s.top)) as Restored).lost, true);
 });
 
 test('only its own thread works in one', { skip }, async () => {

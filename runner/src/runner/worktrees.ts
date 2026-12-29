@@ -192,7 +192,18 @@ export const worktreesPart = {
       rec.cwdAt = rec.updatedAt = this.isoNow();
       this.tellActivity({ kind: 'moved', threadId: rec.id, from, to: rec.cwd });
     }
-    const lost = 'lost' in back ? "Your Sprite wasn't on Fly any more, so you've been given a new one. Whatever wasn't on origin is lost, and so is everything you installed" : undefined;
+    if (back.first) {
+      // A new thread's first, started in another's Sprite.
+      const fresh = this.sprites?.holds(back.dir);
+      if (!fresh && this.mayWantWorktree(rec.cwd)) rec.worktreePending = true;
+      const on = back.branch ? `, on ${back.branch} as origin has it now` : '';
+      const text = [fresh ? `Made this thread a Sprite of its own${on}.` : '', back.note, "What the thread it came from hasn't pushed isn't in it."].filter(Boolean).join(' ');
+      this.emit(st, { type: 'system.note', text }, turnId);
+      rec.agentNotice = movedNotice(rec.agentNotice, `[Threadbear] You're in ${rec.cwd}, a fresh checkout of the repo${on}. The thread this was started from works in a Sprite of its own, so its folder isn't here, nor anything it hasn't pushed.`);
+      this.markDirty(st);
+      return;
+    }
+    const lost = back.lost ? "Your Sprite wasn't on Fly any more, so you've been given a new one. Whatever wasn't on origin is lost, and so is everything you installed" : undefined;
     const on = back.branch ? `, on ${back.branch} as origin has it now` : '';
     this.emit(st, { type: 'system.note', text: this.sprites?.holds(back.dir) ? `Made this thread a new Sprite${on}.` : `Made this thread's copy of the repo again at ${back.dir}${on}.` }, turnId);
     rec.agentNotice = movedNotice(rec.agentNotice, lost ? `[Threadbear] ${lost}. You're in ${rec.cwd}${on}.` : `[Threadbear] Your ${this.sprites?.holds(back.dir) ? 'Sprite' : 'copy of the repo'} was removed while this thread was archived, and has just been made again at ${back.dir}${on}. Everything committed was on origin first. Files git ignores (installed dependencies, builds, local settings) are gone, so set up again what you need. You're in ${rec.cwd}.`);

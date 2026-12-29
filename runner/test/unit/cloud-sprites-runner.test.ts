@@ -450,9 +450,79 @@ test('one that can not be made again yet is a wait too, and what was asked is ke
 test('no other thread works in its folder, whatever login or way in', { skip }, async () => {
   const s = await cloudRunner();
   await s.start('say hi');
-  assert.throws(() => s.runner.create({ text: 'x', cwd: path.join(s.top, 'web') }), /only that thread can work there/);
   const other = s.runner.create({ text: 'x', cwd: tmpDir() }).thread;
   assert.throws(() => s.runner.update({ threadId: other.id, cwd: s.top }), /only that thread can work there/);
+  assert.throws(() => s.runner.create({ id: s.id.replace(/^./, (c) => (c === 'a' ? 'b' : 'a')), fromMac: { messageId: 'n' }, text: 'x', cwd: s.deps.root }), /only that thread can work there|Folder not found/);
+});
+
+// One of its done card's follow-ups, started in a new thread.
+async function followUp(s: Awaited<ReturnType<typeof cloudRunner>>, text: string) {
+  const { rec } = s.runner.mustGet(s.id);
+  rec.needs = { seq: rec.lastSeq, needs: 'nothing', next: [text] };
+  const { thread } = await s.runner.startFollowUp({ threadId: s.id, index: 0, text });
+  const events = () => s.runner.events(thread.id).events as { type: string; text?: string }[];
+  const replied = () => until(() => events().some((e) => e.type === 'turn.completed'));
+  return { id: thread.id, events, replied, cwd: () => s.runner.get(thread.id).cwd, reply: () => events().filter((e) => e.type === 'assistant.text').at(-1)?.text };
+}
+
+test('a follow-up started in a new thread has a Sprite of its own, on the same repo and branch', { skip }, async () => {
+  const s = await cloudRunner();
+  s.push('two', 'feature');
+  await s.start('run git fetch -q && git checkout -q feature; echo mine > mine');
+  const next = await followUp(s, 'run pwd; ls; git branch --show-current');
+  assert.notEqual(next.id, s.id);
+  await next.replied();
+  const web = path.join(s.deps.root, next.id, 'app/web');
+  assert.equal(next.cwd(), web);
+  assert.equal(next.reply(), `${s.sprites.at(FAKE_PREFIX + next.id, web)}\none\ntwo\nfeature`);
+  assert.equal(s.sprites.boxes.size, 2);
+  assert.match(JSON.stringify(next.events()), /Made this thread a Sprite of its own, on feature as origin has it now\. What the thread it came from hasn't pushed isn't in it/);
+  assert.equal(JSON.stringify(next.events()).includes('while this thread was archived'), false);
+  assert.equal(await s.say('run ls'), 'mine\none\ntwo', 'the first is as it was');
+  // As is any other way to start one there.
+  const plain = s.runner.create({ text: 'run pwd', cwd: path.join(s.top, 'web') }).thread;
+  assert.equal(plain.cwd, path.join(s.deps.root, plain.id, 'app/web'));
+});
+
+test('one whose branch is only in the first Sprite starts on what that started from, and says so', { skip }, async () => {
+  const s = await cloudRunner();
+  await s.start('run git checkout -q -b mine');
+  const next = await followUp(s, 'run git branch --show-current');
+  await next.replied();
+  assert.equal(next.reply(), 'main');
+  assert.match(JSON.stringify(next.events()), /mine isn't on origin, so this started on main/);
+});
+
+test("a follow-up shares Cloud's machine when no Sprite can be made, and waits when it can't be told", { skip }, async () => {
+  const s = await cloudRunner({ claudePath: process.execPath });
+  await s.start('say hi');
+  const { answer } = s.key;
+  s.key.answer = () => Promise.reject(Object.assign(new Error('no'), { data: { kind: 'conflict' } }));
+  s.key.clock.advance(61_000);
+  const waits = await followUp(s, 'run ls');
+  await waits.replied();
+  assert.equal(s.own.owner(waits.cwd()), waits.id);
+  assert.match(JSON.stringify(waits.events()), /couldn't reach your backend for its Sprites key/);
+  s.key.answer = answer;
+  s.key.clock.advance(61_000);
+  for (let i = 0; i < 200 && !waits.reply(); i++) await s.later();
+  assert.equal(waits.reply(), 'one');
+  s.key.answer = async () => ({ token: s.sprites.token, prefix: FAKE_PREFIX, expiresAt: s.key.clock.now() });
+  s.key.clock.advance(61_000);
+  const shared = await followUp(s, 'go on');
+  await until(() => /has run out, so this started on Cloud's own machine/.test(JSON.stringify(shared.events())));
+  assert.ok(!s.own.holds(shared.cwd()) && fs.existsSync(path.join(shared.cwd(), 'one')));
+  assert.equal(s.own.has(shared.id), false);
+});
+
+test('a council is refused in one, in words', { skip }, async () => {
+  const s = await cloudRunner();
+  const settings = path.join(s.h.home, 'runner.json');
+  fs.writeFileSync(settings, JSON.stringify({ ...JSON.parse(fs.existsSync(settings) ? fs.readFileSync(settings, 'utf8') : '{}'), experiments: { council: true } }));
+  await s.start('say hi');
+  await s.turn(() => s.runner.send(s.id, '/council is this right?'));
+  assert.match(JSON.stringify(s.events().slice(-4)), /works in its own Sprite, so it can't start a council/);
+  assert.equal(s.runner.list(['inbox']).length, 1);
 });
 
 test('what it signs in with is in no error, and in no page it shows', { skip }, async () => {
