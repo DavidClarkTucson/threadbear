@@ -607,7 +607,9 @@ runner that's this one is the usual create.
   is only watched while an app is connected, and the relay knows a thread
   only once that list has it. A thread quiet for half an hour is looked at
   every five minutes, its row only: its message rows are read again once
-  the row's `lastActivityAt` moves, or six hours on. The turns (rows' `turn`) after the last one passed
+  the row's `lastActivityAt` moves, or once a quarter as long again as
+  it has been quiet has passed (six hours at most), as a reply can reach
+  the backend after its row. The turns (rows' `turn`) after the last one passed
   on, in order, each go to the starter, the newest only once it isn't
   running and a second look finds the same reply (the row can say the
   turn ended before its last reply reaches the backend). If one of the

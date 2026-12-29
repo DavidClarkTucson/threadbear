@@ -36,6 +36,7 @@ function fake(dir = tmpDir('far-reports')) {
     now: START,
     rowReads: 0,
     messageReads: 0,
+    holdRows: undefined as Promise<void> | undefined,
     failDeliver: false,
     page: 200,
     pagesRead: 0,
@@ -51,7 +52,9 @@ function fake(dir = tmpDir('far-reports')) {
       // The newest page has no notes, as the backend's (relay.ts, notes).
       rows: async () => {
         s.messageReads++;
-        return s.rows.filter((r) => r.role !== 'note');
+        const rows = s.rows.filter((r) => r.role !== 'note');
+        await s.holdRows;
+        return rows;
       },
       rowsAfter: async (_id, after) => {
         s.pagesRead++;
@@ -314,15 +317,15 @@ test('kept across a restart, waits for a starter not here yet, and a quiet threa
   assert.deepEqual(fr.watching(), []);
 });
 
-test("a quiet thread's messages are read again only when something happened there, or hours on", async () => {
+test("a quiet thread's messages are read again only when something happened there, or now and then", async () => {
   const f = fake();
   let fr = f.make();
-  fr.add({ threadId: 'fa01', runnerName: 'Cloud', starter: 'starter1', by: 'full' });
+  fr.add({ threadId: 'fa01', runnerId: 'cloud', runnerName: 'Cloud', starter: 'starter1', by: 'full' });
   f.set('idle', '2026-11-20T10:00:00Z', turn(1, ['Done.']));
   await f.tick(fr);
   await f.tick(fr);
   assert.equal(f.sent.length, 1);
-  await f.tick(fr, 31 * MIN);
+  await f.tick(fr, 24 * 60 * MIN);
   const read = f.s.messageReads;
   const looked = f.s.rowReads;
   for (let i = 0; i < 12; i++) await f.tick(fr, 5 * MIN);
@@ -333,30 +336,73 @@ test("a quiet thread's messages are read again only when something happened ther
   await f.tick(fr, 5 * MIN);
   assert.equal(f.s.messageReads, read);
   // A new turn there is passed on as before.
-  f.set('idle', '2026-11-20T11:40:00Z', [...f.s.rows, ...turn(2, ['More.'])]);
+  f.set('idle', '2026-11-21T11:40:00Z', [...f.s.rows, ...turn(2, ['More.'])]);
   await f.tick(fr, 5 * MIN);
   await f.tick(fr);
   assert.equal(f.sent.length, 2);
   assert.match(f.sent[1]!.text, /More\.$/);
-  // One that started and is still running is read on every look.
-  await f.tick(fr, 31 * MIN);
+  // Moved to another runner, which can send up what the first hadn't.
+  await f.tick(fr, 24 * 60 * MIN);
   await f.tick(fr, 5 * MIN);
-  const quiet = f.s.messageReads;
-  f.set('running', '2026-11-20T12:30:00Z', f.s.rows);
+  const settled = f.s.messageReads;
+  f.s.row = { ...f.s.row!, runnerId: 'bruce' } as typeof f.s.row;
   await f.tick(fr, 5 * MIN);
+  assert.equal(f.s.messageReads, settled + 1);
+});
+
+test('a reply that reaches the backend after its row, which stays as it was, is still passed on', async () => {
+  const f = fake();
+  const fr = f.make();
+  fr.add({ threadId: 'fa01', runnerName: 'Cloud', starter: 'starter1', by: 'full' });
+  // Quiet 40 minutes when it comes: found within a quarter of that and a look.
+  f.set('idle', '2026-11-20T10:00:00Z', []);
   await f.tick(fr);
-  assert.equal(f.s.messageReads, quiet + 2);
-  // Its reply reached the backend hours late, with nothing else to say so.
-  f.set('idle', '2026-11-20T12:31:00Z', f.s.rows);
-  await f.tick(fr);
   await f.tick(fr, 31 * MIN);
-  f.s.rows = [...f.s.rows, ...turn(3, ['Late.'])];
+  await f.tick(fr, 9 * MIN);
+  f.s.rows = turn(1, ['Late.']);
+  for (let i = 0; i < 3; i++) await f.tick(fr, 5 * MIN);
+  await f.tick(fr);
+  assert.equal(f.sent.length, 1);
+  // Days on, within six hours.
+  await f.tick(fr, 5 * 24 * 60 * MIN);
+  f.s.rows = [...f.s.rows, ...turn(2, ['Later.'])];
   await f.tick(fr, 5 * MIN);
-  assert.equal(f.sent.length, 2);
+  assert.equal(f.sent.length, 1);
   await f.tick(fr, 6 * 60 * MIN);
   await f.tick(fr);
+  assert.equal(f.sent.length, 2);
+  // A turn of over half an hour that ends without the row's time moving is
+  // looked at every tick from its end, not taken as long quiet.
+  f.set('running', '2026-11-27T10:00:00Z', f.s.rows);
+  for (let i = 0; i < 9; i++) await f.tick(fr, 5 * MIN);
+  f.set('idle', '2026-11-27T10:00:00Z', f.s.rows);
+  await f.tick(fr);
+  f.s.rows = [...f.s.rows, ...turn(3, ['Long.'])];
+  await f.tick(fr);
+  await f.tick(fr);
   assert.equal(f.sent.length, 3);
-  assert.match(f.sent[2]!.text, /Late\.$/);
+  assert.match(f.sent[2]!.text, /Long\.$/);
+});
+
+test("a handover's old runner, reading before a late reply came, doesn't undo the new one finding it", async () => {
+  const f = fake();
+  const old = f.make();
+  old.add({ threadId: 'fa01', runnerName: 'Cloud', starter: 'starter1', by: 'full' });
+  f.set('idle', '2026-11-20T10:00:00Z', []);
+  await f.tick(old);
+  f.s.now += 24 * 60 * MIN;
+  let go = () => {};
+  f.s.holdRows = new Promise<void>((r) => (go = r));
+  const late = old.tick();
+  await new Promise((r) => setImmediate(r));
+  f.s.holdRows = undefined;
+  f.s.rows = turn(1, ['Late.']);
+  const next = f.make();
+  await next.tick();
+  go();
+  await late;
+  await f.tick(next);
+  assert.equal(f.sent.length, 1, 'found by the new one, and sent at its second look');
 });
 
 test("a thread already watched keeps its starter, and one gone a month is forgotten", async () => {
