@@ -18,7 +18,7 @@ Feature: A plugin that uses an account of yours
     And I pick the plugin "Issues"
     Then the plugin can do these in order:
       | Read and change things in your “Tracker” account, with a key you make at tracker.example/settings/keys. The key is sent only to api.tracker.example |
-      | Talk to this site, and send it whatever the plugin reads api.tracker.example |
+      | Talk to this site by itself, and send it whatever the plugin reads api.tracker.example |
       | Show links to tracker.example |
       | See the thread's title |
     When I pick the plugin "Worktrees"

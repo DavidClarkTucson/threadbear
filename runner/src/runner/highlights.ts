@@ -100,9 +100,9 @@ export const highlightsPart = {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
     // Opening one of these runs a command, on files this agent may have just
-    // written: below Full access that's the user's to do.
+    // written, or asks a site something as you: below Full access that's the user's to do.
     if (this.opensCommand(st, panel.id)) {
-      throw new RpcError(ErrorCode.badParams, `${panel.title} runs a command when it opens, and this thread asks before running commands. Tell the user it's there, and they can open it.`);
+      throw new RpcError(ErrorCode.badParams, `${panel.title} runs a command or asks a website something when it opens, and this thread asks before doing that. Tell the user it's there, and they can open it.`);
     }
     const request: PanelRequest = { id: crypto.randomUUID(), panel: panel.id, title: panel.title, at: this.isoNow() };
     if (ask.where) request.where = ask.where;

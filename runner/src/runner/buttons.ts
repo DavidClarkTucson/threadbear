@@ -211,7 +211,7 @@ export const buttonsPart = {
     const next: ReplyButton = { ...button, pressed: { at: this.isoNow(), threadId: st.rec.id } };
     delete next.failed;
     this.persistButton(st, next);
-    void this.showPanelButton(st, next);
+    this.showPanelButton(st, next).catch((e: unknown) => this.log.warn('could not show a panel for its button', { threadId: st.rec.id, error: String(e) }));
     return { button: structuredClone(next) };
   },
 
@@ -275,7 +275,7 @@ export const buttonsPart = {
     lastPress.set(st, (lastPress.get(st) ?? 0) + 1);
     const { panelId, title } = button.panel!;
     const there = this.appPanel(panelId);
-    const error = !there ? `${title} isn't there just now.` : this.opensCommand(st, panelId) ? `${title} runs a command when it opens, and this thread's agent asks before running commands. Open it from the right of the window.` : undefined;
+    const error = !there ? `${title} isn't there just now.` : this.opensCommand(st, panelId) ? `${title} runs a command or asks a website something when it opens, and this thread's agent asks before doing that. Open it from the right of the window.` : undefined;
     if (error) return this.persistButton(st, { ...(st.rec.buttons?.find((b) => b.id === button.id) ?? button), failed: { at: this.isoNow(), error } });
     void this.requestPanel(st, { id: crypto.randomUUID(), panel: panelId, title: there!.title, at: this.isoNow() }, PANEL_ACK_WAIT_MS);
   },

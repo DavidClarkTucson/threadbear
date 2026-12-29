@@ -4,7 +4,7 @@
 // runner's own rules and words (runner/src/plugin-sign-ins.ts), as far as the
 // app can meet them. A key is looked at and let go: nothing here keeps one.
 // With TB_MOCK_PLUGIN_APP_PANELS too, Issues has a panel in no thread as well.
-const TALK = 'Talk to this site, and send it whatever the plugin reads:';
+const TALK = 'Talk to this site by itself, and send it whatever the plugin reads:';
 const notAKey = "That doesn't look like a key: it should be one line of plain characters.";
 
 /** Both plugins' files, as pluginsDemo has the rest. */
@@ -37,6 +37,7 @@ export function signInFiles(reach, appPanels) {
   };
   if (appPanels) {
     files.issues.adds.push({ id: 'board', kind: 'panel', title: 'All issues', icon: 'checklist', detail: 'reads by itself, at most every 5 minutes, beside every thread' });
+    files.issues.reach.push(reach('appFetch', 'Talk to this site at most every 5 minutes, while “All issues” is open, signed in to your “Tracker” account, and send it whatever “All issues” reads:', 'api.tracker.example'));
     files.issues.reach.push(reach('appPanel', 'Show “All issues” on the right of every thread, and with none open'));
   }
   return files;

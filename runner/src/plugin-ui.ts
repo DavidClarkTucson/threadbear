@@ -82,7 +82,7 @@ const GAP = /[^\S\n]{20}|(?:\t *){8}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
 // The thread list's own sections, which one from a plugin can't pass for.
 const OWN_SECTIONS = new Set(['starred', 'inbox', 'running', 'hibernating', 'archived']);
 
-type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'fetch' | 'signIn' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn' | 'section' | 'sectionRun' | 'appPanel' | 'appRun';
+type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'fetch' | 'signIn' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn' | 'section' | 'sectionRun' | 'sectionFetch' | 'appPanel' | 'appRun' | 'appFetch';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
 
 type PluginRead = { script: string; cacheMs: number; live: boolean };
@@ -618,8 +618,16 @@ function reachOf(ui: PluginUi): PluginReach[] {
   if (ui.git) add('git', true, 'Read git branches, history and worktrees, and which files have changed');
   for (const f of ui.thread) add('thread', f, THREAD_FIELDS[f]!);
   for (const h of ui.links) add('links', h, 'Show links to', h);
+  const on = ui.contributions.filter((c) => !c.off);
   // Its sign-ins' too: a site you sign in to hears whatever else it reads, like any other.
-  for (const h of sitesOf(ui)) add('fetch', h, 'Talk to this site, and send it whatever the plugin reads:', h);
+  const sites = [...sitesOf(ui)];
+  // One in no project says it of itself, below. Left out here only when nothing
+  // else reads, so a panel in your projects that comes later is asked about.
+  const alone = on.filter((c) => c.read && inNoProject(c));
+  const prints = (runs: boolean) => (runs ? ', what its commands print too' : '');
+  if (!alone.length || on.some((c) => c.read && !inNoProject(c))) {
+    for (const h of sites) add('fetch', h, `Talk to this site by itself, and send it whatever the plugin reads${prints(Object.keys(ui.run).length > 0)}:`, h);
+  }
   for (const s of Object.values(ui.signIns)) {
     const asks = s.oauth && [...s.oauth.scopes, ...Object.entries(s.oauth.params ?? {}).map(([k, v]) => `${k}=${v}`)].map((x) => `“${x}”`).join(', ');
     const how = s.oauth
@@ -628,14 +636,26 @@ function reachOf(ui: PluginUi): PluginReach[] {
       : `, with a key${s.key?.getOneAt ? ` you make at ${s.key.getOneAt.slice('https://'.length).replace(/\/$/, '')}` : ' of yours'}. The key is sent only to`;
     out.set(s.reach, { key: s.reach, kind: 'signIn', text: `Read and change things in your “${quoted(s.title)}” account${how}`, code: sentTo(s).join(', ') });
   }
-  for (const c of ui.contributions) {
-    if (c.off) continue;
+  // What a section, or a panel in no project, does with nothing pressed: how
+  // often, and with which of your accounts, as a yes to a site alone says neither.
+  const talks = (c: PluginContribution, kind: 'sectionFetch' | 'appFetch', how: unknown[], when: string) => {
+    for (const h of sites) {
+      const yours = Object.values(ui.signIns).filter((s) => s.hosts.includes(h)).map((s) => s.title);
+      const as = yours.length ? `, signed in to your ${yours.map((t) => `“${quoted(t)}”`).join(' or ')} account` : '';
+      add(kind, [c.id, ...how, h, ...yours], `Talk to this site ${when}${as}, and send it whatever “${quoted(c.title)}” reads${prints(c.commands !== undefined)}:`, h);
+    }
+  };
+  for (const c of on) {
     const name = quoted(c.title);
     if (c.app) {
       add('appPanel', [c.id, c.title], `Show “${name}” on the right of every thread, and with none open`);
-      const often = c.commands && every(c.read!.cacheMs);
-      // As a section's are, below. Apart from those too: this one can be only while you have it open.
-      for (const words of Object.values(c.commands ?? {})) add('appRun', [c.id, c.read!.live, c.read!.cacheMs, ...words], `Run ${c.read!.live ? `by itself every ${often} while Threadbear is open` : `at most every ${often}, while “${name}” is open`}, in no project,`, commandLine(words));
+      if (c.read && inNoProject(c)) {
+        const how = [c.read.live, c.read.cacheMs];
+        const when = c.read.live ? `by itself every ${every(c.read.cacheMs)} while Threadbear is open` : `at most every ${every(c.read.cacheMs)}, while “${name}” is open`;
+        // As a section's are, below. Apart from those too: this one can be only while you have it open.
+        for (const words of Object.values(c.commands ?? {})) add('appRun', [c.id, ...how, ...words], `Run ${when}, in no project,`, commandLine(words));
+        talks(c, 'appFetch', how, when);
+      }
     }
     // By which button it is and what it says too, or "Deploy" could become
     // "Refresh", or two of them swap under a press already on its way.
@@ -644,7 +664,9 @@ function reachOf(ui: PluginUi): PluginReach[] {
       // never one to it running in none, nor the other way round. By its name
       // too, or “Review requests” could become your bank's.
       add('section', [c.id, c.title], `Add “${name}” to your thread list`);
-      for (const words of Object.values(c.commands ?? {})) add('sectionRun', [c.id, c.read!.cacheMs, ...words], `Run by itself every ${every(c.read!.cacheMs)} while Threadbear is open, in no project,`, commandLine(words));
+      const when = `by itself every ${every(c.read!.cacheMs)} while Threadbear is open`;
+      for (const words of Object.values(c.commands ?? {})) add('sectionRun', [c.id, c.read!.cacheMs, ...words], `Run ${when}, in no project,`, commandLine(words));
+      talks(c, 'sectionFetch', [c.read!.cacheMs], when);
     } else if (c.kind === 'afterTurn') {
       const told = c.tell === 'always' ? ', and send the agent back to work with what it says' : c.tell === 'failures' ? ', and send the agent back to work if it fails' : '';
       add('turn', [c.id, c.title, c.edited ?? [], c.tell, ...c.run!], `Run “${name}” ${afterWhat(c)}${told}:`, commandLine(c.run!));
@@ -672,25 +694,29 @@ export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[]
   return ui.reach.filter((r) => !has.has(r.key) && !lessOften(r.key, has));
 }
 
-// Whether a command in no project was allowed as it is, but at least as often: a
-// yes to every five minutes is one to every hour, and one to it running by
-// itself is one to it running while you have the panel open.
+// Whether what something in no project does was allowed as it is, but at least as
+// often: a yes to every five minutes is one to every hour, and one to it running
+// by itself is one to it running while you have the panel open. For a site, one
+// with an account of yours is one to it without.
 function lessOften(key: string, allowed: Set<string>): boolean {
-  const asks = timedRun(key);
+  const asks = timed(key);
   return asks !== undefined && [...allowed].some((k) => {
-    const had = timedRun(k);
-    return had?.of === asks.of && had.ms <= asks.ms && (had.itself || !asks.itself);
+    const had = timed(k);
+    return had?.of === asks.of && had.ms <= asks.ms && (had.itself || !asks.itself) && asks.as.every((a) => had.as.includes(a));
   });
 }
 
-function timedRun(key: string): { of: string; ms: number; itself: boolean } | undefined {
+function timed(key: string): { of: string; ms: number; itself: boolean; as: unknown[] } | undefined {
   const kind = key.slice(0, key.indexOf(':'));
-  if (kind !== 'sectionRun' && kind !== 'appRun') return undefined;
+  const app = kind === 'appRun' || kind === 'appFetch';
+  if (!app && kind !== 'sectionRun' && kind !== 'sectionFetch') return undefined;
   try {
     const [id, ...said] = JSON.parse(key.slice(kind.length + 1)) as unknown[];
-    const itself = kind === 'sectionRun' || said.shift();
-    const [ms, ...words] = said;
-    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= MINUTE ? { of: JSON.stringify([kind, id, ...words]), ms, itself } : undefined;
+    const itself = !app || said.shift();
+    const [ms, ...rest] = said;
+    // Every word of a command is what it runs. After a site come the accounts it's asked with.
+    const as = kind.endsWith('Fetch') ? rest.splice(1) : [];
+    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= MINUTE ? { of: JSON.stringify([kind, id, ...rest]), ms, itself, as } : undefined;
   } catch {
     return undefined;
   }

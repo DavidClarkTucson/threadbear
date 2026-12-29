@@ -464,7 +464,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   live is also read by itself, at most every 20 seconds, for threads in your
   inbox. It can also have the runner ask a site on that list for something
   (`runner/src/plugin-fetch.ts`): https only, never this computer or your network,
-  no cookies, and only the hosts you allowed, redirects included.
+  no cookies, and only the hosts you allowed, redirects included. For a section, or a panel in no
+  project, the list says how often it asks and as which account of yours.
   A plugin's section in the thread list (`runner/src/plugin-sections.ts`) is read by
   itself too, as often as you allowed (once a minute at most), but only while a
   Threadbear window is showing your threads and the section isn't hidden. Its commands

@@ -31,7 +31,7 @@ pub const FULL_ACCESS: &str = "Full access. It can do anything you can do on thi
 /// heading in the list, and the line under it.
 pub const OLD_PATCHES: &str = "Old patches";
 pub const OLD_PATCHES_LINE: &str =
-    "Threadbear doesn't run these any more. A plugin can do the same.";
+    "Threadbear doesn't run these any more. Plugins do their job, except a worktree's setup or check: that goes in .threadbear/worktree.json.";
 
 /// A plugin that doesn't say what it looks like.
 const PLAIN_ICON: &str = "shippingbox";
@@ -195,6 +195,10 @@ pub enum ReachKind {
     Git,
     Thread,
     Links,
+    /// A site a section asks by itself, how often, and what it's sent.
+    SectionFetch,
+    /// One a panel in no thread and no project asks.
+    AppFetch,
     /// A site it asks by itself, and sends what it's read.
     Fetch,
     /// An account of yours it uses.
@@ -229,6 +233,8 @@ impl Reach {
             "thread" => ReachKind::Thread,
             "links" => ReachKind::Links,
             "fetch" => ReachKind::Fetch,
+            "sectionFetch" => ReachKind::SectionFetch,
+            "appFetch" => ReachKind::AppFetch,
             "signIn" => ReachKind::SignIn,
             "prompt" => ReachKind::Prompt,
             "open" => ReachKind::Open,
@@ -284,7 +290,11 @@ impl Reach {
                 ReachKind::Links => "link",
                 ReachKind::Prompt => "paperplane",
                 ReachKind::SignIn => "person.crop.circle",
-                ReachKind::Fetch | ReachKind::Open | ReachKind::Page => "globe",
+                ReachKind::SectionFetch
+                | ReachKind::AppFetch
+                | ReachKind::Fetch
+                | ReachKind::Open
+                | ReachKind::Page => "globe",
                 ReachKind::Other => "exclamationmark.triangle",
             }),
             text: if text.is_empty() {
@@ -1491,14 +1501,15 @@ fn by_risk<'a>(reach: impl IntoIterator<Item = &'a Reach>, new: bool) -> Vec<Lin
         ReachKind::Turn => 3,
         ReachKind::Press => 4,
         ReachKind::SignIn => 5,
-        ReachKind::Fetch => 6,
-        ReachKind::Prompt => 7,
-        ReachKind::Page => 8,
-        ReachKind::Open => 9,
-        ReachKind::Links => 10,
-        ReachKind::Git => 11,
-        ReachKind::Thread => 12,
-        ReachKind::Section | ReachKind::AppPanel => 13,
+        ReachKind::SectionFetch | ReachKind::AppFetch => 6,
+        ReachKind::Fetch => 7,
+        ReachKind::Prompt => 8,
+        ReachKind::Page => 9,
+        ReachKind::Open => 10,
+        ReachKind::Links => 11,
+        ReachKind::Git => 12,
+        ReachKind::Thread => 13,
+        ReachKind::Section | ReachKind::AppPanel => 14,
     });
     of.into_iter().map(|r| r.shown(new)).collect()
 }
@@ -1571,7 +1582,12 @@ fn limits(reach: &[Reach]) -> ((&'static str, &'static str), Vec<&'static str>) 
     if has(&[ReachKind::SignIn]) {
         notes.push("You sign in after it's on, and Threadbear keeps the sign-in: the plugin never sees it.");
     }
-    let asks_sites = has(&[ReachKind::Fetch, ReachKind::SignIn]);
+    let asks_sites = has(&[
+        ReachKind::SectionFetch,
+        ReachKind::AppFetch,
+        ReachKind::Fetch,
+        ReachKind::SignIn,
+    ]);
     // Its git questions name files, though never what's in them.
     let words = if has(&[ReachKind::Other]) {
         (
@@ -2962,6 +2978,28 @@ mod tests {
             sheet.sections[0].lines[0].code.as_deref(),
             Some("gh status")
         );
+    }
+
+    #[test]
+    fn a_site_it_asks_by_itself_says_how_often() {
+        let says = "Talk to this site by itself every 5 minutes while Threadbear is open, and send it whatever “Reviews” reads:";
+        let base = json!({ "reach": [
+            reach("links", "Show links to", Some("github.com")),
+            reach("fetch", "Talk to this site by itself, and send it whatever the plugin reads:", Some("a.example")),
+            reach("sectionFetch", says, Some("api.example")),
+        ] });
+        let sheet = detail(&reviews(base)).sheet.unwrap();
+        let lines = &sheet.sections[0].lines;
+        assert_eq!(lines[0].text, says.trim_end_matches(':'));
+        let codes: Vec<_> = lines.iter().filter_map(|l| l.code.as_deref()).collect();
+        assert_eq!(codes, ["api.example", "a.example", "github.com"]);
+        assert_eq!(lines[0].icon, Some("globe"));
+        // It isn't one to say goes nowhere online.
+        for kind in ["sectionFetch", "appFetch"] {
+            let one = json!({ "reach": [reach(kind, says, Some("api.example"))] });
+            let cannot = detail(&reviews(one)).sheet.unwrap().cannot.unwrap();
+            assert!(cannot.contains("go anywhere else online"), "{cannot}");
+        }
     }
 
     #[test]

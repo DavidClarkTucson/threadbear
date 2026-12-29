@@ -523,6 +523,7 @@ async function main(): Promise<void> {
     account: (id) => pluginSections?.account(id) ?? 0,
     appPanels: () => pluginAppPanels?.list() ?? [],
     handedOver: () => draining,
+    wasOff: () => (peekRunnerJson(cfg.home).experiments as Record<string, unknown> | undefined)?.plugins !== true,
     // Made just below; asked for only once there's a list to say anything.
     directory: {
       blocked: (files, ownerId) => pluginDirectory?.blocked(files, ownerId),
@@ -1119,8 +1120,13 @@ async function main(): Promise<void> {
   setInterval(() => {
     try {
       if (!draining && rpcServer?.appConnected()) pluginAppPanels?.look();
+      // Switched off, or signed out of, on the runner that took over.
+      if (draining) {
+        agentPlugins.follow();
+        pluginSignIns?.follow();
+      }
     } catch (e) {
-      log.warn('could not look at the panels that are in no thread', { error: String(e) });
+      log.warn('could not look at the plugins', { error: String(e) });
     }
   }, 5_000).unref();
   const ensureVaultImported = () => {

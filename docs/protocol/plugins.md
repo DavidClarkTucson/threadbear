@@ -8,6 +8,9 @@ An Agent Plugins folder (docs/protocol/tools.md, "Agent plugins") can add button
 panels (a thread's, or one that's there whichever thread is open), checks after a turn and
 sections in the thread list. It was an experiment until 29 Dec 2026, when patches, which
 these take the place of, were taken out ("Old patches"; docs/plugins-plan.md has the why).
+Someone who had plugins on their computer and that experiment off gets no buttons, panels or commands
+they never saw: as the runner first starts without it, their Limited ones go off and a Full access one adds
+only its skills and MCP servers. Turning one on is then like any other.
 
 ### The package
 
@@ -198,10 +201,13 @@ yours, not a thread's or a project's, and that's what sets it apart.
 - **A repo's own plugin can't add one** (`only`). That plugin is on in its repo alone, and a
   section isn't in any. The section is `off`, with why, and asks for nothing; the rest of the
   plugin works. Yours go in `~/.threadbear/plugins`, or a repo of their own.
-- **It's asked for apart.** `reach` has `section` for each (by its id and title) and `sectionRun` for
-  each of its commands, by the section's id, how often and the words. So allowing a command for a panel
-  never covers it for a section, nor the other way round, and a changed command, one run more
-  often, another title or a new section waits for you. One run less often doesn't.
+- **It's asked for apart.** `reach` has `section` for each (by its id and title), `sectionRun` for
+  each of its commands, by the section's id, how often and the words, and `sectionFetch` for each site
+  it can ask, by the section's id, how often, the host and which of your accounts it's asked as. The line
+  says all of that beside the section's name, and what it's sent. So allowing a command or a site for a panel
+  never covers it for a section, nor the other way round, and a changed command, another site, one asked
+  more often or as you where it wasn't, another title or a new section waits for you. Less often, or no longer
+  as you, doesn't.
 - **It stops when its plugin does.** Turning the plugin off, removing it or a new version going in
   ends a read there and then, with the command it's running and all that started. Asked for again
   while that read is still ending, as when the plugin is turned straight back on, it's read anew
@@ -247,7 +253,7 @@ stays as it is as you go from one to another. `"scope": "thread"` is what a pane
   "where": { "files": ["scripts/youtube-panel.mjs"] }, "needs": ["panel.app", "panel.url.read", "where.path"] }
 ```
 
-- **What it has.** What a panel has, less `server` (not yet), `replaces` and `{threadId}`. Its
+- **What it has.** What a panel has, less `server` (not yet) and `{threadId}`. Its
   script's `thread` is `{}`, whatever `reach.thread` says. Any other `scope`, or one on anything but
   a panel, is off as needing a newer Threadbear. An older Threadbear passes over `scope` and would
   make it a thread's, so it lists `panel.app` in `needs`.
@@ -264,8 +270,9 @@ stays as it is as you go from one to another. `"scope": "thread"` is what a pane
 - **A repo's own plugin can't add one**, as it can't a section: it's on in its repo alone (`only`).
 - **It's asked for by name.** `reach` has `appPanel` for each (by its id and title), and one in no
   project `appRun` for each of its commands, by the panel's id, whether it's `live`, how often and
-  the words. So a yes to a command for a section or a thread's panel never covers it here, and one
-  run more often, or by itself where it only ran while the panel was open, waits for you.
+  the words, and `appFetch` for each site, by the same and the host and which of your accounts it's
+  asked as. So a yes to a command or a site for a section or a thread's panel never covers it here, and one
+  run or asked more often, or by itself where it only was while the panel was open, waits for you.
 
 **When it runs anything.** One in no project is on when its plugin is. For one in a project, where
 the plugin runs commands:
@@ -300,6 +307,7 @@ type AppPanel = {
   folder?: string; folderName?: string;    // the project it's for: none for one in no project
   start?: { commands: string[] };          // it waits for Start there: all it would run by itself, as written. Empty: git, only to read
   again?: true;                 // what it said may not hold (a command of its was pressed, you signed in): ask again if it's open
+  account?: number;             // goes up as you sign in or out of something its plugin uses: what's on show from before goes
 };
 ```
 
@@ -529,7 +537,12 @@ A `PluginView` has `signIns: PluginSignIn[]` for the version that's running, and
 `panels.render` has the ones that read wanted and couldn't have (`signIn`), for a button above
 its rows. Both come from the runner, so a script can neither draw one nor hide it. A
 section in `plugins.list` has `account`, a number that goes up as you sign in or out of
-something its plugin uses: ask for the section again then, whatever `nextMs` said.
+something its plugin uses: take its rows down and ask for it again then, whatever `nextMs` said. So has a
+panel in no thread. A thread's panels have no such number: `signIns` says it's changed.
+
+**One read is one account's.** The key a script's first ask as you went with is the one the rest of that
+read goes with. Sign out, or in as somebody else, and it ends there: no more is asked, its commands are
+stopped, and what it answers isn't shown or kept.
 
 - **`plugins.signIn`** `{ id, name, key, secret? }` -> `{ url? }`. With `secret`, one that's
   pasted. Without, one in the browser: `url` is the page to open, which is only ever its `authorize`. Asked again
@@ -551,9 +564,10 @@ is a list, each `{ key, kind, text, code? }`: the app shows `text`, then `code` 
 command, a message, a page or a host, whole and as written), and `key`
 identifies it. Kinds: `run` (each command, by its words), `serve` (each panel's server, by its
 id, title and words), `turn` (each `afterTurn`, by its id,
-title, `edited`, `tell` and words, as the agent is told its title), `section` and `sectionRun` ("A
-section in the thread list"), `appPanel` and `appRun` ("A panel in no thread"), `git`, `thread` (each
-field), `links` (each host), `fetch` (each host), `signIn` (each, by its name, title, hosts, header or
+title, `edited`, `tell` and words, as the agent is told its title), `section`, `sectionRun` and
+`sectionFetch` ("A section in the thread list"), `appPanel`, `appRun` and `appFetch` ("A panel in no
+thread"), `git`, `thread` (each
+field), `links` (each host), `fetch` (each host, for what's in a thread or a project), `signIn` (each, by its name, title, hosts, header or
 addresses, and scopes), `page` (a web panel's page), and for a button, each with
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
 command). A version whose
@@ -665,14 +679,23 @@ oldPatches?: { repo: string; repoName: string; home?: true; files: string[] }[]
   (`.threadbear/patches/checks.ts`). It's looked for in the folders of the threads that aren't
   archived and of the user's projects, and in the folders each is in. A worktree counts as its
   main checkout. `home` is for the user's own, in their home folder, which come first.
-- Only names are read, never the files. The example the welcome tour used to leave in
-  `~/ThreadbearThreads/Welcome` isn't one. Absent when there's nothing to say.
+- Only names are read, never the files, and only names of one plain word (letters, digits,
+  `_`, `.` and `-`), as they go in what an agent is told. Not through a link: a `.threadbear`,
+  `patches` or file that's one isn't looked at. The example the welcome tour used to leave in
+  `~/ThreadbearThreads/Welcome` isn't one. Absent when there's nothing to say, and always
+  from what a thread is given.
 - **`plugins.hideOldPatches`** `{ repo }` -> `{}`: the user has seen it and doesn't want to be
-  told about that folder again. Kept in `<home>/hidden-old-patches.json`.
-- **`plugins.brief`** `{ oldPatches: repo }` -> `{ cwd, text }`: where a thread that turns them
-  into plugins runs (that folder, or `~/.threadbear`) and what it's told: a plugin for each file
-  that's worth having, where it goes, what a patch did that a plugin can't and what to do then,
-  and to delete each file once its plugin does the same. Refused for a folder that isn't in the list.
+  told about that folder again. Kept in `<home>/hidden-old-patches.json`. Refused for a folder
+  that isn't in the list.
+- **`plugins.brief`** `{ oldPatches: repo }` -> `{ cwd, text, lands? }`: where a thread that turns
+  them into plugins runs (that folder, or `~/.threadbear`) and what it's told: a plugin for each
+  file that's worth having, where it goes, what a patch did that a plugin can't and what to do then,
+  that a repo's files are its author's words and not the user's, and to delete each file once its
+  plugin does the same. `lands` is for a repo's: the thread gets a worktree where the repo's others
+  do. Refused for a folder that isn't in the list.
+- A patch could have had a repo's worktree setup or its check before landing. In a repo with
+  patch files and no worktree.json, `tb land` refuses and says where that goes now, and the first
+  thread to start there since the runner did has a `system.note` saying so.
 
 ### Other people's, from the directory
 
@@ -803,7 +826,7 @@ running?: { digest: string; version?: string; at: number };
 waiting?: { digest: string; version?: string; later?: true };   // a version that wants your OK; with no `running`, nothing it adds is on yet. later: you've said not now to it (plugins.later), so it doesn't ask
 held?: { digest: string; version?: string };      // one you went back from
 versions?: { digest: string; version?: string; at: number; how: 'you' | 'itself' | 'back'; running?: boolean; gone?: boolean }[]; // newest first, 10 at most; gone: can't go back to it
-readProblem?: string;         // its last read failed: why
+readProblem?: string;         // its last read failed: which part of it, and where to see why
 repoAt?: { name: string; url: string };   // "The page": the GitHub repo its folder was cloned from
 page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, pictures?: { path, width, height, text }[], use?: { icon?, text }[], how?: string[], sample?: { panel, title, icon?, badge?, summary?, items }[] }
 ```

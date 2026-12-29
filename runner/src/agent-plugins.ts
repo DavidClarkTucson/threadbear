@@ -1219,7 +1219,8 @@ export function wrapStdioWithCwd(server: Extract<RunnerMcpServer, { kind: 'stdio
   };
 }
 
-type StoredFile = { plugins: StoredPlugin[] };
+// `everyone`: kept by a Threadbear where plugins add to the app for everyone, not only with the experiment on.
+type StoredFile = { plugins: StoredPlugin[]; everyone?: true };
 type ManagedLinksFile = { links: string[] };
 
 export type AgentPluginsDeps = {
@@ -1242,6 +1243,8 @@ export type AgentPluginsDeps = {
   appPanels?: () => AppPanel[];
   /** A newer runner has taken over: what's saved is that one's to change, so no version goes in by itself here. */
   handedOver?: () => boolean;
+  /** Whether what plugins add was off here while that was an experiment (until 29 Dec 2026): asked once. */
+  wasOff?: () => boolean;
   /** What the directory says of plugins that came from it (plugin-directory.ts). */
   directory?: {
     /** Why a version is blocked, by what names it there or by whose it is. */
@@ -1367,6 +1370,7 @@ export class AgentPluginsStore {
   private stored: StoredPlugin[];
   // It's there and couldn't be read, so what's yours isn't known.
   private lost = false;
+  private everyone = true;
   // What the disk has of it, to go back to.
   private saved: string;
   private cache = new Map<string, LoadedPlugin>();
@@ -1391,7 +1395,16 @@ export class AgentPluginsStore {
     this.kept = [this.snapshotRoot, path.join(deps.dataDir, 'plugin-downloads')];
     this.stored = this.readStore();
     for (const entry of this.stored) this.forgetPicks(entry);
+    const before = this.everyone;
+    if (!before && deps.wasOff?.()) this.stayOff();
     this.saved = JSON.stringify(this.stored);
+    if (!before) {
+      try {
+        this.writeStore();
+      } catch (e) {
+        deps.log.warn("agent-plugins: couldn't save that plugins are for everyone now", { error: (e as Error).message });
+      }
+    }
     this.refreshCache();
     this.pruneSnapshots();
   }
@@ -1505,6 +1518,7 @@ export class AgentPluginsStore {
       this.lost = fs.existsSync(this.storePath);
       return [];
     }
+    this.everyone = raw.everyone === true;
     return raw.plugins.filter(
       (p): p is StoredPlugin =>
         isPlainObject(p) &&
@@ -1522,12 +1536,37 @@ export class AgentPluginsStore {
     const text = JSON.stringify(this.stored);
     try {
       fs.mkdirSync(this.deps.dataDir, { recursive: true });
-      atomicWriteFileSync(this.storePath, `${JSON.stringify({ plugins: this.stored }, null, 2)}\n`);
+      atomicWriteFileSync(this.storePath, `${JSON.stringify({ everyone: true, plugins: this.stored } satisfies StoredFile, null, 2)}\n`);
     } catch (e) {
       this.stored = JSON.parse(this.saved) as StoredPlugin[];
       throw e;
     }
     this.saved = text;
+  }
+
+  // With the experiment off nothing a plugin adds showed or ran, whatever its own
+  // switch said, so taking the experiment out mustn't be what starts it. One with
+  // skills or servers keeps those, and waits for you to allow the rest.
+  private stayOff(): void {
+    for (const entry of this.stored) {
+      if (entry.ui?.full) delete entry.ui;
+      else if (entry.ui) entry.enabled = false;
+    }
+  }
+
+  /** Once a newer runner has taken over, that's the one you switch a plugin off on: this one goes by what it saved. */
+  follow(): void {
+    if (!this.deps.handedOver?.()) return;
+    const was = this.lost;
+    const now = this.readStore();
+    const unread = this.lost;
+    this.lost = was;
+    const text = JSON.stringify(now);
+    if (unread || text === this.saved) return;
+    this.stored = now;
+    this.saved = text;
+    this.refreshCache();
+    this.deps.uiChanged?.();
   }
 
   private pluginDataDir(id: string): string {
@@ -1679,9 +1718,9 @@ export class AgentPluginsStore {
     return entry.from && this.deps.directory?.blocked(files, entry.from.ownerId);
   }
 
-  /** A panel's last read, for the page: why it failed, or that it didn't. A `section`'s is apart, or either would clear the other's. */
-  noteRead(id: string, problem: string | undefined, section?: string): void {
-    const of = section === undefined ? id : `${id}/${section}`;
+  /** The last read of one thing it adds, for the page: that it failed and where to see why, never in a script's own words, as an agent can have this list. */
+  noteRead(id: string, problem: string | undefined, contribution: string): void {
+    const of = `${id}/${contribution}`;
     if (this.readProblems.get(of) === problem) return;
     if (problem) this.readProblems.set(of, problem);
     else this.readProblems.delete(of);
@@ -1689,11 +1728,11 @@ export class AgentPluginsStore {
   }
 
   private readProblem(id: string): string | undefined {
-    return this.readProblems.get(id) ?? [...this.readProblems].find(([k]) => k.startsWith(`${id}/`))?.[1];
+    return [...this.readProblems].find(([k]) => k.startsWith(`${id}/`))?.[1];
   }
 
   private forgetReads(id: string): void {
-    for (const k of this.readProblems.keys()) if (k === id || k.startsWith(`${id}/`)) this.readProblems.delete(k);
+    for (const k of this.readProblems.keys()) if (k.startsWith(`${id}/`)) this.readProblems.delete(k);
   }
 
   /** The plugins the repos of your threads and projects suggest, and your own, without the ones added. Reads only. */
@@ -1718,8 +1757,7 @@ export class AgentPluginsStore {
   oldPatches(): OldPatches[] {
     const now = this.now();
     if (!this.oldCache || now - this.oldCache.at >= SUGGESTED_KEPT_MS) {
-      const hidden = new Set(this.hiddenOldPatches());
-      const list = oldPatches(this.deps.suggestingFolders?.() ?? [], this.deps.homeDir).filter((o) => !hidden.has(o.repo));
+      const list = oldPatches(this.deps.suggestingFolders?.() ?? [], this.deps.homeDir, new Set(this.hiddenOldPatches()));
       this.oldCache = { at: now, list };
     }
     return this.oldCache.list;
@@ -1733,7 +1771,9 @@ export class AgentPluginsStore {
   /** The user has seen a folder's old patches and doesn't want to be told again. */
   hideOldPatches(repo: string): void {
     const hidden = this.hiddenOldPatches();
-    if (!hidden.includes(repo)) atomicWriteFileSync(this.hiddenPath, JSON.stringify({ folders: [...hidden, repo] }));
+    if (hidden.includes(repo)) return;
+    if (!this.oldPatches().some((o) => o.repo === repo)) throw new RpcError(ErrorCode.badParams, 'There are no old patches there now.');
+    atomicWriteFileSync(this.hiddenPath, JSON.stringify({ folders: [...hidden, repo] }));
     this.oldCache = undefined;
     this.deps.publish?.(this.list());
   }
@@ -2622,8 +2662,8 @@ function readStoredUi(v: unknown): StoredUi {
   return { allowed: strings(v.allowed), projects: strings(v.projects), versions, ...held, ...(v.full === true ? { full: true } : {}) };
 }
 
-/** The list as an agent may have it. */
-export function withoutPanels({ panels: _, ...list }: PluginsListResponse): PluginsListResponse {
+/** The list as an agent may have it. Which folders of yours have old patches is no thread's business either. */
+export function withoutPanels({ panels: _, oldPatches: _o, ...list }: PluginsListResponse): PluginsListResponse {
   return list;
 }
 
