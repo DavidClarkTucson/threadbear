@@ -419,7 +419,8 @@ export class PluginAppPanels {
       const answer = await readAnswer(value, plugin.ui.links, folder);
       // As old as what it was made from, which another panel may have asked for.
       const at = Math.min(this.now(), oldest);
-      got = { ...last, answer, at, triedAt: at, fails: 0 };
+      // Told how often it asks a site, you're owed that however old what it printed was.
+      got = { ...last, answer, at, triedAt: ran ? this.now() : at, fails: 0 };
       delete got.error;
       delete got.signIn;
     } catch (e) {

@@ -3139,12 +3139,12 @@ const alone = (over: Record<string, unknown> = {}) => appPanel({ where: undefine
 const TUBE = 'plugin.stats.tube';
 
 // What's added and on, in a store that lists its panels too, with a program each read runs and says it did.
-function everywhere(name: string, contributions: unknown[], opts: { reach?: object; script?: string; handedOver?: () => boolean; read?: PluginEngine['read']; more?: Partial<ConstructorParameters<typeof PluginAppPanels>[0]> } = {}) {
+function everywhere(name: string, contributions: unknown[], opts: { reach?: object; script?: string; scripts?: Record<string, string>; handedOver?: () => boolean; read?: PluginEngine['read']; more?: Partial<ConstructorParameters<typeof PluginAppPanels>[0]> } = {}) {
   const t = setup(name, { handedOver: opts.handedOver });
   const program = programOf(t.root, 'comments', 'echo 3');
   const said: AppPanel[][] = [];
   const asking = { in: [] as string[] };
-  plugin(t.dir, { reach: { run: { comments: [program.at] }, ...opts.reach }, contributions }, { scripts: { 'read.js': opts.script ?? 'export async function read({ run }) { const n = Number(await run("comments")); return { badge: n, summary: `${n} new`, items: [{ title: `${n} new` }] }; }' } });
+  plugin(t.dir, { reach: { run: { comments: [program.at] }, ...opts.reach }, contributions }, { scripts: { 'read.js': opts.script ?? 'export async function read({ run }) { const n = Number(await run("comments")); return { badge: n, summary: `${n} new`, items: [{ title: `${n} new` }] }; }', ...opts.scripts } });
   t.s.add(t.dir);
   t.s.trust('stats', true, t.digest());
   const threads = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
@@ -3703,6 +3703,30 @@ test("one that said there's nothing to open comes back when it's old and nothing
   plugin(t.dir, { contributions: [appPanel({ read: undefined, url: 'https://a.example/' })] }, { version: '4.0.0' });
   t.s.trust('stats', true, t.digest());
   assert.deepEqual(t.p.list().map((p) => [p.url, p.badge]), [['https://a.example/', undefined]]);
+});
+
+test('one that asks a site asks as often as it says, though another panel ran its command a while ago', COMMANDS, async () => {
+  let asked = 0;
+  const run = 'await run("comments"); return { badge: 1 };';
+  const t = everywhere('app-shared', [appPanel({ id: 'first', read: { script: `${PLUGIN_NAMESPACE}/first.js`, cacheMs: 60_000 } }), appPanel({ read: { script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs: 60_000 } })], {
+    reach: { fetch: ['api.tracker.example'] },
+    script: `export async function read({ run, fetch }) { await fetch("https://api.tracker.example/n"); ${run} }`,
+    scripts: { 'first.js': `export async function read({ run }) { ${run} }` },
+  });
+  t.threads['deps'].send = async () => (asked++, new Response('1'));
+  const mine = t.project('northwind');
+  t.folders.push(mine);
+  begin(t, mine);
+  const at = async (s: number, key = TUBE) => {
+    t.clock.now = start + s * 1000;
+    assert.equal((await t.ask({ key, opened: true })).error, undefined);
+    return [t.program.ran().length, asked];
+  };
+  const start = t.clock.now;
+  assert.deepEqual(await at(0, 'plugin.stats.first'), [1, 0]);
+  assert.deepEqual(await at(40), [1, 1]);
+  assert.deepEqual(await at(70), [1, 1], "the command's is old, the site's isn't");
+  assert.deepEqual(await at(101), [2, 2]);
 });
 
 test("Refresh isn't answered by a read from before you pressed it, nor by one from before you signed in", async () => {

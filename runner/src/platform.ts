@@ -148,8 +148,8 @@ export function isLocalPath(p: string, windows: boolean = IS_WINDOWS): boolean {
 export function pathNamedIn(dir: string, named: string, windows: boolean = IS_WINDOWS): string | undefined {
   if (!windows) return path.posix.resolve(dir, named);
   const to = path.win32.resolve(dir, named);
-  // A computer with no share after it, which Node takes for a folder of this drive and Windows doesn't.
-  if (/^[\\/]{2}/.test(named) && !/^[\\/]{2}/.test(to)) return undefined;
+  // A computer with no share after it, which Node takes for a folder of the drive or share `dir` is on, and Windows doesn't.
+  if (/^[\\/]{2}/.test(named) && !/^[\\/]{2}/.test(path.win32.resolve('C:\\', named))) return undefined;
   // \\?\C:\x is C:\x, and \\?\UNC\nas\team is \\nas\team, which Node takes for a
   // share called UNC whoever's it is. Any other of those is a device.
   const plain = (p: string) => p.replaceAll('/', '\\').replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '');
