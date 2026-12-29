@@ -1528,8 +1528,10 @@ function addLivePageDemo(page) {
 // GitHub for the PR tab, made up: one open PR whose checks
 // have a failure, which Close turns closed a moment later, as gh would.
 const MOCK_PR_URL = 'https://github.com/acme/app/pull/72';
-// One in each other state, for the pills in a reply: a state and title only.
+// One in each other state, for the pills in a reply, and one for a link with
+// no title of its own: a state and title only.
 const MOCK_OTHER_PRS = {
+  'https://github.com/acme/app/pull/84': { state: 'open', title: 'Uploads resume after a crash' },
   'https://github.com/acme/app/pull/73': { state: 'draft', title: 'Tidy the imports' },
   'https://github.com/acme/app/pull/74': { state: 'merged', title: 'Faster search' },
   'https://github.com/acme/app/pull/75': { state: 'closed', title: 'Bring back the old sidebar' },
@@ -3033,11 +3035,13 @@ async function dispatch(client, method, p) {
       const t = need(p.threadId);
       const list = highlights.get(t.summary.id) ?? { highlights: [], edited: [] };
       highlights.set(t.summary.id, list);
-      const kind = p.path ? 'file' : 'link';
+      // A PR's link is a PR, called by its number unless the pin has a title (highlights.ts, linkItem).
+      const pr = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(p.url ?? '');
+      const kind = p.path ? 'file' : pr ? 'pr' : 'link';
       const id = `${kind}:${p.path ?? p.url}`;
       list.highlights = list.highlights.filter((h) => h.id !== id);
       list.highlights.unshift({
-        id, kind, title: p.title ?? (p.path ? path.basename(p.path) : p.url), path: p.path, url: p.url, how: 'pinned',
+        id, kind, title: p.title ?? (p.path ? path.basename(p.path) : pr ? `${pr[1]}/${pr[2]}#${pr[3]}` : p.url), path: p.path, url: p.url, how: 'pinned',
         note: p.note, seq: t.summary.lastSeq, lastSeq: t.summary.lastSeq, at: iso(),
       });
       t.summary.highlightsAt = iso();
@@ -3412,6 +3416,14 @@ async function dispatch(client, method, p) {
         }
         return { states, titles };
       }
+    case 'github.prStatus': {
+      const prs = {};
+      for (const url of p.urls ?? []) {
+        const pr = url === MOCK_PR_URL ? { ...mockPr, ci: 'failed' } : MOCK_OTHER_PRS[url];
+        if (pr) prs[url] = { title: pr.title, state: pr.state, ci: pr.ci ?? 'passed', review: pr.review ?? '', mergeable: 'yes', unresolved: 0, updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() };
+      }
+      return { prs };
+    }
     case 'github.repoPrs': {
       const folders = Array.isArray(p.folders) ? p.folders : [];
       if (!folders.length) return { prs: [], repos: [] };
@@ -4080,12 +4092,12 @@ async function dispatch(client, method, p) {
     case 'mock.project': {
       // A project (by `title`) changed on the runner: `folders` gives it
       // real ones (temp folders the spec made, as the demo projects' are
-      // on nobody's machine), `archived` puts it away and `deleted` takes
-      // it out, as another app or its agent would.
+      // on nobody's machine), `links` its links, `archived` puts it away and
+      // `deleted` takes it out, as another app or its agent would.
       const project = projects.find((x) => x.title === p.title);
       if (!project) throw rpcError(-32602, `No project "${p.title}"`);
       if (p.deleted) return projectRequest('projects.delete', { projectId: project.id });
-      return projectRequest('projects.update', { projectId: project.id, folders: p.folders, archived: p.archived });
+      return projectRequest('projects.update', { projectId: project.id, folders: p.folders, links: p.links, archived: p.archived });
     }
     case 'mock.background': {
       // What a thread's CLI is running in the background, as the real

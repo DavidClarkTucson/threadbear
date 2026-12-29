@@ -15,7 +15,8 @@ type Highlight = {
   id: string            // "<kind>:<path, url or sha>"
   kind: HighlightKind
   title: string         // the file's name, a link's text (else host and
-                        // path), "owner/repo#12", a commit's first line
+                        // path), "owner/repo#12", a commit's first line.
+                        // Never GitHub's title for a PR (see Pull requests)
   url?: string          // link, pr
   path?: string         // file: absolute
   how: "pinned" | "written" | "opened" | "mentioned" | "created" | "committed"
@@ -406,9 +407,26 @@ ignores `files` and answers `github.prFiles` with `-32601`, and the app
 keeps the files the first answer brought.
 
 `github.prStates` gives the state and title of each PR link in a transcript, for its pill or mark,
-one `gh pr list` per repo (its latest 300), kept a minute; `github.prAct`
-forgets that repo's states so the icons catch up. `github.repoPrs` lists a
-project's open (or all) pull requests across the GitHub repos resolved from
+one `gh pr list` per repo (its latest 300), kept a minute, and where that list
+is full one `gh api graphql` call for the older PRs asked about (up to 40);
+`github.prAct` forgets that repo's states so the icons catch up. A PR it can't
+read (no `gh`, signed out, offline, someone else's private repo) is left out
+of the answer, which isn't an error, and the app asks about it again after 10
+minutes at the soonest. Every PR title the runner reads is somebody else's
+text, so it's sent as one line of at most 256 characters with no control,
+zero-width or direction-changing ones, and shown as plain text.
+
+A link to a PR whose own title only says which PR it is (`owner/repo#84`,
+"PR #84", its address, or `github.com`, which a project's link added without a
+title gets) is shown with GitHub's title from that same answer: a pinned `pr`
+highlight, with `owner/repo#84` where its address was, and a project's link.
+The app does this as it draws. The highlight and the project keep the title
+they have, so a title changed meanwhile is never overwritten, and an agent, a
+tool or the librarian reading them never gets GitHub's words as the user's.
+No other link's page is read for a title. The phones and the website show
+neither Highlights nor a project's links.
+
+`github.repoPrs` lists a project's open (or all) pull requests across the GitHub repos resolved from
 its folders (through `safe-git.ts`'s `untrustedGitRunSync`, never executing
 repo hooks, and `gh pr list -R owner/repo` from the temp folder), cached 45
 seconds per repo and cleared on `github.prAct`; clicking one opens the normal

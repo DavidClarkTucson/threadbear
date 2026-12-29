@@ -1971,6 +1971,14 @@ others wait behind Show all, as in Links and Changes, and Show fewer
 folds them away again. Pinning the same file or link again moves it to
 the top, not into a second row.
 
+A pull request pinned by its link alone shows the title it has on GitHub, with
+its repo and number (`acme/app#84`) on hover. One pinned with a title keeps
+that. A project's link to a pull request does the same: added without a title,
+or as only "PR #84", it shows the pull request's own. Threadbear asks the `gh`
+command you're signed into. Without it, or for a pull request you can't see,
+the link keeps the name it has. Only pull requests are looked up: Threadbear
+never opens a web page because an agent mentioned it.
+
 ## Tasks
 
 With the Tasks experiment on, choose **Tasks** on the left to see work

@@ -289,7 +289,9 @@ them with `create_project` and `update_project` (`links` replaces them,
 Mike with `projects.update`. The librarian's look can add ones the
 thread's messages give for a project the thread is in (`links` in its
 answer): only a url that's in what it was sent, never more than 8, and it
-never takes one away. Merging two projects keeps both lots.
+never takes one away. Merging two projects keeps both lots. A link to a
+GitHub pull request with no title of its own is drawn with the pull request's
+(panels.md, "Pull requests"); what's kept and sent here stays as it was given.
 
 **Agents** have tools for projects (see Tools for agents):
 `list_projects` (`query` finds by words in the title, folders, goals and

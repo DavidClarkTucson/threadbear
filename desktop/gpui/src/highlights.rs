@@ -2366,6 +2366,46 @@ impl SidePane {
         ))
     }
 
+    /// Asks what GitHub calls the PRs among the rows about to be drawn, in one
+    /// go rather than a row at a time.
+    fn ask_link_prs(&mut self, rows: &[Highlight], cx: &mut Context<Self>) {
+        let urls: Vec<String> = rows.iter().filter_map(|h| h.url.clone()).collect();
+        self.ask_pr_states(&urls, cx);
+    }
+
+    /// A row's title and the line under it. A PR named only by its number has
+    /// GitHub's title once it's known, with "acme/app#84" under that.
+    fn highlight_words(
+        &self,
+        item: &Highlight,
+        thread: &ThreadSummary,
+    ) -> (String, Option<String>) {
+        let named = item
+            .url
+            .as_deref()
+            .and_then(|url| self.pr_link_title(&item.title, url));
+        if let Some(title) = named {
+            let pr = item.url.as_deref();
+            return (title, pr.and_then(threadbear_core::pull_requests::full_ref));
+        }
+        let detail = if let Some(path) = &item.path {
+            Some(core::text::folder(
+                path,
+                Some(&thread.cwd),
+                &crate::files::home_dir(),
+            ))
+        } else if item.is_commit() {
+            Some(core::text::commit_line(item))
+        } else {
+            // Not when it says the same as the title (a bare localhost link).
+            item.url
+                .as_deref()
+                .map(core::text::address)
+                .filter(|a| *a != item.title)
+        };
+        (item.title.clone(), detail)
+    }
+
     fn highlight_row_with(
         &mut self,
         item: &Highlight,
@@ -2376,21 +2416,7 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_commit = item.is_commit();
-        let detail = if let Some(path) = &item.path {
-            Some(core::text::folder(
-                path,
-                Some(&thread.cwd),
-                &crate::files::home_dir(),
-            ))
-        } else if is_commit {
-            Some(core::text::commit_line(item))
-        } else {
-            // Not when it says the same as the title (a bare localhost link).
-            item.url
-                .as_deref()
-                .map(core::text::address)
-                .filter(|a| *a != item.title)
-        };
+        let (title, detail) = self.highlight_words(item, thread);
         // A pin says why in its note; the rest say how they turned up.
         let how = if item.is_pinned() || is_commit {
             None
@@ -2408,7 +2434,7 @@ impl SidePane {
         };
         let mut pr = PaneRow::new(
             SharedString::from(format!("hl-row-{index}-{}", item.id)),
-            item.title.clone(),
+            title,
         )
         .icon(core::highlight_symbol(item))
         .tinted(pr_tint)
@@ -2908,6 +2934,7 @@ impl SidePane {
             if !folded {
                 let (shown, _) =
                     HighlightSections::capped(&sections.pinned, core::PIN_LIMIT, flags.all_pinned);
+                self.ask_link_prs(shown, cx);
                 for item in shown {
                     // A pinned file gets its preview too; a pinned link has none.
                     let thumb = self.file_thumb(item, thread, p, window, cx);
@@ -2968,6 +2995,7 @@ impl SidePane {
             if !folded {
                 let (shown, _) =
                     HighlightSections::capped(&sections.links, core::LINK_LIMIT, flags.all_links);
+                self.ask_link_prs(shown, cx);
                 for item in shown {
                     list = list.child(self.highlight_row(item, thread, "links", p, cx));
                 }
@@ -3817,26 +3845,13 @@ impl SidePane {
         }
         let item_row = |h: &Highlight| -> Value {
             let is_commit = h.is_commit();
-            let detail = if let Some(path) = &h.path {
-                Some(core::text::folder(
-                    path,
-                    Some(&thread.cwd),
-                    &crate::files::home_dir(),
-                ))
-            } else if is_commit {
-                Some(core::text::commit_line(h))
-            } else {
-                h.url
-                    .as_deref()
-                    .map(core::text::address)
-                    .filter(|a| *a != h.title)
-            };
+            let (title, detail) = self.highlight_words(h, thread);
             let how = if h.is_pinned() || is_commit {
                 None
             } else {
                 Some(h.how.word()).filter(|w| !w.is_empty())
             };
-            json!({ "title": h.title, "lead": if is_commit { h.sha.clone() } else { None }, "trailing": how, "note": h.note, "detail": detail, "symbol": core::highlight_symbol(h) })
+            json!({ "title": title, "lead": if is_commit { h.sha.clone() } else { None }, "trailing": how, "note": h.note, "detail": detail, "symbol": core::highlight_symbol(h) })
         };
         if !sections.pinned.is_empty() {
             let (shown, _) =
@@ -4066,7 +4081,8 @@ fn highlight_command(
             .chain(&sections.prs)
             .chain(&sections.links)
             .chain(&sections.commits)
-            .find(|h| h.title == title)
+            // By what its row says, or what the thread called it.
+            .find(|h| pane.highlight_words(h, thread).0 == title || h.title == title)
             .cloned()
     };
     if let Some(title) = cmd["open"].as_str() {
