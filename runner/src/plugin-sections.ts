@@ -156,6 +156,7 @@ export class PluginSections {
     });
     const wanted = new Set<string>();
     const keys = this.deps.signIns?.keys(plugin, wanted);
+    const signInFirst = () => (wanted.size ? `Sign in to ${[...wanted].map((w) => plugin.ui.signIns[w]!.title).join(' and ')} on its page in Plugins.` : undefined);
     let got: Pick<Kept, 'rows' | 'at' | 'error' | 'fails'>;
     try {
       const script = plugin.scripts.get(c.read!.script);
@@ -176,18 +177,25 @@ export class PluginSections {
           return out;
         },
       });
-      got = { rows: readSectionRows(value, plugin.ui.links), at: this.now(), fails: 0 };
+      // Said by us, whatever its script made of not being signed in.
+      const error = signInFirst();
+      got = { rows: readSectionRows(value, plugin.ui.links), at: this.now(), fails: 0, ...(error === undefined ? {} : { error }) };
     } catch (e) {
-      const error = wanted.size ? `Sign in to ${[...wanted].map((w) => plugin.ui.signIns[w]!.title).join(' and ')} on its page in Plugins.` : (shownLine((e as Error)?.message, 300) ?? 'it failed');
+      const error = signInFirst() ?? shownLine((e as Error)?.message, 300) ?? 'it failed';
       got = { ...last, error, fails: (had?.digest === plugin.digest ? had.fails : 0) + 1 };
       if (still()) this.deps.log.info('a plugin section could not be read', { plugin: plugin.id, section: c.id, error });
+    }
+    const moved = account !== this.account(plugin.id);
+    if (moved) {
+      last.rows = [];
+      delete last.at;
     }
     if (!still()) {
       if (ran && this.deps.plugins.isAdded(plugin.id)) this.kept.set(key, { ...last, error: 'it was stopped part way, as its plugin was turned off or changed', fails: 0, triedAt: this.now() });
       return;
     }
-    if (account !== this.account(plugin.id)) got = { rows: [], fails: 0 };
-    this.kept.set(key, { plugin: plugin.id, digest: plugin.digest, ...got, triedAt: this.now(), ...(account === this.account(plugin.id) ? {} : { again: true }) });
+    if (moved) got = { rows: [], fails: 0 };
+    this.kept.set(key, { plugin: plugin.id, digest: plugin.digest, ...got, triedAt: this.now(), ...(moved ? { again: true } : {}) });
     // An agent can list the plugins, and why it failed can be anybody's words
     // (gh says what GitHub said), so there it's only where to look.
     this.deps.plugins.noteRead(plugin.id, got.error === undefined ? undefined : `“${c.title}” in your thread list couldn't be read. The mark beside it there says why.`, c.id);

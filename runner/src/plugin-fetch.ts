@@ -199,11 +199,12 @@ async function text(res: Response, host: string): Promise<string> {
 }
 
 // A site can send back what it was sent (an echo, an error that quotes it).
-// This is the ways it would be written, not every way there is.
+// This is the ways it would be written, not every way there is. In any
+// capitals: the name of a header, or of a host, comes in small letters.
 function without(key: HeldKey, said: string): string {
   let out = said;
   for (const secret of key.secrets) {
-    for (const as of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1), Buffer.from(secret).toString('base64').replace(/=+$/, '')])) if (as.length > 3) out = out.replaceAll(as, '[key]');
+    for (const as of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1), Buffer.from(secret).toString('base64').replace(/=+$/, '')])) if (as.length > 3) out = out.replace(new RegExp(as.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), 'gi'), '[key]');
   }
   return out;
 }

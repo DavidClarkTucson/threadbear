@@ -1363,6 +1363,8 @@ export class AgentPluginsStore {
   private readonly brokenSnapshots = new Set<string>();
   private readonly deps: AgentPluginsDeps;
   private stored: StoredPlugin[];
+  // It's there and couldn't be read, so what's yours isn't known.
+  private lost = false;
   // What the disk has of it, to go back to.
   private saved: string;
   private cache = new Map<string, LoadedPlugin>();
@@ -1495,7 +1497,10 @@ export class AgentPluginsStore {
 
   private readStore(): StoredPlugin[] {
     const raw = readJsonSync<StoredFile>(this.storePath);
-    if (!raw || !Array.isArray(raw.plugins)) return [];
+    if (!raw || !Array.isArray(raw.plugins)) {
+      this.lost = fs.existsSync(this.storePath);
+      return [];
+    }
     return raw.plugins.filter(
       (p): p is StoredPlugin =>
         isPlainObject(p) &&
@@ -1802,8 +1807,13 @@ export class AgentPluginsStore {
 
   /** Whether what you signed in to for it is kept: while it's yours, on or off, and until its version is blocked. */
   keepsSignIns(id: string): boolean {
+    // With no telling which are yours, none is gone.
+    if (this.lost) return true;
     const entry = this.stored.find((p) => p.id === id);
-    return entry !== undefined && !this.blocked(entry);
+    if (!entry || this.blocked(entry)) return false;
+    // A version with nothing of ours in it has nothing to sign in to.
+    const run = entry.ui && this.uiRun(entry)?.run;
+    return !run?.valid || run.ui !== undefined;
   }
 
   /** Something the list says of a plugin changed, that isn't kept here. */

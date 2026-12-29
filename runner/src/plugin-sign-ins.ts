@@ -14,7 +14,7 @@ import { deleteSecretFile, readSecretFile, writeSecretFile } from './connector-e
 import { createGuardedFetch } from './connector-engine/src/ssrf.ts';
 import type { Logger } from './log.ts';
 import { NotSignedIn, type HeldKey, type SiteKeys, type SiteSend } from './plugin-fetch.ts';
-import type { PluginUi, SignInAsk } from './plugin-ui.ts';
+import { sentTo, type PluginUi, type SignInAsk } from './plugin-ui.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 
 const SIGN_IN_MS = 10 * 60_000;
@@ -24,6 +24,9 @@ const MAX_SECRET_CHARS = 8000;
 // Renewed this long before it runs out, so it doesn't on the way there.
 const EARLY_MS = 60_000;
 const LINGER_MS = 3_000;
+// The service's own no (RFC 6749, and GitHub's words for the same).
+const SAID_NO = new Set(['invalid_grant', 'invalid_client', 'invalid_request', 'invalid_scope', 'unauthorized_client', 'unsupported_grant_type', 'access_denied', 'bad_refresh_token', 'bad_verification_code', 'incorrect_client_credentials', 'redirect_uri_mismatch', 'unverified_user_email']);
+const SAID_LATER = new Set(['temporarily_unavailable', 'server_error', 'slow_down']);
 
 /** docs/protocol/plugins.md, `PluginSignIn`. */
 export type PluginSignIn = {
@@ -80,7 +83,8 @@ export class PluginSignIns {
   private readonly clock: Clock;
   private going = new Map<string, Going>();
   private renewing = new Map<string, Promise<Kept | undefined>>();
-  private problems = new Map<string, string>();
+  // Why the last try at each came to nothing, and what it was a try at.
+  private problems = new Map<string, { for: string; why: string }>();
   private told = new Set<string>();
   // Another runner has taken over, or this one is ending: what's kept is that one's to change.
   private stopped = false;
@@ -102,13 +106,13 @@ export class PluginSignIns {
         plugin: id,
         name,
         title: ask.title,
-        hosts: ask.hosts,
+        hosts: sentTo(ask),
         how: ask.oauth ? 'browser' : 'key',
         ...(at ? { at } : {}),
         key: ask.reach,
         state: this.going.get(where(id, name))?.for === ask.reach ? 'going' : !kept ? 'out' : kept.refused ? 'refused' : 'in',
         ...(kept ? { since: kept.at } : {}),
-        ...(problem ? { problem } : {}),
+        ...(problem?.for === ask.reach ? { problem: problem.why } : {}),
       };
     });
   }
@@ -202,14 +206,24 @@ export class PluginSignIns {
           this.deps.log.warn("couldn't delete a plugin's sign-in", { plugin: id, error: (e as NodeJS.ErrnoException).code });
         }
       }
-      if (go[0] === '') for (const k of this.problems.keys()) if (k.startsWith(`${id}/`)) this.problems.delete(k);
+      if (go.length) this.deps.changed(id);
     }
+    for (const at of this.problems.keys()) if (!this.deps.keeps(at.split('/')[0]!)) this.problems.delete(at);
   }
 
-  /** Another runner has taken over, or this one is ending. Reads it still does have the keys there are, and it changes none. */
-  stop(): void {
+  /**
+   * Another runner is taking over, or this one is ending. Reads it still does
+   * have the keys there are, and it changes none, but for a renewal that's
+   * under way: a service may take each refresh token only once, so what it
+   * answers is kept. Done once those are, or after `waitMs`.
+   */
+  async stop(waitMs = TOKEN_MS + 1_000): Promise<void> {
     this.stopped = true;
     for (const at of this.going.keys()) this.end(at);
+    if (!this.renewing.size) return;
+    let timer: { cancel(): void } | undefined;
+    await Promise.race([Promise.allSettled(this.renewing.values()), new Promise<void>((resolve) => (timer = this.clock.setTimeout(resolve, waitMs)))]);
+    timer?.cancel();
   }
 
   private mustRun(): void {
@@ -236,7 +250,7 @@ export class PluginSignIns {
   private kept(id: string, name: string, ask: SignInAsk): Kept | undefined {
     try {
       const v: unknown = JSON.parse(readSecretFile(this.file(id, name)) ?? 'null');
-      if (!isObject(v) || v.for !== hash(ask.reach) || !isSecret(v.secret) || typeof v.at !== 'number') return undefined;
+      if (!isObject(v) || v.for !== hash(ask.reach) || !isSecret(v.secret) || typeof v.at !== 'number' || [v.renewAt, v.until].some((t) => t !== undefined && typeof t !== 'number')) return undefined;
       const kept = v as Kept;
       this.mask(kept);
       return kept;
@@ -276,14 +290,16 @@ export class PluginSignIns {
     const now = this.kept(id, name, ask);
     if (this.stopped || !now || now.refused || now.secret !== sent.secret) return;
     writeSecretFile(this.file(id, name), JSON.stringify({ ...now, refused: true } satisfies Kept));
-    this.deps.changed(id);
+    // Still the same account, so what was read as you stays.
+    this.deps.said(id);
   }
 
   // One at a time: a service may take each refresh token only once, and call
   // the whole sign-in off if it sees one twice. Nothing if they've signed out meanwhile.
   private renew(id: string, name: string, ask: SignInAsk, kept: Kept): Promise<Kept | undefined> {
     if (this.stopped) return Promise.reject(new Error('Threadbear is updating'));
-    const at = `${where(id, name)} ${ask.reach}`;
+    // Each one's own: signed in again meanwhile, that one isn't renewed by this.
+    const at = `${where(id, name)} ${hash(kept.secret)} ${ask.reach}`;
     const going = this.renewing.get(at);
     if (going) return going;
     const renewing = (async () => {
@@ -300,13 +316,15 @@ export class PluginSignIns {
   }
 
   // The service's answer, or nothing when it said no. Any other trouble is
-  // thrown, as it says nothing of the sign-in: a page from a firewall, say. Its own
-  // words can quote what it was sent, so only the kind of failure is passed on.
+  // thrown, as it says nothing of the sign-in: a page from a firewall, say, or a
+  // gateway that timed out. Its own words can quote what it was sent, so only
+  // the kind of failure is passed on.
   private async token(ask: SignInAsk, params: Record<string, string>): Promise<Token | undefined> {
     const o = ask.oauth!;
     const host = new URL(o.token).hostname;
     let status: number;
     let text: string;
+    let form: boolean;
     try {
       const res = await this.send(new URL(o.token), {
         method: 'POST',
@@ -316,27 +334,28 @@ export class PluginSignIns {
         body: new URLSearchParams({ ...params, client_id: o.clientId, ...(o.clientSecret ? { client_secret: o.clientSecret } : {}) }).toString(),
       });
       status = res.status;
+      form = /^application\/x-www-form-urlencoded\b/i.test(res.headers.get('content-type') ?? '');
       text = await most(res, MAX_TOKEN_BYTES);
     } catch {
       throw new Error(`couldn't reach ${host} to sign in`);
     }
-    let v: Record<string, unknown> = {};
+    let v: Record<string, unknown> | undefined;
     try {
       const parsed: unknown = JSON.parse(text);
       if (isObject(parsed)) v = parsed;
     } catch {
-      // Some answer as a form whatever they're asked for.
-      v = Object.fromEntries(new URLSearchParams(text));
+      // Some answer as a form whatever they're asked for, or with nothing at all.
+      if (form || !text.trim()) v = Object.fromEntries(new URLSearchParams(text));
     }
-    if (status === 200 && isSecret(v.access_token) && (v.token_type === undefined || /^bearer$/i.test(String(v.token_type)))) {
+    if (status === 200 && v && isSecret(v.access_token) && (v.token_type === undefined || /^bearer$/i.test(String(v.token_type)))) {
       const ms = Number(v.expires_in) * 1000;
       const now = this.clock.now();
       // A short one is renewed half way, or it would be at every ask.
-      return { secret: v.access_token, ...(isSecret(v.refresh_token) ? { refreshToken: v.refresh_token } : {}), ...(ms > 0 ? { renewAt: now + ms - Math.min(EARLY_MS, ms / 2), until: now + ms } : {}) };
+      return { secret: v.access_token, ...(isSecret(v.refresh_token) ? { refreshToken: v.refresh_token } : {}), ...(ms > 0 && Number.isFinite(ms) ? { renewAt: now + ms - Math.min(EARLY_MS, ms / 2), until: now + ms } : {}) };
     }
     // GitHub says no with a 200, so by what it says as well.
-    const no = status === 400 || status === 401 || (status < 500 && status !== 429 && typeof v.error === 'string' && v.error !== 'temporarily_unavailable');
-    if (no) return undefined;
+    const why = String(v?.error);
+    if (v && (SAID_NO.has(why) || ((status === 400 || status === 401) && !SAID_LATER.has(why)))) return undefined;
     throw new Error(`${host} couldn't sign you in just now (${status})`);
   }
 
@@ -371,7 +390,7 @@ export class PluginSignIns {
     const listening = new Promise<void>((resolve) => server.listen(o.port ?? 0, '127.0.0.1', resolve)).then(() => (this.going.get(at) === g ? undefined : (server.close(), 'stopped' as const)));
     const url = Promise.race([failed, listening, stopped]).then(
       (how) => {
-        if (how === 'stopped') throw new RpcError(ErrorCode.badParams, 'That sign-in was stopped.');
+        if (how === 'stopped' || this.going.get(at) !== g) throw new RpcError(ErrorCode.badParams, 'That sign-in was stopped.');
         server.unref();
         back = `http://127.0.0.1:${(server.address() as AddressInfo).port}/callback`;
         const page = new URL(o.authorize);
@@ -415,8 +434,9 @@ export class PluginSignIns {
 
   private fail(at: string, why: string): void {
     const [id, name] = at.split('/') as [string, string];
+    const g = this.going.get(at);
     this.end(at);
-    this.problems.set(at, why);
+    if (g) this.problems.set(at, { for: g.for, why });
     this.deps.log.info('a plugin could not be signed in', { plugin: id, signIn: name });
     this.deps.said(id);
   }

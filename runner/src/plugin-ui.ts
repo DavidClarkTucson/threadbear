@@ -375,7 +375,9 @@ function readSignInPage(v: unknown, what: string, query = false): string {
   if (!v.startsWith(`https://${u.hostname}`) || u.protocol !== 'https:' || u.port || u.username || u.password || u.hash || !HOST_RE.test(u.hostname)) throw new BadPluginUi(`${what} needs a whole https address, with no port`);
   // A scope in it would be asked for without being on the list.
   if (!query && u.search) throw new BadPluginUi(`${what} can't have a ? in it. What it asks for goes in scopes, or params`);
-  return v;
+  // One with a ? is on the list whole.
+  if (query && u.href.length > 200) throw new BadPluginUi(`${what} is over 200 characters`);
+  return query ? u.href : v;
 }
 
 function readSignIns(v: unknown): Record<string, SignInAsk> {
@@ -585,6 +587,9 @@ function plainHttp(link: string): boolean {
 // on as if the rest were ours.
 const quoted = (own: string) => own.replace(/["\p{Pi}\p{Pf}\u201a\u201e\u02ba\u02dd\u02ee\u05f4\u2e42\u2033\u2036\u2057\u275b-\u275e\u2760\u276e\u276f\u3003\u300c-\u300f\u301d-\u301f\ufe41-\ufe44\uff02\uff62\uff63\u{1f676}-\u{1f678}]/gu, "'");
 
+/** Everywhere a sign-in goes: its hosts, which a script asks, and whoever hands out and renews one made in the browser. */
+export const sentTo = (s: SignInAsk) => [...new Set([...(s.oauth ? [new URL(s.oauth.token).hostname] : []), ...s.hosts])];
+
 function reachOf(ui: PluginUi): PluginReach[] {
   const out = new Map<string, PluginReach>();
   const add = (kind: ReachKind, value: unknown, text: string, code?: string) => {
@@ -598,12 +603,12 @@ function reachOf(ui: PluginUi): PluginReach[] {
   // Its sign-ins' too: a site you sign in to hears whatever else it reads, like any other.
   for (const h of sitesOf(ui)) add('fetch', h, 'Talk to this site, and send it whatever the plugin reads:', h);
   for (const s of Object.values(ui.signIns)) {
-    const at = s.oauth && [...new Set([s.oauth.authorize, s.oauth.token].map((u) => new URL(u).hostname))].join(' and ');
     const asks = s.oauth && [...s.oauth.scopes, ...Object.entries(s.oauth.params ?? {}).map(([k, v]) => `${k}=${v}`)].map((x) => `“${x}”`).join(', ');
     const how = s.oauth
-      ? `. You sign in at ${at}${asks ? `, which is asked for ${asks}` : ''}, and that's sent only to`
-      : `, with a key${s.key?.getOneAt ? ` you make at ${new URL(s.key.getOneAt).hostname}` : ' of yours'}. The key is sent only to`;
-    out.set(s.reach, { key: s.reach, kind: 'signIn', text: `Read and change things in your “${quoted(s.title)}” account${how}`, code: s.hosts.join(', ') });
+      ? `. You sign in at ${new URL(s.oauth.authorize).hostname}${asks ? `, which is asked for ${asks}` : ''}, and that's sent only to`
+      // The whole page: one can come with boxes ticked for you.
+      : `, with a key${s.key?.getOneAt ? ` you make at ${s.key.getOneAt.slice('https://'.length).replace(/\/$/, '')}` : ' of yours'}. The key is sent only to`;
+    out.set(s.reach, { key: s.reach, kind: 'signIn', text: `Read and change things in your “${quoted(s.title)}” account${how}`, code: sentTo(s).join(', ') });
   }
   for (const c of ui.contributions) {
     if (c.off) continue;

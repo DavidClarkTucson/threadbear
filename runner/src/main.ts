@@ -3249,7 +3249,7 @@ async function main(): Promise<void> {
     // a restart of its own has no deadline.
     const checksDone = scheduler.settled(/^SIG|supervisor/.test(signal) || leavingAfterError ? 15_000 : undefined);
     pluginEngine.stop();
-    pluginSignIns?.stop();
+    const signInsDone = pluginSignIns?.stop(5_000);
     librarian.stop();
     memorySync.stop();
     vaultRules?.stop();
@@ -3297,7 +3297,7 @@ async function main(): Promise<void> {
         // start sweeps this runner's list as a draining runner's.
         if (registry.removeFile()) removeDrainInfo(cfg.home, process.pid);
       }
-      await checksDone;
+      await Promise.all([checksDone, signInsDone]);
     } finally {
       log.info('runner stopped');
       // The error's report, which Sentry sends in the background.
@@ -3337,7 +3337,7 @@ async function main(): Promise<void> {
       // The new runner sends shared logins from here on, from the same file.
       loginSharer.stop();
       // Nor do two renew one sign-in, or wait on one port for the browser.
-      pluginSignIns?.stop();
+      const signInsDone = pluginSignIns?.stop();
       cloudStarts.stop();
       cloudRunner.stopOffers();
       cloudCodex.stop();
@@ -3356,7 +3356,7 @@ async function main(): Promise<void> {
       agentArchive.stop();
       // And writes the thread index (one writer at a time); this one's
       // agents can still search it.
-      await archiveSearch?.stopWriting();
+      await Promise.all([archiveSearch?.stopWriting(), signInsDone]);
       // The app asks the new release from here on (thread-ask.ts).
       models.stopWarm();
       librarian.stop();

@@ -247,6 +247,7 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
     return 1;
   }
   const engine = new PluginEngine();
+  const keys = keysFromEnv(ui);
   const ofSection = section ? sectionHost(panel, [dir], () => cwd) : undefined;
   const started = Date.now();
   try {
@@ -255,7 +256,7 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
       script: script.bytes.toString('utf8'),
       ctx: { panel: panel.id, features: PLUGIN_FEATURES, thread: section ? {} : { ...(ui.thread.includes('title') ? { title: 'A thread' } : {}), ...(ui.thread.includes('projects') ? { projects: ['A project'] } : {}) } },
       host: async (kind, arg, signal) => {
-        if (kind === 'fetch') return siteAnswer(ui, arg, { keys: keyFromEnv(ui), signal });
+        if (kind === 'fetch') return siteAnswer(ui, arg, { keys, signal });
         if (ofSection) return ofSection(kind, arg, signal);
         if (kind === 'git') {
           if (!ui.git) throw new Error('"git" isn\'t in its reach');
@@ -298,11 +299,18 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
 
 // Nobody has signed in to anything for a plugin that isn't on, so whoever's
 // writing it gives the key: a command can have it from a file, and never say it.
-function keyFromEnv(ui: PluginUi): SiteKeys {
+function keysFromEnv(ui: PluginUi): SiteKeys {
+  // Out of it, as the commands it runs are handed the rest.
+  const given = new Map<string, string>();
+  for (const k of Object.keys(process.env)) {
+    if (!k.startsWith('THREADBEAR_SIGN_IN_')) continue;
+    given.set(k, process.env[k]!.trim());
+    delete process.env[k];
+  }
   return async (name, refused) => {
     if (refused) throw new NotSignedIn(`${ui.signIns[name]!.title} didn't take that key`);
     const from = `THREADBEAR_SIGN_IN_${name.toUpperCase().replaceAll('-', '_')}`;
-    const secret = process.env[from]?.trim();
+    const secret = given.get(from);
     if (secret && !isSecret(secret)) throw new Error(`what's in ${from} isn't one line of plain characters`);
     if (!secret) throw new NotSignedIn(`not signed in to ${ui.signIns[name]!.title}: put a key in ${from} to try it with one`);
     const { header = 'Authorization', prefix = 'Bearer ' } = ui.signIns[name]!.key ?? {};

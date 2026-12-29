@@ -525,6 +525,8 @@ export class PluginPanels {
     const a = fresh ? { ...had, items: had.items.map(stillThere) } : await this.read(found.plugin, found.c, t);
     // Turned off, or changed, while it was being read.
     if (!this.deps.plugins.stillOn(found.plugin.id, found.plugin.digest, t.cwd)) return { note: 'This plugin was turned off or updated. Open the panel again.' };
+    // Signed in or out, or a command of its pressed, while it was read.
+    if (!fresh && a.at === OVERTAKEN) return this.render(from, panelId);
     const signIn = this.deps.signIns?.of(found.plugin).filter((s) => a.signIn?.includes(s.name));
     const wants = signIn?.length ? { signIn } : {};
     if (a.error) return { note: a.signIn ? 'Sign in to fill this.' : `Couldn't fill this panel: ${a.error}`, ...wants };

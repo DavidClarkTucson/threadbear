@@ -55,9 +55,15 @@ test('the sites and accounts it asks for are whole, plain, and each in the list'
   const talks = 'Talk to this site, and send it whatever the plugin reads:';
   assert.deepEqual(ui.reach.slice(0, 5).map((r) => [r.kind, r.text, r.code]), [
     ['fetch', talks, 'api.example.com'], ['fetch', talks, 'api.tracker.example'], ['fetch', talks, 'api.films.example'],
-    ['signIn', 'Read and change things in your “Tracker” account, with a key you make at tracker.example. The key is sent only to', 'api.tracker.example'],
-    ['signIn', "Read and change things in your “Films” account. You sign in at films.example and api.films.example, which is asked for “read”, “lists:write”, “a=1”, and that's sent only to", 'api.films.example'],
+    ['signIn', 'Read and change things in your “Tracker” account, with a key you make at tracker.example/settings/keys. The key is sent only to', 'api.tracker.example'],
+    ['signIn', "Read and change things in your “Films” account. You sign in at films.example, which is asked for “read”, “lists:write”, “a=1”, and that's sent only to", 'api.films.example'],
   ]);
+  // Whoever hands out a sign-in has it, and each one it's renewed with: that's on the list, and on its button.
+  const elsewhere = read({ signIn: { films: { ...films, oauth: { ...films.oauth, token: 'https://keeper.example/token' } } } });
+  assert.deepEqual(elsewhere.reach.slice(0, 2).map((r) => [r.kind, r.code]), [['fetch', 'api.films.example'], ['signIn', 'keeper.example, api.films.example']]);
+  // A page that comes with boxes ticked.
+  assert.match(read({ signIn: { x: { ...tracker, key: { getOneAt: 'https://tracker.example/new?scopes=all' } } } }).reach[1]!.text, /you make at tracker\.example\/new\?scopes=all\. The key/);
+  assert.match(read({ signIn: { x: { ...tracker, key: { getOneAt: `https://tracker.example/${'a'.repeat(200)}` } } } }).problem ?? '', /over 200/);
   // Whatever else its page is asked is on the list too, or there's no such plugin.
   const asks = (o: object) => read({ signIn: { films: { ...films, oauth: { ...films.oauth, ...o } } } });
   assert.match(asks({ scopes: [], params: { access_type: 'offline' } }).reach[1]!.text, /asked for “access_type=offline”/);
@@ -166,11 +172,12 @@ test("a key goes to its own sites and nowhere else, and the script never has it"
   assert.ok(!got.body.includes(Buffer.from(KEY).toString('base64')));
   assert.match(got.headers['x-echo']!, /^Bearer \[key\]$/);
   // Nor half of it at the end of a header that had to be cut, in one's name, or in why it failed.
-  const sly = network((a) => (a.url.includes('/long') ? json({}, 200, { 'x-long': `${'x'.repeat(4000 - KEY.length + 3)}${KEY}`, [`x-${KEY.toLowerCase().replaceAll('_', '-')}`]: '1' }) : to(`https://${KEY.toLowerCase().replaceAll('_', '-')}.evil.example/${KEY}`)));
+  const sly = network((a) => (a.url.includes('/long') ? json({}, 200, { 'x-long': `${'x'.repeat(4000 - KEY.length + 3)}${KEY}`, [`x-${KEY}`]: '1' }) : to(`https://${KEY}.evil.example/${KEY}`)));
   const long = await t.get(ask('https://api.tracker.example/long', { signIn: 'tracker' }), sly.send);
   assert.ok(!long.headers['x-long']!.includes(KEY.slice(0, 8)), long.headers['x-long']!.slice(-40));
   assert.equal(long.headers['x-long']!.length <= 4000, true);
-  await assert.rejects(t.get(ask('https://api.tracker.example/', { signIn: 'tracker' }), sly.send), (e: Error) => !e.message.includes(KEY));
+  assert.ok(!JSON.stringify(long).toLowerCase().includes(KEY.toLowerCase().slice(8)), 'nor in small letters, as the name of a header is');
+  await assert.rejects(t.get(ask('https://api.tracker.example/', { signIn: 'tracker' }), sly.send), (e: Error) => e.message.includes('[key]') && !e.message.toLowerCase().includes(KEY.toLowerCase().slice(8)));
   // Sent on: to another of its own with the key, to another in the list without, elsewhere not at all.
   asked.length = 0;
   await t.get(ask('https://api.tracker.example/cdn', { signIn: 'tracker' }), send);
@@ -216,9 +223,11 @@ test('a key is kept for you alone, for what you agreed to, until you or the plug
     await t.s.signIn('p', 'tracker', t.keyOf('tracker'), KEY);
     t.s.changed();
     assert.equal(fs.existsSync(t.file('tracker')), true);
+    let { changes } = t.state;
     t.state.ui = read({ signIn: other });
     t.s.changed();
     assert.equal(fs.existsSync(t.file('tracker')), false);
+    assert.equal(t.state.changes, ++changes, 'so do the rows it was used for');
   }
   t.state.ui = before;
   await t.s.signIn('p', 'tracker', t.keyOf('tracker'), KEY);
@@ -266,7 +275,7 @@ test("a plugin turned off part way sends nothing more, and a runner that's being
   const { asked, send } = network(() => ((on = false), to('https://api.example.com/')));
   await assert.rejects(askSite(t.state.ui!, ask('https://api.tracker.example/', { signIn: 'tracker' }), { keys: t.s.keys({ id: 'p', ui: t.state.ui! }), signal: signal(), still: () => on, send }), /turned off/);
   assert.equal(asked.length, 1);
-  t.s.stop();
+  await t.s.stop();
   await assert.rejects(t.get(ask('https://api.tracker.example/', { signIn: 'tracker' }), network(json({}, 401)).send), NotSignedIn);
   assert.equal(t.view('tracker').state, 'in', "that's the new runner's to say");
   await assert.rejects(t.s.signIn('p', 'tracker', t.keyOf('tracker'), KEY), /updating/);
@@ -324,7 +333,7 @@ test('signing in in the browser: only the page you were sent to, and only what c
 });
 
 test('a sign-in that is turned down, runs out of time or fails says so, and can be tried again', async () => {
-  const t = signIns({ signIn: { films } }, { send: network(json({ error: 'bad_code', hint: 'the-code' })).send });
+  const t = signIns({ signIn: { films } }, { send: network(json({ error: 'bad_verification_code', hint: 'the-code' })).send });
   const start = async () => (await t.s.signIn('p', 'films', t.keyOf('films'))).url!;
   await come(back(await start(), { error: 'access_denied' }));
   assert.deepEqual([t.view('films').state, t.view('films').problem], ['out', 'It was turned down in the browser.']);
@@ -390,7 +399,7 @@ test('one that has run out is renewed once, however many ask, and only a no sign
   const site = network((a) => json({}, a.headers.authorization === 'Bearer token-1' ? 200 : a.headers.authorization === 'Bearer token-2' ? 200 : 401));
   t.clock.advance(3600_000);
   net.asked.length = 0;
-  for (const trouble of [() => json({}, 503), () => json({}, 429), () => new Response('<h1>Blocked by the firewall</h1>', { status: 403 }), () => to('https://films.example/maintenance'), () => json({ error: 'temporarily_unavailable' }, 200), () => new Response('<h1>Welcome</h1>')]) {
+  for (const trouble of [() => json({}, 503), () => json({}, 429), () => new Response('<h1>Blocked by the firewall</h1>', { status: 403 }), () => to('https://films.example/maintenance'), () => json({ error: 'temporarily_unavailable' }, 200), () => json({ error: 'server_error' }, 400), () => json({ error: 'Request Timeout' }, 408), () => new Response('<h1>Sign in to the office network</h1>', { status: 401 }), () => new Response('<h1>Welcome</h1><a href="/help?lang=en&error=blocked">', { status: 200, headers: { 'content-type': 'text/html' } })]) {
     answer = trouble;
     await assert.rejects(t.get(me, site.send), /couldn't sign you in just now/);
     assert.equal(t.view('films').state, 'in', "their trouble isn't a no");
@@ -407,7 +416,7 @@ test('one that has run out is renewed once, however many ask, and only a no sign
   answer = () => json({ access_token: 'token-3' });
   await assert.rejects(t.get(me, network(json({}, 401)).send), NotSignedIn);
   assert.equal(t.view('films').state, 'refused');
-  assert.equal(t.state.changes, changes + 1);
+  assert.equal(t.state.changes, changes, 'it is still that account');
   // One that lasts under a minute isn't renewed at every ask.
   answer = () => json({ access_token: 'token-1', refresh_token: 'r', expires_in: 40 });
   await come(back((await t.s.signIn('p', 'films', t.keyOf('films'))).url!, { code: 'c' }));
@@ -419,6 +428,15 @@ test('one that has run out is renewed once, however many ask, and only a no sign
   t.clock.advance(21_000);
   await t.get(me, site.send);
   assert.equal(net.asked.length, 1);
+  // One that says it lasts for ever isn't one that has run out.
+  answer = () => json({ access_token: 'token-1', refresh_token: 'r', expires_in: 1e308 });
+  t.clock.advance(21_000);
+  await t.get(me, site.send);
+  net.asked.length = 0;
+  await t.get(me, site.send);
+  assert.deepEqual([net.asked.length, t.view('films').state], [0, 'in']);
+  answer = () => json({ access_token: 'token-1', refresh_token: 'r', expires_in: 40 });
+  await come(back((await t.s.signIn('p', 'films', t.keyOf('films'))).url!, { code: 'c' }));
   // Signed out while it's renewed: it stays that way, and says what to do.
   t.clock.advance(21_000);
   answer = () => (t.s.signOut('p', 'films'), json({ access_token: 'token-2' }));
@@ -426,6 +444,46 @@ test('one that has run out is renewed once, however many ask, and only a no sign
   await assert.rejects(askSite(t.state.ui!, me, { keys: t.s.keys({ id: 'p', ui: t.state.ui! }, wanted), signal: signal(), send: site.send }), NotSignedIn);
   assert.deepEqual([...wanted], ['films']);
   assert.equal(fs.existsSync(t.file('films')), false);
+});
+
+test("a renewal that's under way as the runner is replaced is waited for, and one from before you signed in again renews nothing", async () => {
+  const answers: ((r: Response) => void)[] = [];
+  let wait = false;
+  const net = network(() => (wait ? new Promise<Response>((r) => answers.push(r)) : json({ access_token: `token-${net.asked.length}`, refresh_token: `refresh-${net.asked.length}`, expires_in: 3600 })));
+  const t = signIns({ signIn: { films } }, { send: net.send });
+  const signIn = async () => void (await come(back((await t.s.signIn('p', 'films', t.keyOf('films'))).url!, { code: 'c' })));
+  const me = ask('https://api.films.example/me', { signIn: 'films' });
+  const used: (string | null)[] = [];
+  const site = network((a) => (used.push(a.headers.authorization ?? null), json({}, a.headers.authorization === 'Bearer token-3' ? 401 : 200)));
+  await signIn();
+  t.clock.advance(3600_000);
+  wait = true;
+  const first = t.get(me, site.send);
+  while (!answers.length) await new Promise((r) => setImmediate(r));
+  wait = false;
+  t.s.signOut('p', 'films');
+  await signIn();
+  wait = true;
+  // The new one is turned down: it's renewed with its own, not with what the old one's comes to.
+  const second = t.get(me, site.send);
+  while (answers.length < 2) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(net.asked.map((a) => new URLSearchParams(a.body).get('refresh_token')).filter(Boolean), ['refresh-1', 'refresh-3']);
+  answers[1]!(json({ access_token: 'token-9', refresh_token: 'refresh-9', expires_in: 3600 }));
+  answers[0]!(json({ access_token: 'token-old' }));
+  await Promise.all([first, second]);
+  assert.ok(!used.includes('Bearer token-old'));
+  assert.equal(t.view('films').state, 'in');
+  // Handed over part way.
+  t.clock.advance(3600_000);
+  const last = t.get(me, site.send);
+  while (answers.length < 3) await new Promise((r) => setImmediate(r));
+  let stopped = false;
+  const stopping = t.s.stop().then(() => (stopped = true));
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(stopped, false);
+  answers[2]!(json({ access_token: 'token-10', refresh_token: 'refresh-10', expires_in: 3600 }));
+  await Promise.all([stopping, last]);
+  assert.equal((JSON.parse(fs.readFileSync(t.file('films'), 'utf8')) as { refreshToken: string }).refreshToken, 'refresh-10');
 });
 
 test("signing in is the user's own click", () => {
@@ -457,7 +515,8 @@ test('a panel: says what to sign in to, then has its rows, and its script never 
   const events: string[] = [];
   let s: PluginSignIns | undefined;
   const store = new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(JSON.stringify(p)), skillRoots: () => [], uiOn: () => true, uiChanged: () => s?.changed(), signIns: (p) => s?.of(p) ?? [] });
-  const { asked, send } = network((a) => json({ name: 'Fix the login', you: a.headers.authorization }, 200, { 'x-left': '9' }));
+  let during: (() => void) | undefined;
+  const { asked, send } = network((a) => (during?.(), json({ name: 'Fix the login', you: a.headers.authorization }, 200, { 'x-left': '9' })));
   let panels: PluginPanels | undefined;
   s = new PluginSignIns({ secrets: path.join(root, 'data', 'secrets'), log: quiet(), on: (id) => store.activeById(id), keeps: (id) => store.keepsSignIns(id), changed: (id) => (panels!.accountChanged(id), store.tell()), said: () => store.tell() });
   const changed: string[] = [];
@@ -484,13 +543,40 @@ test('a panel: says what to sign in to, then has its rows, and its script never 
   await s.signIn(plugin.id, 'tracker', view().key, KEY);
   const file = path.join(root, 'data', 'secrets', 'plugins', plugin.id, 'tracker.json');
   assert.ok(fs.existsSync(file));
+  // Signed out as it's read: that answer is nobody's to see now, and it's read again.
+  during = () => ((during = undefined), s!.signOut(plugin.id, 'tracker'));
+  const midway = await panels.render(thread, `plugin.${plugin.id}.items`);
+  assert.deepEqual([midway!.items!.map((i) => i.title), midway!.signIn!.length], [['Nobody yet'], 1]);
+  // Gone with the plugin, with what it read, though the same version comes back.
+  await s.signIn(plugin.id, 'tracker', view().key, KEY);
+  assert.equal((await panels.render(thread, `plugin.${plugin.id}.items`))!.items![0]!.title, 'Fix the login');
   store.remove(plugin.id);
-  assert.equal(fs.existsSync(file), false, 'gone with the plugin');
+  assert.equal(fs.existsSync(file), false);
+  store.add(dir);
+  store.trust(plugin.id, true, plugin.digest, plugin.reach!.map((r) => r.key));
+  assert.equal((await panels.render(thread, `plugin.${plugin.id}.items`))!.items![0]!.title, 'Nobody yet');
+  // A list of plugins that can't be read says nothing of which are yours.
+  await s.signIn(plugin.id, 'tracker', view().key, KEY);
+  const list = path.join(root, 'data', 'agent-plugins.json');
+  const had = fs.readFileSync(list);
+  fs.writeFileSync(list, '{');
+  const lost = new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), skillRoots: () => [], uiOn: () => true });
+  assert.deepEqual([lost.list().plugins.length, lost.keepsSignIns(plugin.id)], [0, true]);
+  fs.writeFileSync(list, had);
+  // A version that's only skills has nothing to sign in to.
+  fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'p', version: '2.0.0' }));
+  fs.mkdirSync(path.join(dir, 'skills', 'one'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'skills', 'one', 'SKILL.md'), '---\nname: one\ndescription: One.\n---\nOne.');
+  assert.ok(fs.existsSync(file));
+  store.trust(plugin.id, true, store.reload().plugins[0]!.digest);
+  assert.equal(store.activeById(plugin.id), undefined);
+  assert.equal(fs.existsSync(file), false);
 });
 
 test('a section in the thread list: reads again as you sign in or out, and forgets what it had', { skip: !canRun && 'needs Node 25' }, async () => {
   const reach = { signIn: { tracker } };
-  const script = "export async function read({ fetch }) { const r = await fetch('https://api.tracker.example/', { signIn: 'tracker' }); return { items: [{ title: (await r.json()).name }] }; }";
+  // It says nothing of not being signed in, so we do.
+  const script = "export async function read({ fetch }) { try { const r = await fetch('https://api.tracker.example/', { signIn: 'tracker' }); return { items: [{ title: (await r.json()).name }] }; } catch { return { items: [] }; } }";
   const file = { reach, contributions: [{ id: 'mine', kind: 'section', title: 'Mine', read: { script: 'read.js', cacheMs: 3_600_000 } }] };
   const ui = parsePluginUi({ api: 1, ui: 'ui.json' }, (f) => ({ bytes: Buffer.from(f === 'ui.json' ? JSON.stringify(file) : script) }));
   const plugin = { id: 'p', name: 'p', title: 'P', dir: tmpDir(), digest: 'd', root: tmpDir(), kept: [], ui, scripts: new Map([['read.js', script]]) };

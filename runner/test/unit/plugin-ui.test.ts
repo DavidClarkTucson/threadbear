@@ -2200,7 +2200,7 @@ test('what was going as a command was pressed is asked for again', { skip: proce
   write(state, 'after');
   panels.pressed('plugin:stats', project);
   assert.equal(await open(), 'after', "the one that was going isn't joined");
-  assert.equal(await early, 'before');
+  assert.equal(await early, 'after', 'nor shown by whoever had asked for it');
   assert.equal(await open(), 'after', "neither its answer nor the command's output is kept");
 });
 

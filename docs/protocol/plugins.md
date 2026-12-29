@@ -391,8 +391,9 @@ A key you paste, or a sign-in in your browser:
   (at most ten, `{ "access_type": "offline" }`, never one the runner sets), which are all in the
   list you say yes to. Refreshed by the runner before it runs out, one refresh at a time.
 - **What the list says.** That the plugin can read and change things in that account, how you
-  sign in, what its page is asked for, and where it's sent. Each of its hosts is a `fetch` line
-  too, as the script can ask them without the key.
+  sign in (the page to make a key on whole, as one can come with boxes ticked), what its page is asked
+  for, and everywhere it's sent: its hosts, and `token`'s, which hands it out and renews it. Each of its hosts is
+  a `fetch` line too, as the script can ask them without the key.
 - **Where it's kept.** `<home>/secrets/plugins/<plugin id>/<name>.json`, which only you can
   read and which no thread below Full access can. Never in Convex, a log or a thread, and masked from
   what's mirrored like the runner's other secrets. It's this computer's: another runner has its own.
@@ -402,9 +403,11 @@ A key you paste, or a sign-in in your browser:
 - **It goes** when you sign out, the plugin is removed or blocked, or the version that's running
   no longer asks for it, or not the same way. So do the rows it was used for. Turned off, it's kept and
   not used. Signing out only forgets it here: the service still has it till you revoke it there.
-- **What signs you out.** A site answering 401, or the service saying no to a refresh (400, 401, or
-  an OAuth `error`). Anything else (a 403, a 500, a redirect, a firewall's page) is only a failed read.
-- While one runner hands over to the next, the old one changes nothing here, and refuses both methods below as `busy`.
+- **What signs you out.** A site answering 401, or the service saying no to a refresh (an OAuth
+  `error` that means no, or a 400 or 401 of its own). Anything else (a 403, a 500, "try later", a redirect, a firewall's page) is
+  only a failed read.
+- While one runner hands over to the next, the old one changes nothing here, and refuses both methods below as `busy`. A
+  refresh under way is waited for first, as a service may take each refresh token only once.
 - An answer is cleared of the key before the script has it, however it's usually written, and a
   redirect to a host that isn't the sign-in's goes without it. A site you gave a key to can
   still do as it likes with it.
@@ -417,7 +420,7 @@ Until you've signed in, and once a site has answered 401, the ask fails with an 
 ```ts
 type PluginSignIn = {
   plugin: string; name: string; title: string;
-  hosts: string[];              // where it's sent
+  hosts: string[];              // everywhere it's sent, `token`'s host too
   how: 'key' | 'browser';
   at?: string;                  // the page to make a key on, or the one to sign in on, whole
   key: string;                  // its key in `reach`, sent back with plugins.signIn
