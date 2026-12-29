@@ -96,8 +96,9 @@ it has. It stays, and the thread says why, if there's any of:
 - a change that isn't committed, a new file, or a stash;
 - a commit on any branch, or on none, that isn't on origin. One cherry-picked
   or rebased into the branch the thread started from counts as there, and so does
-  a branch of one commit squashed into it. A longer branch squashed there doesn't;
-- a tag origin hasn't got, or has on something else;
+  a branch squashed into it, whose own commits are in the `.git` that's kept;
+- a tag origin hasn't got, or has on something else, unless it's as origin had it
+  when the copy was made;
 - a git worktree or submodule in it, files in the folder of a submodule nobody
   checked out, or another git repo anywhere inside, folders git ignores included
   (it gives up, and the copy stays, after a million files or a minute);

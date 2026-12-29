@@ -15,7 +15,7 @@ import path from 'node:path';
 import { atomicWriteFileSync } from './fsutil.ts';
 import { untrustedGit } from './safe-git.ts';
 import { repoTop } from './move-git.ts';
-import { commitsLanded, listCheckouts, realpath, worktreeRemovable } from './worktrees.ts';
+import { landedOnMain, listCheckouts, realpath, worktreeRemovable } from './worktrees.ts';
 
 export type Copy = {
   dir: string;
@@ -40,6 +40,8 @@ type Fetch = (dir: string, from: string, refspecs: string[], timeoutMs: number) 
 // Origin's own branches and tags, asked for just before a copy goes. Not the
 // ones the thread's fetches left, which a branch deleted since is still in.
 export const ASKED = 'refs/threadbear/origin';
+// Origin's tags as they were when the copy was made: one origin has moved since isn't the thread's.
+const HAD = 'refs/threadbear/had';
 // Marks a copy, so none is ever taken for the one others are made from.
 const MARK = 'threadbear.copyOf';
 // A slow answer keeps the copy for now: others wait behind this.
@@ -80,7 +82,7 @@ export async function makeCopy(p: { base: string; dir: string; scratch: string; 
     // It points at one of the branches about to change, which a fetch would write through.
     if (await git(tmp, 'symbolic-ref', '--quiet', `${origins}HEAD`)) await must(tmp, ['symbolic-ref', '--delete', `${origins}HEAD`]);
     // The clone takes `base`'s own branches for origin's: those go, and the real ones come.
-    await must(tmp, ['fetch', '--quiet', '--prune', '--no-tags', p.base, `+${origins}*:${origins}*`, `+${ASKED}/tags/*:refs/tags/*`], 'remote');
+    await must(tmp, ['fetch', '--quiet', '--prune', '--no-tags', p.base, `+${origins}*:${origins}*`, `+${ASKED}/tags/*:refs/tags/*`, `+${ASKED}/tags/*:${HAD}/tags/*`], 'remote');
     await must(tmp, ['remote', 'set-url', 'origin', p.origin]);
     await must(tmp, ['config', '--local', '--unset-all', 'remote.origin.tagOpt']);
     await must(tmp, ['config', '--local', MARK, p.base]);
@@ -145,14 +147,14 @@ async function notOnOrigin(dir: string, base: string): Promise<string | undefine
   const refs = listed.split('\n').filter(Boolean).map((l) => ({ id: l.slice(0, l.indexOf(' ')), name: l.slice(l.indexOf(' ') + 1) }));
   if (refs.some((r) => r.name === 'refs/stash')) return 'it has stashed changes';
   const theirs = new Map(refs.map((r) => [r.name, r.id]));
-  if (refs.some((r) => r.name.startsWith('refs/tags/') && theirs.get(`${ASKED}/${r.name.slice('refs/'.length)}`) !== r.id)) return "it has a tag that isn't on origin";
+  if (refs.some((r) => r.name.startsWith('refs/tags/') && ![ASKED, HAD].some((from) => theirs.get(`${from}/${r.name.slice('refs/'.length)}`) === r.id))) return "it has a tag that isn't on origin";
   // Its own: not what a remote had.
-  const own = refs.filter((r) => !/^refs\/(remotes|tags)\//.test(r.name) && !r.name.startsWith(`${ASKED}/`));
+  const own = refs.filter((r) => !/^refs\/(remotes|tags|threadbear)\//.test(r.name));
   for (const id of new Set([head, ...own.map((r) => r.id)])) {
     const ahead = await git(dir, 'rev-list', '--count', '--max-count=1', `${id}^{commit}`, '--not', `--glob=${ASKED}`);
     if (ahead === '0') continue;
-    // Not one whose changes only add up to what's there (landedOnMain): what it did on the way would go.
-    if (ahead === undefined || !(await commitsLanded(dir, id, `${ASKED}/heads/${base}`))) return "it has commits that aren't on origin";
+    // Squashed into it counts: each step on the way is in the .git that's kept a while.
+    if (ahead === undefined || !(await landedOnMain(dir, id, `${ASKED}/heads/${base}`))) return "it has commits that aren't on origin";
   }
   return undefined;
 }

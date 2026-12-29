@@ -4843,16 +4843,17 @@ export async function stillCheckedOut(w: WorktreeRecord): Promise<boolean> {
 // tb land rebases and batches, and a thread can cherry-pick or squash
 // another's commit. `merge-tree` alone misses a rebased branch once main
 // later edits the same lines (28 Nov 2026: 7 of 12 stayed for that).
-export async function landedOnMain(mainCheckout: string, branch: string): Promise<boolean> {
-  if (await commitsLanded(mainCheckout, branch, MAIN)) return true;
-  const merged = await git(mainCheckout, ['merge-tree', '--write-tree', MAIN, branch]);
+// `main`: another branch than main, for cloud-copies.ts.
+export async function landedOnMain(mainCheckout: string, branch: string, main = MAIN): Promise<boolean> {
+  if (await commitsLanded(mainCheckout, branch, main)) return true;
+  const merged = await git(mainCheckout, ['merge-tree', '--write-tree', main, branch]);
   if (!merged.ok) return false; // a conflict, or git couldn't tell
-  const main = await gitOut(mainCheckout, ['rev-parse', `${MAIN}^{tree}`]);
-  return Boolean(main) && merged.stdout.split('\n')[0].trim() === main;
+  const tree = await gitOut(mainCheckout, ['rev-parse', `${main}^{tree}`]);
+  return Boolean(tree) && merged.stdout.split('\n')[0].trim() === tree;
 }
 
 /** Each commit of `branch` is on `main` as it is, or as one with the same changes. */
-export async function commitsLanded(mainCheckout: string, branch: string, main: string): Promise<boolean> {
+async function commitsLanded(mainCheckout: string, branch: string, main: string): Promise<boolean> {
   if ((await git(mainCheckout, ['merge-base', '--is-ancestor', branch, main])).ok) return true;
   const merges = await git(mainCheckout, ['rev-list', '--merges', '--count', `${main}..${branch}`]);
   if (!merges.ok || merges.stdout.trim() !== '0') return false;
