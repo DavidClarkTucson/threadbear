@@ -14,18 +14,16 @@ Projects don't nest. A `parentId` that an older runner saved, or an older
 app sends to `projects.create` or `projects.update`, is dropped: projects
 nested inside another until 28 Nov 2026 load as projects of their own.
 
-**Patches.** A thread loads patches from, in this order: `~/.threadbear/`,
-each folder of each of its projects (the built-in ones and the patch
-files found walking up from it, each folder once), then its own folder
-as before. Anything from a project folder has `folder` and `projectId`
-set and runs in that folder; a hook from one only runs after a turn that
-edited a file inside it, matched against its `edited` glob relative to
-it. Two items that would share an id get the folder's name in front, the
-later one only (`poddle:convex.dashboard`). A thread in a git worktree
-reads a project folder in that repo's main checkout from the worktree's
-copy of it instead, and skips it when its own folder already covers it:
-the main checkout is the same repo on another branch, so loading both
-gave every chip twice.
+**Panels and buttons.** A thread also has what its projects' folders give: the
+built-in panels found walking up from each folder, and the plugins that work
+there, after its own folder's, each folder once. A plugin's button from a
+project folder runs there and has its `folder`; a built-in panel has its
+`projectId`. Two built-in ones that would share an id get the folder's name in
+front, the later one only (`poddle:convex.dashboard`). A thread in a git
+worktree reads a project folder in that repo's main checkout from the
+worktree's copy of it instead, and skips it when its own folder already covers
+it: the main checkout is the same repo on another branch, so loading both gave
+every chip twice.
 
 **The brief.** A session is told about its thread's projects once each.
 A fresh session (a new thread, a move or account change that starts a new
@@ -854,7 +852,7 @@ schedule keeps `poolId` (and `provider`), so the run still picks its login.
   refused until the folder is known; it never falls back to the runner's
   data folder. It runs by itself from then on, so it's bound to
   what was approved: `checkDigest` in `src/patch-trust.ts` follows the command
-  from its folder, as patch trust follows an action's, and hashes the command
+  from its folder, as trust follows a worktree's setup, and hashes the command
   and every file it reaches, scripts outside the repo that it runs by a path
   included (each from the folder it runs in, so its `./x` is there, with its
   own repo for what's the script's own; one it sources is hashed but can't be
@@ -886,7 +884,7 @@ schedule keeps `poolId` (and `provider`), so the run still picks its login.
   `runner` naming this one, with no `folder`) is refused too. A Full thread, the app or `tb` may still set one, as it can run
   anything anyway: it's bound to what could be followed, and what the check
   loads past that isn't. Programs on PATH and installed packages aren't
-  followed, as for patches. Threadbear's own checkout binds only the command.
+  followed, as for a worktree's setup. Threadbear's own checkout binds only the command.
   A change another process makes while the check runs isn't caught.
 - **Agents** make and change schedules with the `threadbear` tools
   (`schedule_message`, `list_schedules`, `update_schedule`,

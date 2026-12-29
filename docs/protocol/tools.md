@@ -228,8 +228,8 @@ cron or time zone is said first, and calling again as it was books it.
 Support for local [agent-plugins.org](https://agent-plugins.org/) v1.0.0
 folders (`runner/src/agent-plugins.ts`), managed in Settings > Plugins. It was
 the `agentPlugins` experiment until 5 Dec 2026. The buttons and panels a
-plugin can also add, the `plugins` experiment, are in
-[plugins.md](plugins.md), with the fields and requests it adds to these.
+plugin can also add are in [plugins.md](plugins.md), with the fields and
+requests that adds to these.
 
 - **`plugins.list`** `{}` -> `{ enabled: boolean, plugins: PluginView[] }`
   (`enabled` is always `true` now, kept for tolerance).
@@ -243,11 +243,10 @@ plugin can also add, the `plugins` experiment, are in
   `skills/` and `mcp.json` under v1.0.0. A plugin with skills or MCP
   servers starts disabled until trusted (skills-only ones too since Daybreak
   249: a skill is instructions agents follow), and so does one with our
-  `extensions` section, with the experiment on or off; one with none of those
-  starts enabled, with nothing to trust.
-- **`plugins.trust`** `{ id, enable?, digest? }` -> `PluginsListResponse`.
-  With `digest` (the `digest` the app showed), refuses if the folder changed
-  since, so nothing is trusted unseen (Settings > Plugins sends it). Records a
+  `extensions` section; one with none of those starts enabled, with nothing to trust.
+- **`plugins.trust`** `{ id, enable?, digest }` -> `PluginsListResponse`.
+  `digest` is the one the app showed: refused without it, or if the folder
+  changed since, so nothing is trusted unseen. Records a
   SHA-256 digest over every file in the plugin folder (path, kind, exec bit,
   size, contents, and each link's target, which must stay inside it; `.git`
   and `.DS_Store` left out) plus each program outside it a server starts: a

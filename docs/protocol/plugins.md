@@ -4,10 +4,10 @@ Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules fo
 
 ## Plugins that add things you see
 
-The `plugins` experiment, stage 1 of docs/plugins-plan.md: an Agent Plugins folder
-(docs/protocol/tools.md, "Agent plugins") can add buttons, side panels (a thread's, or one that's
-there whichever thread is open), checks after a turn and sections in the thread list. With the experiment off the section below is ignored, as before, and none of the
-fields or requests here do anything.
+An Agent Plugins folder (docs/protocol/tools.md, "Agent plugins") can add buttons, side
+panels (a thread's, or one that's there whichever thread is open), checks after a turn and
+sections in the thread list. It was an experiment until 29 Dec 2026, when patches, which
+these take the place of, were taken out ("Old patches"; docs/plugins-plan.md has the why).
 
 ### The package
 
@@ -86,14 +86,9 @@ for clients. `ui` is a path inside the plugin folder:
   is as written, and is what's allowed.
 - A web page panel can have its own `server` instead, which Threadbear starts at a port it
   picks ("A panel with a server").
-- `replaces` is what it takes over from a patch, by the patch's own ids: the file's name,
-  then the title in small letters with hyphens (`checks.runner-typecheck`). While the
-  plugin gives a thread the one, the patch doesn't give it the other, whether or not the
-  one can do anything there just then (below Full access, or a button with nothing to
-  say); one that's `off`, or whose script can't run on this computer (before Node 25),
-  takes nothing over. Only patches in the plugin's own repo, or
-  beside it in the same `.threadbear` folder, so it asks for nothing: whoever can change
-  the plugin can change those. A patch's worktree setup is never taken over.
+- `replaces` was what it took over from a patch, by the patch's own ids. There are no patches
+  now, so it does nothing: it's still taken, and still in the features, so a plugin that has
+  it carries on and asks for nothing new.
 
 A thread has what works in its own folder, then what works in the folders of the Threadbear
 projects it's in, each once ("Where it's on"). One of those inside the repo the thread has a
@@ -107,17 +102,20 @@ when it runs, on which files, and that the agent goes back to work. Anything abo
 changes is asked about again.
 
 An `afterTurn` runs its command by itself when an agent finishes a turn (not one that was
-stopped or failed, or that a background job woke), at the top of the thread's checkout, as
-a patch's hook does.
+stopped or failed, or that a background job woke), at the top of the thread's checkout.
 
 - `edited` is one pattern or up to ten for files in the project, from its top: `*` and `?`
   within a name, `**` for any folders, `{ts,tsx}` for either, and `?` for a space. It runs
   only after a turn whose edits touched one. Without it, it runs after every turn. Only
   what the agent's edit tools changed counts, not what a command of its own did.
-- `tell` is when what it printed goes to the agent as a message, which starts a turn:
-  `failures` (the default), `always` or `never`. One that keeps failing is told twice
-  between your messages. Either way it's in the thread as an `action.run` with `trigger`
-  `turn.end` and `patch` `plugin:<plugin id>`.
+- `tell` is when what it printed goes to the agent as a message (from `runner`, with the
+  last 8 KB of it), which starts a turn: `failures` (the default), `always` or `never`. One
+  that keeps failing is told twice between your messages. Either way it's in the thread as
+  an `action.run` with `trigger` `turn.end` and `patch` `plugin:<plugin id>`.
+- It has a command action's time limit, and it and anything it left running are ended then.
+  A restart waits for it. A thread archived meanwhile keeps its worktree until it's done:
+  a failure that's told brings the thread back, and a pass doesn't. When its folder has gone
+  by the time it ends, a `system.note` says so instead, and the agent isn't told.
 - It runs what the project's files say, as you, just after an agent changed them. So **it
   runs by itself only in a thread with Full access**, whose agent could have run it anyway.
   In any other, and on Windows for now, it becomes a button above the message box (an
@@ -611,14 +609,13 @@ in each project:
   for that one folder, not those inside it. Until then such an `afterTurn` is a button after each
   turn, and pressing that runs it once.
 - An app with that list open asks for it again (`panels.render`) as soon as Start answers, as it
-  does after any button of the same plugin or patch, rather than at its next look.
+  does after any button of the same plugin, rather than at its next look.
 - Below Full access Start is there only if it would change something: a list panel, or git. On
   Windows no check runs by itself, so Start isn't for those.
 - Turning the plugin off, or its being blocked, forgets every project it was started in. A
   project picked before 29 Dec 2026 counts only for one that was on and ran something by itself.
 - There's no Start in your home folder, or one that holds it: every project of yours would be in
   it. A thread there that's in a Threadbear project has the plugin from that project's folder.
-  Where nothing can start, a patch it `replaces` stays.
 - A runner handing over to a new one refuses a Start, as only the new one keeps the list.
 
 Reading git runs nothing of the project's, a button is yours to press, and an `afterTurn` with
@@ -649,9 +646,33 @@ where the runner has these; without it the app shows no box.
   about; without one it's for every project, and the thread runs in `~/.threadbear`, which is
   made if it isn't there. Either way the plugin goes in `~/.threadbear/plugins` and its line
   in `~/.threadbear/plugins.json`, so it's the user's own, shows up under Suggested by
-  itself, and runs nothing until they turn it on.
+  itself, and runs nothing until they turn it on. `{ oldPatches: repo }` in place of those is
+  for patch files ("Old patches").
 
 Both are the user's, refused to threads like the rest.
+
+### Old patches
+
+A patch was a `.threadbear/patches/*.ts`, `.js` or `.mjs` file in a repo or in
+`~/.threadbear/patches`, run inside the runner. Since 29 Dec 2026 none is loaded, run or read.
+So that nobody is left wondering where a panel went, `plugins.list` says where some are left:
+
+```ts
+oldPatches?: { repo: string; repoName: string; home?: true; files: string[] }[]
+```
+
+- `repo` is the folder holding the `.threadbear` they're in, and `files` are from there
+  (`.threadbear/patches/checks.ts`). It's looked for in the folders of the threads that aren't
+  archived and of the user's projects, and in the folders each is in. A worktree counts as its
+  main checkout. `home` is for the user's own, in their home folder, which come first.
+- Only names are read, never the files. The example the welcome tour used to leave in
+  `~/ThreadbearThreads/Welcome` isn't one. Absent when there's nothing to say.
+- **`plugins.hideOldPatches`** `{ repo }` -> `{}`: the user has seen it and doesn't want to be
+  told about that folder again. Kept in `<home>/hidden-old-patches.json`.
+- **`plugins.brief`** `{ oldPatches: repo }` -> `{ cwd, text }`: where a thread that turns them
+  into plugins runs (that folder, or `~/.threadbear`) and what it's told: a plugin for each file
+  that's worth having, where it goes, what a patch did that a plugin can't and what to do then,
+  and to delete each file once its plugin does the same. Refused for a folder that isn't in the list.
 
 ### Other people's, from the directory
 
@@ -707,8 +728,7 @@ acted on first, so that nothing in a list strangers fill can hold a block up:
   on any computer. `blocked` names versions by it.
 
 **Only a Limited plugin** can come from the directory for now. One with skills or an MCP
-server is left out, and a version that has become Full access never goes in. So is one with
-`replaces`, which is for a plugin in the repo whose patch it takes over from. Both are
+server is left out, and a version that has become Full access never goes in. That's
 checked in the files themselves too, each time one is looked at, added or updated.
 
 **Fetching one.** Nothing is unpacked: each file is fetched by itself from
@@ -765,8 +785,8 @@ withdrawn?, blocked?, moved? }`.
 The digest is of the files themselves, never of Threadbear's words for what they do,
 so those can change without a version you allowed no longer being it.
 
-`PluginsListResponse` gains `ui: true` while the experiment is on, and
-`suggested`. A plugin with only skills or MCP servers gains just `fullWhy`.
+`PluginsListResponse` has `ui: true`, always (an app from before 29 Dec 2026 shows no Plugins
+page without it), `suggested` and `oldPatches`. A plugin with only skills or MCP servers gains just `fullWhy`.
 `PluginView` gains, for a plugin with our section:
 
 ```ts
