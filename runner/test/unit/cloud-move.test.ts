@@ -765,7 +765,9 @@ test('new keys go on a Cloud that is there, and the old Sprites key stays withou
   await renew({ sprites: s.spritesArg });
   assert.equal((await call(s.a, cloudHost.spritesKey, { key: KEY })).token, s.spritesToken);
   assert.equal((await s.seen()).keyExpiresAt, until);
+  assert.equal(s.jobs.filter((j) => j.fn.endsWith('.wakeWaiting')).length, 1, 'whoever waits for it is seen to');
   await renew();
+  assert.equal(s.jobs.filter((j) => j.fn.endsWith('.wakeWaiting')).length, 1);
   assert.equal((await call(s.a, cloudHost.spritesKey, { key: KEY })).token, s.spritesToken);
   assert.equal(await outcome(renew({ app: 'threadbear-other' })), 'conflict');
   assert.equal(await outcome(renew({ key: KEY })), 'forbidden');

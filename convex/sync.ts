@@ -15,7 +15,7 @@ import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardK
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
-import { adoptOnce, askAgain, forgetTidying, noteSleep, overIndex, overThread, tidyingFinished, tidyingFirst } from './cloudTidy';
+import { adoptOnce, askAgain, forgetTidying, noteSleep, overIndex, overThread, tidyingFinished, tidyingFirst, waitFields } from './cloudTidy';
 import { artifactAccessRequest, clear, cloudHost, command, machines } from './machines';
 import { senderGone } from './commandSender';
 import { CLEAR_RETRY_MS, clearStateFrom } from './clearStates';
@@ -1461,7 +1461,7 @@ export const upsertThreads = mutation({
       const held = t.needsYou && before?.pushHeldAt && !wantsPush ? { pushHeldAt: before.pushHeldAt } : {};
       const row = { ...t, ...stored, updatedMs: now };
       // What it was, read before the write replaces the row.
-      const was = existing ? { view: existing.view, runnerId: existing.runnerId, snoozedUntil: existing.snoozedUntil, archivedAt: existing.archivedAt } : undefined;
+      const was = existing ? { view: existing.view, runnerId: existing.runnerId, ...waitFields(existing) } : undefined;
       // Charged to the runner's allowance before the write, so the row's
       // alert is used up only by a clear that's really sent.
       const doPush = wantsPush && (caller.owner || (await pushAllowed(ctx, t.runnerId, now)));

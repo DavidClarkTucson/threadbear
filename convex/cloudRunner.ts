@@ -7,7 +7,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
 import { type CloudPlace, cloudPlace, cloudUp, readIntervals, requestsCompute, startIfNeeded } from './cloudControl';
 import { openGrant } from './cloudHost';
-import { lookAgain, tidyingFirst } from './cloudTidy';
+import { dueOf, lookAgain, nextTry, tidyingFirst } from './cloudTidy';
 import { senderGone } from './commandSender';
 import { command, machines } from './machines';
 import { canWake, cleanUntaken, failUntaken } from './sync';
@@ -105,23 +105,32 @@ export const wake = internalAction({
   },
 });
 
-// A hibernation until a set time has run out (cloudTidy.ts noteSleep): with Cloud
-// asleep it's started, and ends it itself. Each thread's time has its own look, which
-// is nothing once the row says otherwise or Cloud has started since. However many are
-// due, they share a start and what's left of them: each counts for every hibernation
-// that had run out by then, whether Cloud was heard from after it or not.
+// A hibernation until a set time has run out (cloudTidy.ts noteSleep), or the limit a
+// thread waits for has reset: with Cloud asleep it's started, and does the rest itself.
+// So too each time a thread waiting for a connection (`since`) is to try again, which
+// books the next, but for one try at new keys (`once`). Each thread's time has its own
+// look, which is nothing once the row says otherwise or Cloud has started since. However
+// many are due, they share a start and what's left of them: each counts for everything
+// that was due by then, whether Cloud was heard from after it or not.
 const HOUR = 60 * 60_000;
 const DUE_STARTS = 3;
 const DUE_TRIES = delays.length + 24; // as a message's, then hourly for a day: after that it waits for Cloud's next start
 const START_MS = 90_000; // how long a start has before there's another
-const sleep = { threadId: v.string(), until: v.string() };
+const sleep = { threadId: v.string(), until: v.string(), since: v.optional(v.string()), once: v.optional(v.boolean()) };
+type Due = { threadId: string; until: string; since?: string; once?: boolean };
 
-async function overdue(ctx: QueryCtx, { threadId, until }: { threadId: string; until: string }): Promise<CloudPlace | null> {
+async function stillWaits(ctx: QueryCtx, { threadId, until, since }: Due): Promise<CloudPlace | null> {
   const g = await cloudPlace(ctx);
   const t = g && await ctx.db.query('threads').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).unique();
-  if (!g || t?.runnerId !== g.runnerId || t.snoozedUntil !== until || t.archivedAt) return null;
-  const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', g.runnerId)).unique();
-  return runner && Date.parse(runner.startedAt) >= Date.parse(until) ? null : g;
+  if (!g || t?.runnerId !== g.runnerId) return null;
+  const now = dueOf(t);
+  return (since ? now.since === since : now.until === until) ? g : null;
+}
+
+async function overdue(ctx: QueryCtx, of: Due): Promise<CloudPlace | null> {
+  const g = await stillWaits(ctx, of);
+  const runner = g && await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', g.runnerId)).unique();
+  return runner && Date.parse(runner.startedAt) >= Date.parse(of.until) ? null : g;
 }
 
 export const due = internalMutation({
@@ -129,15 +138,18 @@ export const due = internalMutation({
   returns: v.null(),
   handler: async (ctx, { attempt, ...of }) => {
     const g = await overdue(ctx, of);
-    const host = g && await ctx.db.query('cloudHosts').first();
-    if (!g || !host) return null;
     const [now, at] = [Date.now(), Date.parse(of.until)];
-    if (at > now || (g.updating && !g.problem)) {
+    if (g && (at > now || (g.updating && !g.problem))) {
       await lookAgain(ctx, { ...of, attempt }, at > now ? at - now : 60_000);
       return null;
     }
+    // Whatever comes of this try.
+    const next = of.since && !of.once && attempt === 0 && await stillWaits(ctx, of) ? nextTry(of.since) : undefined;
+    if (next) await lookAgain(ctx, { ...of, until: next, attempt }, Date.parse(next) - now);
+    const host = g && await ctx.db.query('cloudHosts').first();
+    if (!host) return null;
     const starts = host.dueStarts ?? [];
-    if (attempt >= DUE_TRIES || starts.filter((x) => x >= at).length >= DUE_STARTS) return null;
+    if (attempt >= (of.since ? delays.length : DUE_TRIES) || starts.filter((x) => x >= at).length >= DUE_STARTS) return null;
     await lookAgain(ctx, { ...of, attempt: attempt + 1 }, delays[attempt] ?? HOUR);
     // Up, it ends it itself, unless it was just going.
     if (g.problem || (starts.at(-1) ?? 0) > now - START_MS || await cloudUp(ctx, g.runnerId) || !await canWake(ctx, g)) return null;

@@ -63,6 +63,7 @@ async function world(over: { rec?: Thing; asleep?: boolean; runnerId?: string; o
     const threads = [{
       ...base, runnerId, lastActivityMs: rec.at, needsYou: rec.needsYou && !putAway(), view: rec.archivedAt ? 'den' : putAway() && !rec.starredAt ? 'hibernating' : 'inbox',
       ...(rec.woke ? { woke: rec.woke } : {}), ...(rec.newsAt ? { newsAt: rec.newsAt } : {}), ...(rec.pendingReviews ? { pendingReviews: rec.pendingReviews } : {}), ...(rec.snoozedUntilRestart ? { snoozedUntilRestart: true } : {}),
+      ...(rec.waitingForRoom ? { waitingForRoom: rec.waitingForRoom } : {}), ...(rec.waitingForNetwork ? { waitingForNetwork: rec.waitingForNetwork } : {}),
     }];
     const index = [{ ...base, needsYou: rec.needsYou }];
     return async () => {
@@ -598,6 +599,76 @@ test('a hibernation until a set time that runs out while Cloud sleeps starts Clo
     });
     for (const ms of [2 * HOUR, 3 * HOUR, DAY]) assert.equal(await s.starts(ms), 0, 'once');
     assert.deepEqual([s.kept(), s.jobs.filter((j) => /push\.notify/.test(j.fn)).length, s.wakes()], [0, 1, 0], how);
+  }
+});
+
+test('a thread out of room starts Cloud when its limit resets, whatever else comes first', async () => {
+  const s = await world({ rec: { ...seenByMike }, asleep: false });
+  s.rec.waitingForRoom = { until: inAnHour(), accountId: 'a' };
+  await s.push();
+  await s.asleep();
+  for (const early of [0, HOUR - 1000]) assert.equal(await s.starts(early), 0, 'not before');
+  // Tidied meanwhile, which isn't Cloud's writing.
+  await s.ask('phone', { title: 'Shelving' });
+  await s.ask('phone', { archive: true });
+  await s.ask('phone', { unarchive: true });
+  assert.equal(await s.starts(HOUR + 10), 1);
+  await later(HOUR + 20_000, async () => {
+    await s.boot();
+    delete s.rec.waitingForRoom;
+    await s.push();
+    await s.asleep();
+  });
+  for (const ms of [2 * HOUR, DAY]) assert.equal(await s.starts(ms), 0, 'once');
+  // Put away, it waits for whoever brings it back, and a later reset is a time of its own.
+  const other = await world({ rec: { ...seenByMike }, asleep: false });
+  other.rec.waitingForRoom = { until: inAnHour() };
+  await other.push();
+  other.rec.waitingForRoom = { until: new Date(Date.now() + 3 * HOUR).toISOString() };
+  await other.push();
+  await other.asleep();
+  assert.equal(await other.startsWithin(HOUR, 2 * HOUR, { step: 60_000 }), 0);
+  await other.ask('phone', { archive: true });
+  assert.equal(await other.startsWithin(3 * HOUR, 4 * HOUR, { step: 60_000 }), 0);
+});
+
+test('a thread waiting for the network has Cloud started every hour for a day, unless Cloud is up or the wait is over', async () => {
+  const waiting = async () => {
+    const s = await world({ rec: { ...seenByMike }, asleep: false });
+    s.rec.waitingForNetwork = { since: new Date(Date.now()).toISOString() };
+    await s.push();
+    await s.asleep();
+    return s;
+  };
+  const s = await waiting();
+  // Each start tries, gets nowhere, and Cloud sleeps again.
+  const hours = async (from: number, to: number) => {
+    const at: number[] = [];
+    for (let min = from; min < to; min += 10) if (await s.starts(min * 60_000)) {
+      at.push(min);
+      await later(min * 60_000 + 20_000, async () => { await s.boot(); await s.push(); await s.asleep(); });
+    }
+    return at;
+  };
+  assert.deepEqual(await hours(0, 5 * 60), [90, 150, 210, 270], 'Cloud itself stays up the first half hour');
+  assert.equal((await hours(5 * 60, 3 * 24 * 60)).length, 20, 'and once more after a day, to say it has stopped');
+  assert.equal(s.jobs.filter((j) => j.fn.endsWith('.due')).length, 0);
+
+  const over = await waiting();
+  assert.equal(await over.starts(90 * 60_000 + 10), 1);
+  await later(91 * 60_000, async () => { await over.boot(); delete over.rec.waitingForNetwork; await over.push(); await over.asleep(); });
+  assert.equal(await over.startsWithin(92 * 60_000, DAY, { step: 10 * 60_000 }), 0);
+
+  // A renewed Sprites key is worth trying at once; not with nobody waiting.
+  for (const waits of [true, false]) {
+    const k = await waiting();
+    if (!waits) { delete k.rec.waitingForNetwork; await k.push(); }
+    const wake = () => later(40 * 60_000, () => call(k.ctx, load('cloudTidy').wakeWaiting, { runnerId: CLOUD }));
+    await wake();
+    assert.equal(await k.startsWithin(40 * 60_000, 45 * 60_000), waits ? 1 : 0);
+    if (!waits) continue;
+    await later(46 * 60_000, async () => { await k.boot(); await k.asleep(); });
+    assert.deepEqual([await k.startsWithin(47 * 60_000, 89 * 60_000, { step: 60_000 }), await k.starts(90 * 60_000 + 10)], [0, 1], 'and its own next try is still to come');
   }
 });
 

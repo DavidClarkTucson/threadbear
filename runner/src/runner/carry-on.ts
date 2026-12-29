@@ -93,6 +93,7 @@ export const CARRY_ON_NETWORK = "The connection to the API dropped partway throu
 // overnight travel), it's left to Mike.
 export const NET_PROBE_FIRST_MS = 5_000;
 export const NET_PROBE_MAX_MS = 60_000;
+export const NET_STAY_UP_MS = 30 * 60_000; // Cloud
 export const NET_CARRY_ON_MAX = 5;
 export const NET_WAIT_MAX_MS = 24 * 3_600_000;
 export const CARRY_ON_BACK = 'Your login hit its usage limit partway through that turn and has room again now. Carry on from where you left off.';

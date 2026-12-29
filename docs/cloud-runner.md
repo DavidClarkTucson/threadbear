@@ -467,6 +467,16 @@ have awake, with its note, unread mark and notification. The backend never ends 
 - Rarely, after a crash, a hibernation that already ended is done again from the queue,
   and you're notified of it a second time.
 
+A thread waiting for something else is started for in the same way, unless it's archived
+or hibernating:
+
+- **Its login's limit** (`waitingForRoom`): when that resets, as the row says.
+- **A connection or a key** (`waitingForNetwork`): Cloud stays up for the first half hour,
+  trying about once a minute. Then it may sleep, and is started 90 minutes after the wait
+  began and every hour from then, for a day (`cloudTidy.ts` `nextTry`). The last of those is for
+  the thread to say it has stopped trying. Each try books the next, whatever comes of it.
+  New keys for its Sprites are tried at once if any thread waits (`wakeWaiting`).
+
 ## Tidying while it's asleep
 
 Archiving a thread, bringing it back, hibernating it to a time (or waking it),
@@ -530,7 +540,8 @@ A laptop that's shut isn't Cloud: its commands wait, and its rows stay as it sen
 ## Sleep and crash recovery
 
 The machine shuts down after five minutes with all its threads
-idle. A turn, command, background job, hook or move keeps it up. So does
+idle. A turn, command, background job, hook or move keeps it up. So does a thread
+waiting for its connection or a key, for the first half hour of that, and
 a sign-in to GitHub or Codex while its code is out, and an active schedule assigned to this runner, since a stopped runner cannot
 fire a local timer. Pause those schedules to let it sleep. For a short
 test set `CLOUD_RUNNER_IDLE_SECONDS` on the deployment to an integer from

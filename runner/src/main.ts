@@ -3577,7 +3577,7 @@ async function main(): Promise<void> {
     const idle = new CloudIdle({
       ready: () => {
         const quiet = sync.cloudQuiet();
-        if (!quiet || runner.holdSnoozes || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || codexSignIn?.waiting() || cloudFolders?.busy() || runner.loginLooks) return null;
+        if (!quiet || runner.holdSnoozes || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || codexSignIn?.waiting() || cloudFolders?.busy() || runner.loginLooks || runner.waitingLately()) return null;
         return quiet;
       },
       prepare: () => sync.prepareCloudSleep(),

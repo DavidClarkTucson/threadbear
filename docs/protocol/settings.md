@@ -1197,7 +1197,8 @@ thread to another login when the one it's on runs out of room.
   of a carry-on, saved unread messages stay for the user's next message,
   and any turn ends the wait. The thread's summary has
   `waitingForNetwork: { since }` while it waits, kept in `thread.json`
-  so it survives a restart. Other failures never
+  so it survives a restart. On Cloud the machine may sleep after half an hour of that, and
+  is started every hour to try again ([Waking](../cloud-runner.md#waking)). Other failures never
   retry by themselves. A thread in a
   [Sprite](../cloud-runner.md#a-sprite-for-each-thread) waits the same way when that
   can't be reached, with a note of its own, until both answer. The next Claude there is

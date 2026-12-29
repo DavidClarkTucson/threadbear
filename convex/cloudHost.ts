@@ -644,6 +644,7 @@ export const putKeys = internalMutation({
     // Its keys are only ever changed in a turn, so while it's still this one's they're the ones it started from.
     if (!usable(row, runnerId) || row.sealed !== was || row.approval?.attempt !== attempt || row.approval.until <= Date.now()) throw conflict("Cloud changed while its new keys were being made, so they weren't kept. Try again.");
     await ctx.db.patch('cloudHosts', row._id, { sealed, keyExpiresAt, ...(sprites ? { sprites } : {}) });
+    if (sprites) await ctx.scheduler.runAfter(0, internal.cloudTidy.wakeWaiting, { runnerId });
     return null;
   },
 });

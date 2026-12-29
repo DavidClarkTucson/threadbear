@@ -6,7 +6,7 @@ import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { ThreadState } from '../runner.ts';
 import { runningSession } from '../cli-session.ts';
-import { CARRY_ON_NETWORK, NET_PROBE_FIRST_MS, NET_PROBE_MAX_MS } from './carry-on.ts';
+import { CARRY_ON_NETWORK, NET_PROBE_FIRST_MS, NET_PROBE_MAX_MS, NET_STAY_UP_MS } from './carry-on.ts';
 import { moveNetWaitRecord, NET_GAVE_UP_NOTE, NET_LOST_NOTE, SPRITE_GAVE_UP_NOTE, SPRITE_LOST_NOTE, type NetWaitEvent, type NetWaitMove } from '../net-wait.ts';
 
 function probeModel(st: ThreadState): string | undefined {
@@ -75,6 +75,13 @@ export const networkPart = {
     const { rec } = st;
     const canWait = this.bucket(rec) === 'inbox' && !rec.queue.length && !rec.interruptedMessages?.length;
     this.netWait(st, { kind: 'lost', turnId, now: this.clock.now(), canWait });
+  },
+
+  // Whether a thread began waiting for its connection so lately that Cloud
+  // stays up for it. After that Cloud sleeps, and the backend starts it now
+  // and then (convex/cloudTidy.ts nextTry).
+  waitingLately(this: Runner): boolean {
+    return [...this.threads.values()].some((st) => st.rec.waitingForNetwork && !st.rt.deleted && this.clock.now() - Date.parse(st.rec.waitingForNetwork.since) < NET_STAY_UP_MS);
   },
 
   // One timer for every thread waiting for the network. `restart` starts

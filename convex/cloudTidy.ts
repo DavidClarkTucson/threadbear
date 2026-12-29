@@ -177,7 +177,7 @@ async function show(ctx: MutationCtx, tidy: Tidy): Promise<void> {
     // The phones' notifications, as for a row its runner writes (sync.ts upsertThreads).
     const push = f.needsYou && !t.needsYou && (t.pushedAt ?? 0) < now - PUSH_COOLDOWN_MS;
     const down = t.needsYou && !f.needsYou && (t.alertedAt ?? 0) > now - CLEAR_WITHIN_MS && (await pushAllowed(ctx, t.runnerId, now));
-    await noteSleep(ctx, { threadId: t.threadId, ...f }, t);
+    await noteSleep(ctx, { ...waitFields(t), threadId: t.threadId, archivedAt: f.archivedAt, snoozedUntil: f.snoozedUntil }, t);
     await ctx.db.patch("threads", t._id, { ...patchOf(f, THREAD_FIELDS), wantView: undefined, ...room, updatedMs: now, ...(push ? { pushedAt: now } : {}), ...(f.needsYou ? {} : { pushHeldAt: undefined }), ...(down ? { alertedAt: undefined } : {}) });
     await moveView(ctx, t.runnerId, from, room.view);
     if (from !== room.view) await refill(ctx, t.runnerId, from);
@@ -377,19 +377,51 @@ export const forgetAll = internalMutation({
   },
 });
 
-// ------------------------------------------------------------ hibernations that run out
+// ------------------------------------------------------------ hibernations and waits that run out
 
+const HOUR = 60 * 60_000;
 const LONGEST_MS = 30 * 24 * 60 * 60_000;
 
-type Sleep = Pick<Doc<'threads'>, 'archivedAt' | 'snoozedUntil'>;
+type Sleep = Pick<Doc<'threads'>, 'archivedAt' | 'snoozedUntil' | 'waitingForRoom' | 'waitingForNetwork'>;
+export const waitFields = (t: Sleep): Sleep => ({ archivedAt: t.archivedAt, snoozedUntil: t.snoozedUntil, waitingForRoom: t.waitingForRoom, waitingForNetwork: t.waitingForNetwork });
 
-/** A Cloud thread's row was written, `was` it before: with a new time to come back, that time is looked at then (cloudRunner.ts due), as Cloud may be asleep. */
-export async function noteSleep(ctx: MutationCtx, t: Sleep & { threadId: string }, was?: Sleep): Promise<void> {
-  if (!t.snoozedUntil || t.snoozedUntil >= FAR_OFF || t.archivedAt || (was?.snoozedUntil === t.snoozedUntil && !was.archivedAt)) return;
-  await lookAgain(ctx, { threadId: t.threadId, until: t.snoozedUntil, attempt: 0 }, Date.parse(t.snoozedUntil) - Date.now());
+/** A thread waiting for the network, or a key: Cloud stays up for it for half an hour (runner/src/runner/network.ts waitingLately), then is started every hour for a day, and once more for the thread to say it has stopped trying. The next of those. */
+export function nextTry(since: string, now = Date.now()): string | undefined {
+  const first = Date.parse(since) + 90 * 60_000;
+  const at = first + Math.max(0, Math.floor((now - first) / HOUR) + 1) * HOUR;
+  return at - first <= 23 * HOUR ? new Date(at).toISOString() : undefined;
 }
 
-export const lookAgain = (ctx: MutationCtx, job: { threadId: string; until: string; attempt: number }, ms: number) => ctx.scheduler.runAfter(Math.min(Math.max(0, ms), LONGEST_MS), internal.cloudRunner.due, job);
+/** What a thread is due back for by itself, if anything: its time to come back from hibernating, its login's limit resetting, or a connection (`since`). */
+export function dueOf(t: Sleep): { until?: string; since?: string } {
+  if (t.archivedAt) return {};
+  if (t.snoozedUntil) return t.snoozedUntil < FAR_OFF ? { until: t.snoozedUntil } : {};
+  return t.waitingForRoom ? { until: t.waitingForRoom.until } : { since: t.waitingForNetwork?.since };
+}
+
+/** A Cloud thread's row was written, `was` it before: with something new to come back for, that's looked at then (cloudRunner.ts due), as Cloud may be asleep. */
+export async function noteSleep(ctx: MutationCtx, t: Sleep & { threadId: string }, was?: Sleep): Promise<void> {
+  const [now, before] = [dueOf(t), was ? dueOf(was) : {}];
+  if (now.until === before.until && now.since === before.since) return;
+  const until = now.until ?? (now.since && nextTry(now.since));
+  if (!until || !Number.isFinite(Date.parse(until))) return;
+  await lookAgain(ctx, { threadId: t.threadId, until, ...(now.since ? { since: now.since } : {}), attempt: 0 }, Date.parse(until) - Date.now());
+}
+
+export const lookAgain = (ctx: MutationCtx, job: { threadId: string; until: string; since?: string; once?: boolean; attempt: number }, ms: number) => ctx.scheduler.runAfter(Math.min(Math.max(0, ms), LONGEST_MS), internal.cloudRunner.due, job);
+
+/** Cloud has new keys (cloudHost.ts putKeys): if a thread waits for a connection, that's worth a try now. One start is every thread's. */
+export const wakeWaiting = internalMutation({
+  args: { runnerId: v.string(), cursor: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { runnerId, cursor }) => {
+    const page = await ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).paginate({ numItems: PAGE, cursor: cursor ?? null, maximumBytesRead: 4 * 1024 * 1024 });
+    const t = page.page.find((x) => dueOf(x).since);
+    if (t) await lookAgain(ctx, { threadId: t.threadId, until: new Date().toISOString(), since: dueOf(t).since!, once: true, attempt: 0 }, 0);
+    else if (!page.isDone) await ctx.scheduler.runAfter(0, internal.cloudTidy.wakeWaiting, { runnerId, cursor: page.continueCursor });
+    return null;
+  },
+});
 
 // ------------------------------------------------------------ from before this
 
