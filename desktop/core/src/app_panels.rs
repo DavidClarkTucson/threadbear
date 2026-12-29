@@ -879,10 +879,10 @@ mod tests {
         let first = ask(&mut s, 0);
         s.answered(&first, Ok(&rows(2)), 0);
         // What was on its way was somebody else's too.
-        let before = ask(&mut s, MIN);
+        let before = ask(&mut s, 5 * MIN);
         s.set_on(list(json!({ "again": true, "account": 1 })));
         assert_eq!(s.rows(KEY).len(), 0);
-        assert!(!s.answered(&before, Ok(&rows(2)), MIN));
+        assert!(!s.answered(&before, Ok(&rows(2)), 5 * MIN));
         let next = ask(&mut s, 1);
         s.answered(
             &next,
