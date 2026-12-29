@@ -4,11 +4,13 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FAKE_PREFIX, FAKE_TOKEN, FakeSprites } from './fake-sprites.ts';
+import { FAKE_PREFIX, FakeSprites } from './fake-sprites.ts';
 import { tmpDir } from './tmp.ts';
 import { nullLogger } from '../../src/log.ts';
 import { CloudSprites, type CloudSpritesDeps } from '../../src/cloud-sprites.ts';
 import { SpritesClient } from '../../src/sprites-api.ts';
+import { spritesAccess } from '../../src/sprites-key.ts';
+import { FakeClock } from '../../src/clock.ts';
 
 export const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 export const ORIGIN = 'https://github.com/me/app';
@@ -37,7 +39,9 @@ export async function makeCloud(over: Partial<CloudSpritesDeps> = {}) {
   push('one');
   const sprites = new FakeSprites(cloud, hub);
   open.push(sprites);
-  const client = new SpritesClient({ access: async () => ({ token: FAKE_TOKEN, prefix: FAKE_PREFIX, expiresAt: 9e15 }), base: await sprites.listen() });
+  // Its key, as the backend gives it: `answer` is all of that there is.
+  const key = { clock: new FakeClock(), asked: 0, answer: async (): Promise<unknown> => ({ token: sprites.token, prefix: FAKE_PREFIX, expiresAt: 9e15 }) };
+  const client = new SpritesClient({ access: spritesAccess({ ask: () => (key.asked++, key.answer()), clock: key.clock }), base: await sprites.listen() });
   const claudeDir = path.join(cloud, 'claude');
   fs.mkdirSync(path.join(claudeDir, 'skills/tidy'), { recursive: true });
   fs.writeFileSync(path.join(claudeDir, 'CLAUDE.md'), 'Be brief.');
@@ -60,6 +64,7 @@ export async function makeCloud(over: Partial<CloudSpritesDeps> = {}) {
     answers: () => [answers],
     uses: () => undefined,
     thread: (id) => threads.get(id),
+    machine: 'abcdef0123456',
     ...over,
   };
   const id = crypto.randomUUID();
@@ -69,5 +74,5 @@ export async function makeCloud(over: Partial<CloudSpritesDeps> = {}) {
   const list = () => JSON.parse(fs.readFileSync(deps.file, 'utf8')) as Record<string, { state: string; leaving?: number; left?: string }>;
   // The checkout as it is in the Sprite.
   const there = (file = '') => sprites.at(name, path.join(deps.root, id, 'app', file));
-  return { sprites, client, deps, own, id, name, time, threads, list, answers, there, push, bare, mac, top: path.join(deps.root, id, 'app') };
+  return { sprites, client, key, deps, own, id, name, time, threads, list, answers, there, push, bare, mac, top: path.join(deps.root, id, 'app') };
 }

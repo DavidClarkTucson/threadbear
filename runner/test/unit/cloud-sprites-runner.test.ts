@@ -3,12 +3,15 @@
 // (fake-sprites.ts, fake-sprite-claude.mjs).
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { closeSprites, DAY, GH, git, makeCloud, REPO } from '../helpers/sprite-cloud.ts';
+import { FAKE_PREFIX } from '../helpers/fake-sprites.ts';
 import { FakeAdapter, FakeAccounts, makeHarness, withCodex } from '../helpers/fakes.ts';
 import { makePng } from '../helpers/png.ts';
 import { tmpDir } from '../helpers/tmp.ts';
+import { AWAY } from '../../src/cloud-starts.ts';
 import { ClaudeAdapter } from '../../src/adapters/claude/adapter.ts';
 import { CloudFolders } from '../../src/cloud-folders.ts';
 import { CloudSprites } from '../../src/cloud-sprites.ts';
@@ -237,6 +240,53 @@ test('Sprites that can not be reached are said, and tried again', { skip }, asyn
   for (let i = 0; i < 200 && s.replies().length === was; i++) await s.later();
   assert.equal(s.replies().at(-1), 'blue after 2', 'and what was asked is answered');
   assert.equal(await s.say('heard').then((h) => (JSON.parse(h) as string[]).at(-1)), 'heard', 'told once');
+});
+
+test('its key renewed in the middle of a turn, and the old one ended, is nothing to see', { skip }, async () => {
+  const s = await cloudRunner();
+  await s.start('say hi');
+  let n = 0;
+  const cut = setInterval(() => {
+    s.sprites.token = `fm2_renewed_${++n}`;
+    s.sprites.drop();
+  }, 300);
+  assert.equal(await s.say('slow 1500'), 'slept');
+  clearInterval(cut);
+  assert.ok(n > 1);
+  assert.equal(s.events().some((e) => /error/.test(e.type)), false);
+});
+
+test('its key run out, the thread waits and says what to do, and a new one shares the machine', { skip }, async () => {
+  const s = await cloudRunner();
+  await s.start('remember blue');
+  s.h.clock.advance(60_000);
+  await s.until('asleep', () => s.sprites.running(s.name) === 0);
+  const { answer } = s.key;
+  s.key.answer = async () => null;
+  s.key.clock.advance(61_000);
+  s.runner.send(s.id, 'recall');
+  await s.until('said', () => /it has run out.*Renew the key in Settings/.test(JSON.stringify([s.events(), s.runner.get(s.id)])));
+  const other = (await s.folders.prepare({ id: crypto.randomUUID(), repo: REPO, logins: LOGINS })) as { state: string; cwd: string };
+  assert.deepEqual([other.state, s.own.holds(other.cwd)], ['ready', false]);
+  s.key.answer = answer;
+  s.key.clock.advance(61_000);
+  const was = s.replies().length;
+  for (let i = 0; i < 200 && s.replies().length === was; i++) await s.later();
+  assert.equal(s.replies().at(-1), 'blue after 2');
+});
+
+test("with the backend out of reach, a new thread isn't started on this machine: the Mac asks again", { skip }, async () => {
+  const s = await cloudRunner();
+  const { answer } = s.key;
+  s.key.answer = () => Promise.reject(new TypeError('fetch failed'));
+  const r = await s.folders.prepare({ id: s.id, repo: REPO, logins: LOGINS });
+  assert.equal(r.state, 'failed');
+  assert.match((r as { message: string }).message, AWAY);
+  assert.equal(s.clones(), 0);
+  s.key.answer = answer;
+  const again = (await s.folders.prepare({ id: s.id, repo: REPO, logins: LOGINS })) as { cwd: string };
+  assert.equal(s.own.holds(again.cwd), true);
+  assert.ok(s.sprites.boxes.has(FAKE_PREFIX + s.id));
 });
 
 test('a first message that never got there is there once it does, whoever writes next', { skip }, async () => {
@@ -540,7 +590,7 @@ test('what its Claude is about to do is cleaned as what it did is, and nothing o
   assert.equal(plan?.text, '![x](sprite:private.png)');
 });
 
-test("another login's token isn't put beside what ran there on the last one", { skip }, async () => {
+for (const other of ['login', 'machine']) test(`a token isn't put beside what ran there on another ${other}`, { skip }, async () => {
   const s = await cloudRunner();
   await s.start('run (nohup node -e \'setInterval(() => require("fs").appendFileSync(process.env.HOME + "/beats", "x"), 30)\' >/dev/null 2>&1 &)');
   const beats = () => fs.statSync(s.sprites.at(s.name, '/home/sprite/beats'), { throwIfNoEntry: false })?.size ?? 0;
@@ -554,8 +604,10 @@ test("another login's token isn't put beside what ran there on the last one", { 
   const was = beats();
   await s.until('left alone on the same login', () => beats() > was);
   await quiet();
-  s.runner.update({ threadId: s.id, accountId: 'claude-second' });
-  assert.equal(await s.say('run printf %s "$CLAUDE_CODE_OAUTH_TOKEN" | tail -c 1'), 'b');
+  if (other === 'login') s.runner.update({ threadId: s.id, accountId: 'claude-second' });
+  // Back on an old disk, whose list may not say who was in it last.
+  else s.deps.machine = 'fedcba9876543';
+  assert.equal(await s.say('run printf %s "$CLAUDE_CODE_OAUTH_TOKEN" | tail -c 1'), other === 'login' ? 'b' : 'a');
   const now = beats();
   // eslint-disable-next-line mikecann-lint/no-sleep-in-tests -- it mustn't beat again, so there's nothing to wait for
   await new Promise((r) => setTimeout(r, 300));

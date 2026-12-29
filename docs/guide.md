@@ -2786,10 +2786,10 @@ and only while it's asleep. That turns it on for a few minutes, which costs
 less than a cent. A message sent in the middle of one waits for it. If an update
 goes wrong it goes back to the version it had.
 
-Cloud can give each of its threads a small machine of its own, on Fly's
+Cloud can give each of its Claude threads a small machine of its own, on Fly's
 [Sprites](https://sprites.dev). It needs your say on fly.io once: a new Cloud
 asks with the rest of its setup, and one you already have shows Allow… in
-Settings > Runners. What you allow is a key that can only make and delete
+Settings > Runners. What you allow is a key that can only make, use and delete
 machines named for this Cloud, for a year. The row warns you from a month before it
 runs out. Renew… is the same one approval, at any time: use it too if you've
 removed the key on fly.io. Each thread's machine costs from

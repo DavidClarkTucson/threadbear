@@ -30,7 +30,7 @@ import type { Logger } from './log.ts';
 import type { Repo } from './clone-repo.ts';
 import { SAVED_DAYS } from './cloud-folders.ts';
 import { SessionNetworkError, type SpriteHost } from './adapters/types.ts';
-import { fitsName, isGone, SpritesError, type Ran, type SpritesClient } from './sprites-api.ts';
+import { fitsName, isGone, isRefused, SpritesError, type Ran, type SpritesClient } from './sprites-api.ts';
 import { SpriteLostError, SpriteProcess } from './sprite-process.ts';
 import { CLAUDE, claudeAt, EXPIRE, KEPT, LOOSE, MISSING, READ, SETUP, STAGED, UNPACK, WHY } from './sprite-scripts.ts';
 import type { LooseEnd } from './protocol.ts';
@@ -61,7 +61,7 @@ type SpriteRecord = {
   lost?: true;
   // When it was given the oldest answer to ask_secret that may still be there.
   secrets?: number;
-  // The login its last Claude ran on, by id. None while another's first is on its way.
+  // The machine and login its last Claude ran on, by id. None while another's first is on its way.
   login?: string;
 };
 
@@ -85,6 +85,8 @@ export type CloudSpritesDeps = {
   // cloud-folders.ts's.
   uses(dir: string, except?: string): 'working' | 'away' | undefined;
   thread(id: string): 'open' | 'archived' | undefined;
+  // This machine, by Fly's id: another once Cloud has moved.
+  machine: string;
 };
 
 /** The home folder in a Sprite. */
@@ -122,14 +124,18 @@ const GITHUB_HELPER = '!f() { [ "$1" = get ] && printf "username=x-access-token\
 
 const onGitHub = (origin: string) => /^https:\/\/github\.com\//i.test(origin);
 
+const RENEW = "Nothing in it is lost. Renew the key in Settings > Runners, and this carries on by itself.";
+
 /** In words for the thread, and whether trying again could help. */
 function spriteTrouble(e: unknown): Error {
   const lost = (text: string) => new SessionNetworkError(text, { cause: e });
   if (e instanceof SpriteLostError) return lost(`${e.message} The thread carries on by itself once it's back.`);
   if (!(e instanceof SpritesError)) return e instanceof Error ? e : new Error(String(e));
   switch (e.code) {
+    case 'keyUnknown':
+      return lost("Cloud couldn't reach your backend for its Sprites key, so this thread's Sprite can't be reached yet. Nothing in it is lost, and it's tried again by itself.");
     case 'noKey':
-      return lost("Cloud has no working key for Sprites right now, so this thread's Sprite can't be reached. Nothing in it is lost, and it's tried again by itself.");
+      return lost(`Cloud has no key for Sprites now, or it has run out, so this thread's Sprite can't be reached. ${RENEW}`);
     case 'sprite_spend_limit_reached':
     case 'spend_limit_reached':
       return lost("Fly's spending limit has been reached, so this thread's Sprite can't start. Nothing in it is lost. It's tried again by itself; raising the limit on Fly gets it going sooner.");
@@ -138,8 +144,8 @@ function spriteTrouble(e: unknown): Error {
       return lost('Your Fly account has as many Sprites as it may have at once. Nothing in this one is lost, and it\'s tried again by itself.');
     default:
       if (isGone(e)) return lost("This thread's Sprite isn't on Fly any more. The thread gets a fresh one, with its repo as origin has it.");
-      return e.status === 401 || e.status === 403
-        ? lost("Fly turned down Cloud's key for Sprites, so this thread's Sprite can't be reached. Nothing in it is lost, and it's tried again by itself.")
+      return isRefused(e)
+        ? lost(`Fly turned down Cloud's key for Sprites, so this thread's Sprite can't be reached. ${RENEW}`)
         : lost(`This thread's Sprite can't be reached right now (${e.code}). Nothing in it is lost, and it's tried again by itself.`);
   }
 }
@@ -240,11 +246,13 @@ export class CloudSprites {
   /**
    * A Sprite for a new thread: its folder, or why there's none, for it to
    * start on Cloud's own machine instead (undefined when there's no key at
-   * all, which isn't worth saying). Asked again, it's the same one.
+   * all, which isn't worth saying). Throws when it can't be told whether there
+   * is, so that it waits. Asked again, it's the same one.
    */
   async make(id: string, repo: Repo): Promise<{ top: string; note?: string } | { no: string } | undefined> {
-    const prefix = await this.deps.client.prefix().catch(() => undefined);
-    if (!prefix || !UUID.test(id) || !/^https:\/\/[^\s@]+$/i.test(repo.origin)) return undefined;
+    if (!UUID.test(id) || !/^https:\/\/[^\s@]+$/i.test(repo.origin)) return undefined;
+    const prefix = await this.deps.client.prefix();
+    if (!prefix) return undefined;
     // Said once here rather than by Fly for each thread, as this is what's wrong with all of them.
     if (!fitsName(prefix + id)) {
       this.deps.log.error("the start this Cloud's Sprites' names have is too long, or not one Sprites takes, so none can be made", { prefix });
@@ -259,12 +267,14 @@ export class CloudSprites {
         return { top: had.dir, ...(had.note ? { note: had.note } : {}) };
       }
       // Another repo's work is in it: never made over.
-      if (had?.state === 'ready') return { no: "This thread's Sprite has another repo in it, so this started on Cloud's own machine." };
+      if (had?.state === 'ready') return { no: "This thread's Sprite has something else in it, so this started on Cloud's own machine." };
       const base = path.basename(repo.origin.replace(/\.git\/?$/i, '').replace(/\/+$/, '')).replace(/[^\w.-]/g, '').replace(/^[.-]+/, '') || 'repo';
       // Known before it's there, so none is ever left that nothing clears up.
       const rec: SpriteRecord = { name: `${prefix}${id}`, dir: path.join(this.root, id, base), origin: repo.origin, branch: repo.baseBranch, state: 'making', at: this.deps.now() };
       this.set(id, rec);
+      let made = false;
       try {
+        made = await this.deps.client.create(rec.name, SPEC);
         const { on, sub } = await this.setUp(rec, [repo.baseBranch], repo.subfolder);
         const note = on === repo.baseBranch ? undefined : `${repo.baseBranch} isn't on origin, so this started ${on ? `on ${on}` : 'with no files'}.`;
         this.mark(rec.dir, sub ? repo.subfolder : '');
@@ -272,18 +282,16 @@ export class CloudSprites {
         return { top: rec.dir, ...(note ? { note } : {}) };
       } catch (e) {
         this.deps.log.warn('could not make a Sprite for a thread', { threadId: id, error: String(e) });
-        // No Claude has been in it, so there's nothing in it but what setting up put there.
-        await this.destroy(id, rec).catch((e2: unknown) => this.deps.log.warn('could not remove a Sprite that came to nothing', { threadId: id, error: String(e2) }));
-        return { no: "Cloud couldn't get a Sprite ready, so this started on Cloud's own machine." };
+        // Just made, so there's nothing in it but what setting up put there. One
+        // that was there before is looked into first (look).
+        if (made || (await this.hasGone(rec.name).catch(() => false))) await this.destroy(id, rec).catch((e2: unknown) => this.deps.log.warn('could not remove a Sprite that came to nothing', { threadId: id, error: String(e2) }));
+        return { no: isRefused(e) ? "Fly turned down Cloud's key for Sprites, so this started on Cloud's own machine. Renew the key in Settings > Runners." : "Cloud couldn't get a Sprite ready, so this started on Cloud's own machine." };
       }
     });
   }
 
   private async setUp(rec: SpriteRecord, branches: string[], subfolder: string): Promise<{ on?: string; sub: boolean }> {
-    const { client } = this.deps;
     const from = Date.now();
-    await client.create(rec.name, SPEC);
-    const made = Date.now();
     const user = await this.deps.gitUser().catch(() => undefined);
     // Its Claude comes meanwhile. One that doesn't is tried for again as the thread starts.
     const [r] = await Promise.all([
@@ -293,7 +301,7 @@ export class CloudSprites {
     if (r.code !== 0) throw failed('getting the repo ready', r);
     const said = r.stdout.toString('utf8').split('\n');
     const on = said.find((l) => l.startsWith('on '))?.slice(3).trim();
-    this.deps.log.info("a thread's Sprite is ready", { sprite: rec.name, createMs: made - from, setUpMs: Date.now() - made });
+    this.deps.log.info("a thread's Sprite is ready", { sprite: rec.name, setUpMs: Date.now() - from });
     return { ...this.branch(rec, 'on', on), sub: said.includes('sub yes') };
   }
 
@@ -447,6 +455,8 @@ export class CloudSprites {
         had.shared.add(folder);
       }
     };
+    // On another machine the list can be from before other logins ran there.
+    const on = `${this.deps.machine} ${login}`;
     let started = false;
     return {
       home: HOME,
@@ -463,7 +473,7 @@ export class CloudSprites {
           threadId,
           onStderr: o.onStderr,
           signal: o.signal,
-          onSpoke: () => note(login),
+          onSpoke: () => note(on),
           ready: () =>
             this.inTurn(id, async () => {
               // The last one's CLI may still be closing: two would write to one session.
@@ -477,7 +487,7 @@ export class CloudSprites {
               const [cmd, env] = await Promise.all([this.claude(rec), this.gitHub(rec), this.userFiles(rec), share()]);
               started = true;
               // Another login's token isn't put beside what the last one's Claude left running.
-              const fresh = this.all()[id]?.login !== login;
+              const fresh = this.all()[id]?.login !== on;
               if (fresh) note(undefined);
               return { name: rec.name, command: { cmd, args: o.args, cwd: path.resolve(dir), env: { ...o.env, ...env }, mark: id, ...(fresh ? { fresh } : {}) } };
             }),
@@ -622,6 +632,7 @@ export class CloudSprites {
           this.set(id, (rec = { ...rec, state: 'gone', leaving: undefined }));
         }
         const { left, lost, secrets: _s, ...again } = rec;
+        await this.deps.client.create(rec.name, SPEC);
         const done = await this.setUp(rec, [...(left ? [left] : []), rec.branch], sub);
         this.mark(rec.dir, done.sub ? sub : '');
         this.set(id, { ...again, state: 'ready', at: this.deps.now(), leaving: undefined });
@@ -659,6 +670,14 @@ export class CloudSprites {
     });
   }
 
+  // One this list knows too little of to say whose it is, or whether it's in
+  // use: looked into like any other, two weeks from now, and never gone by the
+  // list alone. It may be older than what's on Fly, as the disk it's on can be
+  // the one from before a move (docs/cloud-runner.md, "Moving it").
+  private found(id: string, name: string): void {
+    this.set(id, { name, dir: '', origin: '', branch: '', state: 'ready', at: this.deps.now(), leaving: this.deps.now() });
+  }
+
   /** Those whose time has come, ones left by a thread that never came or has gone, and any of ours on Fly nothing here knows. Throws at the end what went wrong with any. */
   async sweep(): Promise<void> {
     if (!(await this.deps.client.prefix().catch(() => undefined))) return;
@@ -667,9 +686,8 @@ export class CloudSprites {
     for (const name of await this.deps.client.list()) {
       const id = name.slice(-36);
       if (known.has(name) || !UUID.test(id) || this.all()[id]) continue;
-      // Never on this alone: it's looked into like any other, two weeks from now.
       this.deps.log.warn('found a Sprite no thread here has', { sprite: name });
-      this.set(id, { name, dir: '', origin: '', branch: '', state: 'ready', at: this.deps.now(), leaving: this.deps.now() });
+      this.found(id, name);
     }
     for (const id of Object.keys(this.all())) {
       await this.inTurn(id, async () => {
@@ -687,14 +705,12 @@ export class CloudSprites {
     const thread = this.deps.thread(id);
     const used = rec.dir ? this.deps.uses(rec.dir) : undefined;
     if (used === 'working') return;
-    if (rec.state === 'gone') {
-      // (One may have been made for it since, with nothing in it: reachable.)
-      if (!thread && !used) await this.destroy(id, rec);
-      return;
-    }
-    if (rec.state === 'making') {
-      // No Claude has been in one that was never ready.
-      if (now - rec.at >= LOOK_AGAIN_MS) await this.destroy(id, rec);
+    // Nothing of it is wanted, as far as this list knows: its thread went, or it
+    // was never ready. One there all the same is looked into.
+    if (rec.state === 'gone' || rec.state === 'making') {
+      if (rec.state === 'gone' ? thread || used : now - rec.at < LOOK_AGAIN_MS) return;
+      if (await this.hasGone(rec.name)) this.forget(id, rec);
+      else this.found(id, rec.name);
       return;
     }
     if (rec.leaving === undefined) {

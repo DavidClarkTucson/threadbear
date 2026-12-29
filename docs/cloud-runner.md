@@ -177,7 +177,7 @@ it never got there. When nothing says whether it ran, the thread says so.
 
 **One thread to a Sprite, and one Claude at a time.** Before a Claude starts, whatever
 one that was cut off left is stopped, things it started with `sudo` too. Before one starts
-on another login, so is whatever the last login's left, a dev server too. Another thread can't
+on another login, or since Cloud moved to another machine, so is whatever the last login's left, a dev server too. Another thread can't
 work in its folder, as the first one's login can be read there: starting one there, or
 moving one in, is refused in words. A thread in a Sprite can't start others yet, and
 isn't given an automatic code review, whose reviewer would need the same folder.
@@ -216,8 +216,8 @@ isn't given an automatic code review, whose reviewer would need the same folder.
 One runner has that list: Cloud's is started by `fly-runner.sh`, never beside another, so
 nothing else writes it.
 
-Where Sprites are down, the key has run out or Fly's spending limit is reached, a
-thread that has one says which, and carries on by itself once its Sprite answers,
+Where Sprites are down, [the key](#the-sprites-key) has run out or Fly's spending limit is
+reached, a thread that has one says which, and carries on by itself once its Sprite answers,
 for up to a day.
 
 **What a Sprite is trusted with.** The Claude token and GitHub's go in the first
@@ -337,6 +337,16 @@ The key is sealed in Convex with the app's. The cloud runner asks for it on
 its own key when it needs it, and keeps it in memory for a minute
 ([sprites-key.ts](../runner/src/sprites-key.ts)): never on the disk, where a
 thread's agent could read it. Nobody else is given it.
+
+- **Renewed**, the key before it is ended, and Cloud may still have that one. When Fly
+  turns a key down Cloud asks for it again at once, so a thread at work doesn't notice.
+- **Run out, or none.** A new thread shares the machine. One that has a Sprite waits, and
+  says to renew the key. A key ended on fly.io is the same, and the new thread says so too.
+- **Not known** isn't none. While the backend can't be reached the last key does for an
+  hour, then threads that have a Sprite wait. A new one doesn't start on the shared
+  machine: the Mac asks again for 4 minutes, then says why it couldn't.
+- **Refused by the backend**, as when Cloud is being deleted or put back on its old disk,
+  it's forgotten. So a machine Fly won't delete stops making Sprites within a minute.
 
 A Cloud that's there gets one with Allow… in Settings > Runners (`cloudRunner.allow`),
 which replaces the app's key as well and then ends the Sprites key before it. One approval
@@ -619,12 +629,22 @@ failed. What it made is deleted, now and in an hourly look (`cloudHost:tidy`) th
 removes the old disk when its 14 days are up. A lost answer or a crash at any step is picked up
 by the state's timer, which looks at what's on Fly first.
 
+**Its threads' Sprites stay where they are.** They aren't on Cloud's machine, and the list
+of whose each is goes with its disk, so every thread finds its own again. A thread at work
+in one keeps Cloud awake, so the move waits for it.
+
 Moving back is the same move to the old region, from the disk Cloud has now, so nothing
 done since is lost. If the disk in the new place is no good, `npx convex run --prod
 cloudHost:useOldDisk` in this repo puts Cloud back on the one it had, while that's kept:
 the machine on the bad disk is deleted and one is made on the old disk, which hasn't
 changed since the move. The bad disk is kept 14 days then, in case. If Fly hasn't got the
 old disk any more, it says so and changes nothing.
+
+That disk's list of Sprites is as old as it is. One the list lacks, or has as gone or never
+finished, isn't deleted for that: it's kept 14 days from then, and goes only if Git says
+nothing in it would be lost. A thread listed as having none comes back to the one it got
+since. A thread started since the move isn't on that disk, so what's left in its Sprite is
+only reached with Fly's own `fly sprites`.
 
 ## Private usage estimate
 

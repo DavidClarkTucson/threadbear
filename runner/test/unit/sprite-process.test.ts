@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { FAKE_PREFIX, FAKE_TOKEN, FakeSprites } from '../helpers/fake-sprites.ts';
 import { tmpDir } from '../helpers/tmp.ts';
@@ -321,20 +323,28 @@ test('names are ours alone, and an error says only their short code', { skip }, 
     const e = await p.then(() => assert.fail('it worked'), (e: unknown) => e);
     assert.ok(e instanceof SpritesError);
     const all = `${e.message} ${e.stack} ${JSON.stringify(e)} ${String(e.cause)}`;
-    assert.equal(/spr_fake|sk-hidden|127\.0\.0\.1/.test(all), false, all);
+    assert.equal(/fm2_fake|sk-hidden|127\.0\.0\.1/.test(all), false, all);
     return e.code;
   };
   for (const name of ['someone-elses', '../sprites', `${FAKE_PREFIX}../x`, `${FAKE_PREFIX}a/exec`, '', `${FAKE_PREFIX}A`]) assert.equal(await code(client.destroy(name)), 'notOurs');
   assert.equal(await code(client.run(`${FAKE_PREFIX}nowhere`, ['true'], { env: { K: 'sk-hidden' } })), 'not_found');
   assert.equal(await code(new SpritesClient({ access: async () => undefined, base }).list()), 'noKey');
-  assert.equal(await code(new SpritesClient({ access: () => Promise.reject(new Error('sk-hidden')), base }).list()), 'noKey');
-  assert.equal(await code(new SpritesClient({ access: async () => ({ token: 'spr_fake_old', prefix: FAKE_PREFIX, expiresAt: 0 }), base }).list()), 'unauthorized');
-  assert.equal(await code(new SpritesClient({ access: async () => ({ token: 'spr_fake_old', prefix: FAKE_PREFIX, expiresAt: 0 }), base }).socket(`${FAKE_PREFIX}1`, { argv: ['true'] })), 'unauthorized');
+  assert.equal(await code(new SpritesClient({ access: () => Promise.reject(new Error('sk-hidden')), base }).list()), 'keyUnknown');
+  assert.equal(await code(new SpritesClient({ access: async () => ({ token: 'fm2_fake_old', prefix: FAKE_PREFIX, expiresAt: 0 }), base }).list()), 'unauthorized');
+  assert.equal(await code(new SpritesClient({ access: async () => ({ token: 'fm2_fake_old', prefix: FAKE_PREFIX, expiresAt: 0 }), base }).socket(`${FAKE_PREFIX}1`, { argv: ['true'] })), 'unauthorized');
   assert.equal(await code(new SpritesClient({ access, base: 'http://127.0.0.1:9/sk-hidden' }).list()), 'unreachable');
   assert.equal(await code(new SpritesClient({ access, base: 'http://127.0.0.1:9/sk-hidden' }).socket(`${FAKE_PREFIX}1`, { argv: ['true'] })), 'unreachable');
-  sprites.refuse = () => ({ status: 429, code: 'Not a code: spr_fake' });
+  sprites.refuse = () => ({ status: 429, code: 'Not a code: fm2_fake' });
   assert.equal(await code(client.list()), 'refused');
   sprites.refuse = undefined;
+  // What isn't a whole list is never taken for one: a Sprite not in it would be taken for gone.
+  for (const body of [{}, { sprites: null }, { sprites: [], has_more: true }]) {
+    const server = http.createServer((_req, res) => res.end(JSON.stringify(body)));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    server.unref();
+    assert.equal(await code(new SpritesClient({ access, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }).list()), 'badAnswer', JSON.stringify(body));
+    server.close();
+  }
 });
 
 test('made once however often it is asked, listed whole, gone when it is', { skip }, async () => {

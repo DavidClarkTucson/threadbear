@@ -1,5 +1,5 @@
-// The Sprites a cloud runner's threads have (docs/cloud-runner.md, "Moving
-// and Sprites"): checking the key they're made with, listing them, and deleting them with it. Its key reaches
+// The Sprites a cloud runner's threads have (docs/cloud-runner.md, "The
+// Sprites key"): checking the key they're made with, listing them, and deleting them with it. Its key reaches
 // only names with its prefix, and the prefix is checked here too. No Convex
 // imports: cloudHost.ts's actions run these.
 import { CHECK_MS, CHECKS, SPRITES_API, SPRITES_API_VERSION, tooWide } from '../runner/src/sprites-scope';

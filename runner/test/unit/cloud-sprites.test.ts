@@ -290,9 +290,13 @@ test('a 404 is not enough for one to be gone', { skip }, async () => {
   assert.equal(s.list()[s.id]!.state, 'ready');
   assert.equal(await s.own.reachable(s.top), true);
   assert.equal(s.list()[s.id]!.state, 'gone');
+  // Made again for it by then, and looked into like any other before it goes.
   s.threads.delete(s.id);
   await s.own.sweep();
-  assert.deepEqual(s.list(), {}, 'dropped once its thread has gone too');
+  assert.equal(s.sprites.boxes.has(s.name), true);
+  s.time.now += 14 * DAY;
+  await s.own.sweep();
+  assert.deepEqual([s.sprites.boxes.size, s.list()], [0, {}], 'dropped once its thread has gone too');
 });
 
 test('one that has gone is only worth a try once another can be made, and one that fails is a wait', { skip }, async () => {

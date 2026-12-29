@@ -7,7 +7,7 @@
 // Nothing here says more in an error than Sprites' own short code for it:
 // never a body, an address, a token or a command.
 import { WebSocket } from 'ws';
-import type { SpritesAccess } from './sprites-access.ts';
+import type { SpritesAccess, AskSpritesKey } from './sprites-access.ts';
 
 const BASE = 'https://api.sprites.dev/v1';
 const VERSION = '2026-12-01';
@@ -21,7 +21,7 @@ const MAX_ANSWER = 64 * 1024 * 1024;
 const NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
 
-/** `code` is Sprites' own, or `unreachable`, `noKey`, `badAnswer`. */
+/** `code` is Sprites' own, or `unreachable`, `noKey`, `keyUnknown`, `badAnswer`. */
 export class SpritesError extends Error {
   override name = 'SpritesError';
   code: string;
@@ -36,6 +36,9 @@ export class SpritesError extends Error {
 /** Sprites says there's no such thing, or that's what something else came of. */
 export const isGone = (e: unknown): boolean => (e instanceof SpritesError ? e.status === 404 : e instanceof Error && e.cause !== undefined && isGone(e.cause));
 
+/** Sprites won't take the key. */
+export const isRefused = (e: unknown): boolean => e instanceof SpritesError && (e.status === 401 || e.status === 403);
+
 /** Whether Sprites would have this for a name. */
 export const fitsName = (name: string): boolean => NAME.test(name);
 
@@ -45,7 +48,7 @@ export type Ran = { code: number; stdout: Buffer; stderr: Buffer; truncated: boo
 export type RunOptions = { env?: Record<string, string>; dir?: string; timeoutMs?: number; maxOutput?: number };
 
 export type SpritesClientDeps = {
-  access: () => Promise<SpritesAccess | undefined>;
+  access: AskSpritesKey;
   // Tests: a server of their own.
   base?: string;
 };
@@ -80,21 +83,40 @@ export class SpritesClient {
     this.base = deps.base ?? BASE;
   }
 
-  /** What every name here starts with, or undefined while there's no key. */
+  /** What every name here starts with, or undefined while there's no key. Throws when that can't be told. */
   async prefix(): Promise<string | undefined> {
     return (await this.deps.access())?.prefix;
   }
 
-  private async key(name?: string): Promise<SpritesAccess> {
-    const access = await this.deps.access().catch(() => undefined);
+  private async key(name?: string, refused?: string): Promise<SpritesAccess> {
+    const access = await this.deps.access(refused).catch(() => {
+      throw new SpritesError('keyUnknown');
+    });
     if (!access) throw new SpritesError('noKey');
     // A name is only ever ours, whatever a file on disk says.
     if (name !== undefined && (!NAME.test(name) || !name.startsWith(access.prefix))) throw new SpritesError('notOurs');
     return access;
   }
 
+  // Renewing the key ends the one before, which is what's remembered here for
+  // up to a minute: turned down, it's asked for again and tried once more.
+  private async withKey<T>(name: string | undefined, go: (token: string) => Promise<T>): Promise<T> {
+    const { token } = await this.key(name);
+    try {
+      return await go(token);
+    } catch (e) {
+      if (!isRefused(e)) throw e;
+      const now = await this.key(name, token).catch(() => undefined);
+      if (!now || now.token === token) throw e;
+      return go(now.token);
+    }
+  }
+
   private async ask(method: string, at: string, p: { name?: string; query?: Record<string, string>; json?: unknown; bytes?: Uint8Array; timeoutMs?: number; max?: number } = {}): Promise<string> {
-    const { token } = await this.key(p.name);
+    return this.withKey(p.name, (token) => this.askWith(token, method, at, p));
+  }
+
+  private async askWith(token: string, method: string, at: string, p: { query?: Record<string, string>; json?: unknown; bytes?: Uint8Array; timeoutMs?: number; max?: number }): Promise<string> {
     const url = new URL(this.base + at);
     for (const [k, v] of Object.entries(p.query ?? {})) url.searchParams.set(k, v);
     let res: Response;
@@ -126,12 +148,14 @@ export class SpritesClient {
     throw new SpritesError('badAnswer');
   }
 
-  /** Makes one. One of that name already there is it: names are ours alone. */
-  async create(name: string, spec: SpriteSpec): Promise<void> {
+  /** Makes one. One of that name already there is it, as names are ours alone, and then this is false. */
+  async create(name: string, spec: SpriteSpec): Promise<boolean> {
     try {
       await this.ask('POST', '/sprites', { name, timeoutMs: 60_000, json: { name, config: { max_cpus: spec.cpus, max_ram_gb: spec.ramGb, idle_timeout_ms: spec.idleMs }, labels: spec.labels } });
+      return true;
     } catch (e) {
-      if (!(e instanceof SpritesError && e.code === 'already_exists')) throw e;
+      if (e instanceof SpritesError && e.code === 'already_exists') return false;
+      throw e;
     }
   }
 
@@ -159,11 +183,15 @@ export class SpritesClient {
     let token: string | undefined;
     for (let page = 0; page < 100; page++) {
       const v = this.json(await this.ask('GET', '/sprites', { query: { prefix, max_results: '100', ...(token ? { continuation_token: token } : {}) } }));
-      for (const s of Array.isArray(v.sprites) ? (v.sprites as { name?: unknown }[]) : []) {
+      // (Nor an answer that isn't one for an empty one.)
+      if (!Array.isArray(v.sprites)) break;
+      for (const s of v.sprites as { name?: unknown }[]) {
         if (typeof s?.name === 'string' && NAME.test(s.name) && s.name.startsWith(prefix)) out.push(s.name);
       }
       token = typeof v.next_continuation_token === 'string' && v.next_continuation_token ? v.next_continuation_token : undefined;
-      if (!token) return out;
+      if (token) continue;
+      if (v.has_more === true) break;
+      return out;
     }
     // Part of a list is never taken for all of it: one not in it would be taken for gone.
     throw new SpritesError('badAnswer');
@@ -211,7 +239,10 @@ export class SpritesClient {
 
   /** Starts a command over a WebSocket, or with `session` goes back to one that's running. No secrets in `argv`: it's in the address. Paused, so nothing's missed: `resume()` it once something listens. */
   async socket(name: string, to: { argv: string[] } | { session: string }): Promise<WebSocket> {
-    const { token } = await this.key(name);
+    return this.withKey(name, (token) => this.socketWith(token, name, to));
+  }
+
+  private async socketWith(token: string, name: string, to: { argv: string[] } | { session: string }): Promise<WebSocket> {
     let at = `/sprites/${name}/exec`;
     if ('session' in to) {
       if (!SESSION.test(to.session)) throw new SpritesError('badAnswer');

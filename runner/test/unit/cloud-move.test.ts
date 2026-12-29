@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
 import { actionCtx, later, OWNER, SEAL_KEY } from '../helpers/action-backend.ts';
+import { FakeClock } from '../../src/clock.ts';
+import { spritesAccess } from '../../src/sprites-key.ts';
 import { mintSpritesKey } from '../../src/sprites-mint.ts';
 import { pretendSprites, SPRITES } from '../helpers/pretend-sprites.ts';
 
@@ -404,7 +406,27 @@ test('Fly refusing to delete the new one: nothing is made on the old disk, and m
   await s.beat(s.other()!);
   assert.equal(s.state(), 'movingBack', 'one that comes up now is still deleted');
   assert.deepEqual(s.fly.machines.map((m) => m.region), ['iad']);
-  assert.equal(await call(s.actions, cloudHost.spritesKey, { key: KEY }), null);
+  assert.equal(await call(s.actions, cloudHost.spritesKey, { key: KEY }), null, 'none was made');
+});
+
+test("as the cloud runner has it, its Sprites key goes while Cloud is put back or deleted, and that isn't having none", async (t) => {
+  const s = await setup(t, { sprites: true });
+  const clock = new FakeClock();
+  const access = spritesAccess({ ask: () => call(s.a, cloudHost.spritesKey, { key: KEY }), clock });
+  const now = async () => (clock.advance(61_000), access());
+  assert.deepEqual([(await now())!.token, (await now())!.prefix], [s.spritesToken, PREFIX]);
+  await s.move('iad');
+  await s.sleep();
+  await s.beat(s.other()!);
+  assert.equal((await now())!.token, s.spritesToken, 'the same key, on the same runner key, once moved');
+  await call(s.a, cloudHost.useOldDisk, {});
+  assert.equal(s.state(), 'movingBack');
+  await assert.rejects(now(), 'about to be deleted, so it starts nothing');
+  await s.run();
+  assert.equal((await now())!.token, s.spritesToken);
+  await call(s.ctx, cloudHost.removeCloud, { key: OWNER, runnerId: RUNNER });
+  await s.run();
+  await assert.rejects(now());
 });
 
 test('a copy of its disk Fly turns down: it goes back, at once, and says why', async (t) => {

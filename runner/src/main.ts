@@ -124,7 +124,7 @@ import { CloudArrivals } from './cloud-arrivals.ts';
 import { CloudFolders, type Prepared } from './cloud-folders.ts';
 import { CloudSprites } from './cloud-sprites.ts';
 import { SpritesClient } from './sprites-api.ts';
-import type { SpritesAccess } from './sprites-access.ts';
+import { spritesAccess } from './sprites-key.ts';
 import { GitHubSignIn, type GitHubState } from './github-sign-in.ts';
 import { CodexSignIn, type CodexSignInState } from './codex-sign-in.ts';
 import { CloudCodex } from './cloud-codex.ts';
@@ -1337,9 +1337,8 @@ async function main(): Promise<void> {
   // One on disk only is still with the runner this one took over from.
   const threadHere = (id: string) => (runner.has(id) ? (runner.get(id).archivedAt ? 'archived' : 'open') : runner.hasThreadOnDisk(id) ? 'open' : undefined);
   // A Sprite for each new Claude thread, while this Cloud has a key for them.
-  const spritesAccess: () => Promise<SpritesAccess | undefined> = async () => undefined;
   const cloudSprites = cloudMachineId ? new CloudSprites({
-    client: new SpritesClient({ access: spritesAccess }),
+    client: new SpritesClient({ access: spritesAccess({ ask: () => sync.spritesKey(), clock: realClock }) }),
     file: path.join(cfg.home, 'cloud-sprites.json'),
     // Beside `work`, and nothing else's: a folder in it is never one here.
     root: path.join(path.dirname(fs.realpathSync(process.cwd())), 'sprites'),
@@ -1356,6 +1355,7 @@ async function main(): Promise<void> {
     answers: () => runner.secrets.dirs(),
     uses: (dir, except) => runner.folderUse(dir, except),
     thread: threadHere,
+    machine: cloudMachineId,
   }) : undefined;
   runner.sprites = cloudSprites;
   const cloudFolders = cloudMachineId ? new CloudFolders({

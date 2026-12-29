@@ -713,7 +713,7 @@ fn machines_line<Tz: TimeZone>(
             }
             (None, None) => {
                 at.note = Some(format!(
-                    "Cloud can give each thread a small machine of its own, so they don't slow each other down. {SPRITES_COST} You say yes once, on fly.io."
+                    "Cloud can give each Claude thread a small machine of its own, so they don't slow each other down. {SPRITES_COST} You say yes once, on fly.io."
                 ));
                 at.buttons.push(open("Allow…"));
             }

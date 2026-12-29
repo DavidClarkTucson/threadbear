@@ -3,7 +3,7 @@
 // in memory for a minute, and never on the disk, where a thread's agent could
 // read it.
 import type { Clock } from './clock.ts';
-import type { SpritesAccess } from './sprites-access.ts';
+import type { SpritesAccess, AskSpritesKey } from './sprites-access.ts';
 
 // New keys can replace it at any time (cloud-runner.ts allow), and the one before then stops working.
 const FRESH_MS = 60_000;
@@ -13,9 +13,10 @@ const STALE_MS = 60 * 60_000;
 /**
  * `ask`: cloudHost:spritesKey, or undefined from a backend that has none.
  * The answer: undefined when this Cloud has no key, so its threads share the
- * machine. It throws when the backend couldn't be asked, which isn't that.
+ * machine. It throws when the backend couldn't be asked, or wouldn't say, which
+ * isn't that.
  */
-export function spritesAccess(deps: { ask(): Promise<unknown> | undefined; clock: Clock }): () => Promise<SpritesAccess | undefined> {
+export function spritesAccess(deps: { ask(): Promise<unknown> | undefined; clock: Clock }): AskSpritesKey {
   let had: { at: number; access: SpritesAccess | undefined } | undefined;
   let asking: Promise<SpritesAccess | undefined> | undefined;
   const live = (a: SpritesAccess | undefined) => (a && a.expiresAt > deps.clock.now() ? a : undefined);
@@ -24,15 +25,19 @@ export function spritesAccess(deps: { ask(): Promise<unknown> | undefined; clock
       const access = accessFrom(await deps.ask());
       had = { at: deps.clock.now(), access };
       return live(access);
-    } catch {
+    } catch (e) {
+      // It answered, and gives this Cloud none now: it's being deleted, or put back on its old disk.
+      if (typeof (e as { data?: { kind?: unknown } } | null)?.data?.kind === 'string') had = undefined;
       if (had && deps.clock.now() - had.at < STALE_MS) return live(had.access);
       // Never the error itself, whose words aren't this file's to vouch for.
-      throw new Error("Cloud couldn't ask your backend for its Sprites key. Try again in a minute.");
+      // (The main Mac asks again on these: cloud-starts.ts AWAY.)
+      throw new Error("Cloud couldn't reach your backend for its Sprites key. Try again in a minute.");
     } finally {
       asking = undefined;
     }
   };
-  return async () => (had && deps.clock.now() - had.at < FRESH_MS ? live(had.access) : (asking ??= ask()));
+  // One Fly turns down may have been renewed since: then the backend has another.
+  return async (refused) => (had && deps.clock.now() - had.at < FRESH_MS && (refused === undefined || had.access?.token !== refused) ? live(had.access) : (asking ??= ask()));
 }
 
 function accessFrom(x: unknown): SpritesAccess | undefined {

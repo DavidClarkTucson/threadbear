@@ -20,7 +20,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { tmpDir } from './tmp.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const FAKE_TOKEN = 'spr_fake_key_never_shown';
+export const FAKE_TOKEN = 'fm2_fake_key_never_shown';
 export const FAKE_PREFIX = 'tb-abcd1234-';
 const REPLAY = 16 * 1024;
 const badArgs = (argv: string[]) => argv.length > 128 || argv.some((a) => !a || Buffer.byteLength(a) > 8192);
@@ -36,6 +36,8 @@ export class FakeSprites {
   readonly seen: string[] = [];
   /** Method and path of each. */
   readonly calls: string[] = [];
+  /** The only key it takes. */
+  token = FAKE_TOKEN;
   /** Answers instead of doing it, while it returns something. */
   refuse?: (method: string, at: string) => { status: number; code: string } | undefined;
   /** Changes what a command says over a WebSocket. */
@@ -219,7 +221,7 @@ export class FakeSprites {
   private wrong(req: http.IncomingMessage, url: URL): { status: number; code: string } | undefined {
     const no = this.refuse?.(req.headers.upgrade ? 'WS' : req.method!, url.pathname.replace('/v1', ''));
     if (no) return no;
-    if (req.headers.authorization !== `Bearer ${FAKE_TOKEN}`) return { status: 401, code: 'unauthorized' };
+    if (req.headers.authorization !== `Bearer ${this.token}`) return { status: 401, code: 'unauthorized' };
     const name = /^\/v1\/sprites\/([^/]+)/.exec(url.pathname)?.[1];
     return name && !name.startsWith(FAKE_PREFIX) ? { status: 403, code: 'forbidden' } : undefined;
   }
@@ -245,7 +247,7 @@ export class FakeSprites {
         const names = [...this.boxes.keys()].filter((n) => n.startsWith(url.searchParams.get('prefix') ?? '')).sort();
         // A page at a time, to be asked for the rest.
         const from = Number(url.searchParams.get('continuation_token') ?? 0);
-        return this.send(res, 200, { sprites: names.slice(from, from + 2).map((n) => ({ name: n, status: 'suspended' })), ...(names.length > from + 2 ? { next_continuation_token: String(from + 2) } : {}) });
+        return this.send(res, 200, { sprites: names.slice(from, from + 2).map((n) => ({ name: n, status: 'suspended' })), ...(names.length > from + 2 ? { has_more: true, next_continuation_token: String(from + 2) } : { has_more: false, next_continuation_token: null }) });
       }
       const spec = json();
       if (!spec.name.startsWith(FAKE_PREFIX)) return fail(403, 'forbidden');

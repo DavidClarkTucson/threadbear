@@ -210,7 +210,7 @@ beside() {
   [ -z "$top" ] || [ -z "$(find "$(dirname "$top")" -mindepth 1 -maxdepth 1 ! -path "$top" -print -quit)" ] || keep files
   # On every disk there, but not what's another machine's. A bare one has no
   # .git, only what would be in it.
-  sudo find / \\( -fstype nfs -o -fstype nfs4 -o -fstype cifs -o -fstype smb3 -o -fstype fuse.sshfs -o -path /proc -o -path /sys -o -path /usr -o -path /opt -o -path "$HOME/.cache" -o -path "$HOME/.cargo" -o -path "$HOME/.claude/plugins" -o -path "$top/.git" \\) -prune \\
+  sudo find / \\( -fstype nfs -o -fstype nfs4 -o -fstype cifs -o -fstype smb3 -o -fstype fuse.sshfs -o -path /proc -o -path /sys -o -path /usr -o -path /opt -o -path "$HOME/.cache" -o -path "$HOME/.cargo" -o -path "$HOME/.claude/plugins" -o -path "$top/.git" -o -path "$ours/clone.*" \\) -prune \\
     -o \\( -name .git -o -type d -name objects -execdir test -d refs -a -e HEAD \\; \\) -print -quit > "$tmp" || keep read
   [ ! -s "$tmp" ] || keep repo
 }

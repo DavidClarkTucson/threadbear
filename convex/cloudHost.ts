@@ -667,8 +667,11 @@ export const spritesFor = internalQuery({
   handler: async (ctx, { key }) => {
     const caller = await runnerAuth(ctx, key, 'spritesKey');
     const row = await ctx.db.query('cloudHosts').first();
-    // One that's on its way back may be about to be deleted: it starts nothing new.
-    if (caller.owner || !usable(row) || row.keyId !== caller.keyId || row.hostState.kind === 'movingBack' || !row.sprites || row.sprites.expiresAt <= Date.now()) return null;
+    if (caller.owner || !row || row.keyId !== caller.keyId || !row.sprites || row.sprites.expiresAt <= Date.now()) return null;
+    // Not "it has none", which has its next thread share the machine: one being
+    // set up asks again, and one on its way back may be about to be deleted, so
+    // it starts nothing new.
+    if (!usable(row) || row.hostState.kind === 'movingBack') throw conflict("Cloud can't have its Sprites key just now.");
     return { sealed: row.sealed, runnerId: row.runnerId, prefix: row.sprites.prefix, expiresAt: row.sprites.expiresAt };
   },
 });
