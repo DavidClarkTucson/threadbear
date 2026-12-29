@@ -344,7 +344,7 @@ beside that for a count.
   less than in a thread's panel, but it's still a command every few minutes all day.
 - While an agent that asks first (anything below Full access) is at work in the project's own checkout, or a
   folder that holds it, it's read only as the user opens it or presses Refresh. That agent could have changed the script.
-- It can't have a `server`, replace a patch, use `{threadId}`, or be in a repo's own `.threadbear`
+- It can't have a `server`, use `{threadId}`, or be in a repo's own `.threadbear`
   folder. Put it in `~/.threadbear/plugins`, with a `where` that names a file only that project has.
 - `tb plugin preview` draws it: from the project's folder (or `--in` it), or in an empty one if it's in none.
 - It's only in the desktop app, for a plugin on the computer it's running on.
