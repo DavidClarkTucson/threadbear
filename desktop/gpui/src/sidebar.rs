@@ -6032,6 +6032,13 @@ pub(crate) fn automation(
                         // fold on those Macs (23 Nov).
                         let threads = Some(app.read(cx).sidebar.scroll.clone());
                         let usage = Some(app.read(cx).usage.scroll.clone());
+                        // Posting a comment scrolls to the bottom, which can
+                        // put the folded changes above the drawer viewport.
+                        let tasks = &app.read(cx).tasks;
+                        let drawer = tasks
+                            .active_drawer
+                            .as_ref()
+                            .map(|_| tasks.drawer_scroll.clone());
                         let scrolls = app
                             .read(cx)
                             .side
@@ -6039,6 +6046,7 @@ pub(crate) fn automation(
                             .prs
                             .shown_scroll()
                             .into_iter()
+                            .chain(drawer)
                             .chain(crate::activity_panels::panel_scrolls())
                             .chain(recipes)
                             .chain(usage)
