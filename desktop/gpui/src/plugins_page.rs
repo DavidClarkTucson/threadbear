@@ -31,7 +31,6 @@ use crate::shell::SidebarMode;
 use crate::sidebar::{palette, tipped, Palette, LEADING, OUTER_INSET, TRAILING};
 use crate::spinner::Spinner;
 use crate::style::{self, px};
-use crate::tips::Tip as _;
 use crate::{call, call_action};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::{
