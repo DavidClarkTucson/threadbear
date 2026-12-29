@@ -583,13 +583,13 @@ test('nothing of a thread that is private here, or whose record cannot be read, 
   for (const hidden of [PRIVATE, UNREADABLE]) {
     const named = { id: hidden, title: 'Divorce' };
     const it = (more: Partial<Computer> = {}) => answer({ hits: [hit({ threadId: hidden, title: 'Divorce', snippet: 'divorce [marmot]' })], computers: [computer({ missing: [{ why: 'sending', n: 1, some: [named] }], moved: { n: 1, some: [{ ...named, at: now }] }, ...more })] });
-    const clean = answer();
     for (const query of ['marmot', WORD]) {
       convex({ search: () => it() });
       const with_ = await search({ query });
-      convex({ search: () => clean });
+      // Asked at the same moment, as a time from the day before is said with its date.
+      convex({ search: () => answer() });
       now -= 60_000;
-      assert.equal(with_.replace(/\d\d:\d\d/g, ''), (await search({ query })).replace(/\d\d:\d\d/g, ''), 'the very same answer as without it');
+      assert.equal(with_, await search({ query }), 'the very same answer as without it');
       now += 60_000;
     }
     // Among others, it's out of the count.
