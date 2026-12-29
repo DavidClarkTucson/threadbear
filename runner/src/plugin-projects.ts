@@ -1,10 +1,12 @@
-// Which project a folder is in, for the ones a plugin is on for
-// (docs/protocol/plugins.md): a repo's main checkout, with its worktrees
-// counting as it, or a folder inside either, or a folder in no repo.
+// Which project a folder is in, for where a plugin is on and where it's been
+// started (docs/protocol/plugins.md, "Where it's on"): a repo's main checkout,
+// with its worktrees counting as it, or a folder inside either, or a folder in
+// no repo.
 import fs from 'node:fs';
 import path from 'node:path';
 import { realpath, repoTop } from './module-scan.ts';
 import { worktreeOf } from './patch-trust.ts';
+import { isInside } from './patches.ts';
 import { isLocalPath } from './platform.ts';
 import { parseCheckouts, type Checkout } from './worktrees.ts';
 
@@ -33,6 +35,45 @@ export function repoCheckouts(cwd: string, listed: string): Checkout[] {
 /** `folder` as it's kept: its real path, in the main checkout if it's in a worktree. */
 export function mainProject(folder: string): string {
   return inMain(folder).at;
+}
+
+/**
+ * The repo a plugin in `dir` belongs to: the one whose own `.threadbear` folder
+ * it's kept in. It's on only there. Not your home folder's own, even with that
+ * or something in it a link into a repo of your settings, nor a plugin that's a
+ * repo of its own wherever it was cloned.
+ */
+export function repoOfPlugin(dir: string, home: string): string | undefined {
+  const inIts = ({ top, at }: { top: string; at: string }) => path.relative(top, at).split(path.sep)[0] === '.threadbear';
+  const it = inMain(dir);
+  if (!inIts(it) || !fs.existsSync(path.join(it.top, '.git'))) return undefined;
+  // A whole repo linked there is yours, but not what's in its own `.threadbear`.
+  const isYours = yours(home).map(inMain).some((of) => inIts(of) && isInside(it.at, of.at));
+  return isYours ? undefined : it.top;
+}
+
+// Where your own plugins are, any of which can be a link.
+function yours(home: string): string[] {
+  const dir = path.join(home, '.threadbear');
+  const plugins = path.join(dir, 'plugins');
+  try {
+    return [dir, plugins, ...fs.readdirSync(plugins).map((name) => path.join(plugins, name))];
+  } catch {
+    return [dir];
+  }
+}
+
+/**
+ * The project a Start pressed in `cwd` is for: its repo's main checkout, or the
+ * folder itself outside a repo, your home folder being one not counting. None
+ * for your home folder or one that holds it, which has every project of yours
+ * in it.
+ */
+export function startsIn(cwd: string, home: string): string | undefined {
+  const { top, at } = inMain(cwd);
+  const holdsHome = (folder: string) => isInside(realpath(home), folder);
+  if (!holdsHome(top)) return top;
+  return holdsHome(at) ? undefined : at;
 }
 
 /**

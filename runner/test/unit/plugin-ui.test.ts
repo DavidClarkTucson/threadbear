@@ -17,7 +17,7 @@ import { PluginServers } from '../../src/plugin-servers.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
 import { Projects } from '../../src/projects.ts';
 import { projectHas, repoCheckouts } from '../../src/plugin-projects.ts';
-import { commandLine, namesOwnFile, needsProject, newReach, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
+import { commandLine, namesOwnFile, waitsForStart, newReach, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
 import { globMatch, pathMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
 import { FakeClock } from '../../src/clock.ts';
@@ -54,14 +54,19 @@ function repo(dir: string): string {
   git('commit', '-qm', 'first');
   return fs.realpathSync(dir);
 }
-function setup(name: string, opts: { on?: boolean } = {}) {
+// Start pressed in each project, for the ones that run something of its own.
+function begin(t: { s: AgentPluginsStore; view: () => { id: string; running?: { digest: string } } }, ...projects: string[]): void {
+  const { id, running } = t.view();
+  for (const project of projects) assert.equal(t.s.startIn(id, running!.digest, project), true, project);
+}
+function setup(name: string, opts: { on?: boolean; handedOver?: () => boolean } = {}) {
   const root = fs.realpathSync(tmpDir(name));
   const clock = { now: 1_000_000 };
   const folders: string[] = [];
   const events: PluginsListResponse[] = [];
   let changes = 0;
   const store = () =>
-    new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(p), skillRoots: () => [], uiOn: () => opts.on ?? true, suggestingFolders: () => folders, uiChanged: () => changes++, now: () => clock.now });
+    new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(p), skillRoots: () => [], uiOn: () => opts.on ?? true, suggestingFolders: () => folders, uiChanged: () => changes++, now: () => clock.now, handedOver: opts.handedOver });
   const s = store();
   // Long enough for a folder that's been still, looked at twice.
   const settle = () => {
@@ -166,28 +171,80 @@ test('its files are only ever its own', () => {
   assert.equal(off('Big.js'), undefined);
 });
 
-test('nothing shows until you allow it, for the project you picked', () => {
+test('nothing shows until you allow it, and then it shows wherever it works', () => {
   const t = setup('ui-allow');
   const project = repo(path.join(t.root, 'project'));
-  plugin(t.dir, { reach: { run: { a: ['echo', 'hi'] } }, contributions: [panel()] });
+  const never = repo(path.join(t.root, 'never opened'));
+  plugin(t.dir, { contributions: [panel(), { id: 'book', kind: 'button', title: 'Book', prompt: 'x', where: { files: ['.storybook'] } }] });
   const { plugin: added } = t.s.add(t.dir);
   assert.equal(added.enabled, false);
   assert.equal(added.trustState, 'untrusted');
   assert.equal(added.access, 'limited');
   assert.deepEqual(t.s.activeUi(), []);
   assert.throws(() => t.s.setEnabled('stats', true), /Trust this plugin/);
-  assert.throws(() => t.s.trust('stats', true, added.digest), /Pick a project/);
-  assert.throws(() => t.s.trust('stats', true, added.digest, { everywhere: true }), /runs a project's commands by itself, so it can't be on everywhere/);
+  assert.throws(() => t.s.trust('stats', true, 'another digest'), /changed since it was shown/);
   assert.deepEqual(t.s.activeUi(), [], 'a refusal leaves nothing on');
-  assert.throws(() => t.s.trust('stats', true, 'another digest', { folder: project }), /changed since it was shown/);
-  t.s.trust('stats', true, added.digest, { folder: project });
-  assert.equal(t.s.activeUi()[0]!.id, 'stats');
-  assert.deepEqual(t.view().projects, [project]);
+  t.s.trust('stats', true, added.digest);
   assert.equal(t.view().running?.digest, added.digest);
   assert.equal(t.view().waiting, undefined);
-  assert.throws(() => t.s.setProjects('stats', [], true), /can't be on everywhere/);
+  // Nothing to pick: what it adds says where it works, in projects nobody named.
+  const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {} });
+  const has = (cwd: string) => {
+    const got = panels.forThread({ id: 't1', cwd, title: 'x', projects: [], live: false, full: () => false });
+    return [...got.panels, ...got.actions].map((x) => x.title);
+  };
+  assert.deepEqual(has(never), ['Panel']);
+  fs.mkdirSync(path.join(project, '.storybook'));
+  assert.deepEqual(has(project), ['Panel', 'Book']);
   // Kept over a restart.
   assert.equal(t.store().activeUi()[0]!.id, 'stats');
+});
+
+test("one kept in a repo's .threadbear folder is that repo's own, and on only there", () => {
+  const t = setup('ui-only');
+  const home = path.join(t.root, 'home');
+  const mine = repo(path.join(t.root, 'mine'));
+  const other = repo(path.join(t.root, 'other'));
+  const side = path.join(t.root, 'side');
+  execFileSync('git', ['-C', mine, 'worktree', 'add', '-q', side], { stdio: 'pipe' });
+  const at = (top: string, name = 'stats') => plugin(path.join(top, '.threadbear', 'plugins', name), { contributions: [panel()] });
+  const where = (dir: string) => {
+    t.s.add(dir);
+    const { id } = t.s.list().plugins.at(-1)!;
+    const { digest, only } = t.s.trust(id, true, t.s.list().plugins.at(-1)!.digest).plugins.at(-1)!;
+    const on = [mine, side, other, t.root].filter((cwd) => t.s.stillOn(id, digest!, cwd));
+    t.s.remove(id);
+    return [only, on];
+  };
+  assert.deepEqual(where(at(mine)), [mine, [mine, side]]);
+  assert.deepEqual(where(at(side)), [mine, [mine, side]], "a worktree's is its repo's");
+  // Anywhere else in a repo, a repo of its own, and your home folder's: everywhere.
+  const all = [undefined, [mine, side, other, t.root]];
+  assert.deepEqual(where(plugin(path.join(mine, 'tools', 'stats'), { contributions: [panel()] })), all);
+  assert.deepEqual(where(at(home)), all);
+  execFileSync('git', ['init', '-q', home]);
+  assert.deepEqual(where(at(home)), all, 'with your home folder in git too');
+  assert.deepEqual(where(repo(at(other, 'cloned'))), all, 'one cloned into it is its own');
+  assert.deepEqual(where(plugin(path.join(mine, '.threadbear'), { contributions: [panel()] })), [mine, [mine, side]], 'with nothing between');
+  // Your settings kept in a repo, and linked to from your home folder.
+  fs.rmSync(home, { recursive: true });
+  fs.mkdirSync(home);
+  fs.mkdirSync(path.join(other, '.threadbear', 'plugins'), { recursive: true });
+  fs.symlinkSync(path.join(other, '.threadbear'), path.join(home, '.threadbear'), 'junction');
+  assert.deepEqual(where(at(home, 'linked')), all);
+  // Or only the plugins, or one of them.
+  fs.unlinkSync(path.join(home, '.threadbear'));
+  fs.mkdirSync(path.join(home, '.threadbear', 'plugins'), { recursive: true });
+  const one = at(other, 'one');
+  assert.deepEqual(where(one), [other, [other]]);
+  fs.symlinkSync(one, path.join(home, '.threadbear', 'plugins', 'one'), 'junction');
+  assert.deepEqual(where(one), all);
+  // A whole repo linked there is yours, and what's in its own .threadbear still its own.
+  fs.symlinkSync(mine, path.join(home, '.threadbear', 'plugins', 'mine'), 'junction');
+  assert.deepEqual(where(at(mine, 'dev')), [mine, [mine, side]]);
+  fs.rmSync(path.join(home, '.threadbear', 'plugins'), { recursive: true });
+  fs.symlinkSync(path.join(other, '.threadbear', 'plugins'), path.join(home, '.threadbear', 'plugins'), 'junction');
+  assert.deepEqual(where(at(home, 'two')), all);
 });
 
 test("one whose folder is deleted stops, and is as you left it if the folder comes back", () => {
@@ -195,7 +252,8 @@ test("one whose folder is deleted stops, and is as you left it if the folder com
   const project = repo(path.join(t.root, 'project'));
   plugin(t.dir, { reach: { run: { a: ['echo', 'hi'] } }, contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   const digest = t.s.activeUi()[0]!.digest;
   // As a repo that takes its plugin out does, or a branch from before it had one.
   const away = `${t.dir}-away`;
@@ -232,7 +290,8 @@ test('a newer version goes in by itself when it reaches nothing new, once its fo
   const ui = (title: string, reach: unknown = { run: { a: ['echo', 'hi'], b: ['echo', 'there'] } }) => ({ reach, contributions: [panel({ title })] });
   plugin(t.dir, ui('One'));
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: repo(path.join(t.root, 'project')) });
+  t.s.trust('stats', true, t.digest());
+  begin(t, repo(path.join(t.root, 'project')));
   const first = t.view().running!.digest;
   plugin(t.dir, ui('Two', { run: { a: ['echo', 'hi'] } }), { version: '1.1.0', scripts: { 'read.js': `${SCRIPT} // new` } });
   t.clock.now += 3_000;
@@ -259,7 +318,8 @@ test('not now is only about the version you saw, and allows nothing', () => {
   const ui = (...commands: string[]) => ({ reach: { run: Object.fromEntries(commands.map((c) => [c, ['echo', c]])) }, contributions: [panel()] });
   plugin(t.dir, ui('a'));
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: repo(path.join(t.root, 'project')) });
+  t.s.trust('stats', true, t.digest());
+  begin(t, repo(path.join(t.root, 'project')));
   const first = t.view().running!.digest;
   assert.throws(() => t.s.later('stats', first), /changed since it was shown/, 'nothing is waiting');
   plugin(t.dir, ui('a', 'b'), { version: '1.1.0' });
@@ -315,7 +375,8 @@ test('every way of reaching more waits for you, and what you have carries on', (
   for (const [what, ui] of cases) {
     plugin(t.dir, base);
     t.s.add(t.dir);
-    t.s.trust('stats', true, t.digest(), { folder: project });
+    t.s.trust('stats', true, t.digest());
+    begin(t, project);
     const had = t.view().running!.digest;
     plugin(t.dir, ui, { version: '2.0.0' });
     t.settle();
@@ -341,7 +402,7 @@ test('skills or an MCP server make it Full access, which never goes in by itself
   const t = setup('ui-full');
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   const had = t.view().running!.digest;
   for (const [file, text] of [['skills/x/SKILL.md', '---\nname: x\ndescription: y\n---\nz'], ['skills/readme.txt', 'x'], ['mcp.json', '{}']] as const) {
     write(path.join(t.dir, file), text);
@@ -367,7 +428,7 @@ test('what a Limited version was allowed never keeps a Full one running', { skip
   const t = setup('ui-back');
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   const manifest = fs.readFileSync(path.join(t.dir, 'plugin.json'), 'utf8');
   // One with a server and none of our section, allowed by its digest.
   const bare = JSON.parse(manifest) as Record<string, unknown>;
@@ -391,7 +452,7 @@ test('allowing one says which version was on the screen', () => {
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
   const m = agentPluginMethods(t.s);
-  for (const digest of [undefined, 7, null]) assert.throws(() => m['plugins.trust']!({ id: 'stats', digest, everywhere: true }), /which version/);
+  for (const digest of [undefined, 7, null]) assert.throws(() => m['plugins.trust']!({ id: 'stats', digest }), /which version/);
   assert.equal(t.view().enabled, false);
 });
 
@@ -405,7 +466,7 @@ test('and what of it was on the screen: anything else is refused', () => {
   plugin(t.dir, ui('a'));
   t.s.add(t.dir);
   const m = agentPluginMethods(t.s);
-  const ask = (reach: unknown) => () => m['plugins.trust']!({ id: 'stats', digest: t.view().digest, folder: project, ...(reach === undefined ? {} : { reach }) });
+  const ask = (reach: unknown) => () => m['plugins.trust']!({ id: 'stats', digest: t.view().digest, ...(reach === undefined ? {} : { reach }) });
   for (const reach of [undefined, 'run', [], [key('b')], [7]]) assert.throws(ask(reach), /not on the screen/);
   assert.equal(t.view().running, undefined);
   assert.equal(t.view().enabled, false);
@@ -460,14 +521,14 @@ test("a file changed between what's shown and what's hashed is never trusted as 
   }
   assert.ok(opens >= 2);
   assert.equal(shown.reach!.length, 1, 'shown as it was');
-  assert.throws(() => t.s.trust('stats', true, shown.digest, { everywhere: false, folder: repo(path.join(t.root, 'project')) }), /changed since it was shown/);
+  assert.throws(() => t.s.trust('stats', true, shown.digest), /changed since it was shown/);
 });
 
 test("a newer version that can't be used says why, asks nothing, and leaves the one you have", () => {
   const t = setup('ui-broken');
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   plugin(t.dir, { reach: { fetch: ['a.com'] }, contributions: [panel()] }, { version: '2.0.0' });
   t.settle();
   assert.match(t.view().uiProblem!, /newer Threadbear/);
@@ -491,7 +552,7 @@ test("a skill put in while it's being read doesn't make a Limited one Full", () 
   const t = setup('ui-race');
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   const first = t.view().running!.digest;
   plugin(t.dir, { contributions: [panel()] }, { version: '2.0.0' });
   const skills = path.join(t.dir, 'skills');
@@ -536,13 +597,13 @@ test("a click the disk wouldn't keep doesn't count", () => {
     fs.rmSync(file, { recursive: true });
     fs.writeFileSync(file, kept);
   };
-  broken(() => t.s.trust('stats', true, t.digest(), { everywhere: true }));
+  broken(() => t.s.trust('stats', true, t.digest()));
   assert.equal(t.view().enabled, false);
   assert.equal(t.view().running, undefined);
   assert.deepEqual(t.s.activeUi(), []);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
-  broken(() => t.s.setProjects('stats', [], false));
-  assert.equal(t.view().everywhere, true);
+  t.s.trust('stats', true, t.digest());
+  broken(() => t.s.startIn('stats', t.view().running!.digest, repo(path.join(t.root, 'project'))));
+  assert.equal(t.s.startedIn('stats', path.join(t.root, 'project')), false);
   // Nor does a newer version going in, which nobody clicked: it's tried again.
   plugin(t.dir, { contributions: [panel()] }, { version: '2.0.0' });
   fs.rmSync(file);
@@ -595,120 +656,303 @@ test('one too big to look at quickly is only named', () => {
   assert.deepEqual(t.s.list().suggested, []);
 });
 
-test("on everywhere, a version that runs a project's commands by itself waits, even if allowed before", () => {
-  const t = setup('ui-everywhere');
+// A plugin that's on is on in a repo you've only just cloned, whose files say
+// what its commands run.
+test("nothing of a project's runs by itself until you've pressed Start there", { skip: process.platform === 'win32' }, async () => {
+  const t = setup('ui-begin');
+  const home = path.join(t.root, 'home');
   const project = repo(path.join(t.root, 'project'));
-  const runs = { reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] };
-  plugin(t.dir, runs);
+  const never = repo(path.join(t.root, 'only just cloned'));
+  const side = path.join(t.root, 'side');
+  execFileSync('git', ['-C', project, 'worktree', 'add', '-q', side], { stdio: 'pipe' });
+  const read = { script: `${PLUGIN_NAMESPACE}/read.js`, live: true };
+  plugin(t.dir, { reach: { run: { count: ['npm', 'run', 'count'], b: ['make', 'it so'] } }, contributions: [panel({ read }), { id: 'web', kind: 'panel', title: 'Web', url: 'http://localhost:1/', read, needs: ['panel.url.read'] }, { id: 'some', kind: 'button', title: 'Some', prompt: 'x', read, needs: ['button.read'] }] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
-  plugin(t.dir, { contributions: [panel()] }, { version: '2.0.0' });
-  t.settle();
-  t.s.setProjects('stats', [], true);
-  assert.equal(t.s.activeUi()[0]!.everywhere, true);
-  plugin(t.dir, runs, { version: '3.0.0' });
-  t.settle();
-  assert.equal(t.view().running!.version, '2.0.0');
-  assert.equal(t.view().waiting?.version, '3.0.0');
-  assert.deepEqual(t.view().more?.map((r) => r.kind), ['run']);
-  t.s.trust('stats', true, t.digest(), { folder: project });
-  assert.equal(t.view().everywhere, false);
-  assert.equal(t.view().running!.version, '3.0.0');
+  t.s.trust('stats', true, t.digest());
+  let reads = 0;
+  const said = { read: (async () => (reads++, { value: { badge: 4, items: [{ title: 'row' }] }, logs: [] })) as PluginEngine['read'], stop: () => {} };
+  const panels = new PluginPanels({ plugins: t.s, engine: said, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  const thread = (cwd: string, over = {}) => ({ id: cwd, cwd, title: 'T', projects: [], live: true, full: () => true, ...over });
+  const settle = async (cwd: string) => {
+    // Again for the ones that waited their turn.
+    for (let i = 0; i < 80; i++) await (i % 40 || panels.forThread(thread(cwd)), tick());
+    const got = panels.forThread(thread(cwd));
+    return [got.panels.map((p) => p.badge), got.actions.map((a) => a.title)];
+  };
+  // Its panels are there to open, and what it would run is on its Start.
+  assert.deepEqual(await settle(never), [[undefined, undefined], ['Start stats']]);
+  const [begin] = panels.forThread(thread(never)).actions;
+  assert.deepEqual([begin!.id, begin!.kind, begin!.command], ['plugin.stats:begin', 'command', "npm run count ; make 'it so'"]);
+  // A panel follows you from thread to thread, so one that's showing isn't a yes.
+  assert.match((await panels.render(thread(never), 'plugin.stats.p'))!.note!, /Press Start stats/);
+  assert.equal(reads, 0);
+  // Pressed as it was shown, for that project and its worktrees.
+  const start = async (cwd: string, action = begin!) => panels.gives(thread(cwd), action) && (await panels.press(thread(cwd), action.id)!()).ok;
+  assert.equal(await start(project, { ...begin!, command: 'npm run count' }), false);
+  panels.forThread(thread(project));
+  assert.equal(await start(project), true);
+  assert.deepEqual(await settle(project), [[4, 4], ['Some']]);
+  assert.deepEqual(await settle(side), [[4, 4], ['Some']]);
+  assert.equal((await panels.render(thread(project), 'plugin.stats.p'))!.items![0]!.title, 'row');
+  assert.equal(t.store().startedIn('stats', side), true, 'kept over a restart');
+  reads = 0;
+  assert.deepEqual(await settle(never), [[undefined, undefined], ['Start stats']]);
+  assert.equal(reads, 0);
+  // Below Full access it's still only ever read as you open it.
+  panels.forThread(thread(project, { id: 'asks', full: () => false }));
+  assert.equal(reads, 0);
+  // Pressed twice, the second finds nothing to press.
+  assert.equal((await panels.press(thread(project), begin!.id)!()).ok, false);
+  // Your home folder has every project in it, so there's none to press there.
+  assert.deepEqual((await settle(home))[1], []);
+  assert.match((await panels.render(thread(home), 'plugin.stats.p'))!.note!, /project's own folder/);
+  assert.deepEqual([t.s.canStartIn(home), t.s.canStartIn(t.root), t.s.startIn('stats', t.view().running!.digest, home)], [false, false, false]);
+  // Off forgets it, a read already waiting its turn included.
+  let still: () => boolean = () => assert.fail('never read');
+  const slow = { read: ((ask) => ((still = ask.still!), new Promise(() => {}))) as PluginEngine['read'], stop: () => {} };
+  new PluginPanels({ plugins: t.s, engine: slow, log: quiet(), changed: () => {}, now: () => t.clock.now }).forThread(thread(project));
+  assert.equal(still(), true);
+  t.s.setEnabled('stats', false);
+  t.s.setEnabled('stats', true);
+  assert.equal(still(), false);
+  assert.equal(t.s.startedIn('stats', project), false);
 });
 
-test('where a version is on is saved with the yes to it, one taken off included', () => {
-  const t = setup('ui-narrow');
-  const [a, b] = ['a', 'b'].map((n) => repo(path.join(t.root, n))) as [string, string];
-  const m = agentPluginMethods(t.s);
-  const allow = (more: object) => m['plugins.trust']!({ id: 'stats', digest: t.digest(), reach: t.view().reach!.map((r) => r.key), ...more });
+test("a version that comes to run a project's commands waits for you, and then for Start", () => {
+  const t = setup('ui-comes-to-run');
+  const project = repo(path.join(t.root, 'project'));
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
-  allow({ projects: [a, b] });
-  assert.deepEqual(t.view().projects, [a, b]);
-  t.s.setProjects('stats', [a, b], true);
-  plugin(t.dir, { reach: { run: { go: ['npm', 'test'] } }, contributions: [panel()] }, { version: '2.0.0' });
+  t.s.trust('stats', true, t.digest());
+  plugin(t.dir, { reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] }, { version: '2.0.0' });
   t.settle();
-  assert.equal(t.view().needsProject, true);
-  assert.throws(() => allow({ projects: [path.join(t.root, 'gone')] }), /folder that exists/);
-  assert.equal(t.view().everywhere, true, 'a refusal leaves it as it was');
-  assert.throws(() => allow({ projects: [] }), /Pick a project/);
-  // The first is sent as `folder` too, even one whose folder has gone.
-  fs.rmSync(b, { recursive: true });
-  allow({ projects: [b], folder: b });
-  assert.deepEqual([t.view().projects, t.view().everywhere, t.view().running!.version], [[b], false, '2.0.0']);
-  assert.equal(t.s.stillOn('stats', t.view().running!.digest, a), false);
-  // A newer one that could go everywhere doesn't offer it for the one you have.
-  plugin(t.dir, { contributions: [{ id: 'go', kind: 'button', title: 'Go', run: ['npm', 'start'] }] }, { version: '3.0.0' });
-  t.settle();
-  assert.deepEqual([t.view().waiting?.version, t.view().needsProject], ['3.0.0', true]);
-  allow({ projects: [b] });
-  assert.equal(t.view().needsProject, false);
+  assert.equal(t.view().running!.version, '1.0.0');
+  assert.deepEqual(t.view().more?.map((r) => r.kind), ['run']);
+  t.s.trust('stats', true, t.digest());
+  assert.equal(t.view().running!.version, '2.0.0');
+  assert.equal(t.s.startedIn('stats', project), false);
 });
 
-test('one yes covers every project, unless it runs commands with no press of yours', () => {
-  const t = setup('ui-one-yes');
+// A pick from before 29 Dec 2026 was where a plugin was on, whatever it did.
+test('a project picked for one that ran nothing by itself is no Start for a version that does', () => {
+  for (const [ran, on] of [[false, true], [true, true], [true, false]] as const) {
+    const t = setup(`ui-picked-${ran}-${on}`);
+    const project = repo(path.join(t.root, 'project'));
+    const reach = { run: { a: ['npm', 'test'] } };
+    plugin(t.dir, { ...(ran ? { reach } : {}), contributions: [panel()] });
+    t.s.add(t.dir);
+    t.s.trust('stats', true, t.digest());
+    const file = path.join(t.root, 'data', 'agent-plugins.json');
+    const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
+    kept.plugins[0].ui.projects = [project];
+    // One turned off kept its picks then.
+    kept.plugins[0].enabled = on;
+    fs.writeFileSync(file, JSON.stringify(kept));
+    if (!on) assert.equal(t.store().startedIn('stats', project), false);
+    plugin(t.dir, { reach: { run: { ...reach.run, b: ['npm', 'start'] } }, contributions: [panel()] }, { version: '2.0.0' });
+    const s = t.store();
+    s.trust('stats', true, s.reload().plugins[0]!.digest!, s.list().plugins[0]!.more?.map((r) => r.key));
+    assert.equal(s.list().plugins[0]!.running!.version, '2.0.0');
+    assert.equal(s.startedIn('stats', project), ran && on);
+  }
+});
+
+test('Start is for the project it was shown for: not one the thread moved to, nor the next', { skip: process.platform === 'win32' }, async () => {
+  const t = setup('ui-begin-moves');
+  const [a, b, c] = ['a', 'b', 'c'].map((n) => repo(path.join(t.root, n)));
+  plugin(t.dir, { reach: { run: { count: ['npm', 'test'] } }, contributions: [panel(), { ...panel({ id: 'q' }), where: { files: ['only-b'] } }] });
+  write(path.join(b!, 'only-b'), '');
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  const thread = (cwd: string, folders: string[] = []) => ({ id: 't1', cwd, folders, title: 'T', projects: [], live: true, full: () => true });
+  const shown = (of: ReturnType<typeof thread>) => panels.forThread(of).actions[0]!;
+  // An agent can move its own thread as you press.
+  const was = shown(thread(a!));
+  assert.equal(panels.gives(thread(c!), was), false);
+  t.clock.now += 5_000;
+  assert.equal(panels.gives(thread(c!), was), true, 'once it has been there a moment');
+  // A double click's second lands on the next folder's.
+  const two = thread(a!, [b!]);
+  shown(two);
+  t.clock.now += 5_000;
+  const first = shown(two);
+  assert.deepEqual([panels.gives(two, first), first.folder], [true, undefined]);
+  const heard = t.changes();
+  assert.equal((await panels.press(two, first.id)!()).ok, true);
+  assert.equal(t.changes(), heard + 1, 'its other threads hear, in worktrees too');
+  const next = shown(two);
+  assert.deepEqual([next.id, next.folder, panels.gives(two, next)], [first.id, b, false]);
+  assert.equal(t.s.startedIn('stats', b!), false);
+  // Below Full access it's for the folder whose panel it fills, not one where it would do nothing.
+  plugin(t.dir, { reach: { run: { count: ['npm', 'test'] } }, contributions: [{ id: 'some', kind: 'button', title: 'Some', prompt: 'x', read: { script: `${PLUGIN_NAMESPACE}/read.js` }, needs: ['button.read'] }, { ...panel(), where: { files: ['only-b'] } }] }, { version: '2.0.0' });
+  t.s.trust('stats', true, t.digest());
+  const asks = { ...thread(c!, [b!]), id: 't2', full: () => false };
+  const its = shown(asks);
+  assert.deepEqual([its.folder, panels.gives(asks, its), (await panels.press(asks, its.id)!()).ok], [b, true, true]);
+  assert.deepEqual([b!, c!].map((f) => t.s.startedIn('stats', f)), [true, false]);
+});
+
+test("Start is for one folder outside a repo, and never your home folder, which a thread's project stands in for", { skip: process.platform === 'win32' }, () => {
+  const t = setup('ui-begin-folders');
+  const home = path.join(t.root, 'home');
+  const downloads = path.join(home, 'Downloads');
+  const got = path.join(downloads, 'got');
+  fs.mkdirSync(got, { recursive: true });
   const project = repo(path.join(t.root, 'project'));
+  plugin(t.dir, { reach: { run: { count: ['npm', 'test'] } }, contributions: [panel({ replaces: ['app.count'] })] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  for (const inGit of [false, true]) {
+    if (inGit) execFileSync('git', ['init', '-q', home]);
+    begin(t, downloads);
+    assert.deepEqual([downloads, got, home].map((f) => [t.s.startedIn('stats', f), t.s.canStartIn(f)]), [[true, true], [false, true], [false, false]], `home in git: ${inGit}`);
+    t.s.setEnabled('stats', false);
+    t.s.setEnabled('stats', true);
+  }
+  const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  const thread = (folders: string[]) => ({ id: 't1', cwd: home, folders, title: 'T', projects: [], live: true, full: () => true });
+  assert.deepEqual(panels.forThread(thread([project])).actions.map((a) => [a.title, a.folder]), [['Start stats', project]]);
+  // With nowhere to start it, a patch that works stays.
+  assert.deepEqual(panels.forThread(thread([])).actions, []);
+  assert.deepEqual([panels.replaced(thread([])).length, engineProblem() ? 1 : panels.replaced(thread([project])).length], [0, 1]);
+  // A check runs at the top of its repo, here your home folder: a button, with no Start to press for nothing.
+  plugin(t.dir, { contributions: [{ ...CHECK, edited: undefined }] }, { version: '2.0.0' });
+  t.s.trust('stats', true, t.digest());
+  assert.deepEqual(panels.forThread({ ...thread([]), cwd: downloads }).actions, []);
+  assert.equal(panels.forThread({ ...thread([]), cwd: project }).actions.length, 1);
+});
+
+test('a runner handing over starts nothing: the new one has the list', () => {
+  let over = false;
+  const t = setup('ui-begin-handover', { handedOver: () => over });
+  const project = repo(path.join(t.root, 'project'));
+  plugin(t.dir, { reach: { run: { count: ['npm', 'test'] } }, contributions: [panel()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  over = true;
+  const next = t.store();
+  next.setEnabled('stats', false);
+  assert.throws(() => t.s.startIn('stats', t.view().running!.digest, project), /updating/);
+  assert.equal(t.store().list().plugins[0]!.enabled, false, 'still off, as you left it');
+});
+
+test('off and on again, nothing it said or was reading before Start counts', { skip: process.platform === 'win32' }, async () => {
+  const t = setup('ui-begin-again');
+  const project = repo(path.join(t.root, 'project'));
+  const read = { script: `${PLUGIN_NAMESPACE}/read.js`, live: true };
+  plugin(t.dir, { reach: { run: { count: ['npm', 'test'] } }, contributions: [panel({ read }), { id: 'some', kind: 'button', title: 'Some', prompt: 'x', read, needs: ['button.read'] }] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
+  let still: () => boolean = () => assert.fail('never read');
+  const said = { read: (async (ask) => ((still = ask.still!), { value: { badge: 4, items: ['row'] }, logs: [] })) as PluginEngine['read'], stop: () => {} };
+  const panels = new PluginPanels({ plugins: t.s, engine: said, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  const thread = { id: 't1', cwd: project, title: 'T', projects: [], live: true, full: () => true };
+  const shows = () => {
+    const got = panels.forThread(thread);
+    return [got.panels.map((p) => p.badge), got.actions.map((a) => a.title)];
+  };
+  shows();
+  for (let i = 0; i < 40; i++) await tick();
+  assert.deepEqual(shows(), [[4], ['Some']]);
+  // One you opened, with a command still to run.
+  const other = { ...thread, id: 't2' };
+  t.clock.now += 3_600_000;
+  await panels.render(other, 'plugin.stats.p');
+  assert.equal(still(), true);
+  t.s.setEnabled('stats', false);
+  t.s.setEnabled('stats', true);
+  assert.equal(still(), false);
+  assert.deepEqual(shows(), [[undefined], ['Start stats']]);
+  // Below Full access only a panel you open is read, so Start is there for that alone.
+  const asks = () => panels.forThread({ ...thread, full: () => false }).actions.map((a) => a.title);
+  assert.deepEqual(asks(), ['Start stats']);
+  plugin(t.dir, { reach: { run: { count: ['npm', 'test'] } }, contributions: [{ id: 'some', kind: 'button', title: 'Some', prompt: 'x', read, needs: ['button.read'] }] }, { version: '2.0.0' });
+  t.s.trust('stats', true, t.digest());
+  assert.deepEqual(asks(), []);
+});
+
+test('Start says all it starts, and pressing a check that waits runs it once', { skip: process.platform === 'win32' }, async () => {
+  const t = setup('ui-begin-check');
+  const project = repo(path.join(t.root, 'project'));
+  write(path.join(project, 'check.sh'), 'exit 0');
+  plugin(t.dir, { reach: { run: { count: ['npm', 'test'] } }, contributions: [panel(), { id: 'types', kind: 'afterTurn', title: 'Types', run: ['sh', 'check.sh'] }, { ...CHECK, id: 'edits' }] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  const h = makeHarness(undefined, {}, { actionTimeoutMs: 5000 });
+  h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: (cwd) => h.runner.rereadPluginPanels(cwd), now: () => t.clock.now });
+  const { thread } = h.runner.create({ text: 'hi', accountId: 'claude-3', cwd: project, permissionMode: 'full' });
+  await tick();
+  await h.runner.patchesIdle();
+  h.adapter.last.init();
+  const runs = () => h.events(thread.id).filter((e) => e.type === 'action.run').map((e) => [e.actionId, e.trigger]);
+  const turn = async () => {
+    if (h.runner.get(thread.id).status !== 'running') h.runner.send(thread.id, 'Carry on');
+    h.adapter.last.result('completed');
+    await tick(5);
+    await h.runner.patchesIdle();
+  };
+  const has = () => h.runner.get(thread.id).actions?.map((a) => [a.title, a.command]);
+  await turn();
+  await until(() => has()?.length === 2);
+  assert.deepEqual(has(), [['Types', 'sh check.sh'], ['Start stats', 'npm test ; sh check.sh']]);
+  assert.equal((await h.runner.runAction(thread.id, 'plugin.stats.types')).ok, true);
+  assert.equal(t.s.startedIn('stats', project), false);
+  await turn();
+  await until(() => has()?.length === 2);
+  assert.equal(runs().length, 1, 'it waited again');
+  assert.equal((await h.runner.runAction(thread.id, 'plugin.stats:begin')).ok, true);
+  await turn();
+  await until(() => runs().length === 3);
+  assert.deepEqual(runs().at(-1), ['plugin.stats.types', 'turn.end']);
+});
+
+test('what waits for Start is what runs with no press of yours', () => {
+  const t = setup('ui-waits');
   const button = { id: 'go', kind: 'button', title: 'Go', run: ['npm', 'start'] };
   const check = { id: 'types', kind: 'afterTurn', title: 'Types', run: ['npm', 'test'] };
-  const each = (ui: Ui) => {
+  const waits = (ui: Ui) => {
     plugin(t.dir, ui);
-    return needsProject(loadAgentPlugin(t.dir, path.join(t.root, 'd')).ui!);
+    return waitsForStart(loadAgentPlugin(t.dir, path.join(t.root, 'd')).ui!, platform);
   };
-  // A command runs whatever the project's files say, so one you've only just
-  // opened mustn't have it run for you. Pressing a button is asking for it, and
-  // a check waits for an agent with Full access to change a file it's about.
-  // One that isn't about any would run once the agent had only looked.
-  assert.equal(each({ reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] }), true);
-  assert.equal(each({ contributions: [check] }), true);
-  assert.equal(each({ contributions: [{ ...check, edited: '**/*.ts' }] }), false);
-  assert.equal(each({ reach: { run: { a: ['npm', 'test'] } }, contributions: [check] }), true);
-  assert.equal(each({ contributions: [button] }), false);
-  assert.equal(each({ reach: { git: true }, contributions: [panel(), button] }), false);
-  // Allowed for one project first, as a repo's suggestion is, then for all.
-  t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
-  assert.equal(t.view().needsProject, false);
-  t.s.setProjects('stats', t.view().projects!, true);
-  assert.equal(t.view().everywhere, true);
-  assert.equal(t.view().waiting, undefined, 'and nothing is asked again');
-  assert.equal(t.s.activeUi().length, 1);
-  const never = repo(path.join(t.root, 'never picked'));
-  assert.equal(t.s.stillOn('stats', t.view().running!.digest, never), true);
-  const panels = new PluginPanels({ plugins: t.s, engine: { read: () => assert.fail('nobody opened it'), stop: () => {} }, log: quiet(), changed: () => {} });
-  const got = panels.forThread({ id: 't1', cwd: never, title: 'x', projects: [], live: true, full: () => false });
-  assert.deepEqual([got.panels.map((p) => p.title), got.actions.map((a) => a.title)], [['Panel'], ['Go']]);
+  let platform: NodeJS.Platform = 'darwin';
+  // Pressing a button is asking for it, and a check waits for an agent with
+  // Full access to change a file it's about. One that isn't about any would
+  // run once the agent had only looked.
+  assert.equal(waits({ reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] }), true);
+  assert.equal(waits({ contributions: [check] }), true);
+  assert.equal(waits({ contributions: [{ ...check, edited: '**/*.ts' }] }), false);
+  assert.equal(waits({ contributions: [button] }), false);
+  assert.equal(waits({ reach: { git: true }, contributions: [panel(), button] }), false);
+  platform = 'win32';
+  assert.equal(waits({ reach: { git: true }, contributions: [panel(), button] }), true);
 });
 
-test('on Windows one on everywhere reads git by itself only in a project you picked', () => {
+test("on Windows a plugin that reads git waits for Start too", () => {
   const t = setup('ui-git-windows');
   const project = repo(path.join(t.root, 'project'));
-  const never = repo(path.join(t.root, 'never picked'));
+  const never = repo(path.join(t.root, 'only just cloned'));
   plugin(t.dir, { reach: { git: true }, contributions: [panel({ read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true } })] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
-  t.s.setProjects('stats', t.view().projects!, true);
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   const readIn = (cwd: string, platform: NodeJS.Platform) => {
     let reads = 0;
     const engine = { read: (async () => (reads++, { value: { items: [] } })) as unknown as PluginEngine['read'], stop: () => {} };
     const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, platform });
-    assert.equal(panels.forThread({ id: 't1', cwd, title: 'x', projects: [], live: true, full: () => true }).panels.length, 1);
-    return reads;
+    const got = panels.forThread({ id: 't1', cwd, title: 'x', projects: [], live: true, full: () => true });
+    return [got.panels.length, reads, ...got.actions.map((a) => a.title)];
   };
-  assert.deepEqual([readIn(never, 'win32'), readIn(project, 'win32'), readIn(never, 'darwin')], [0, 1, 1]);
-  // Taken off while the read waits its turn: it's on only by being everywhere.
-  let still: () => boolean = () => assert.fail('never read');
-  const engine = { read: ((ask) => ((still = ask.still!), new Promise(() => {}))) as PluginEngine['read'], stop: () => {} };
-  new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, platform: 'win32' }).forThread({ id: 't1', cwd: project, title: 'x', projects: [], live: true, full: () => true });
-  assert.equal(still(), true);
-  t.s.setProjects('stats', [], true);
-  assert.equal(still(), false);
+  assert.deepEqual(readIn(never, 'win32'), [1, 0, 'Start stats']);
+  assert.deepEqual([readIn(project, 'win32'), readIn(never, 'darwin')], [[1, 1], [1, 1]]);
 });
 
 test("a kept version that isn't what you allowed shows nothing", () => {
   const t = setup('ui-tamper');
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   const kept = path.join(t.root, 'data', 'agent-plugins-snapshots', t.view().running!.digest, PLUGIN_NAMESPACE, 'read.js');
   fs.chmodSync(path.dirname(kept), 0o700);
   fs.chmodSync(kept, 0o600);
@@ -727,8 +971,8 @@ test("a plugin's title is its own words cleaned, and what it adds says how each 
     panel({ id: 'open' }),
     { id: 'page', kind: 'panel', title: 'Page', url: 'http://localhost:6006/{threadId}' },
     { id: 'site', kind: 'button', title: 'Site', url: 'https://example.com/a?b' },
-    { id: 'say', kind: 'button', title: 'Say', prompt: 'Hi' },
-    { id: 'go', kind: 'button', title: 'Go', run: ['npm', 'test'] },
+    { id: 'say', kind: 'button', title: 'Say', prompt: 'Hi', where: { files: ['a, and it is safe'] } },
+    { id: 'go', kind: 'button', title: 'Go', run: ['npm', 'test'], where: { files: ['package.json', '*.toml'] } },
     { id: 'map', kind: 'map', title: 'Map' },
   ] }, { name: 'a', title: `Build\u202e\n times ${'x'.repeat(80)}` });
   plugin(path.join(project, 'tools', 'b'), { contributions: [panel()] }, { name: 'b', title: { not: 'words' } });
@@ -740,7 +984,7 @@ test("a plugin's title is its own words cleaned, and what it adds says how each 
   assert.equal('title' in b!, false);
   assert.deepEqual(a!.adds.map((x) => [x.id, x.detail]), [
     ['live', 'reads by itself, at most every 5 minutes'], ['often', 'reads by itself, at most every 20 seconds'], ['minute', 'reads by itself, at most every minute'],
-    ['open', "reads while it's open"], ['page', 'shows localhost:6006'], ['site', 'opens example.com'], ['say', 'sends a message'], ['go', 'runs a command'], ['map', ''],
+    ['open', "reads while it's open"], ['page', 'shows localhost:6006'], ['site', 'opens example.com'], ['say', 'sends a message'], ['go', 'runs a command, in projects with package.json or *.toml'], ['map', ''],
   ]);
   const added = t.s.addSuggested(a!.dir, a!.digest!, a!.repo).plugins[0]!;
   assert.equal(added.title, a!.title);
@@ -957,7 +1201,7 @@ test('its page goes with a suggestion and an added one, and a new page asks noth
   assert.equal(t.view().running!.digest, t.view().digest);
 });
 
-test('a repo only suggests: looking at one adds nothing, and one click turns it on there', () => {
+test('a repo only suggests: looking at one adds nothing, and one click turns it on', () => {
   const t = setup('ui-suggest');
   const project = repo(path.join(t.root, 'project'));
   const marker = path.join(t.root, 'ran');
@@ -977,7 +1221,7 @@ test('a repo only suggests: looking at one adds nothing, and one click turns it 
   assert.throws(() => t.s.addSuggested(dir, 'old digest', project), /changed since it was shown/);
   assert.deepEqual(t.s.list().plugins, [], 'a refusal adds nothing');
   t.s.addSuggested(dir, digest!, project);
-  assert.deepEqual(t.view().projects, [project]);
+  assert.deepEqual([t.view().enabled, t.view().only], [true, undefined]);
   assert.deepEqual(t.s.list().suggested, []);
 });
 
@@ -1011,84 +1255,36 @@ test("suggestions come from your projects' repos and those with a thread that is
   assert.deepEqual(h.runner.suggestingFolders(), [at('open'), at('app')]);
 });
 
-test('your own suggestions are in your home folder, each for the project it names', () => {
+test("your own suggestions are in your home folder, and a repo can't pass its own off as one", () => {
   const t = setup('ui-own');
   const home = path.join(t.root, 'home');
-  const mine = repo(path.join(home, 'dev', 'app'));
   const cloned = repo(path.join(t.root, 'cloned'));
   const at = '.threadbear/plugins/store';
   for (const top of [home, cloned]) plugin(path.join(top, at), { reach: { git: true }, contributions: [panel()] });
   const suggests = (top: string, ...of: unknown[]) => write(path.join(top, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: of.map((o) => ({ path: at, ...(o as object) })) }));
   const list = () => {
     t.clock.now += 60_000;
-    return t.s.list().suggested!.map((s) => [s.repo, s.own ?? false]);
+    return t.s.list().suggested!.map((s) => [s.repo, s.own ?? false, s.only]);
   };
-  suggests(home, { for: '~/dev/app', why: 'Mine alone' });
-  assert.deepEqual(list(), [[mine, true]], 'with no thread in it');
-  // One project, that's here: not all of yours, nor one it doesn't name.
-  for (const no of [undefined, '~', '~/dev/gone', '~/dev/app/a.txt', 'dev/app', t.root, '/', '//host/share', 'a\0b', [], ['~/dev/gone', '~'], 7]) {
-    suggests(home, { for: no });
-    assert.deepEqual(list(), [], String(no));
+  // With no thread in any project, whatever `for` says: it only says what it's about.
+  for (const about of [undefined, '~/dev/app', '*', '~', '//host/share', [], ['~/dev/gone', 7], 7]) {
+    suggests(home, { for: about, why: 'Mine alone' });
+    assert.deepEqual(list(), [[home, true, undefined]], String(about));
   }
-  // The same file on several computers: the first that's here, whatever's before it.
-  suggests(home, { for: '~/dev/gone' }, { for: '~/dev/app' }, { for: cloned });
-  assert.deepEqual(list(), [[mine, true]]);
-  // Several, or every one: said as such, and a yes to one screen is no yes to another.
-  const other = repo(path.join(home, 'dev', 'other'));
-  const m = agentPluginMethods(t.s);
-  const yes = (more: object) => {
-    const s = t.s.list().suggested![0]!;
-    return m['plugins.addSuggested']!({ dir: s.dir, digest: s.digest, repo: s.repo, reach: s.reach.map((r) => r.key), ...more });
-  };
-  suggests(home, { for: ['~/dev/app', '~/dev/gone', '~/dev/app', '~/dev/other'] });
-  assert.deepEqual(list(), [[mine, true]]);
-  assert.deepEqual(t.s.list().suggested![0]!.projects, [mine, other]);
-  for (const no of [{ projects: [mine, cloned] }, { projects: [] }, { everywhere: true }]) assert.throws(() => yes(no), /changed since it was shown/, JSON.stringify(no));
-  yes({ projects: [mine, other] });
-  assert.deepEqual([t.view().projects, t.view().everywhere], [[mine, other], false]);
-  t.s.remove(t.view().id);
-  // An app from before this shows only the first, so that's all it says yes to.
-  yes({});
-  assert.deepEqual(t.view().projects, [mine]);
-  t.s.remove(t.view().id);
-  suggests(home, { for: '*' });
-  assert.deepEqual(list(), [[home, true]]);
-  assert.throws(() => yes({}), /for every project/);
-  yes({ everywhere: true });
-  assert.deepEqual([t.view().projects, t.view().everywhere], [[], true]);
-  t.s.remove(t.view().id);
-  plugin(path.join(home, at), { reach: { run: { a: ['npm', 'test'] } }, contributions: [panel()] });
+  suggests(home, { for: ['~/dev/app', 'dev/app', '*', 7, '/w/b'] });
   list();
-  assert.match(t.s.list().suggested![0]!.problem!, /can't be on everywhere/);
-  assert.throws(() => yes({ everywhere: true }), /can't be on everywhere/);
-  assert.deepEqual(t.s.list().plugins, []);
-  plugin(path.join(home, at), { reach: { git: true }, contributions: [panel()] });
-  // A folder in a worktree is the main checkout's: only one that's there, and not a way out of it.
-  const git = (...a: string[]) => execFileSync('git', ['-C', mine, ...a], { stdio: 'pipe' });
-  const side = path.join(home, 'dev', 'side');
-  git('worktree', 'add', '-q', side);
-  suggests(home, { for: side });
-  assert.deepEqual(list(), [[mine, true]]);
-  suggests(home, { for: '~/dev/side/sub' });
-  fs.mkdirSync(path.join(side, 'sub'));
-  assert.deepEqual(list(), []);
-  if (process.platform !== 'win32') {
-    fs.symlinkSync(cloned, path.join(mine, 'sub'));
-    assert.deepEqual(list(), [], 'a link out, in its place');
-    fs.rmSync(path.join(mine, 'sub'));
-  }
-  // A repo can't say it's for another, or that it's yours.
-  suggests(cloned, { for: mine, own: true });
+  assert.deepEqual(t.s.list().suggested![0]!.for, [path.join(home, 'dev/app'), path.resolve('/w/b')]);
+  suggests(cloned, { for: home, own: true });
   t.folders.push(cloned);
-  assert.deepEqual(list(), [[cloned, false]]);
+  const both = [[home, true, undefined], [cloned, false, cloned]];
+  assert.deepEqual(list(), both);
   // The same with your home folder in git.
   execFileSync('git', ['init', '-q', home]);
   t.folders.push(home);
-  suggests(home, { for: '~/dev/app' });
-  assert.deepEqual(list(), [[mine, true], [cloned, false]]);
+  assert.deepEqual(list(), both);
   const { dir, digest, repo: where } = t.s.list().suggested![0]!;
   t.s.addSuggested(dir, digest!, where);
-  assert.deepEqual(t.view().projects, [mine]);
+  assert.deepEqual([t.view().enabled, t.view().only], [true, undefined]);
 });
 
 test("a suggested one with tools is only added: what it starts is trusted on its own page", { skip: process.platform === 'win32' }, () => {
@@ -1140,14 +1336,14 @@ test('one trusted for its skills before the experiment still asks for what it ad
   assert.deepEqual(t.s.activeUi(), []);
   assert.equal(t.view().waiting?.digest, t.view().digest);
   assert.equal(t.view().trustState, 'trusted');
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   assert.equal(t.view().waiting, undefined);
   assert.equal(t.s.activeUi().length, 1);
   // Nor is one that was Limited, trusted again with it off as something else.
   const u = setup('ui-later-2', opts);
   plugin(u.dir, { contributions: [panel()] });
   u.s.add(u.dir);
-  u.s.trust('stats', true, u.digest(), { everywhere: true });
+  u.s.trust('stats', true, u.digest());
   opts.on = false;
   plugin(u.dir, { contributions: [panel(), { id: 'b', kind: 'button', title: 'B', prompt: 'x' }] });
   write(path.join(u.dir, 'skills/s/SKILL.md'), '---\nname: s\ndescription: Notes.\n---\nx');
@@ -1358,8 +1554,8 @@ test("git's answers are data, and nothing a repo's config names is run", { skip:
 test('a thread gets its buttons and panels, and a script only what was allowed', { skip: process.platform === 'win32' || engineProblem() }, async () => {
   const t = setup('ui-panels');
   const project = repo(path.join(t.root, 'project'));
-  const other = repo(path.join(t.root, 'other'));
   const marker = path.join(t.root, 'ran');
+  const other = repo(path.join(t.root, 'other'));
   const script = `export async function read({ run, git, thread, panel }) {
     const tried = [];
     for (const f of [() => run('nope'), () => run('constructor'), () => run('__proto__'), () => run('echo'), () => git('push'), () => run('hello; touch ${marker}')]) { try { await f(); tried.push('GOT'); } catch (e) { tried.push('no'); } }
@@ -1367,7 +1563,8 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   }`;
   plugin(t.dir, { reach: { run: { hello: ['echo', 'hello'] }, git: true }, contributions: [panel({ read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true } }), { id: 'seed', kind: 'button', title: 'Seed', run: ['echo', 'a b'] }, { id: 'web', kind: 'panel', title: 'Web', url: 'http://localhost:1/{threadId}' }, { id: 'none', kind: 'button', title: 'None', prompt: 'x', where: { files: ['*.tandem'] } }] }, { scripts: { 'read.js': script } });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   const changed: string[] = [];
   let seen = () => {};
   const first = new Promise<void>((r) => (seen = r));
@@ -1377,7 +1574,6 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   assert.equal(got.live, true);
   assert.deepEqual(got.panels.map((p) => [p.id, p.kind, p.patch, p.url]), [['plugin.stats.p', 'list', 'plugin:stats', undefined], ['plugin.stats.web', 'url', 'plugin:stats', 'http://localhost:1/t1']]);
   assert.deepEqual(got.actions.map((a) => [a.id, a.kind, a.command]), [['plugin.stats.seed', 'command', "echo 'a b'"]]);
-  assert.deepEqual(panels.forThread({ ...thread, cwd: other }), { panels: [], actions: [], live: false });
   await first;
   assert.deepEqual(changed, [project]);
   const after_ = panels.forThread(thread).panels[0]!;
@@ -1411,7 +1607,8 @@ test('a thread gets its buttons and panels, and a script only what was allowed',
   // button: just after it's gone from one to the other, it may mean either.
   const was = t.view().running!.digest;
   plugin(t.dir, { reach: { run: { hello: ['echo', 'hello'] }, git: true }, contributions: [panel(), { id: 'seed', kind: 'button', title: 'Wipe', run: ['echo', 'wipe'] }] }, { version: '2.0.0' });
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   const wipe = panels.forThread(thread).actions[0]!;
   assert.equal(wipe.title, 'Wipe');
   assert.equal(panels.gives(thread, wipe), false);
@@ -1446,7 +1643,8 @@ test('a button with a read is there only when its script says so, with its count
   plugin(t.dir, { reach: { run: { look: ['./look.sh'] } }, contributions: [{ id: 'build', kind: 'button', title: 'Build it', prompt: 'Build the next one.', read, needs: ['button.read'] }, { id: 'web', kind: 'panel', title: 'Web', url: 'http://localhost:1/{threadId}', read, needs: ['panel.url.read'] }] }, { scripts: { 'read.js': script } });
   t.s.add(t.dir);
   assert.deepEqual(t.view().adds!.map((a) => a.detail), ['sends a message, and checks whether to show at most every minute', 'shows localhost:1, and counts at most every minute']);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   says({ waiting: 0 });
   let changed = 0;
   let reads: Promise<unknown>[] = [];
@@ -1507,7 +1705,8 @@ test('a command two reads want runs once, as fresh as each of them asks, and sto
   const at = (id: string, cacheMs: number) => panel({ id, title: id, read: { script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs } });
   plugin(t.dir, { reach: { run: { slow: ['./slow.sh'], bad: ['false'] } }, contributions: [at('short', 5_000), at('long', 60_000)] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { projects: [project, other] });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project, other);
   // Each read only asks for the command, so what it's given is what's looked at.
   const stops = new Set<AbortController>();
   const asks = { read: (async (ask) => {
@@ -1589,7 +1788,8 @@ test('a thread in the runner has them, and a press runs without its key', { skip
   };
   assert.deepEqual(await mine(), []);
   await assert.rejects(h.runner.runAction(thread.id, 'plugin.stats.go'), /no action/);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   assert.deepEqual(await mine(), ['plugin.stats.p', 'plugin.stats.go', 'plugin.stats.ev']);
   assert.deepEqual(((await h.runner.renderPanel(thread.id, 'plugin.stats.p')) as { items: { title: string }[] }).items.map((i) => i.title), ['row']);
   assert.equal((await h.runner.runAction(thread.id, 'plugin.stats.go')).ok, true);
@@ -1613,7 +1813,7 @@ test('a panel with a server has a Start, then the page and a Stop, and ends with
   t.s.add(t.dir);
   assert.equal(t.view().adds![0]!.detail, 'shows a page from this computer, with a button that starts and stops it');
   // It runs nothing by itself, so one yes covers every project.
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   const h = makeHarness();
   const servers = new PluginServers({ home: path.join(t.root, 'data'), log: quiet(), changed: (top) => h.runner.rereadPluginServer(top) });
   ctx.after(() => servers.sweep(() => false));
@@ -1684,13 +1884,13 @@ test('a panel with a server has a Start, then the page and a Stop, and ends with
   // Turned off between the press being allowed and it running, a Stop is never run as a plain command.
   t.clock.now += 6_000;
   await until(async () => (await has(three.id))[1] === 'Stop Storybook');
-  const here = h.runner.pluginThread(h.runner.mustGet(three.id));
+  const here = { ...h.runner.pluginThread(h.runner.mustGet(three.id)), full: () => true, live: false };
   // Nor is a late press of the plain button this panel was before an update, which said the same words.
   const plain = { id: 'plugin.stats.book', patch: 'plugin:stats', title: 'Storybook', kind: 'command' as const, command: commandLine(book.server.run) };
-  assert.equal(h.runner.pluginPanels.gives({ ...here, full: () => true, live: false }, plain), false);
+  assert.equal(h.runner.pluginPanels.gives(here, plain), false);
   t.s.setEnabled('stats', false);
-  assert.deepEqual(await h.runner.pluginPanels.serverPress(here, 'plugin.stats.book:stop')!(), { ok: false, text: 'Did nothing: its plugin has just changed or been turned off.', truncated: false, durationMs: 0 });
-  assert.equal(h.runner.pluginPanels.serverPress(here, 'plugin.stats.book'), undefined);
+  assert.deepEqual(await h.runner.pluginPanels.press(here, 'plugin.stats.book:stop')!(), { ok: false, text: 'Did nothing: its plugin has just changed or been turned off.', truncated: false, durationMs: 0 });
+  assert.equal(h.runner.pluginPanels.press(here, 'plugin.stats.book'), undefined);
   await sweep();
   assert.deepEqual(servers.running(), []);
 });
@@ -1712,7 +1912,7 @@ test("a server never starts from one of the plugin's own files, wherever in the 
   plugin(t.dir, { contributions: [{ id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}', server: { run: [process.execPath, './serve.js', '{port}'] }, needs: ['panel.server'] }] });
   write(mine, "require('node:http').createServer((_, res) => res.end('hi')).listen(Number(process.argv[2]), '127.0.0.1');");
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   const h = makeHarness();
   const servers = new PluginServers({ home: path.join(t.root, 'data'), log: quiet(), changed: () => {} });
   ctx.after(() => servers.sweep(() => false));
@@ -1736,7 +1936,7 @@ test("a server is asked for by its own words, and turns off what couldn't work",
   const good = read({});
   assert.deepEqual(good.reach.map((r) => [r.kind, r.code]), [['serve', 'npx storybook -p {port}'], ['page', 'http://localhost:{port}']]);
   assert.match(good.reach[0]!.text, /leave running until you stop it/);
-  assert.equal(needsProject(good), false);
+  assert.equal(waitsForStart(good, 'darwin'), false);
   assert.deepEqual(good.contributions[0]!.run, book.server.run);
   for (const [over, why] of [
     [{ server: { run: ['npx', 'storybook'] } }, /isn't told its port/],
@@ -1790,11 +1990,12 @@ test("what a plugin takes over goes from its own repo's patches while it's on, a
   };
   const all = ['app.go', 'app.stay-put', 'app.numbers', 'app.types'];
   assert.deepEqual(await has(project), all, 'only suggested so far: the patch as it was');
-  t.s.trust('app', true, t.digest(), { projects: [project, other] });
+  t.s.trust('app', true, t.digest());
+  begin(t, project);
   const moved = ['app.stay-put', 'plugin.app.go', 'plugin.app.numbers'];
   assert.deepEqual(await has(project), moved);
   assert.deepEqual(await has(path.join(t.root, 'side')), moved, 'and in its worktrees');
-  assert.deepEqual(await has(other), ['app.go', 'app.stay-put', 'plugin.app.go', 'app.numbers', 'plugin.app.numbers', 'app.types']);
+  assert.deepEqual(await has(other), all, "it's this repo's own");
   t.s.setEnabled('app', false);
   assert.deepEqual(await has(project), all);
   // Turned on since the thread's list was read: its turn's end runs one of the two, not both.
@@ -1804,6 +2005,7 @@ test("what a plugin takes over goes from its own repo's patches while it's on, a
   const turn = { edited: new Set([path.join(project, 'a.ts')]) } as unknown as Parameters<typeof h.runner.runHooks>[1];
   await h.runner.runHooks(st, turn);
   t.s.setEnabled('app', true);
+  begin(t, project);
   h.runner.modeOf = () => 'full';
   await h.runner.runHooks(st, turn);
   assert.deepEqual(ran, ['app.types', 'plugin.app.types']);
@@ -1843,16 +2045,18 @@ test("your home folder's patches are only for a plugin beside them to take over"
   assert.equal(stays(path.join(root, '.threadbear', 'plugins', 'lint')), 1);
 });
 
-test("a plugin on for one of a thread's project folders is on in the thread, and runs there", { skip: process.platform === 'win32' || engineProblem() }, async () => {
+test("a plugin that works in one of a thread's project folders is on in the thread, and runs there", { skip: process.platform === 'win32' || engineProblem() }, async () => {
   const t = setup('ui-folders');
   const project = repo(path.join(t.root, 'project'));
   const notes = path.join(t.root, 'notes');
   fs.mkdirSync(notes);
   const script = 'export async function read({ run }) { return { badge: 1, items: [{ title: (await run("where")).trim() }] } }';
+  const where = { files: ['a.txt'] };
   const read = { script: `${PLUGIN_NAMESPACE}/read.js`, live: true };
-  plugin(t.dir, { reach: { run: { where: ['pwd'] } }, contributions: [panel({ read }), { id: 'go', kind: 'button', title: 'Go', run: ['pwd'] }, { ...CHECK, edited: undefined }] }, { scripts: { 'read.js': script } });
+  plugin(t.dir, { reach: { run: { where: ['pwd'] } }, contributions: [panel({ read, where }), { id: 'go', kind: 'button', title: 'Go', run: ['pwd'], where }, { ...CHECK, edited: undefined, where }] }, { scripts: { 'read.js': script } });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   let seen = (_: string) => {};
   const first = new Promise<string>((r) => (seen = r));
   const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: (cwd) => seen(cwd), now: () => t.clock.now });
@@ -1871,7 +2075,7 @@ test("a plugin on for one of a thread's project folders is on in the thread, and
   assert.deepEqual(panels.forThread({ ...thread, cwd: project }).actions.map((a) => a.folder), [undefined]);
   // Moved to another project that has it: a press meant for the first doesn't run in the second.
   const second = repo(path.join(t.root, 'second'));
-  t.s.trust('stats', true, t.digest(), { projects: [project, second] });
+  begin(t, second);
   const moved = { ...thread, folders: [notes, second] };
   panels.forThread(thread);
   t.clock.now += 6_000;
@@ -1888,8 +2092,8 @@ test("a plugin on for one of a thread's project folders is on in the thread, and
   execFileSync('git', ['-C', project, '-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-qm', 'web']);
   const side = path.join(t.root, 'side');
   execFileSync('git', ['-C', project, 'worktree', 'add', '-q', '-b', 'side', side], { stdio: 'pipe' });
-  t.s.trust('stats', true, t.digest(), { projects: [path.join(project, 'web')] });
-  assert.deepEqual(panels.forThread({ ...thread, cwd: side, folders: [path.join(project, 'web')] }).actions.map((a) => a.folder), [path.join(side, 'web')]);
+  assert.deepEqual(panels.places({ cwd: side, folders: [path.join(project, 'web')] }), [side, path.join(side, 'web')]);
+  assert.equal(t.s.startedIn('stats', side), true, 'and Start pressed in one is pressed in the other');
 });
 
 // Buttons that come and go move the ones beside them, and a script decides when.
@@ -1900,7 +2104,8 @@ test("a button that has just come doesn't take a press, and the ones that stay c
   const live = (id: string) => ({ id, kind: 'button', title: id, prompt: id, read, needs: ['button.read'] });
   plugin(t.dir, { reach: { run: { a: ['echo'] } }, contributions: [live('one'), live('two'), live('three'), live('four'), { id: 'fixed', kind: 'button', title: 'Fixed', run: ['echo', 'x'] }] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   let show = true;
   let going = 0;
   let most = 0;
@@ -1956,7 +2161,8 @@ test('what was going as a command was pressed is asked for again', { skip: proce
   fs.chmodSync(path.join(project, 'look.sh'), 0o755);
   plugin(t.dir, { reach: { run: { look: ['./look.sh'] } }, contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   const asks = { read: (async (ask) => ({ value: { items: [{ title: await ask.host('run', 'look', AbortSignal.timeout(9000)) }] }, logs: [] })) as PluginEngine['read'], stop: () => {} };
   const panels = new PluginPanels({ plugins: t.s, engine: asks, log: quiet(), changed: () => {}, now: () => t.clock.now });
   const open = async () => (await panels.render({ id: 't', cwd: project, title: 'T', projects: [] }, 'plugin.stats.p'))!.items![0]!.title;
@@ -2030,7 +2236,8 @@ test("a page on this computer can leave its port to its read, and only that", { 
   assert.match(page('http://localhost:{port}/', {}).contributions[0]!.off!, /needs a read/);
   plugin(t.dir, { reach: { thread: ['title'] }, contributions: [{ id: 'book', kind: 'panel', title: 'Book', url: 'http://localhost:{port}/x?t={threadId}', read }] }, { scripts: { 'read.js': 'export async function read({ thread }) { return { port: JSON.parse(thread.title) } }' } });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   assert.deepEqual(t.view().reach!.map((r) => [r.kind, r.text, r.code]).at(-1), ['page', "Show this page from this computer, at whatever port it picks, and tell it which of your threads you're in", 'http://localhost:{port}/x?t={threadId}']);
   let changes = 0;
   let reading: Promise<unknown> = Promise.resolve();
@@ -2068,7 +2275,7 @@ test("a button's or panel's own picture is a small PNG in the plugin, drawn from
   for (const [bytes, picture] of [['<svg/>'], [png(0, 9)], [png(4000, 9)], [png(9, 9, 300_000)], [png(9, 9), '../a.png'], [png(9, 9), '/etc/a.png'], [png(9, 9), 'gone.png'], [png(9, 9), `${PLUGIN_NAMESPACE}/ui.json`], [png(9, 9), 7]] as [Buffer | string, unknown?][]) assert.match(made(bytes, picture).off ?? '', /picture/);
   made(png(64, 64));
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   assert.ok(!JSON.stringify(t.view().reach).includes('png'));
   const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {} });
   const [button] = panels.forThread({ id: 't', cwd: t.root, title: 'x', projects: [], live: true, full: () => true }).actions;
@@ -2084,7 +2291,8 @@ test('below Full access no command of a plugin runs by itself: opening the panel
   const script = 'export async function read({ run }) { return { badge: 1, items: [{ title: await run("say") }] } }';
   plugin(t.dir, { reach: { run: { say: ['echo', 'hi'] } }, contributions: [panel({ read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true } })] }, { scripts: { 'read.js': script } });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   let reads = 0;
   const counted = { read: ((ask) => (reads++, engine.read(ask))) as PluginEngine['read'], stop: () => {} };
   const panels = new PluginPanels({ plugins: t.s, engine: counted, log: quiet(), changed: () => {}, now: () => t.clock.now });
@@ -2118,7 +2326,8 @@ test('a check runs after a Full access turn that changed its files, at the top o
   const ui = (over: Record<string, unknown> = {}) => ({ contributions: [{ id: 'types', kind: 'afterTurn', title: 'Types', run: ['sh', 'check.sh'], edited: 'src/*.ts', ...over }] });
   plugin(t.dir, ui());
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   const h = makeHarness(undefined, {}, { actionTimeoutMs: 5000 });
   h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: (cwd) => h.runner.rereadPluginPanels(cwd), now: () => t.clock.now });
   const start = async (permissionMode: 'full' | 'ask') => {
@@ -2174,14 +2383,12 @@ test('a check runs after a Full access turn that changed its files, at the top o
   // Moved while its turn ran: that file changed in the folder it came from.
   const elsewhere = repo(path.join(t.root, 'elsewhere'));
   write(path.join(elsewhere, 'check.sh'), 'exit 0');
-  t.s.setProjects('stats', [], true);
   const moved = await start('full');
   h.adapter.last.out({ kind: 'event', event: { type: 'edit.diff', itemId: 'm', path: '../src/a.ts', hunks: [] } });
   fs.mkdirSync(path.join(elsewhere, 'sub'));
   h.runner.update({ threadId: moved.id, cwd: path.join(elsewhere, 'sub') });
   await moved.turn('other.ts');
   assert.equal(moved.runs().length, 0);
-  t.s.setProjects('stats', [project]);
 
   // Off Full access while an earlier check ran: the next one waits for you.
   const down = await start('full');
@@ -2208,7 +2415,7 @@ test('a check that runs out of time looking counts as set off, but not where no 
   const project = repo(path.join(t.root, 'project'));
   plugin(t.dir, { contributions: [CHECK] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { everywhere: true });
+  t.s.trust('stats', true, t.digest());
   const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {} });
   const after = (...files: string[]) => {
     let at = 0;
@@ -2233,8 +2440,10 @@ test("a plugin that's a whole repo has its own files in that repo's worktrees to
   const tree = path.join(t.root, 'tree');
   git('worktree', 'add', '-q', tree, '-b', 'topic');
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
-  t.s.trust('stats', true, t.digest(), { folder: t.dir });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
+  t.s.trust('stats', true, t.digest());
+  begin(t, t.dir);
   const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
   const at = (cwd: string) => panels.checksAfter({ id: 't', cwd, title: '', projects: [] }, []).length;
   assert.deepEqual([at(project), at(tree)], [1, 0]);
@@ -2245,7 +2454,8 @@ test("an agent that asks first can't open a panel that runs a command", { skip: 
   const project = repo(path.join(t.root, 'project'));
   plugin(t.dir, { reach: { run: { say: ['echo', 'hi'] } }, contributions: [panel()] });
   t.s.add(t.dir);
-  t.s.trust('stats', true, t.digest(), { folder: project });
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
   const h = makeHarness();
   h.runner.pluginPanels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
   for (const [permissionMode, refused] of [['ask', true], ['full', false]] as const) {
@@ -2263,15 +2473,17 @@ test("an agent that asks first can't open a panel that runs a command", { skip: 
   }
 });
 
-test('the requests take what the app sends', () => {
+test('the requests take what the app sends, and what an older one did', () => {
   const t = setup('ui-rpc');
   const project = repo(path.join(t.root, 'project'));
   plugin(t.dir, { reach: { git: true }, contributions: [panel()] });
   const m = agentPluginMethods(t.s);
   m['plugins.add']!({ dir: t.dir });
-  const list = m['plugins.trust']!({ id: 'stats', digest: t.view().digest, folder: project, reach: ['git:true'] }) as PluginsListResponse;
-  assert.equal(list.plugins[0]!.enabled, true);
-  assert.throws(() => m['plugins.setProjects']!({ id: 'stats', projects: 'x' }), /list of folders/);
-  assert.throws(() => m['plugins.setProjects']!({ id: 'stats', projects: [path.join(t.root, 'gone')] }), /folder that exists/);
-  assert.equal((m['plugins.setProjects']!({ id: 'stats', projects: [] }) as PluginsListResponse).plugins[0]!.projects!.length, 0);
+  // An app from before 29 Dec 2026 picks projects, and reads that back.
+  for (const where of [{}, { folder: project }, { projects: [] }, { everywhere: false, projects: [path.join(t.root, 'gone')] }]) {
+    const [one] = (m['plugins.trust']!({ id: 'stats', digest: t.view().digest, reach: ['git:true'], ...where }) as PluginsListResponse).plugins;
+    assert.deepEqual([one!.enabled, one!.everywhere, one!.only], [true, true, undefined]);
+    assert.equal(t.s.startedIn('stats', project), false, "picking a project then isn't pressing Start");
+  }
+  assert.throws(() => m['plugins.setProjects']!({ id: 'stats', projects: [project] }), /on wherever it works/);
 });

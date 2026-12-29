@@ -53,7 +53,7 @@ function candidate(ref: Ref, p: PluginView | SuggestedPlugin | ListedPlugin): Ca
 function findCandidates(list: PluginsListResponse, isPrivateFolder: (cwd: string) => boolean): { yours: Candidate[]; shared: Candidate[] } {
   // One with only skills or MCP servers adds nothing to a thread you'd see.
   const added = list.plugins.filter((p) => p.valid && p.access !== undefined && !isFolderPrivate(p.dir, isPrivateFolder));
-  const suggested = (list.suggested ?? []).filter((s) => !s.problem && ![s.dir, s.repo, ...(s.projects ?? [])].some((d) => isFolderPrivate(d, isPrivateFolder)));
+  const suggested = (list.suggested ?? []).filter((s) => !s.problem && ![s.dir, s.repo, ...(s.for ?? [])].some((d) => isFolderPrivate(d, isPrivateFolder)));
   const of = (shared: boolean) => added.filter((p) => Boolean(p.from) === shared).map((p) => candidate({ id: p.id }, p));
   return { yours: [...of(false), ...suggested.map((s) => candidate({ dir: s.dir }, s))], shared: of(true) };
 }
@@ -160,14 +160,14 @@ export class PluginFinder {
     }
     fs.mkdirSync(path.join(own, 'plugins'), { recursive: true });
     const every = project === undefined;
-    const line = `{ "path": "./.threadbear/plugins/<name>", "for": ${JSON.stringify(every ? '*' : cwd)}, "why": "…" }`;
+    const line = `{ "path": "./.threadbear/plugins/<name>", ${every ? '' : `"for": ${JSON.stringify(cwd)}, `}"why": "…" }`;
     const guide = this.d.guide();
     return {
       cwd,
       text: [
         `Make me a Threadbear plugin: ${wish}`,
         '',
-        `It's for ${every ? 'every project' : cwd}, and just for me, so keep it out of any repo: put it in ${path.join(own, 'plugins', '<name>')}, with a line in the "suggests" list of ${path.join(own, 'plugins.json')}: \`${line}\`.${every ? " One that runs commands by itself can't be on everywhere: if it has to, ask me which projects, and put their folders in `for` instead." : ''}`,
+        `It's for ${every ? 'every project' : cwd}, and just for me, so keep it out of any repo: put it in ${path.join(own, 'plugins', '<name>')}, with a line in the "suggests" list of ${path.join(own, 'plugins.json')}: \`${line}\`.${every ? '' : ' It shows wherever it can work, so give what it adds a `where` naming files only that project has at its top.'}`,
         '',
         `${guide ? `${guide} says how to make one.` : '`tb plugin new <folder>` starts one from a working example.'} Look at what \`tb plugin preview\` draws and show me. Then tell me what it adds and what it can do, so I can turn it on in Plugins.`,
       ].join('\n'),

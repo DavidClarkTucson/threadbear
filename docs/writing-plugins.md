@@ -18,6 +18,18 @@ It reads the folder you're in, or the one `--in` names, so try it on a real proj
 `--out` says where the page goes and `--panel` which one to draw. Look at the page before
 you call it done, and put it in your reply so the user can too: `![Build times](/the/page.html)`.
 
+## Where it shows up
+
+A plugin is on or off, and nobody picks projects for it: once it's on, it's in every thread
+where it can work. So say where that is. `"where": { "files": [".storybook"] }` on a button,
+panel or check is there only with a `.storybook` at the top of the checkout. Leave it out for
+one that's useful in every thread.
+
+A command it runs by itself (`reach.run`, or an `afterTurn` without `edited`) waits, in each
+project, until the user presses **Start <your plugin>** above the message box there once, as
+it runs whatever that project's files say. Read git with `git` rather than a command, and say
+which files a check is about, and there's nothing to press.
+
 ## Where to put it
 
 - **For one repo:** in the repo, at `.threadbear/plugins/<name>/`, with a line in
@@ -27,24 +39,19 @@ you call it done, and put it in your reply so the user can too: `![Build times](
   { "suggests": [{ "path": "./.threadbear/plugins/build-times", "why": "How long each build took" }] }
   ```
 
-  Threadbear reads the main checkout's copy. Written in a worktree, it shows up once it lands
+  It's on only in that repo, being in its `.threadbear` folder. Threadbear reads the main checkout's copy. Written in a worktree, it shows up once it lands
   on main, so use `preview` until then.
-- **For one project, but only you, or a project that isn't a git repo:** in your home folder, at `~/.threadbear/plugins/<name>/`,
-  with a line in `~/.threadbear/plugins.json` that says which project. It's suggested to you
-  and nobody else with a copy of the repo:
+- **For only you:** in your home folder, at `~/.threadbear/plugins/<name>/`, with a line in
+  `~/.threadbear/plugins.json`. It's suggested to you and nobody else. If it's about one
+  project, give what it adds a `where` that names a file only that project has:
 
   ```json
-  { "suggests": [{ "path": "./.threadbear/plugins/app-store", "for": "~/dev/app", "why": "Where it stands with Apple" }] }
+  { "suggests": [{ "path": "./.threadbear/plugins/app-store", "why": "Where it stands with Apple" }] }
   ```
-- **For everywhere:** any folder of its own, added with **Add a folder**.
 
-  `for` can also be a list of folders, or `"*"` for every project.
-
-One yes can cover every project, unless it runs commands by itself (`reach.run`, or an
-`afterTurn` without `edited`): then it's turned on for the projects picked, and `"*"` only
-says to name them. So read git with
-`git` rather than a command, say which files a check is about, and give it `where` if it only
-makes sense in some projects (`{ "files": [".git"] }`).
+  Add `"for": "~/dev/app"` (or a list of folders) if that project is private, so nothing about
+  the plugin goes to the small model that answers "What would you like Threadbear to do?".
+- **To share, or for anywhere:** a repo or folder of its own, added with **Add a folder**.
 
 Nothing runs until the user turns it on, on the **Plugins** page. You can't do that for them:
 tell them it's there, what it adds and what it can reach.
@@ -119,7 +126,6 @@ Threadbear. This is a whole `ui.json`:
 - `{port}` has to be somewhere in `run`. Turn off anything that opens a browser or asks a
   question (Storybook's `--ci`), as nobody's there to answer.
 - `npx --no --` runs the project's own copy and never downloads one.
-- It runs only when Start is pressed, so one yes can cover every project.
 - [Storybook's](https://github.com/mikecann/threadbear-storybook) is one of these, with no code.
 
 ## A button that shows only when there's something to do

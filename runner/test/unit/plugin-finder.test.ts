@@ -99,13 +99,13 @@ test('a thread that makes one is told where it goes, for every project or for on
   assert.equal(every.cwd, path.join(home, '.threadbear'));
   assert.ok(fs.statSync(path.join(home, '.threadbear', 'plugins')).isDirectory());
   assert.match(every.text, /^Make me a Threadbear plugin: a button that opens the live site\n/);
-  assert.match(every.text, /"path": "\.\/\.threadbear\/plugins\/<name>", "for": "\*"/);
-  assert.match(every.text, /ask me which projects/);
+  assert.match(every.text, /"path": "\.\/\.threadbear\/plugins\/<name>", "why"/);
+  assert.doesNotMatch(every.text, /"for"|`where`/);
   assert.match(every.text, /\/docs\/writing-plugins\.md says how/);
   const one = f.brief('its build times', shop);
   assert.equal(one.cwd, shop);
   assert.ok(one.text.includes(`"for": ${JSON.stringify(shop)}`));
-  assert.doesNotMatch(one.text, /ask me which projects/);
+  assert.match(one.text, /`where` naming files only that project has/);
   assert.match(finder(() => '', home).f.brief('x').text, /tb plugin new/);
   assert.throws(() => f.brief(' '), /Say what you would like/);
   assert.throws(() => f.brief('x', path.join(home, 'gone')), /isn't on this computer/);

@@ -1125,7 +1125,7 @@ impl SidePane {
             return;
         }
         cx.notify();
-        let title = action.title.clone();
+        let (title, patch) = (action.title.clone(), action.patch.clone());
         let going = crate::call_action(
             self.client.clone(),
             "actions.run",
@@ -1135,14 +1135,33 @@ impl SidePane {
             let res = going.await;
             this.update(cx, |t, cx| {
                 t.panels.running.remove(&key);
-                if let Err(e) = res {
-                    t.note_error(format!("{title} didn't run: {}", e.message), cx);
+                match res {
+                    Ok(_) => t.refill_lists(&thread_id, &patch, cx),
+                    Err(e) => t.note_error(format!("{title} didn't run: {}", e.message), cx),
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A patch's or plugin's button ran, so what its lists on show say may
+    /// not hold (Start most of all: they were waiting for it). They're asked
+    /// for again now, not in up to `LIST_REFRESH`.
+    fn refill_lists(&mut self, thread_id: &str, patch: &str, cx: &mut Context<Self>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let panels = app.read(cx).threads.get(thread_id).map(|t| t.panels());
+        for panel in panels.unwrap_or_default() {
+            if panel.kind == "list"
+                && panel.patch == patch
+                && self.panel_polling(thread_id, &panel.id)
+            {
+                self.refresh_panel(thread_id, &panel.id, cx);
+            }
+        }
     }
 
     /// The thread's actions as shelves on the composer's top edge

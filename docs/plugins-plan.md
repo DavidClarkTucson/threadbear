@@ -146,13 +146,18 @@ shown, as it would promise something we can't keep.
 
 Rules that make Limited mean something:
 
-- **Commands run by themselves only in projects you've turned the plugin on for.**
-  Even `npm run storybook` runs whatever that project's files say, so a plugin on
-  everywhere must not do it in a repo you've just opened. Anything else is one yes for
-  every project (Mike, 23 Dec 2026: "Do I have to approve it for every single
-  project?"): reading git runs nothing of the repo's, a button is pressed, and a check
+- **On or off, never on for some projects** (Mike, 29 Dec 2026, shown the list of
+  projects one would go on for: "they should just work whenever they can", as in VS
+  Code). What it adds says where it works, and one kept in a repo's own `.threadbear`
+  folder is that repo's. Until then a plugin was turned on for projects, as patches
+  were, and it confused him twice. Don't bring back a list of projects.
+- **Commands run by themselves only in projects where you've pressed its Start.**
+  Even `npm run storybook` runs whatever that project's files say, so a plugin that's
+  on must not do it in a repo you've just opened. One press covers a project and its
+  worktrees. Opening the panel doesn't count, as a panel follows you from thread to
+  thread. Nothing else waits: reading git runs nothing of the repo's, a button is pressed, and a check
   that names its files runs by itself only where an agent with Full access has just changed
-  one, and could have run it anyway (his Lint is on everywhere this way).
+  one, and could have run it anyway.
 - **What it reads and where it talks are shown together:** "Can send what it reads
   to api.example.com".
 - **A prompt button's words are part of the list**, as they tell an agent with your
@@ -251,7 +256,6 @@ you accept if it now wants more. We take Chrome's rule.
 
 - a new or wider host, command, file pattern or thread field
 - a button whose message or command changes, or the title on one
-- showing in more projects than before
 - becoming Full access
 - the repo or its owner changing (we keep GitHub's own ids for both)
 
@@ -416,8 +420,8 @@ about four months, some by outside authors, so a directory grows slowly.
      Every panel and button gave the same rows as its patch on live data. Turn on
      all is for this: one yes to a list of what each can do, rather than eleven.
    - A pipe or `~` moves into a script in the repo. A script's own code can't be
-     approved that way, only its name, which is why a plugin that runs one is on
-     per project.
+     approved that way, only its name, which is why a plugin that runs one waits
+     for Start in each project.
    - This repo's App Store panel is Mike's alone, so a plugin suggested here would
      be offered to everyone with a copy. His own are suggested from
      `~/.threadbear/plugins.json` instead, each for the project it names (built 23
@@ -476,8 +480,8 @@ Mike also wants a plugin to add a section of its own to the thread list, beside
 Inbox and Running (23 Dec 2026). That's a new kind of contribution with no
 thread: read like a panel, listed in the menu that ticks sections on and off. An
 older Threadbear leaves out a kind it doesn't know, so it needs no new API
-number. To settle first: a plugin that runs commands by itself is on per project,
-in that project's folder, and a section has none.
+number. To settle first: a plugin that runs commands by itself waits for Start in
+each project, in that project's folder, and a section has none.
 
 ## What Mike's patches showed
 

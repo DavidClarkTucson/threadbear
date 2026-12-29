@@ -105,6 +105,25 @@ Then('the image panel shows a picture', async function (this: ThreadbearWorld) {
   await this.until('a picture in the image panel', (d) => /^picture \d+x\d+/.test(pane(d)?.image ?? ''));
 });
 
+// mock.pluginWaits: a plugin that may run nothing in this project yet.
+When('the thread gets a plugin list that waits for its Start', async function (this: ThreadbearWorld) {
+  const threadId = await this.until('an open thread', (d) => d.selection?.id);
+  await this.app.do({ cmd: 'mock', method: 'pluginWaits', params: { threadId } });
+});
+
+Then('the list panel only says {string}', async function (this: ThreadbearWorld, words: string) {
+  await this.until(`the list saying "${words}"`, (d) => pane(d)?.empty === words);
+});
+
+// Sooner than its next look by itself, 15 seconds after its last.
+Then('the list panel has the row {string} straight away', async function (this: ThreadbearWorld, title: string) {
+  await this.until(`"${title}" soon after the press`, (d) => Boolean(listRow(d, title)), 8_000);
+});
+
+Then('the chip {string} is gone', async function (this: ThreadbearWorld, id: string) {
+  await this.until(`no chip ${id}`, (d) => !(d as WithActions).actions?.some((a) => a.id === id));
+});
+
 Then('the chip {string} is offered', async function (this: ThreadbearWorld, id: string) {
   await this.until(`the chip ${id}`, (d) => (d as WithActions).actions?.some((a) => a.id === id));
 });

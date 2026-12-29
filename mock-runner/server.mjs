@@ -1221,8 +1221,8 @@ function pluginsDemo() {
         { id: 'page', kind: 'panel', title: 'Page', detail: 'shows localhost:5173' },
         { id: 'log', kind: 'panel', title: 'Server log', detail: "reads while it's open" },
       ],
-      // Its log runs one of the project's own commands by itself, so it's
-      // turned on a project at a time.
+      // Its log runs one of the project's own commands by itself, which
+      // waits in each for Start.
       reach: [run('npm run --silent log'), reach('press', 'Run, when you press “Start”,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
       page: { icon: 'play', color: 'blue', about: 'Starts this project and shows its page beside the thread, so you see each change as it lands.', use: [{ icon: 'play', text: 'Press Start over the message box' }, { icon: 'sidebar.right', text: 'Open Page on the right to see it' }] },
     },
@@ -1267,8 +1267,8 @@ function pluginsDemo() {
     },
   };
   for (const f of [...Object.values(files), ...Object.values(listed)]) f.digest = pluginDigest(f.name, f.version);
-  const allowed = (file, { without = [], versions, projects }) => ({
-    allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), projects, everywhere: false, versions, runs: versions[0].digest,
+  const allowed = (file, { without = [], versions }) => ({
+    allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), versions, runs: versions[0].digest,
   });
   return {
     files,
@@ -1277,30 +1277,29 @@ function pluginsDemo() {
       return { id: `${by}/${file.name}`, by, url: `https://github.com/${by}/${file.name}/tree/${'a'.repeat(40)}/plugin`, listedAt: at(i + 1), file, gone: by === 'sol-ito' };
     }),
     suggested: [
-      { repo: walkies, repoName: 'Walkies', path: 'tools/walkies-stats', why: 'How many walks are on right now', file: files.stats },
+      { repo: walkies, repoName: 'Walkies', path: '.threadbear/plugins/walkies-stats', only: walkies, why: 'How many walks are on right now', file: files.stats },
       { repo: threadbear, repoName: 'Threadbear', path: 'tools/storybook', why: 'Our component gallery', file: files.storybook },
       { repo: threadbear, repoName: 'Threadbear', path: 'tools/release', why: 'How we cut a release', file: files.release },
     ],
     added: [
       { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
-        mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], projects: [threadbear], versions: [version('rust-checks', '1.3.0', 13, 'you')] }) },
+        mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], versions: [version('rust-checks', '1.3.0', 13, 'you')] }) },
       { id: 'worktrees', dir: '/Users/alex/plugins/worktrees', enabled: true, file: files.worktrees,
-        mine: allowed(files.worktrees, { projects: [walkies, threadbear], versions: [version('worktrees', '2.0.2', 2, 'itself'), version('worktrees', '2.0.1', 13, 'you')] }) },
+        mine: allowed(files.worktrees, { versions: [version('worktrees', '2.0.2', 2, 'itself'), version('worktrees', '2.0.1', 13, 'you')] }) },
       { id: 'tandem', dir: '/Users/alex/plugins/tandem', enabled: true, file: files.tandem,
-        mine: { ...allowed(files.tandem, { projects: [walkies], versions: [version('tandem', '3.1.0', 20, 'you')] }), full: true } },
+        mine: { ...allowed(files.tandem, { versions: [version('tandem', '3.1.0', 20, 'you')] }), full: true } },
       { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
     ],
   };
 }
-const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'turn');
 // Other people's you haven't added, as plugins.directory has them.
-const listedPlugin = ({ id, by, url, listedAt, file: { name, title, version, description, adds, page }, file }) => ({
-  id, by, name, title, version, description, adds, ...(eachProject(file) ? { needsProject: true } : {}), page, listedAt, url,
+const listedPlugin = ({ id, by, url, listedAt, file: { name, title, version, description, adds, page } }) => ({
+  id, by, name, title, version, description, adds, page, listedAt, url,
 });
 const pluginsListed = () => mockPlugins.listed.filter((l) => !mockPlugins.added.some((a) => a.from?.listing === l.id));
 function pluginsNow() {
   const off = process.env.TB_MOCK_PLUGINS === 'off';
-  const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted, later, from }) => {
+  const plugins = mockPlugins.added.map(({ id, dir, only, enabled, file, mine, trusted, later, from }) => {
     // `trusted`: for its skills alone, with nothing it adds allowed.
     const full = file.access === 'full';
     const runs = trusted ?? mine?.runs;
@@ -1319,7 +1318,7 @@ function pluginsNow() {
     return {
       ...base, access: full ? 'full' : 'limited', ...(full ? { fullWhy: file.fullWhy } : {}), adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}),
       ...(file.repoAt ? { repoAt: file.repoAt } : {}),
-      ...(more.length ? { more } : {}), needsProject: eachProject(file), projects: mine?.projects ?? [], everywhere: mine?.everywhere ?? false,
+      ...(more.length ? { more } : {}), ...(only ? { only } : {}), everywhere: true,
       ...(running ? { running: { digest: running.digest, version: running.version, at: running.at } } : {}),
       ...((trusted && !mine) || (mine && mine.runs !== file.digest && !held) ? { waiting: { digest: file.digest, version: file.version, ...(later === file.digest ? { later: true } : {}) } } : {}),
       ...(held ? { held } : {}),
@@ -1346,7 +1345,7 @@ async function pluginsRequest(method, p) {
   if (method !== 'plugins.list') await sleep(150);
   const bad = (message) => rpcError(-32602, message);
   const now = Date.now();
-  const allow = (entry, digest, folder, everywhere, seen, picked) => {
+  const allow = (entry, digest, seen) => {
     const { file } = entry;
     const full = file.access === 'full';
     if (file.adds.length && digest === undefined) throw bad('Say which version was shown (digest).');
@@ -1361,12 +1360,8 @@ async function pluginsRequest(method, p) {
     if (file.reach.some((r) => !entry.mine?.allowed.includes(r.key) && !seen?.includes(r.key))) throw bad('It wants to do things that were not on the screen. Look at it in Plugins, on the left bar.');
     delete entry.trusted;
     const had = entry.mine;
-    const projects = [...new Set(picked ?? [...(had?.projects ?? []), ...(folder ? [folder] : [])])];
-    const all = everywhere ?? (folder || picked ? false : had?.everywhere ?? false);
-    if (all && eachProject(file)) throw bad("It runs a project's commands by itself, so it can't be on everywhere. Pick the projects to turn it on for.");
-    if (!full && !all && !projects.length) throw bad('Pick a project to turn it on for.');
     entry.mine = {
-      allowed: [...new Set([...(had?.allowed ?? []), ...file.reach.map((r) => r.key)])], projects, everywhere: all, runs: digest, ...(full ? { full } : {}),
+      allowed: [...new Set([...(had?.allowed ?? []), ...file.reach.map((r) => r.key)])], runs: digest, ...(full ? { full } : {}),
       versions: [{ digest, version: file.version, at: now, how: 'you' }, ...(had?.versions ?? []).filter((v) => v.digest !== digest)].slice(0, 10),
     };
   };
@@ -1398,10 +1393,10 @@ async function pluginsRequest(method, p) {
       if (p.digest !== s.file.digest) throw bad('The plugin changed since it was shown. Look at it again.');
       // The runner takes no notice of these. Here one is a request that isn't this plugin's.
       if (p.reach.some((k) => !s.file.reach.some((r) => r.key === k))) throw bad("It isn't on that plugin's list.");
-      const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file };
+      const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file, only: s.only };
       // Full access is only added: it's trusted on its own page.
       if (s.file.access !== 'full') {
-        allow(entry, p.digest, p.repo, p.everywhere, p.reach, p.projects);
+        allow(entry, p.digest, p.reach);
         entry.enabled = true;
       }
       mockPlugins.added.push(entry);
@@ -1409,21 +1404,13 @@ async function pluginsRequest(method, p) {
     }
     case 'plugins.trust': {
       const entry = mustGet();
-      allow(entry, p.digest, p.folder, p.everywhere, p.reach, p.projects);
+      allow(entry, p.digest, p.reach);
       if (p.enable !== false) entry.enabled = true;
       return pluginsChanged();
     }
     case 'plugins.setEnabled':
       mustGet().enabled = p.enabled === true;
       return pluginsChanged();
-    case 'plugins.setProjects': {
-      const entry = mustGet();
-      if (!entry.mine) throw bad('Turn this plugin on first.');
-      if (p.everywhere && eachProject(entry.file)) throw bad("It runs a project's commands by itself, so it can't be on everywhere.");
-      entry.mine.projects = [...new Set(p.projects)];
-      entry.mine.everywhere = p.everywhere === true;
-      return pluginsChanged();
-    }
     case 'plugins.later': {
       const entry = mustGet();
       if (pluginsNow().plugins.find((x) => x.id === entry.id)?.waiting?.digest !== p.digest) throw bad('The plugin changed since it was shown. Look at it again.');
@@ -1483,7 +1470,7 @@ async function pluginsRequest(method, p) {
       if (p.which !== `which:${l.id}`) throw bad('It changed on the list since it was shown. Look at it again.');
       if (p.digest !== file.digest) throw bad('The plugin changed since it was shown. Look at it again.');
       const entry = { id: file.name, dir: `/Users/alex/.threadbear/plugin-downloads/${file.name}`, enabled: true, file, from: { listing: l.id, by: l.by, url: l.url } };
-      allow(entry, p.digest, undefined, p.everywhere, p.reach, p.projects);
+      allow(entry, p.digest, p.reach);
       mockPlugins.added.push(entry);
       return pluginsChanged();
     }
@@ -1874,7 +1861,6 @@ async function dispatch(client, method, p) {
     case 'plugins.addSuggested':
     case 'plugins.trust':
     case 'plugins.setEnabled':
-    case 'plugins.setProjects':
     case 'plugins.goBack':
     case 'plugins.later':
     case 'plugins.remove':
@@ -2700,6 +2686,12 @@ async function dispatch(client, method, p) {
       if (!action) throw rpcError(-32602, `This thread has no action called ${p.actionId}`);
       if (action.kind === 'prompt') return dispatch(client, 'threads.send', { threadId: t.summary.id, text: action.prompt });
       await new Promise((r) => setTimeout(r, 900));
+      // A plugin's Start (mock.pluginWaits): its panel may run from now on.
+      if (action.id.endsWith(':begin')) {
+        t.summary.actions = t.summary.actions.filter((x) => x !== action);
+        for (const panel of t.summary.panels ?? []) if (panel.patch === action.patch) delete panel.mockWaits;
+        broadcastSummary(t.summary.id);
+      }
       const ok = action.id !== 'tools.typecheck';
       const text = action.patch === 'welcome'
         ? `You rolled a ${1 + Math.floor(Math.random() * 6)}.\n`
@@ -2810,6 +2802,15 @@ async function dispatch(client, method, p) {
       broadcastSummary(t.summary.id);
       return { panels: t.summary.panels };
     }
+    // Specs only: the thread has a plugin's list, waiting for its Start.
+    case 'mock.pluginWaits': {
+      const t = need(p.threadId);
+      const patch = 'plugin:walkies-stats';
+      t.summary.panels = [{ id: 'plugin.walkies-stats.stats', title: 'Walkies stats', kind: 'list', icon: 'chart.bar', patch, mockItems: [{ title: 'On now', trailing: '128', section: 'Walks' }], mockWaits: 'Press Start Walkies stats above the message box to fill this. It runs a command in this project.' }];
+      t.summary.actions = [{ id: 'plugin.walkies-stats:begin', title: 'Start Walkies stats', kind: 'command', icon: 'play', patch, command: 'npm run -s stats' }];
+      broadcastSummary(t.summary.id);
+      return {};
+    }
     case 'panels.convexDeployments': {
       const t = need(p.threadId);
       return { deployments: [
@@ -2848,6 +2849,7 @@ async function dispatch(client, method, p) {
       if (!panel) throw rpcError(-32602, `This thread has no panel called ${p.panelId}`);
       if (panel.kind === 'list') {
         await new Promise((r) => setTimeout(r, 200));
+        if (panel.mockWaits) return { note: panel.mockWaits };
         return { items: panel.mockItems ?? [] };
       }
       if (panel.kind !== 'image') return { note: 'This panel has nothing to render.' };

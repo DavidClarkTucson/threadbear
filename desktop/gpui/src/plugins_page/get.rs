@@ -210,7 +210,7 @@ impl Threadbear {
             let action = MenuAction::Plugin(PluginAction::MakeFor { folder });
             MenuRow::item(title, symbol, action).checked(on)
         };
-        let mut folders = self.plugin_project_choices(&[]);
+        let mut folders = self.plugin_project_choices();
         // One chosen by hand, that no thread's in.
         folders.extend(picked.clone().filter(|f| !folders.contains(f)));
         let mut rows = vec![

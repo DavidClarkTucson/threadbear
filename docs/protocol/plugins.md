@@ -87,10 +87,9 @@ for clients. `ui` is a path inside the plugin folder:
   beside it in the same `.threadbear` folder, so it asks for nothing: whoever can change
   the plugin can change those. A patch's worktree setup is never taken over.
 
-A thread has what's on for its own folder, then what's on for the folders of the Threadbear
-projects it's in, each once. What came from a project's folder runs there, and says so
-(`Action.folder`); one inside the repo the thread has a worktree of is the worktree's own
-copy, not the main checkout. An `afterTurn` is only ever the thread's own folder's.
+A thread has what works in its own folder, then what works in the folders of the Threadbear
+projects it's in, each once ("Where it's on"). One of those inside the repo the thread has a
+worktree of is the worktree's own copy, not the main checkout.
 
 ### After a turn
 
@@ -137,8 +136,8 @@ words like any command's, with `{port}` where it's told its port, and the panel'
   still finishing its threads' turns.
 - What it may run is asked again just before it does, with the port in the words and from the
   folder it runs in: still on, and none of the plugin's own files.
-- It runs only when you press Start, so it can be on for every project. What you allow is the
-  whole command, by its panel's id and title (`serve`).
+- It runs only when you press Start. What you allow is the whole command, by its panel's id
+  and title (`serve`).
 - Not on Windows yet, and the page is this computer's: nothing on the phone or the website.
 
 ### The page
@@ -283,18 +282,50 @@ five seconds of a button becoming something else is refused, as it names only th
 button and may have meant what it was (a panel's Start turning into Stop is the
 exception: only a double click's second is passed over there).
 
-It's on for the projects you turn it on for (`projects`: main checkouts, their
-worktrees counting as them), and in a thread working elsewhere that's in a Threadbear
-project with such a folder: there it runs in that folder, and an `Action` says so in
-`folder`, but an `afterTurn` is only for the thread's own. Or it's on `everywhere`, unless it runs commands with no
-press of yours (`reach.run`, or an `afterTurn` without `edited`): a command runs whatever the project's files say, and a
-project you've only just opened mustn't have its code run by that. Reading git runs
-nothing of the project's, a button is yours to press, and an `afterTurn` with `edited` runs
-by itself only once an agent with Full access has changed a file there. Going from some projects to
-everywhere is one switch and asks nothing again. A version that starts to run commands by
-itself waits, and its page says which projects it's down to. On Windows a `live` panel
-that reads git does so by itself only in a project you picked: git reads a folder where it
-is there, not through a copy of its settings, and in any other it waits to be opened.
+### Where it's on
+
+**A plugin is on or off, and shows wherever it can work** (Mike, 29 Dec 2026: "they should just
+work whenever they can"). Nobody picks projects for it, and nothing lists them. Each thing it
+adds says where that is with its own `where`; one without is in every thread. It's looked for
+in the thread's folder, then in the folders of the Threadbear projects the thread is in: there
+it runs in that folder, and an `Action` says so in `folder`, but an `afterTurn` is only for the
+thread's own.
+
+One kept in a repo's own `.threadbear` folder is that repo's, and is on only there (its main
+checkout and worktrees): `only`, the repo's folder. It's by where the folder is, so there's
+nothing to choose. One anywhere else in a repo, or a repo of its own, is on everywhere.
+
+**It runs nothing of a project's by itself until you've pressed Start there.** A command
+(`reach.run`, or an `afterTurn` without `edited`) runs whatever the project's files say, and a
+project you've only just opened mustn't have its code run by a plugin that was already on. So
+in each project:
+
+- What it adds is there, but its scripts aren't read: no badge, and a list panel says to press
+  Start. A button that depends on an answer isn't there yet.
+- The thread has a **Start <plugin's title>** button (`plugin.<plugin id>:begin`, an `Action`
+  with `kind` `command` whose `command` is everything it would run by itself, an `afterTurn`
+  without `edited` too). One press is for that project, its worktrees with it, for good: it's
+  a yes to the project, so a later version you've allowed doesn't ask again. Outside a repo it's
+  for that one folder, not those inside it. Until then such an `afterTurn` is a button after each
+  turn, and pressing that runs it once.
+- An app with that list open asks for it again (`panels.render`) as soon as Start answers, as it
+  does after any button of the same plugin or patch, rather than at its next look.
+- Below Full access Start is there only if it would change something: a list panel, or git. On
+  Windows no check runs by itself, so Start isn't for those.
+- Turning the plugin off, or its being blocked, forgets every project it was started in. A
+  project picked before 29 Dec 2026 counts only for one that was on and ran something by itself.
+- There's no Start in your home folder, or one that holds it: every project of yours would be in
+  it. A thread there that's in a Threadbear project has the plugin from that project's folder.
+  Where nothing can start, a patch it `replaces` stays.
+- A runner handing over to a new one refuses a Start, as only the new one keeps the list.
+
+Reading git runs nothing of the project's, a button is yours to press, and an `afterTurn` with
+`edited` runs by itself only once an agent with Full access has changed a file there, so none
+of those wait. On Windows git reads a folder where it is, not through a copy of its settings,
+so there a plugin that reads git waits for Start as one that runs commands does.
+
+An older app says where a plugin is to be on (`folder`, `projects`, `everywhere`), which is
+passed over. `plugins.setProjects`, which that app has too, is refused with why.
 
 ### Finding one, or having it made
 
@@ -312,8 +343,8 @@ where the runner has these; without it the app shows no box.
   nothing it says is shown. With no model, or one that ran out of time or room, a hit is a
   plugin with half the words or more, and never `sure`.
 - **`plugins.brief`** `{ text, project? }` -> `{ cwd, text }`: where a thread that makes the
-  plugin runs and what it's told, for the app's `threads.create`. `project` is a folder it's
-  for; without one it's for every project, and the thread runs in `~/.threadbear`, which is
+  plugin runs and what it's told, for the app's `threads.create`. `project` is the folder it's
+  about; without one it's for every project, and the thread runs in `~/.threadbear`, which is
   made if it isn't there. Either way the plugin goes in `~/.threadbear/plugins` and its line
   in `~/.threadbear/plugins.json`, so it's the user's own, shows up under Suggested by
   itself, and runs nothing until they turn it on.
@@ -408,9 +439,9 @@ it was the one running, the plugin is off until you allow it again.
   after your own. A hit for one is `{ listing, sure }`, with `listing` its `ListedPlugin`.
 - **`plugins.look`** `{ listing: id }` -> `{ found, which }`: fetches it and says what it
   holds, as one of `suggested` does (its `repo`, `repoName` and `path` are empty), with
-  `listing` and `needsProject` too. `which` names the very one that was looked at: its repo,
+  `listing` too. `which` names the very one that was looked at: its repo,
   its owner and its commit, by GitHub's numbers.
-- **`plugins.addListed`** `{ listing: id, which, digest, reach, projects?, everywhere? }` ->
+- **`plugins.addListed`** `{ listing: id, which, digest, reach }` ->
   `PluginsListResponse`. Adds the one you looked at, allows it and turns it on, in one press.
   `which` is sent back as it came, and `digest` and `reach` are what was on the screen, as in
   `plugins.addSuggested`.
@@ -419,7 +450,7 @@ it was the one running, the plugin is off until you allow it again.
 type ListedPlugin = {
   id: string; by: string;           // the repo's owner
   name: string; title?: string; version?: string; description?: string;
-  adds: PluginAdds[]; needsProject?: true; page?: PluginPage;
+  adds: PluginAdds[]; page?: PluginPage;
   listedAt: number; url: string;    // its folder on GitHub at that commit
 };
 ```
@@ -444,9 +475,8 @@ title?: string;               // what to call it: its own word, so untrusted; wi
 uiProblem?: string;           // why the folder's version isn't used: it can't be, or something you have wouldn't work in it. With `running`, that one still does, and nothing is `waiting`
 reach?: PluginReach[];        // what the folder's version can reach
 more?: PluginReach[];         // of those, what you haven't allowed (after the first time)
-needsProject?: boolean;       // it can't be on everywhere: it runs a project's commands by itself
-projects?: string[];
-everywhere?: boolean;
+only?: string;                // it's this repo's own, and on only there ("Where it's on")
+everywhere?: true;            // always: for an app that still asks where
 running?: { digest: string; version?: string; at: number };
 waiting?: { digest: string; version?: string; later?: true };   // a version that wants your OK; with no `running`, nothing it adds is on yet. later: you've said not now to it (plugins.later), so it doesn't ask
 held?: { digest: string; version?: string };      // one you went back from
@@ -457,10 +487,10 @@ page?: PluginPage;            // "The page", cleaned: { icon?, color?, about?, p
 ```
 
 `detail` says in a few words how it comes to do anything (`reads while it's open`,
-`shows localhost:6006`, `runs a command`), and is empty for a kind this Threadbear
-doesn't know.
+`shows localhost:6006`, `runs a command`) and which projects it's in by its `where.files`
+(`, in projects with .storybook`), and is empty for a kind this Threadbear doesn't know.
 
-`suggested`: `{ repo, repoName, own?, projects?, everywhere?, path, dir, why?, name, title?, version?, description?,
+`suggested`: `{ repo, repoName, own?, only?, path, dir, why?, name, title?, version?, description?,
 access, fullWhy?, skills?, mcpCommands?, adds, reach, page?, repoAt?, digest?, problem? }[]`, from
 `.threadbear/plugins.json` at the top of the main checkout of the repos your threads
 are in (not archived ones) and your projects have, without the ones already added:
@@ -470,39 +500,27 @@ are in (not archived ones) and your projects have, without the ones already adde
 ```
 
 The user's own come first, from the same file in their home folder
-(`~/.threadbear/plugins.json`), whether or not a thread is in the project. There each
-says which project it's `for`, or a list of up to 50, or `"*"` for every project (refused
-for one that can't be on `everywhere`, as above), and a `path` is from the home folder:
+(`~/.threadbear/plugins.json`), with a `path` from the home folder:
 
 ```json
-{ "suggests": [{ "path": "./.threadbear/plugins/app-store", "for": "~/dev/app", "why": "Where it stands with Apple" }] }
+{ "suggests": [{ "path": "./.threadbear/plugins/app-store", "why": "Where it stands with Apple" }] }
 ```
 
-Its `repo` is then that project, and `own` is true, so an app doesn't say the repo
-suggests it. For more than one, `projects` has them all and `repo` is the first; for every
-project, `everywhere` is true and `repo` is the home folder. A folder that isn't on this
-computer, or that holds the home folder, is left out, so several computers can share the file. In a repo's file `for` means
-nothing, and a plugin that's in both is listed once, as the user's own.
+Its `repo` is then the home folder, and `own` is true, so an app doesn't say a repo suggests
+it. A plugin that's in both is listed once, as the user's own. `for`, a folder or a list of
+them, says which projects one is about: it decides nothing, but what's said of a private one
+is kept from the small model ("Finding one"). In a repo's file it means nothing.
 
 It's only read as data, at most 64 KB and 20 entries, and a `path` must stay inside
 the repo (or the home folder). Entries of a kind it doesn't know (the directory's, later) are skipped.
 
-- **`plugins.trust`** also takes `projects` (every project it's to be on for, in place of
-  the ones it had) or `everywhere: true`. Where it's on is saved with the yes, so nothing
-  new in it runs in a project taken off at the same time. An older app sends `folder`,
-  one more project; the app sends it beside `projects` too, for an older runner, and this
-  one reads only `projects` then. For a Limited plugin it allows what `digest`'s
-  version can reach. `digest`, the version on the screen, is required for one with
-  our section, and so is `reach: string[]`, the `key`s of what was on the screen for
-  it to do. Anything new that isn't among them is refused.
-- **`plugins.addSuggested`** `{ dir, digest, repo, reach, projects?, everywhere? }` ->
-  `PluginsListResponse`. Adds a suggested plugin, allows it and turns it on for that repo,
-  in one press, or for `projects` (all of them ones it's suggested for) or `everywhere`,
-  as they were on the screen. A Full
-  access one (its `skills` and `mcpCommands` say why) is only added, off: it's
-  trusted on its own page, like any other.
-- **`plugins.setProjects`** `{ id, projects: string[], everywhere?: boolean }` ->
-  `PluginsListResponse`.
+- **`plugins.trust`**, for a Limited plugin, allows what `digest`'s version can reach.
+  `digest`, the version on the screen, is required for one with our section, and so is
+  `reach: string[]`, the `key`s of what was on the screen for it to do. Anything new that isn't
+  among them is refused.
+- **`plugins.addSuggested`** `{ dir, digest, repo, reach }` -> `PluginsListResponse`. Adds a
+  suggested plugin, allows it and turns it on, in one press. A Full access one (its `skills` and
+  `mcpCommands` say why) is only added, off: it's trusted on its own page, like any other.
 - **`plugins.later`** `{ id, digest }` -> `PluginsListResponse`. Not now, to the version
   that's `waiting` (refused for any other). It stays there to be allowed and stops
   asking; the next one asks again.

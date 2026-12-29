@@ -1,5 +1,5 @@
 // The buttons and panels a thread gets from plugins (docs/protocol/plugins.md):
-// what's on for its project, a panel's rows from the plugin's script, and
+// what works where it is, a panel's rows from the plugin's script, and
 // the badge, summary and showing that come with them. They go in the thread's
 // summary as Actions and Panels like a patch's, so every app draws them
 // already (runner/patches.ts adds them).
@@ -14,7 +14,7 @@ import { engineProblem, PluginReadError, type PluginEngine } from './plugin-engi
 import { gitAnswer, runWords } from './plugin-host.ts';
 import type { PluginServers, RunningServer, ServerOf } from './plugin-servers.ts';
 import { mainProject, projectHas, repoCheckouts } from './plugin-projects.ts';
-import { commandLine, LIVE_MIN_MS, namesOwnFile, needsProject, PLUGIN_FEATURES, portIsRead, serverLine, shownLine, type PluginContribution } from './plugin-ui.ts';
+import { checkWaits, commandLine, LIVE_MIN_MS, namesOwnFile, PLUGIN_FEATURES, portIsRead, readsWait, serverLine, shownLine, type PluginContribution } from './plugin-ui.ts';
 import type { Action, Hook, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
 import { globMatch, pathMatch } from './plugin-words.ts';
@@ -38,6 +38,8 @@ const JUST_CHANGED_MS = 5_000;
 const JUST_SWAPPED_MS = 700;
 // A panel's Start or Stop: a colon, which no plugin's or contribution's id has.
 const SERVER_PRESS = /^(.*):(start|stop)$/;
+// The Start of a whole plugin, for what it runs by itself ("Where it's on").
+const BEGIN = ':begin';
 // How long matching a turn's files may take, over every plugin's patterns.
 const MATCH_MS = 200;
 
@@ -46,7 +48,7 @@ export type PluginThread = {
   cwd: string;
   title: string;
   projects: string[];
-  /** Its Threadbear projects' folders: a plugin on for one of those is on here too, and runs there. */
+  /** Its Threadbear projects' folders: a plugin that works in one of those is here too, and runs there. */
   folders?: string[];
   /** In the inbox: live panels are read by themselves. */
   live: boolean;
@@ -58,8 +60,9 @@ export type PluginThread = {
 type InThread = Omit<PluginThread, 'live' | 'full'>;
 /** A plugin's afterTurn, as it runs in one thread's checkout. */
 export type PluginCheck = { id: string; title: string; patch: string; plugin: string; command: string; edited?: string[]; tell: Hook['tell']; cwd: string };
-// One thing a plugin gives a thread, and the folder it's on for: the thread's own, or one of its projects'.
-type Given = { plugin: ActivePluginUi; c: PluginContribution; cwd: string };
+// One thing a plugin gives a thread, and the folder it works in: the thread's
+// own, or one of its projects'. `waits` for Start there, or `never` can.
+type Given = { plugin: ActivePluginUi; c: PluginContribution; cwd: string; waits: boolean; never: boolean };
 // A read that's going, and whether anyone opened the panel meanwhile.
 type Reading = { answer: Promise<Answer>; opened: boolean };
 type Output = { at: number; out: string };
@@ -71,7 +74,7 @@ const OVERTAKEN = -Infinity;
 type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; port?: number; show: boolean; error?: string };
 
 export type PluginPanelsDeps = {
-  plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string, picked?: boolean): boolean; noteRead(id: string, problem: string | undefined): void };
+  plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string): boolean; startedIn(id: string, cwd: string): boolean; canStartIn(cwd: string): boolean; startIn(id: string, digest: string, cwd: string): boolean; noteRead(id: string, problem: string | undefined): void };
   engine: Pick<PluginEngine, 'read' | 'stop'>;
   /** What a panel with a server has started. Without it, none of those are given. */
   servers?: Pick<PluginServers, 'port' | 'start' | 'stop' | 'sweep'>;
@@ -84,6 +87,13 @@ export type PluginPanelsDeps = {
 
 const patchOf = (p: ActivePluginUi) => `plugin:${p.id}`;
 const itemId = (p: ActivePluginUi, c: PluginContribution) => `plugin.${p.id}.${c.id}`;
+const beginId = (p: ActivePluginUi) => `plugin.${p.id}${BEGIN}`;
+function waitsNote(p: ActivePluginUi, start: boolean): string {
+  const runs = Object.keys(p.ui.run).length > 0;
+  if (start) return `Press Start ${p.title} above the message box to fill this. It runs ${runs ? 'a command' : 'git'} in this project.`;
+  return `${p.title} runs ${runs ? "a project's commands" : 'git in a project'}, so it needs a thread in a project's own folder.`;
+}
+const GONE = { ok: false, text: 'Did nothing: its plugin has just changed or been turned off.' };
 // A panel's server is its checkout's, whichever folder of it a thread is in.
 const serverOf = (p: ActivePluginUi, c: PluginContribution, cwd: string): ServerOf => ({ plugin: p.id, panel: c.id, cwd: repoTop(realpath(cwd)) });
 
@@ -92,6 +102,10 @@ const checkOf = (p: ActivePluginUi, c: PluginContribution, cwd: string): PluginC
 const often = (c: PluginContribution, had: Answer | undefined) => Math.max(LIVE_MIN_MS, c.read!.cacheMs, had?.error ? FAILED_MS : 0);
 // Whether a kept answer's key, or a kept output's, is this plugin's here.
 const isFor = (key: string, id: string, cwd: string) => key.startsWith(`${JSON.stringify([id, cwd]).slice(0, -1)},`);
+function once<T>(had: Map<string, T>, key: string, get: () => T): T {
+  if (!had.has(key)) had.set(key, get());
+  return had.get(key)!;
+}
 const same = (a: PluginCheck | undefined, b: PluginCheck | undefined) => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
 
 export class PluginPanels {
@@ -122,35 +136,41 @@ export class PluginPanels {
     return [t.cwd, ...projectRoots(t.cwd, others).map((r) => r.folder)];
   }
 
-  // What the plugins on for the thread's folder give it, then those on for
+  // What plugins give the thread where they work: its own folder, else one of
   // its projects' folders, as patches do: a thread about Bruce has Bruce's
   // panel wherever it works. Each once, from the first folder that has it.
   private here(t: Pick<InThread, 'cwd' | 'folders'>): Given[] {
     const active = this.deps.plugins.activeUi();
     if (!active.length) return [];
-    const platform = this.deps.platform ?? process.platform;
+    // Each looked for once: this is asked of every thread, again and again.
     const names = new Map<string, string[]>();
-    const atTop = (cwd: string) => {
-      let had = names.get(cwd);
-      if (had) return had;
+    const atTop = (cwd: string) => once(names, cwd, () => {
       try {
-        had = fs.readdirSync(repoTop(realpath(cwd)));
+        return fs.readdirSync(repoTop(realpath(cwd)));
       } catch {
-        had = [];
+        return [];
       }
-      names.set(cwd, had);
-      return had;
-    };
+    });
+    const can = new Map<string, boolean>();
+    const has = new Map<string, boolean>();
     const places = this.places(t);
     const out: Given[] = [];
     for (const plugin of active) {
-      const on = places.filter((cwd) => (plugin.everywhere ? !needsProject(plugin.ui) : projectHas(plugin.projects, cwd)));
+      const on = places.filter((cwd) => !plugin.only || projectHas([plugin.only], cwd));
       if (!on.length) continue;
       for (const c of plugin.ui.contributions) {
-        if (c.off || (c.platform && !c.platform.includes(platform))) continue;
+        if (c.off || (c.platform && !c.platform.includes(this.platform))) continue;
         // A turn's changes are to the thread's own checkout.
-        const cwd = on.find((at) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || atTop(at).some((n) => c.files!.some((g) => globMatch(g, n)))));
-        if (cwd !== undefined) out.push({ plugin, c, cwd });
+        const works = (at: string) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || atTop(at).some((n) => c.files!.some((g) => globMatch(g, n))));
+        const needs = this.needsStart(plugin, c);
+        // A check runs at the top of its checkout, whichever folder of it the thread is in.
+        const runsAt = (at: string) => (c.kind === 'afterTurn' ? repoTop(realpath(at)) : at);
+        const never = (at: string) => needs && !once(can, runsAt(at), () => this.deps.plugins.canStartIn(runsAt(at)));
+        // A thread in your home folder that's about a project has it from there.
+        const cwd = on.find((at) => works(at) && !never(at)) ?? on.find(works);
+        if (cwd === undefined) continue;
+        const waits = needs && !once(has, JSON.stringify([plugin.id, runsAt(cwd)]), () => this.deps.plugins.startedIn(plugin.id, runsAt(cwd)));
+        out.push({ plugin, c, cwd, waits, never: never(cwd) });
       }
     }
     return out;
@@ -160,11 +180,11 @@ export class PluginPanels {
    * What the thread gets from plugins that takes the place of a patch's, by the
    * patch's own ids for it, and where the plugin is: only that repo's patches
    * (or the ones it's beside) are its to replace. Not by one whose script
-   * can't run on this computer, nor by one from the directory.
+   * can't run on this computer or in this folder, nor by one from the directory.
    */
   replaced(t: InThread): { item: string; dir: string }[] {
     const unread = engineProblem() !== undefined;
-    return this.here(t).flatMap(({ plugin, c }) => (plugin.shared || (c.read && unread) ? [] : (c.replaces ?? []).map((item) => ({ item, dir: plugin.dir }))));
+    return this.here(t).flatMap(({ plugin, c, never }) => (plugin.shared || (c.read && unread) || never ? [] : (c.replaces ?? []).map((item) => ({ item, dir: plugin.dir }))));
   }
 
   /** What the thread gets now. A live panel's badge and the rest are from its last read, and a new one starts when that's old. */
@@ -175,13 +195,15 @@ export class PluginPanels {
     // under a pointer.
     const comeAndGo: Action[] = [];
     let live = false;
-    for (const { plugin, c, cwd } of this.here(t)) {
+    const here = this.here(t);
+    for (const { plugin, c, cwd, waits: before } of here) {
       const at = { ...t, cwd };
       const base = { id: itemId(plugin, c), title: c.title, patch: patchOf(plugin), ...(c.icon ? { icon: c.icon } : {}), ...(c.picture ? { iconFile: path.join(plugin.root, c.picture) } : {}), ...(c.note ? { note: c.note } : {}) };
       const place = cwd === t.cwd ? {} : { folder: cwd };
       let had: Answer | undefined;
       if (c.read) {
-        had = this.answers.get(this.key(plugin, c, at));
+        // Nothing while it waits for Start, whatever it said before.
+        had = before ? undefined : this.answers.get(this.key(plugin, c, at));
         if (c.read.live) {
           live = true;
           this.readByItself(plugin, c, at, had);
@@ -214,7 +236,7 @@ export class PluginPanels {
         this.noteButton(plugin, c, at);
         this.noteSwap(plugin, c, cwd, up);
         if (up) panels.push({ ...base, kind: 'url', url: c.url!.replaceAll('{threadId}', encodeURIComponent(t.id)).replace('{port}', String(port)) });
-        comeAndGo.push({ ...base, ...place, id: `${base.id}:${up ? 'stop' : 'start'}`, title: `${up ? 'Stop' : 'Start'} ${c.title}`, ...(up ? { icon: 'stop.circle' } : {}), kind: 'command', command: serverLine(c.run!) });
+        comeAndGo.push({ ...base, ...place, id: `${base.id}:${up ? 'stop' : 'start'}`, title: `${up ? 'Stop' : 'Start'} ${c.title}`, icon: up ? 'stop.circle' : (c.icon ?? 'play'), kind: 'command', command: serverLine(c.run!) });
       } else if (c.url !== undefined) {
         const url = c.url.replaceAll('{threadId}', encodeURIComponent(t.id));
         if (!portIsRead(url)) panels.push({ ...base, kind: 'url', url, ...says });
@@ -223,25 +245,63 @@ export class PluginPanels {
         panels.push({ ...base, kind: 'list', ...says });
       }
     }
+    for (const { plugin, cwd } of this.begins(t, here)) {
+      this.noteBegin(plugin, t, cwd);
+      comeAndGo.push({ id: beginId(plugin), title: `Start ${plugin.title}`, patch: patchOf(plugin), icon: 'play', note: `Lets ${plugin.title} run this by itself in this project`, ...(cwd === t.cwd ? {} : { folder: cwd }), kind: 'command', command: this.byItselfLine(plugin) });
+    }
     return { panels, actions: [...fixed, ...comeAndGo], live };
   }
 
+  private get platform(): NodeJS.Platform {
+    return this.deps.platform ?? process.platform;
+  }
+
+  // What a plugin's Start lets it run by itself, whole: what it reads with, and those checks.
+  private byItselfLine(p: ActivePluginUi): string {
+    return [...Object.values(p.ui.run), ...p.ui.contributions.filter((c) => checkWaits(c, this.platform)).map((c) => c.run!)].map(commandLine).join(' ; ') || 'git, only to read';
+  }
+
+  // Whether something runs with no press of yours, so waits for Start (plugin-ui.ts waitsForStart).
+  private needsStart(plugin: ActivePluginUi, c: PluginContribution): boolean {
+    return c.read ? readsWait(plugin.ui, this.platform) : checkWaits(c, this.platform);
+  }
+
+  // Whether a read is still waiting for that here, asked as it's about to run something.
+  private waits(plugin: ActivePluginUi, c: PluginContribution, cwd: string): boolean {
+    return this.needsStart(plugin, c) && !this.deps.plugins.startedIn(plugin.id, cwd);
+  }
+
+  // The plugins with something that waits for Start, once each for where it
+  // is. Below Full access only what Start would change there counts: a panel
+  // you open, or git.
+  private begins(t: Pick<PluginThread, 'full'>, here: Given[]): { plugin: ActivePluginUi; cwd: string }[] {
+    const full = t.full();
+    const out = new Map<string, { plugin: ActivePluginUi; cwd: string }>();
+    for (const { plugin, c, cwd, waits, never } of here) {
+      const changes = full || (c.read && (!Object.keys(plugin.ui.run).length || (c.kind === 'panel' && c.url === undefined)));
+      if (waits && !never && changes && !out.has(plugin.id)) out.set(plugin.id, { plugin, cwd });
+    }
+    return [...out.values()];
+  }
+
+  // Since when a plugin's Start has been for this in this thread: one press
+  // starts the project for good, and a thread can move to another as you press.
+  private noteBegin(p: ActivePluginUi, t: Pick<InThread, 'id'>, cwd: string): number {
+    return Math.max(this.note(JSON.stringify([beginId(p), cwd]), this.byItselfLine(p)), this.note(JSON.stringify([beginId(p), 'thread', t.id]), cwd));
+  }
+
   // Whether its scripts may be read here with nobody having opened anything,
-  // asked again as each goes on.
-  // What a command runs is whatever the project's files say, and an agent
-  // that asks first may have written those: there, only opening the panel
-  // runs one. On Windows git is read where it is, not from a copy of the
-  // repo's settings (safe-git.ts), so one on everywhere waits for you to open
-  // it in a project you haven't picked.
-  private byItself(plugin: ActivePluginUi, t: Pick<PluginThread, 'cwd' | 'full'>): () => boolean {
-    const onWindows = (this.deps.platform ?? process.platform) === 'win32';
-    return () => (t.full() || !Object.keys(plugin.ui.run).length) && !(onWindows && plugin.ui.git && !this.deps.plugins.stillOn(plugin.id, plugin.digest, t.cwd, true));
+  // asked again as each goes on: an agent that asks first may have written
+  // the files its commands run, so in its thread only you opening the panel
+  // runs one.
+  private byItself(plugin: ActivePluginUi, c: PluginContribution, t: Pick<PluginThread, 'cwd' | 'full'>): () => boolean {
+    return () => (t.full() || !Object.keys(plugin.ui.run).length) && !this.waits(plugin, c, t.cwd);
   }
 
   // Starts a read of something `live`, if what it said last is old.
   private readByItself(plugin: ActivePluginUi, c: PluginContribution, t: PluginThread, had: Answer | undefined): void {
-    const itself = this.byItself(plugin, t);
-    if (!t.live || !itself() || (had && this.now() - had.at < often(c, had)) || this.reading.has(this.key(plugin, c, t))) return;
+    const itself = this.byItself(plugin, c, t);
+    if (!t.live || (had && this.now() - had.at < often(c, had)) || this.reading.has(this.key(plugin, c, t)) || !itself()) return;
     if (this.liveNow >= LIVE_AT_ONCE) return void this.held.add(t.cwd);
     this.liveNow++;
     this.read(plugin, c, t, itself).finally(() => this.liveNow--).then((a) => {
@@ -262,7 +322,7 @@ export class PluginPanels {
   // A button that depends on an answer isn't there without one, nor by an old
   // one nothing here will bring up to date.
   private there(plugin: ActivePluginUi, c: PluginContribution, t: PluginThread, had: Answer | undefined): boolean {
-    return this.shown(had) && (this.now() - had!.at < often(c, had) || (t.live && this.byItself(plugin, t)()));
+    return this.shown(had) && (this.now() - had!.at < often(c, had) || (t.live && this.byItself(plugin, c, t)()));
   }
 
   // `there`: whether one that comes and goes is there. As it comes, a press
@@ -328,6 +388,15 @@ export class PluginPanels {
     return this.note(JSON.stringify([itemId(p, c), cwd, 'up']), String(up));
   }
 
+  /** Whether it's a plugin's Start, which every thread hears of by itself. */
+  starts(actionId: string): boolean {
+    return actionId.endsWith(BEGIN);
+  }
+
+  private findBegin(t: PluginThread, actionId: string): { plugin: ActivePluginUi; cwd: string } | undefined {
+    return this.starts(actionId) ? this.begins(t, this.here(t)).find((x) => beginId(x.plugin) === actionId) : undefined;
+  }
+
   // The panel whose server a Start or Stop button is for.
   private findServer(t: InThread, actionId: string): (Given & { stops: boolean }) | undefined {
     const [, id, does] = SERVER_PRESS.exec(actionId) ?? [];
@@ -335,12 +404,17 @@ export class PluginPanels {
     return found?.c.server ? { ...found, stops: does === 'stop' } : undefined;
   }
 
-  /** What pressing a panel's Start or Stop does, once `gives` has said it still stands. Nothing for any other button. */
-  serverPress(t: InThread, actionId: string): (() => Promise<CommandOutcome>) | undefined {
+  /** What pressing a Start or Stop of Threadbear's own does, once `gives` has said it still stands. Nothing for any other button. */
+  press(t: PluginThread, actionId: string): (() => Promise<CommandOutcome>) | undefined {
+    if (this.starts(actionId)) {
+      const found = this.findBegin(t, actionId);
+      const { id, digest } = found?.plugin ?? {};
+      return async () => ({ ...(found && this.deps.plugins.startIn(id!, digest!, found.cwd) ? { ok: true, text: '' } : GONE), truncated: false, durationMs: 0 });
+    }
     if (!SERVER_PRESS.test(actionId)) return undefined;
     const found = this.findServer(t, actionId);
     // Gone since `gives` looked. Never as a plain command, which a Stop's words are too.
-    if (!found) return async () => ({ ok: false, text: "Did nothing: its plugin has just changed or been turned off.", truncated: false, durationMs: 0 });
+    if (!found) return async () => ({ ...GONE, truncated: false, durationMs: 0 });
     const of = serverOf(found.plugin, found.c, found.cwd);
     return async () => {
       // A double click's second, which lands on what its first turned the button into.
@@ -377,6 +451,11 @@ export class PluginPanels {
     return panelId.startsWith('plugin.');
   }
 
+  /** Whether a check may run after a turn by itself: one that waits for no file to change waits for Start. */
+  checksItself(check: PluginCheck): boolean {
+    return check.edited !== undefined || this.deps.plugins.startedIn(check.patch.slice('plugin:'.length), check.cwd);
+  }
+
   /** Whether opening this panel can run a command. */
   runsCommands(t: InThread, panelId: string): boolean {
     const found = this.find(t, panelId);
@@ -385,6 +464,8 @@ export class PluginPanels {
 
   /** Whether an action it gave still stands, as its thread's list can be some seconds old when it's pressed. */
   gives(t: PluginThread, action: Action): boolean {
+    const begin = this.findBegin(t, action.id);
+    if (begin) return (action.folder ?? t.cwd) === begin.cwd && action.command === this.byItselfLine(begin.plugin) && this.now() - this.noteBegin(begin.plugin, t, begin.cwd) >= JUST_CHANGED_MS;
     const server = this.findServer(t, action.id);
     if (server) {
       const { plugin, c, cwd, stops } = server;
@@ -395,9 +476,9 @@ export class PluginPanels {
     const found = this.find(t, action.id);
     // A server's words are only ever run by its Start, never as a plain command.
     if (!found || found.c.server || (action.folder ?? t.cwd) !== found.cwd) return false;
-    const { plugin, c, cwd } = found;
+    const { plugin, c, cwd, waits } = found;
     const at = { ...t, cwd };
-    const there = !c.read || this.there(plugin, c, at, this.answers.get(this.key(plugin, c, at)));
+    const there = !c.read || this.there(plugin, c, at, waits ? undefined : this.answers.get(this.key(plugin, c, at)));
     if (this.now() - this.noteButton(plugin, c, at, there) < JUST_CHANGED_MS || !there) return false;
     if (c.kind === 'afterTurn') return same(t.waiting?.get(action.id), this.check(t, action.id));
     if (action.kind === 'command') return c.run !== undefined && commandLine(c.run) === action.command && !this.ownFile(plugin, c.run, cwd);
@@ -409,6 +490,8 @@ export class PluginPanels {
     const found = this.find(from, panelId);
     if (!found?.c.read || found.c.kind !== 'panel' || found.c.url !== undefined) return undefined;
     const t = { ...from, cwd: found.cwd };
+    // It's shown as you go from thread to thread, so that's no word from you about this project.
+    if (found.waits) return { note: waitsNote(found.plugin, !found.never) };
     const had = this.answers.get(this.key(found.plugin, found.c, t));
     const fresh = had && !had.error && this.now() - had.at < found.c.read.cacheMs;
     const a = fresh ? { ...had, items: had.items.map(stillThere) } : await this.read(found.plugin, found.c, t);
@@ -445,7 +528,7 @@ export class PluginPanels {
       return going.answer;
     }
     const reading = { opened: !itself } as Reading;
-    const still = () => this.deps.plugins.stillOn(p.id, p.digest, t.cwd) && (reading.opened || itself!());
+    const still = () => this.deps.plugins.stillOn(p.id, p.digest, t.cwd) && !this.waits(p, c, t.cwd) && (reading.opened || itself!());
     reading.answer = this.readNow(p, c, t, still).then((a) => {
       if (this.reading.get(key) !== reading) return { ...a, at: OVERTAKEN };
       this.reading.delete(key);

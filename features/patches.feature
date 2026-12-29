@@ -80,6 +80,18 @@ Feature: What a folder's patches give a thread
     And the error bar says "Couldn't switch it: the Docs build has no preview to watch"
     And the switch on the list row "Docs" is off
 
+  # A list on show is asked for every 15 seconds, so without this it went on
+  # saying to press the button you'd just pressed.
+  @panel.list @plugins
+  Scenario: Pressing a plugin's Start fills its open list straight away
+    When I open the thread "Rebuild the three landing pages"
+    And the thread gets a plugin list that waits for its Start
+    And I show the "plugin.walkies-stats.stats" section of the pane
+    Then the list panel only says "Press Start Walkies stats above the message box to fill this. It runs a command in this project."
+    When I run the chip "plugin.walkies-stats:begin"
+    Then the list panel has the row "On now" straight away
+    And the chip "plugin.walkies-stats:begin" is gone
+
   @panel.image
   Scenario: An image panel draws its picture
     When I open the thread "Pick a colour for the new Share button"

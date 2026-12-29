@@ -990,8 +990,9 @@ export const patchesPart = {
   // The plugins' checks a turn sets off (docs/protocol/plugins.md, "After a
   // turn"). One runs what the project's files say, as you, by itself, and the
   // turn has just changed those files. So it does that only where the agent
-  // had Full access and could have run it anyway. In any other thread, and on
-  // Windows for now, it waits as a button above the message box: there too,
+  // had Full access and could have run it anyway. In any other thread, on
+  // Windows for now, and in a project where a plugin with one that runs after
+  // every turn hasn't been started, it waits as a button above the message box: there too,
   // nothing runs unless you say so.
   pluginChecks(this: Runner, st: ThreadState, turn: Turn): PluginCheck[] {
     let checks: PluginCheck[] = [];
@@ -1003,9 +1004,10 @@ export const patchesPart = {
     if (!checks.length) return [];
     const itself = this.modeOf(st.rec) === 'full' && !clicksOnly();
     const waiting = new Map(st.rt.waitingChecks);
-    for (const c of checks) if (itself) waiting.delete(c.id); else waiting.set(c.id, c);
+    const run = itself ? checks.filter((c) => this.pluginPanels!.checksItself(c)) : [];
+    for (const c of checks) if (run.includes(c)) waiting.delete(c.id); else waiting.set(c.id, c);
     this.setWaitingChecks(st, waiting);
-    return itself ? checks : [];
+    return run;
   },
 
   setWaitingChecks(this: Runner, st: ThreadState, waiting: ReadonlyMap<string, PluginCheck>): void {
@@ -1025,8 +1027,8 @@ export const patchesPart = {
       problem: () => {
         // Its turn may have been taken back meanwhile, too.
         if (st.rt.rewinds !== rewinds || !this.pluginPanels?.stands(this.pluginThread(st), check)) return '';
-        if (this.modeOf(st.rec) === 'full') return undefined;
-        // Taken off Full access while the ones before it ran.
+        if (this.modeOf(st.rec) === 'full' && this.pluginPanels.checksItself(check)) return undefined;
+        // Taken off Full access, or turned off and on again, while the ones before it ran.
         this.setWaitingChecks(st, new Map(st.rt.waitingChecks).set(check.id, check));
         return '';
       },
@@ -1211,8 +1213,8 @@ export const patchesPart = {
       const env = plugin ? trustBoundEnv(() => ({}), { home: os.homedir(), top: repoTop(realpath(actionCwd)) }) : { ...process.env, ...threadEnv(threadId, this.cfg.home) };
       // `exec`: a plugin's first word is a program, never one of the shell's
       // own commands (`eval`, `.`), which would read the others as more shell.
-      const server = plugin ? this.pluginPanels?.serverPress(this.pluginThread(st), actionId) : undefined;
-      const outcome = server ? await server() : await runCommand(plugin ? `exec ${command}` : command, {
+      const own = plugin ? this.pluginPanels?.press(this.pluginThreadNow(st), actionId) : undefined;
+      const outcome = own ? await own() : await runCommand(plugin ? `exec ${command}` : command, {
         cwd: actionCwd,
         env,
         shell: plugin ? (this.actionShell ?? plainShell()) : this.actionShell,
@@ -1246,7 +1248,7 @@ export const patchesPart = {
       // commands' finished output is from before it ran, so it goes too;
       // one still running is kept, so a slow command shared by many
       // threads isn't started again beside itself.
-      if (plugin) {
+      if (plugin && !this.pluginPanels?.starts(actionId)) {
         this.pluginPanels?.pressed(action.patch, actionCwd);
         this.rereadPluginPanels(actionCwd);
       }

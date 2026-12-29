@@ -32,11 +32,11 @@ Feature: Plugins
     And the plugin's page says "Live numbers from production"
     And the plugin's page says "you notice a bad deploy before anyone writes in"
     And the plugin's page says "Open Walkies stats on the right of a Walkies thread"
-    And the plugin's page says "From the Walkies repo"
+    And the plugin's page says "From the Walkies repo, and works only there"
     And the picture of the plugin has the button "Website" and the rows "Walks started today, New walkers, Failed payments, Average walk"
     And the plugin's page has no "What it can do"
     When I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Walkies stats in Walkies?"
+    Then the plugin's sheet asks "Turn on Walkies stats?"
     And the sheet lists under "It will be able to":
       | Run, by itself npx convex run --prod stats:overview       |
       | Open, when you press “Website” https://walkies.example/   |
@@ -45,7 +45,6 @@ Feature: Plugins
     When I press "Turn on" on the sheet
     Then the plugin's switch is on
     And the plugin's page is titled "Walkies stats"
-    And the plugin is on for "/Users/alex/dev/walkies"
     And the plugin's page has "What it can do"
     And the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem, Walkies stats | Off: Dev server | Suggested: Storybook, Release tools"
 
@@ -73,7 +72,7 @@ Feature: Plugins
     And I pick the plugin "Storybook"
     Then the picture of the plugin has "Story tests" after the turn
     When I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Storybook in Threadbear?"
+    Then the plugin's sheet asks "Turn on Storybook?"
     And the sheet lists under "It will be able to":
       | Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails npx test-storybook |
       | Show the page http://localhost:6006                                                                                   |
@@ -124,39 +123,14 @@ Feature: Plugins
     And the plugin's page doesn't say "You went back from"
 
   @plugins.detail @plugins
-  Scenario: One that only reads git goes on for every project without asking again
-    When I open the Plugins page
-    And I pick the plugin "Worktrees"
-    Then the plugin is on for "/Users/alex/dev/walkies, /Users/alex/code/threadbear"
-    When I turn the plugin on for every project
-    Then the plugin is on for every project
-    And no plugin's sheet is up
-
-  @plugins.detail @plugins
-  Scenario: A plugin that runs a project's commands by itself can't be turned on without a project
+  Scenario: Turning one on doesn't ask where, and says what waits for you in each project
     When I open the Plugins page
     And I pick the plugin "Dev server"
-    Then "Turn on" on the plugin's page is held back by "Pick at least one project first"
-    When I press "Turn on" on the plugin's page
-    Then no plugin's sheet is up
-    When I give the plugin the project "/Users/alex/dev/walkies"
-    Then "Turn on" on the plugin's page can be pressed
-    When I give the plugin the project "/Users/alex/code/threadbear"
     And I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Dev server in walkies and threadbear?"
+    Then the plugin's sheet asks "Turn on Dev server?"
+    And the sheet adds "A command that keeps a plugin up to date waits, in each project, until you press Start there once."
     When I press "Turn on" on the sheet
     Then the plugin's switch is on
-    And the plugin is on for "/Users/alex/dev/walkies, /Users/alex/code/threadbear"
-    When I take the plugin off "walkies"
-    Then the plugin is on for "/Users/alex/code/threadbear"
-
-  @plugins.detail @plugins
-  Scenario: A project can be picked from the ones you work in
-    When I open the Plugins page
-    And I pick the plugin "Dev server"
-    And I press "Add a project" on the plugin's page
-    And I choose "/Users/alex/code/threadbear" in the menu
-    Then "Turn on" on the plugin's page can be pressed
 
   @plugins.detail @plugins
   Scenario: A Full access suggestion is only added, and its own page warns before it's on
@@ -183,7 +157,7 @@ Feature: Plugins
     Then the Plugins list reads "Needs you: Rust checks, Tandem | On: Worktrees | Off: Dev server | Suggested: Walkies stats, Storybook, Release tools"
     And the plugin's page says "It wants to add buttons and panels to your threads. Everything else in it works as before."
     When I press "Review" on the plugin's page
-    Then the plugin's sheet asks "Let Tandem add to your threads everywhere?"
+    Then the plugin's sheet asks "Let Tandem add to your threads?"
     When I press "Allow" on the sheet
     Then the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem | Off: Dev server | Suggested: Walkies stats, Storybook, Release tools"
 
@@ -193,21 +167,18 @@ Feature: Plugins
     And I press "Turn on all" beside Suggested
     Then the plugin's sheet asks "Turn on 2 plugins?"
     And the sheet lists under "Walkies stats":
-      | On in /Users/alex/dev/walkies                             |
-      | Run, by itself npx convex run --prod stats:overview       |
-      | Open, when you press “Website” https://walkies.example/   |
-      | See the thread's title                                    |
+      | From /Users/alex/dev/walkies/.threadbear/plugins/walkies-stats |
+      | Works only in /Users/alex/dev/walkies                          |
+      | Run, by itself npx convex run --prod stats:overview            |
+      | Open, when you press “Website” https://walkies.example/        |
+      | See the thread's title                                         |
     And the sheet lists under "Storybook":
-      | On in /Users/alex/code/threadbear                                                                                     |
+      | From /Users/alex/code/threadbear/tools/storybook                                                                      |
       | Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails npx test-storybook |
       | Show the page http://localhost:6006                                                                                   |
     When I press "Turn them on" on the sheet
     # Full access is still agreed to on a page of its own.
     Then the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem, Walkies stats, Storybook | Off: Dev server | Suggested: Release tools"
-    When I pick the plugin "Walkies stats"
-    Then the plugin is on for "/Users/alex/dev/walkies"
-    When I pick the plugin "Storybook"
-    Then the plugin is on for "/Users/alex/code/threadbear"
 
   @plugins.detail @plugins
   Scenario: Turning them on together, one that changed meanwhile stays off and says so
@@ -225,7 +196,7 @@ Feature: Plugins
     When I open the Plugins page
     And I pick the plugin "Storybook"
     And I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Storybook in Threadbear?"
+    Then the plugin's sheet asks "Turn on Storybook?"
     # The app hears of it with the sheet still up.
     When the plugin "Storybook"'s files change and the app is told
     And I press "Turn on" on the sheet
@@ -245,7 +216,7 @@ Feature: Plugins
     And I pick the plugin "Storybook"
     And the plugin "Storybook" asks for more than the sheet can show
     And I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Storybook in Threadbear?"
+    Then the plugin's sheet asks "Turn on Storybook?"
     And the sheet can't be said yes to before its end
     When I press "Turn on" on the sheet
     Then the plugin's switch is on
@@ -343,16 +314,14 @@ Feature: Plugins
     Then the plugin's page is titled "Page weight"
     And the plugin is shared by "northwind-labs"
     And the plugin's page says "From github.com/northwind-labs/page-weight"
-    And "Turn on" on the plugin's page is held back by "Pick at least one project first"
-    When I give the plugin the project "/Users/alex/dev/walkies"
-    And I press "Turn on" on the plugin's page
-    Then the plugin's sheet asks "Turn on Page weight in walkies?"
+    And "Turn on" on the plugin's page can be pressed
+    When I press "Turn on" on the plugin's page
+    Then the plugin's sheet asks "Turn on Page weight?"
     And the sheet lists under "It will be able to":
       | Run, by itself npx vite build --mode weigh                                                                               |
       | Run “Page weight” after a turn that changes “src/**”, and tell the agent if it fails npx vite build --mode weigh |
     When I press "Turn on" on the sheet
     Then the plugin's switch is on
-    And the plugin is on for "/Users/alex/dev/walkies"
     And the plugin is shared by "northwind-labs"
     And the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem, Page weight | Off: Dev server | Suggested: Walkies stats, Storybook, Release tools"
     # The version you have turns out to be a bad one.

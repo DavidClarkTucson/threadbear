@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realpath, repoTop } from './module-scan.ts';
-import { isLocalPath } from './platform.ts';
+import { clicksOnly, isLocalPath } from './platform.ts';
 import type { Hook } from './protocol.ts';
 import { eitherOf, shellWord } from './plugin-words.ts';
 
@@ -460,20 +460,39 @@ export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[]
 }
 
 /**
- * Whether it runs commands with no press of yours, so has to be turned on for
- * each project: a command runs whatever that project's files say, even a plain
- * `npm run storybook`, and one you've only just opened mustn't have its code
- * run by that. Reading git runs nothing of the project's (safe-git.ts), and a
- * button is yours to press. A check with `edited` waits for an agent with Full
- * access to change a file there; one without would run after it only looked.
+ * Whether it runs commands with no press of yours, so waits in each project
+ * till you've pressed Start there: a command runs whatever that project's files
+ * say, even a plain `npm run storybook`, and one you've only just opened mustn't
+ * have its code run by that. Reading git runs nothing of the project's
+ * (safe-git.ts), and a button is yours to press. A check with `edited` waits for
+ * an agent with Full access to change a file there; one without would run after
+ * it only looked.
  */
-export function needsProject(ui: PluginUi): boolean {
-  return Object.keys(ui.run).length > 0 || ui.contributions.some((c) => !c.off && c.kind === 'afterTurn' && !c.edited);
+export function waitsForStart(ui: PluginUi, platform: NodeJS.Platform): boolean {
+  return readsWait(ui, platform) || ui.contributions.some((c) => checkWaits(c, platform));
+}
+
+/**
+ * Whether what its scripts read is what waits. On Windows git is read where it
+ * is, not from a copy of the repo's settings (safe-git.ts), so that does too.
+ */
+export function readsWait(ui: PluginUi, platform: NodeJS.Platform): boolean {
+  return Object.keys(ui.run).length > 0 || (platform === 'win32' && ui.git);
+}
+
+/** Whether this is a check that waits: one for no file to change, where any runs by itself (platform.ts). */
+export function checkWaits(c: PluginContribution, platform: NodeJS.Platform): boolean {
+  return !c.off && c.kind === 'afterTurn' && !c.edited && !clicksOnly(undefined, platform);
 }
 
 /** Every command it holds, for checkOwnFiles. */
 export function commandsOf(ui: PluginUi): string[][] {
   return [...Object.values(ui.run), ...ui.contributions.flatMap((c) => (c.run && !c.off ? [c.run] : []))];
+}
+
+/** `where.files` in words, or nothing when one could end the sentence it's in and carry on as ours. */
+export function plainNames(names: string[]): string {
+  return names.every((n) => PATTERN_RE.test(n) && !HIDDEN.test(n)) ? names.join(' or ') : '';
 }
 
 /**

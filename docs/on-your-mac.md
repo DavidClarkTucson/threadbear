@@ -1987,7 +1987,7 @@ its MCP servers.
 
 With the **Plugins** experiment on, a plugin can add buttons and panels too
 (docs/protocol/plugins.md). `agent-plugins.json` then also holds what you allowed
-each to reach, the projects it's on for and its last ten versions, with a
+each to reach, the projects you've pressed its Start in and its last ten versions, with a
 read-only copy of each version in `agent-plugins-snapshots/`. A server a panel's Start button
 starts (`runner/src/plugin-servers.ts`) is written down in `<home>/plugin-servers/` with what it
 prints, and is left running when Threadbear restarts or quits, until you press Stop, turn the

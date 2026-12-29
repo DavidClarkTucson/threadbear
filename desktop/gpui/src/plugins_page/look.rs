@@ -283,6 +283,8 @@ pub(super) fn sketch(of: &Sketch, tile: &Tile, cx: &App) -> AnyElement {
         .child(
             h_flex().justify_end().child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .px(px(11.))
                     .py(px(7.))
                     .rounded(px(10.))

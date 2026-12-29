@@ -15,6 +15,7 @@ import { until } from '../helpers/worktrees-git.ts';
 import { Exposure, setExposure } from '../../src/patch-exposure.ts';
 import { applyLive, findWorktreePatch, loadPatchSet, renderListPanel } from '../../src/patches.ts';
 import { PatchTrust, patchHash } from '../../src/patch-trust.ts';
+import { PluginPanels } from '../../src/plugin-panels.ts';
 import { clicksOnly, CLICKS_ONLY_NOTE } from '../../src/platform.ts';
 
 function write(folder: string, files: Record<string, string>): void {
@@ -35,6 +36,18 @@ test('on Windows it is on, and only the test value 0 turns it off; elsewhere onl
   assert.equal(clicksOnly({ THREADBEAR_CLICKS_ONLY: '0' }, 'win32'), false);
   assert.equal(clicksOnly({}, 'darwin'), false);
   assert.equal(clicksOnly({ THREADBEAR_CLICKS_ONLY: '1' }, 'linux'), true);
+});
+
+test("a plugin's check never runs by itself, so there's no Start for it, nor is it in another's words", () => {
+  const check = { id: 'types', kind: 'afterTurn', title: 'Types', run: ['npm', 'test'], tell: 'failures' };
+  const starts = (run: Record<string, string[]>, ...more: object[]) => {
+    const it = { id: 'p', name: 'p', title: 'P', dir: '/p', root: '/p', digest: 'd', kept: [], scripts: new Map(), ui: { run, git: false, thread: [], links: [], reach: [], contributions: [check, ...more] } };
+    const plugins = { activeUi: () => [it], stillOn: () => true, startedIn: () => false, canStartIn: () => true, startIn: () => true, noteRead: () => {} };
+    const panels = new PluginPanels({ plugins, engine: {}, log: { warn() {} }, changed: () => {} } as unknown as ConstructorParameters<typeof PluginPanels>[0]);
+    return panels.forThread({ id: 't', cwd: tmpDir(), title: 'T', projects: [], live: true, full: () => true }).actions.map((a) => [a.title, a.kind === 'command' && a.command]);
+  };
+  assert.deepEqual(starts({}), []);
+  assert.deepEqual(starts({ count: ['npm', 'start'] }, { id: 'rows', kind: 'panel', title: 'Rows', read: { script: 'r.js', cacheMs: 1 } }), [['Start P', 'npm start']]);
 });
 
 test("a trusted project patch keeps its buttons and panels, but its hooks, setup and teardown are dropped, and it says why", async () => {

@@ -10,7 +10,6 @@ import { atomicWriteFileSync } from './fsutil.ts';
 import type { Logger } from './log.ts';
 import { PluginDownloads, fetchBytes, type FetchBytes } from './plugin-downloads.ts';
 import { listingUrl, readBlocked, readIndex, type Blocked, type Listing } from './plugin-listing.ts';
-import { needsProject } from './plugin-ui.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 
 const LIST_REPO = 'mikecann/threadbear-plugins/main';
@@ -44,7 +43,6 @@ export type ListedPlugin = {
   version?: string;
   description?: string;
   adds: SuggestedPlugin['adds'];
-  needsProject?: true;
   page?: Listing['page'];
   listedAt: number;
   url: string;
@@ -75,7 +73,6 @@ export function listedPlugin(p: Listing): ListedPlugin {
     ...(p.version ? { version: p.version } : {}),
     ...(p.description ? { description: p.description } : {}),
     adds: addsOf(p.ui),
-    ...(needsProject(p.ui) ? { needsProject: true as const } : {}),
     ...(p.page ? { page: p.page } : {}),
     listedAt: p.listedAt,
     url: listingUrl(p),
@@ -277,9 +274,9 @@ export class PluginDirectory {
   }
 
   /** plugins.addListed. */
-  async add(id: string, which: string, digest: string, reach: string[], where: { projects?: string[]; everywhere?: boolean }): Promise<PluginsListResponse> {
+  async add(id: string, which: string, digest: string, reach: string[]): Promise<PluginsListResponse> {
     const { p, dir } = await this.fetch(id, which);
-    return this.d.store.addListed(dir, fromOf(p), digest, reach, where);
+    return this.d.store.addListed(dir, fromOf(p), digest, reach);
   }
 }
 
@@ -305,10 +302,6 @@ export function pluginDirectoryMethods(d: Pick<PluginDirectory, 'list' | 'look' 
   return {
     'plugins.directory': () => d.list(),
     'plugins.look': (p) => d.look(str(p, 'listing')),
-    'plugins.addListed': (p) =>
-      d.add(str(p, 'listing'), str(p, 'which'), str(p, 'digest'), strings(p.reach) ? p.reach : [], {
-        ...(strings(p.projects) ? { projects: p.projects } : {}),
-        ...(typeof p.everywhere === 'boolean' ? { everywhere: p.everywhere } : {}),
-      }),
+    'plugins.addListed': (p) => d.add(str(p, 'listing'), str(p, 'which'), str(p, 'digest'), strings(p.reach) ? p.reach : []),
   };
 }

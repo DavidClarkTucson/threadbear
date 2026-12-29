@@ -7,14 +7,13 @@ import { okValue } from '../support/driver.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 type Row = { name: string; line: string; full: boolean; dot: boolean; picked: boolean };
-type Projects = { everywhere: boolean | null; folders: string[]; note: string | null };
 type Section = { title: string; lines: { text: string }[] };
 type Detail = {
   title: string; icon: string; line: string | null; full: boolean; waits: string | null; problems: string[]; notes: string[]; about: string | null; uses: string[]; how: string[];
   pictures: string[]; repo: string | null;
   sketch: { buttons: string[]; checks: string[]; panel: { title: string; summary: string | null; shows: string | null; rows: string[] } | null } | null;
-  sections: Section[]; choose: Projects | null; main: { label: string; tip: string; blocked: string | null } | null; stay: string | null; on: boolean | null;
-  projects: Projects | null; versions: { text: string; button: string | null; tip: string | null }[]; from: string; version: string | null; sharedBy: string | null;
+  sections: Section[]; main: { label: string; tip: string; blocked: string | null } | null; stay: string | null; on: boolean | null;
+  versions: { text: string; button: string | null; tip: string | null }[]; from: string; version: string | null; sharedBy: string | null;
 };
 type Sheet = { title: string; full: string[] | null; sections: Section[]; cannot: string | null; notes: string[]; confirm: string; tip: string; current: boolean };
 // What the page starts with (desktop/core/src/plugins_find.rs).
@@ -28,7 +27,7 @@ type Card = { name: string; line: string; kind: string; by: string };
 type Others = { newest: Card[]; all: Card[] | null; problem: string | null };
 type Plugins = {
   on: boolean; loaded: boolean; listRevision: number | null; groups: { name: string; rows: Row[] }[]; note: string | null; picture: number | null; detail: Detail | null; thread: string | null; sheet: Sheet | null;
-  refusal: { message: string; byProjects: boolean } | null; busy: string[]; adding: boolean; get: Get; others: Others;
+  refusal: string | null; busy: string[]; adding: boolean; get: Get; others: Others;
 };
 const plugins = (d: unknown): Plugins | undefined => (d as { sidebar?: { plugins?: Plugins } }).sidebar?.plugins;
 const detail = (d: unknown): Detail | null => plugins(d)?.detail ?? null;
@@ -159,6 +158,10 @@ Then("the sheet says it can't do anything else", async function (this: Threadbea
   await this.until("what it can't do", (d) => Boolean(sheet(d)?.cannot?.startsWith("It can't run anything else")));
 });
 
+Then('the sheet adds {string}', async function (this: ThreadbearWorld, note: string) {
+  await this.until(`"${note}"`, (d) => sheet(d)?.notes.includes(note) === true);
+});
+
 Then("the sheet promises nothing it can't do", async function (this: ThreadbearWorld) {
   await this.until('no promise', (d) => sheet(d) !== null && sheet(d)!.cannot === null);
 });
@@ -225,10 +228,6 @@ When("I press {string} on the plugin's page", async function (this: ThreadbearWo
   }
 });
 
-Then("{string} on the plugin's page is held back by {string}", async function (this: ThreadbearWorld, label: string, why: string) {
-  await this.until(`"${label}" held back`, (d) => detail(d)?.main?.label === label && detail(d)?.main?.blocked === why && detail(d)?.main?.tip === why);
-});
-
 Then("{string} on the plugin's page can be pressed", async function (this: ThreadbearWorld, label: string) {
   await this.until(`"${label}" to press`, (d) => detail(d)?.main?.label === label && detail(d)?.main?.blocked === null);
 });
@@ -239,32 +238,6 @@ Then("the plugin's switch is {word}", async function (this: ThreadbearWorld, sta
 
 When('I switch the plugin off', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'click', title: 'On. Turn it off and what it adds goes from your threads' });
-});
-
-Then('the plugin is on for {string}', async function (this: ThreadbearWorld, folders: string) {
-  await this.until(`on for ${folders}`, (d) => detail(d)?.projects?.folders.join(', ') === folders && plugins(d)?.busy.length === 0);
-});
-
-When('I turn the plugin on for every project', async function (this: ThreadbearWorld) {
-  const tip = 'On in the projects below. Turn it on for every thread';
-  await scrollTo(this, tip);
-  await this.app.do({ cmd: 'click', title: tip });
-});
-
-Then('the plugin is on for every project', async function (this: ThreadbearWorld) {
-  await this.until('on for every project', (d) => detail(d)?.projects?.everywhere === true && plugins(d)?.busy.length === 0);
-});
-
-// What the folder picker would have answered.
-When('I give the plugin the project {string}', async function (this: ThreadbearWorld, folder: string) {
-  okValue(await this.app.do({ cmd: 'plugins', project: folder }));
-  await this.until(`${folder} picked`, (d) => Boolean(detail(d)?.choose?.folders.includes(folder)));
-});
-
-When('I take the plugin off {string}', async function (this: ThreadbearWorld, name: string) {
-  const tip = `Turn it off for ${name}`;
-  await scrollTo(this, tip);
-  await this.app.do({ cmd: 'click', title: tip });
 });
 
 When('I add the plugin folder {string}', async function (this: ThreadbearWorld, dir: string) {
@@ -327,7 +300,7 @@ Then("the sheet can't be said yes to before its end", async function (this: Thre
 });
 
 Then('the Plugins page says no with {string}', async function (this: ThreadbearWorld, message: string) {
-  await this.until(`"${message}"`, (d) => plugins(d)?.refusal?.message === message && plugins(d)?.busy.length === 0);
+  await this.until(`"${message}"`, (d) => plugins(d)?.refusal === message && plugins(d)?.busy.length === 0);
   await getListRevision(this);
 });
 

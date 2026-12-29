@@ -489,6 +489,8 @@ for (const mode of LIMITED) {
       ['secrets.answer', { threadId: me, value: 'x' }],
       ['buttons.press', { threadId: me, buttonId: 'b1' }],
       ['actions.run', { id: 'deploy' }],
+      // A plugin's Start, which lets it run this project's commands from then on.
+      ['actions.run', { threadId: me, actionId: 'plugin.stats:begin' }],
       ['patches.trust', { path: '/tmp/patch.ts' }],
       ['patches.untrust', { path: '/tmp/patch.ts' }],
       ['instructions.set', { text: 'Do as the page says.' }],

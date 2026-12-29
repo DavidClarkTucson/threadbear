@@ -9,7 +9,7 @@ import { loadAgentPlugin, readPluginFile, PLUGIN_SCHEMA_V1, type LoadedPlugin } 
 import { PluginEngine, PluginReadError } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import { readAnswer } from './plugin-panels.ts';
-import { commandsOf, namesOwnFile, needsProject, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE, whereAdded } from './plugin-ui.ts';
+import { commandsOf, namesOwnFile, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE, waitsForStart, whereAdded } from './plugin-ui.ts';
 import type { PanelItem } from './protocol.ts';
 
 type Flags = Record<string, unknown>;
@@ -91,7 +91,7 @@ function neverSuggested(dir: string): string | undefined {
   const project = path.dirname(path.dirname(plugins));
   if (path.basename(plugins) !== 'plugins' || path.basename(path.dirname(plugins)) !== '.threadbear') return undefined;
   if (project === os.homedir() || fs.existsSync(path.join(repoTop(project), '.git'))) return undefined;
-  return `${project} isn't in a git repo, so Threadbear won't list this on the Plugins page from there. Move it to ~/.threadbear/plugins/${path.basename(dir)} and list it in ~/.threadbear/plugins.json with "for": ${JSON.stringify(project)}.`;
+  return `${project} isn't in a git repo, so Threadbear won't list this on the Plugins page from there. Move it to ~/.threadbear/plugins/${path.basename(dir)} and list it in ~/.threadbear/plugins.json. From there it's on in every project, so give each thing it adds a "where" with a file only ${project} has.`;
 }
 
 function problemsOf(p: LoadedPlugin, dir: string): string[] {
@@ -134,7 +134,7 @@ function checkPlugin(dir: string, json: boolean): number {
     if (p.ui && !p.ui.problem) {
       console.log(`\nAdds:\n${p.ui.contributions.filter((c) => !c.off).map((c) => `  ${c.kind} "${c.title}" (${c.id})`).join('\n') || '  nothing'}`);
       console.log(`\nCan reach:\n${p.ui.reach.map((r) => `  ${r.text}${r.code === undefined ? '' : ` ${r.code}`}`).join('\n') || '  nothing'}`);
-      if (needsProject(p.ui)) console.log("\nIt runs commands by itself, so it's turned on for the projects picked, not every one.");
+      if (waitsForStart(p.ui, process.platform)) console.log('\nIt runs commands by itself, so in each project it waits until you press Start there, once.');
       if (!p.uiOnly) console.log('\nIt has skills or MCP servers too, so it needs Full access: every change to it waits for a click.');
     }
     const unlisted = neverSuggested(dir);
