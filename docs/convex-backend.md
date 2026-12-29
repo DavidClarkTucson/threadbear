@@ -323,7 +323,9 @@ Queries:
   `slashCommands` command's answer, the thread's list; (API 159) a
   `parseView` command's, the runner's `tasks.parseView` reply; (API 175) a
   `prStates` command's, `[{ url, state, title? }]`; (API 177) an `askTask`
-  command's, the runner's `tasks.ask` reply, or `{ undo }`.
+  command's, the runner's `tasks.ask` reply, or `{ undo }`. Tidying a Cloud
+  thread is `done` once its rows show it, before Cloud has done it
+  ([cloud-runner.md](cloud-runner.md#tidying-while-its-asleep)).
 - `phone:waiting({ token, threadId })` (API 57) → the thread's `send`
   commands not yet finished, oldest first: `{ commandId, state: "pending" |
   "taken", text, photos, videos?, createdAt }` (`videos`, API 114, only when

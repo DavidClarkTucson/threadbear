@@ -197,10 +197,88 @@ The image has no bubblewrap, jq, lsof or rsync.
 ## Waking
 
 The [command queue](protocol/runners.md#personal-cloud-runner) handles both
-the phone and the Mac. A title edit or a message from another agent waits
-until the next start. The Mac shows the runner as reachable even after its
+the phone and the Mac. A message from another agent waits until the next
+start, and so does [tidying](#tidying-while-its-asleep). The Mac shows the runner as reachable even after its
 last heartbeat ages out. Convex checks that the machine is the one it made,
 and that the message is still waiting, right before it starts it.
+
+A thread there that hibernates until a set time starts it too, when that time comes
+(`cloudRunner:due`), whoever set it. Cloud then ends the hibernation itself, as it would
+have awake, with its note, unread mark and notification. The backend never ends one.
+
+- Each thread's time has its own look (`cloudTidy.ts` `noteSleep`), booked when that time
+  changes, the thread moves here or it's brought back from the archive. It does nothing if
+  the row says otherwise by then. Threads due together share a start, and an archived
+  thread doesn't start Cloud.
+- A start Fly turns down is tried again as a message's is, then every hour for a day. After
+  that the thread comes back when Cloud next starts. While Cloud changes release, it looks
+  again each minute.
+- One time gets three starts at most, however many threads are due then: a start Fly took
+  counts even if Cloud was never heard from after it, and the next waits 90 seconds or more.
+- If Cloud starts and is heard from, but dies before it has ended the hibernation, it isn't
+  started again for that time: the thread comes back when Cloud next starts.
+- Rarely, after a crash, a hibernation that already ended is done again from the queue,
+  and you're notified of it a second time.
+
+## Tidying while it's asleep
+
+Archiving a thread, bringing it back, hibernating it to a time (or waking it),
+starring, renaming and marking it seen are bookkeeping, not work, so none of
+them starts the machine. They show at once on the Mac, the phones and the
+website, and Cloud does them when it next wakes. The commands stay queued, and
+`convex/cloudTidy.ts` shows them over the rows Cloud last sent:
+
+- A thread tidied this way has a `cloudTidies` row: Cloud's own values for its
+  `threads` and `threadIndex` rows, and the changes over them, in order. What you see
+  is always the one with the other over it. What Cloud sends only ever changes its own
+  values, so the older row it sends as it wakes changes nothing you see.
+- Only what somebody asked for is shown this way. A hibernation that runs out is
+  Cloud's to end ([Waking](#waking)).
+- A change goes when Cloud proves it has it. The runner does the `update`, sends both of
+  the thread's rows once any older write of them is over, and only then finishes the
+  command, with `rowsSent` (API 199). When a row or a take came is never evidence. The thread is
+  saved to disk before its rows go, and a save or a row that fails is no proof: it tries
+  again after 2 seconds, then twice as long each time up to a minute.
+- A row too big for the backend isn't sent (`setThreadIndex` answers with `skipped`), so
+  `rowsSent` is false, and the change is put to the old row, which stays until one fits.
+- Of one thing (archived or not, hibernating, star, name, seen) only the last change
+  counts. It ends the one before at once if that came from the same device and Cloud
+  hasn't taken it. Another device's, or one Cloud has taken, stays under it until Cloud has done the
+  later one, so it stands again if the later one's device is signed out first.
+- Such a command is marked `kept` as it's queued, whether Cloud is asleep, awake or
+  changing release. `relay:commandState` and `phone:command` answer `done` for it while it
+  waits, so every app settles, older ones too. If Cloud won't do it after all, or
+  whoever asked was signed out before Cloud had it, the thread goes back to how Cloud has it.
+  The same goes for an owner key that was retired: its tidying ends within the hour, or as soon as
+  Cloud starts, sends that thread's row or takes anything for it.
+- A `kept` command doesn't expire. One that Cloud took and never finished waits again as
+  itself, with its own id and time: as Cloud next starts, or when its three hours are up. Doing it
+  twice changes nothing. Cloud can't take anything later for the thread, a message say,
+  before it has finished it (`retryLater`), and a message waiting for that isn't failed as
+  long as Cloud is up.
+- As it wakes, Cloud does what was asked, in order, then ends the hibernations that ran out
+  or were until it started (`Runner.holdSnoozes`), unless what was asked ended them or
+  put the thread away again. If it stopped with something in hand, that goes back in its
+  queue first: until it has (`askingAgain`), its heartbeats say there's more to come
+  (`cloudIdle.changing`), and it ends none.
+- Seen means seen up to when it was asked. What came after that stays unread, on the
+  rows and once Cloud has done it: a reply, a hibernation ending, or a note for you
+  (`newsAt` on the row, `Runner.markUnread`).
+- Deleting Cloud drops the tidying with it. Its threads stay as they're shown.
+- A Cloud on a release from before API 199 doesn't say its rows have gone. Its change
+  is held for 15 seconds after it says it's done, which is nearly always enough. It also marks a
+  thread seen up to when it does it, not when it was asked. Cloud moves to your Mac's release by
+  itself, so this is short.
+
+What only Cloud can do isn't shown early. Hibernating in words (its model reads
+them) and Not it, keep waiting start the machine. A thread's access is never
+changed late: with Cloud asleep it fails, as with any runner that doesn't answer in 15
+seconds. A model, effort or login picked while it sleeps waits, and counts
+from the next message. An archived thread's copy of its repo goes when Cloud next
+wakes. Hibernating until it restarts ends the second time it starts after that, as
+it's only put away on the first.
+
+A laptop that's shut isn't Cloud: its commands wait, and its rows stay as it sent them.
 
 ## Sleep and crash recovery
 
@@ -220,7 +298,8 @@ shuts down when idle after its Fly key has run out, but nothing can wake it then
 Fly [retries a crash](https://fly.io/docs/machines/guides-examples/machine-restart-policy/)
 up to three times in five minutes. A normal idle exit leaves the machine
 stopped. An explicit runner restart uses one of the retries. The next boot reads interrupted turns from disk. Once a runner
-has taken a command, Convex won't hand it out again. A crash between the
+has taken a command, Convex won't hand it out again, unless it's only
+[tidying](#tidying-while-its-asleep). A crash between the
 take and saving the message can leave delivery uncertain. Check the thread
 and the result of any external action before retrying.
 

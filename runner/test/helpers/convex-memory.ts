@@ -29,6 +29,7 @@ import * as archiveFind from '../../src/archive-find.ts';
 import * as archiveSaid from '../../src/archive-said.ts';
 import * as archiveTexts from '../../src/archive-texts.ts';
 import * as searchLine from '../../src/search-line.ts';
+import * as inWords from '../../src/in-words.ts';
 import { objectProblem, problem } from './convex-validate.ts';
 
 const CONVEX = path.join(import.meta.dirname, '../../../convex');
@@ -109,6 +110,7 @@ const fakes: Record<string, Record<string, unknown>> = {
   '../runner/src/archive-said': archiveSaid,
   '../runner/src/archive-texts': archiveTexts,
   '../runner/src/search-line': searchLine,
+  '../runner/src/in-words': inWords,
   'convex/values': { v, ConvexError },
   // An http.ts's router keeps its routes, so a test can call one's handler
   // (relay-clear.test.ts plays the relay's /clear).
@@ -495,6 +497,8 @@ export function memoryBackend(root = CONVEX, keep?: (undo: (() => void)[]) => vo
     scheduler: {
       runAfter: async (ms: number, fn: unknown, args: unknown) => {
         const entry = { fn: String(fn), args };
+        // When it's for, there for a test that asks and not in one that compares them whole.
+        Object.defineProperty(entry, 'at', { value: Date.now() + ms });
         scheduled.push(entry);
         const id = job(fn, args, Date.now() + ms);
         undone(() => {

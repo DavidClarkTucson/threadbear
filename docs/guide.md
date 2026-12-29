@@ -2767,6 +2767,12 @@ run on Cloud, which the line under the message box says when you pick one.
 Run on this Mac, on those cards and while a thread waits for the setup, starts
 the thread here instead.
 
+Archive, hibernate, star, rename or mark a Cloud thread as seen while Cloud is
+asleep and it shows straight away, on your Mac, phone and the website. That
+doesn't turn Cloud on: it catches up when it next wakes. When a hibernated
+thread's time comes, Cloud turns on to bring it back, unless you've archived
+it. Hibernating until something you describe does turn Cloud on, as it has to read it.
+
 Cloud keeps itself up to date with your Mac's Threadbear, at most once a day
 and only while it's asleep. That turns it on for a few minutes, which costs
 less than a cent. A message sent in the middle of one waits for it. If an update

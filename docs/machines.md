@@ -51,13 +51,20 @@ late answer still settles it.
   pending --> failed : THREAD_ELSEWHERE (runner) / elsewhere
   pending --> failed : SENDER_GONE (runner) / senderGone
   pending --> failed : TOO_LATE (runner) / tooLate
-  pending --> failed : EXPIRED after 14 days / expire
+  pending --> pending : EXPIRED after 14 days [1. kept]
+  pending --> failed : EXPIRED after 14 days [else] / expire
+  pending --> done : REPLACED (sender) / done
+  pending --> done : FINISH(ok) (runner) [1. worked] / done
+  pending --> failed : FINISH(ok) (runner) [else] / failed
   pending --> failed : EXPIRE (server) / expire
   taken --> taken : TAKE(attempt?) (runner) [sameAttempt]
   taken --> done : FINISH(ok) (runner) [1. worked] / done
   taken --> failed : FINISH(ok) (runner) [else] / failed
-  taken --> lapsed : LEASE_LAPSED after 3 hours / lapse
-  taken --> lapsed : LAPSE (server) / lapse
+  taken --> pending : RESTARTED (runner) [kept] / again
+  taken --> pending : LEASE_LAPSED after 3 hours [1. kept] / again
+  taken --> lapsed : LEASE_LAPSED after 3 hours [else] / lapse
+  taken --> pending : LAPSE (server) [1. kept] / again
+  taken --> lapsed : LAPSE (server) [else] / lapse
   lapsed --> done : FINISH(ok) (runner) [1. worked] / done
   lapsed --> failed : FINISH(ok) (runner) [else] / failed
   done --> [*]
@@ -77,7 +84,11 @@ From `pending`:
 - `THREAD_ELSEWHERE (runner)` → `failed`. Its thread moved to another runner or was deleted before it was taken, so this runner never runs it.
 - `SENDER_GONE (runner)` → `failed`. The sending device lost access or the owner key changed before the runner took the command.
 - `TOO_LATE (runner)` → `failed`. It's no use any more, so it never applies: a change to a thread's access that wasn't taken within seconds, whose app has shown the old one again, or a sign-in's call to the cloud runner that nobody waits for now.
-- `EXPIRED after 14 days` → `failed`. Nobody took it in two weeks.
+- `EXPIRED after 14 days` [1. kept] stays put. Tidying of a Cloud thread that its rows already show: it waits for Cloud however long that sleeps.
+- `EXPIRED after 14 days` [else] → `failed`. Nobody took it in two weeks.
+- `REPLACED (sender)` → `done`. A later change to the thread makes no odds of it (its name, given twice).
+- `FINISH(ok) (runner)` [1. worked] → `done`. Its runner says it worked.
+- `FINISH(ok) (runner)` [else] → `failed`. Its runner says it didn't work, and why.
 - `EXPIRE (server)` → `failed`. The sweep finds it waiting past two weeks (rows from before timers).
 
 From `taken`:
@@ -86,8 +97,11 @@ From `taken`:
 - `TAKE(attempt?) (runner)` [sameAttempt] stays put. The same take asking again after its answer was lost: told yes, and nothing changes.
 - `FINISH(ok) (runner)` [1. worked] → `done`. Its runner says it worked.
 - `FINISH(ok) (runner)` [else] → `failed`. Its runner says it didn't work, and why.
-- `LEASE_LAPSED after 3 hours` → `lapsed`. It lapses, shown as failed. It is never handed out again, as it may have run.
-- `LAPSE (server)` → `lapsed`. The sweep finds it taken past its lease (rows from before timers).
+- `RESTARTED (runner)` [kept] → `pending`. Cloud has started again without saying it did it: it's asked again, before anything asked since.
+- `LEASE_LAPSED after 3 hours` [1. kept] → `pending`. Tidying of a Cloud thread can be done twice, so it waits again.
+- `LEASE_LAPSED after 3 hours` [else] → `lapsed`. It lapses, shown as failed. It is never handed out again, as it may have run.
+- `LAPSE (server)` [1. kept] → `pending`. Likewise.
+- `LAPSE (server)` [else] → `lapsed`. The sweep finds it taken past its lease (rows from before timers).
 
 From `lapsed`:
 

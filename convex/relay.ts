@@ -16,6 +16,7 @@ import type { DataModel, Doc, Id } from './_generated/dataModel';
 import { internal } from './_generated/api';
 import { checkRunnerId, forbidden, isSeq, MAX_SEQ, ownerFenced, pageLimit, runnerAuth, sha256, withoutCredentials } from './lib';
 import { docBytes, isThreadId, mayTouch } from './runnerAccess';
+import { stateFor, tidied } from './cloudTidy';
 import { queued, request as requestMachine } from './machines';
 import { requestStateFrom } from './requestStates';
 import { steppingFor } from './stepping';
@@ -717,6 +718,7 @@ export const queueCommand = mutation({
     // them; sync:finishCommand deletes them once it has (as a phone's photos).
     for (const image of images) await ctx.db.insert('commandFiles', { storageId: image.storageId, commandId });
     if (checkedArgs.method === 'github.signIn' || checkedArgs.method === 'codex.signIn') await ctx.scheduler.runAfter(SIGN_IN_MS, internal.cloudRunner.tidySignIn, { commandId });
+    if (kind === 'update') await tidied(ctx, commandId);
     return commandId;
   },
 });
@@ -855,7 +857,7 @@ export const commandState = query({
     } catch {
       result = undefined;
     }
-    return { state: c.state, ...(c.note ? { note: c.note } : {}), ...(c.resultThreadId ? { threadId: c.resultThreadId } : {}), ...(result !== undefined ? { result } : {}) };
+    return { state: stateFor(c), ...(c.note ? { note: c.note } : {}), ...(c.resultThreadId ? { threadId: c.resultThreadId } : {}), ...(result !== undefined ? { result } : {}) };
   },
 });
 

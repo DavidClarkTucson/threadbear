@@ -1410,7 +1410,7 @@ export function phoneCommands(runner: Runner, remote?: Pick<Peers, 'owns' | 'cal
     hibernateWhen: (p) => at(p.threadId, 'threads.hibernateWhen', { ...p }, () => runner.hibernateWhen(p)),
     keepWaiting: (id, wake) => at(id, 'threads.keepWaiting', { id: wake }, () => runner.keepWaiting(id, wake)),
     // Up to whatever it has: markSeen keeps it within the thread's events.
-    markSeen: (id) => at(id, 'threads.markSeen', { seq: Number.MAX_SAFE_INTEGER }, () => runner.markSeen(id, runner.get(id).lastSeq)),
+    markSeen: (id, by) => at(id, 'threads.markSeen', { seq: Number.MAX_SAFE_INTEGER }, () => runner.markSeen(id, runner.get(id).lastSeq, by)),
     create: (p) => runner.createAfterModelProbe(p),
     // A draining runner makes no threads: wait for the thread to move (round-two review).
     startFollowUp: async (p) => {

@@ -221,10 +221,11 @@ export type Harness = {
   store: ThreadStore;
   notes: Notification[];
   events(threadId: string): any[];
-  restart(): Harness;
+  /** `before`: what main.ts sets on the runner before it starts. */
+  restart(before?: (runner: Runner) => void): Harness;
 };
 
-export function makeHarness(home = tmpDir(), cfgExtra: Partial<Config> = {}, depsExtra: Partial<RunnerDeps> = {}): Harness {
+export function makeHarness(home = tmpDir(), cfgExtra: Partial<Config> = {}, depsExtra: Partial<RunnerDeps> = {}, before?: (runner: Runner) => void): Harness {
   ensureHome(home);
   const cfg = testConfig(home, cfgExtra);
   const clock = new FakeClock();
@@ -257,6 +258,7 @@ export function makeHarness(home = tmpDir(), cfgExtra: Partial<Config> = {}, dep
   });
   const notes: Notification[] = [];
   runner.onNotification((n) => notes.push(n));
+  before?.(runner);
   runner.start();
   return {
     home,
@@ -269,7 +271,7 @@ export function makeHarness(home = tmpDir(), cfgExtra: Partial<Config> = {}, dep
     notes,
     events: (threadId) =>
       notes.filter((n) => n.method === 'thread.event' && n.params.threadId === threadId).map((n) => (n as any).params.event),
-    restart: () => makeHarness(home, cfgExtra, depsExtra),
+    restart: (before) => makeHarness(home, cfgExtra, depsExtra, before),
   };
 }
 

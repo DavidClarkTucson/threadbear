@@ -132,7 +132,7 @@ import { FlyConnect } from './fly-connect.ts';
 import { RpcServer } from './rpc.ts';
 import { AppSeen } from './app-seen.ts';
 import { realClock } from './clock.ts';
-import { CloudIdle } from './cloud-idle.ts';
+import { CATCH_UP_MS, CloudIdle } from './cloud-idle.ts';
 import { acquireLock } from './lock.ts';
 import { atomicWriteFileSync, guardRunnerPaths, isDirectory, isRunnerSecret, readJsonSync, removeTempFiles, removeTempFilesAsync } from './fsutil.ts';
 import { mailScriptProtection, protectedRunnerPaths } from './secrets-guard.ts';
@@ -918,6 +918,7 @@ async function main(): Promise<void> {
   });
   // Until it is listening (below): see Runner.holdWaits.
   runner.holdWaits = true;
+  runner.holdSnoozes = !!cloudMachineId;
   const settings = new SettingsService({
     config: cfg,
     publish: (n) => {
@@ -1396,6 +1397,8 @@ async function main(): Promise<void> {
         const st = runner.threads.get(id);
         return Boolean(st && runner.isThreadPrivate(st.rec));
       },
+      savedNow: (id) => runner.savedNow(id),
+      newsAt: (id) => runner.newsAt(id),
       listProjects: () => projects.list({ archived: true }),
       listSchedules: () => scheduler.list(),
       listAccounts: () => runner.hello().accounts,
@@ -3526,10 +3529,19 @@ async function main(): Promise<void> {
     setTimeout(() => void stop('drained'), 500);
   };
   if (cloudMachineId) {
+    // What was asked while it slept first, then the hibernations that ran out
+    // meanwhile. Not for long: it may be cut off from Convex.
+    const until = realClock.now() + CATCH_UP_MS;
+    const catchUp = setInterval(() => {
+      if (!sync.caughtUp() && realClock.now() < until) return;
+      clearInterval(catchUp);
+      runner.letSnoozesEnd();
+    }, 500);
+    catchUp.unref();
     const idle = new CloudIdle({
       ready: () => {
         const quiet = sync.cloudQuiet();
-        if (!quiet || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || codexSignIn?.waiting() || cloudFolders?.busy()) return null;
+        if (!quiet || runner.holdSnoozes || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || codexSignIn?.waiting() || cloudFolders?.busy()) return null;
         return quiet;
       },
       prepare: () => sync.prepareCloudSleep(),

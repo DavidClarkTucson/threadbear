@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
+import { call, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { actionCtx, later, OWNER, SEAL_KEY } from '../helpers/action-backend.ts';
 
 const cloudHost = load('cloudHost');
@@ -815,6 +815,34 @@ test('a message that comes as it updates waits for it, and has its time to wake 
   assert.equal((await s.ctx.db.get(commandId))!.state, 'pending');
   await dispatch(14);
   assert.equal((await s.ctx.db.get(commandId))!.state, 'failed', 'but no longer than any other');
+});
+
+test('a hibernation that runs out starts the one machine once, though Fly refuses the first try, and none being deleted', async (t) => {
+  for (const what of ['asleep', 'refused once', 'answered late', 'deleted'] as const) {
+    const s = await asleep(t);
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    await call(s.ctx, sync.upsertThreads, { key: s.key, threads: ['A', 'B'].map((threadId) => ({ ...THREAD_BASICS, threadId, runnerId: RUNNER, title: threadId, needsYou: false, view: 'hibernating', snoozedUntil: until })) });
+    if (what === 'deleted') await s.ctx.db.patch(s.row()!._id, { hostState: { kind: 'removing', settledAt: 0, retryAt: 0, tries: 0 } });
+    let refuse = what === 'refused once' || what === 'answered late';
+    // 504: it may have started, so it isn't asked again until that has had time to come up.
+    s.fly.answer = (line) => (line === 'POST machines' && refuse ? ((refuse = false), what === 'answered late' ? 504 : 503) : undefined);
+    s.fly.seen.length = 0;
+    const looks = async (from: number, minutes: number) => {
+      for (let sec = 0; sec < minutes * 60; sec += 3) await later(from + sec * 1000, async () => {
+        for (const job of s.jobs.filter((j) => /cloudRunner\.(due|startDue)$/.test(j.fn) && (j as unknown as { at: number }).at <= Date.now())) {
+          s.jobs.splice(s.jobs.indexOf(job), 1);
+          const name = job.fn.split('.').at(-1)!;
+          await call(name === 'startDue' ? s.a : s.ctx, cloudRunner[name], job.args);
+        }
+      });
+    };
+    await looks(3500_000, 1);
+    assert.deepEqual(s.fly.seen, [], 'not before');
+    await looks(3600_000, 5);
+    const starts = (s.fly.seen as string[]).filter((x) => x === 'POST machines').length;
+    assert.deepEqual([starts, s.machine.state], what === 'deleted' ? [0, 'stopped'] : what === 'answered late' ? [1, 'stopped'] : [what === 'asleep' ? 1 : 2, 'started'], what);
+    assert.deepEqual(s.row()?.dueStarts?.length ?? 0, what === 'deleted' ? 0 : 1, 'only what may have started it counts');
+  }
 });
 
 test('only the owner says which release, only a whole commit, and a deletion wins', async (t) => {

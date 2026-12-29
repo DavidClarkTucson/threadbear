@@ -1,6 +1,7 @@
 // Personal Fly runner: what its
 // machine must look like, and waking it. Its Fly key is sealed on its
 // cloudHosts row, and only an action opens it (cloudHost.ts).
+import { inWords } from '../runner/src/in-words';
 import type { QueryCtx } from './_generated/server';
 
 export type CloudTarget = { app: string; runnerId: string; url: string; machineId: string; disk: string; keyId: string };
@@ -44,9 +45,20 @@ export async function changingRelease(ctx: QueryCtx, keyId: string | undefined):
 const WAKING_CALLS = new Set(['cloud.prepare', 'cloud.thread', 'logins.sealKey', 'logins.share']);
 
 export function requestsCompute(kind: string, args: unknown): boolean {
-  const { by, method, params } = (args ?? {}) as { by?: unknown; method?: unknown; params?: { action?: unknown } };
+  const { by, method, params, snooze, keepWaiting } = (args ?? {}) as { by?: unknown; method?: unknown; params?: { action?: unknown }; snooze?: unknown; keepWaiting?: unknown };
   if (kind === 'call') return WAKING_CALLS.has(String(method)) || ((method === 'github.signIn' || method === 'codex.signIn') && params?.action === 'start');
-  return ['create', 'send', 'respond', 'press', 'respondReview'].includes(kind) && by !== 'runner' && by !== 'agent';
+  // Tidying waits for it to be up anyway (cloudTidy.ts), but for the two only it can do:
+  // hibernating until something said in words, which its model reads, and turning one of
+  // those away ("Not it, keep waiting").
+  const onlyThere = kind === 'update' && (inWords(snooze) !== undefined || keepWaiting !== undefined);
+  return (onlyThere || ['create', 'send', 'respond', 'press', 'respondReview'].includes(kind)) && by !== 'runner' && by !== 'agent';
+}
+
+/** How long after its last heartbeat a cloud runner still counts as up. It says when it stops (sync.ts bye), which makes it 0. */
+const UP_MS = 70_000;
+export async function cloudUp(ctx: QueryCtx, runnerId: string): Promise<boolean> {
+  const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+  return !!runner && Date.now() - runner.lastSeenAt < UP_MS;
 }
 
 export const crashPolicy = { policy: 'on-failure', max_retries: 3 } as const;
@@ -104,13 +116,14 @@ export async function readIntervals(g: CloudGrant, request = fetch): Promise<Int
   }
 }
 
-// A start is never a delivery receipt. Check the command again while the
+// 'started': Fly took it, or may have. A start is never a delivery receipt. Check the command again while the
 // runner is booting and during the race between the final idle check and exit.
-export async function startIfNeeded(g: CloudGrant, pending: () => Promise<boolean>, request = fetch): Promise<'skip' | 'wait' | 'refused'> {
+export async function startIfNeeded(g: CloudGrant, pending: () => Promise<boolean>, request = fetch): Promise<'skip' | 'wait' | 'refused' | 'started'> {
   if (g.expiresAt <= Date.now()) return 'refused';
   const url = machineUrl(g);
   const options = { headers: { Authorization: 'Bearer ' + g.token, 'Content-Type': 'application/json' }, redirect: 'error' as const };
   const retry = (r: Response) => [401, 403, 404].includes(r.status) ? 'refused' : 'wait';
+  let asked = false;
   try {
     const read = await request(url, { ...options, signal: AbortSignal.timeout(6_000) });
     if (!read.ok) return retry(read);
@@ -118,9 +131,11 @@ export async function startIfNeeded(g: CloudGrant, pending: () => Promise<boolea
     if (!matchesMachine(g, m)) return 'refused';
     if (m.state !== 'stopped') return 'wait';
     if (!(await pending()) || g.expiresAt <= Date.now()) return 'skip';
-    return retry(await request(url + '/start', { ...options, method: 'POST', body: '{}', signal: AbortSignal.timeout(8_000) }));
+    asked = true;
+    const r = await request(url + '/start', { ...options, method: 'POST', body: '{}', signal: AbortSignal.timeout(8_000) });
+    return r.ok || r.status === 502 || r.status === 504 ? 'started' : retry(r);
   } catch {
     // A timeout can mean Fly took the request. The next attempt reads first.
-    return 'wait';
+    return asked ? 'started' : 'wait';
   }
 }

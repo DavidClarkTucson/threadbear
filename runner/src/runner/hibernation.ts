@@ -284,7 +284,7 @@ export const hibernationPart = {
       this.log.error('could not send a woken thread its check', { threadId: rec.id, error: String(e) });
     }
     if (how !== 'started') {
-      rec.forceUnread = true;
+      this.markUnread(rec);
       // The wake left what it had queued for the check's send to start.
       try {
         this.kickQueue(st);
@@ -692,7 +692,7 @@ export const hibernationPart = {
         this.wake(st, { why: one ? `${names} finished` : 'the threads it was waiting on finished', alone: true });
         this.armSnoozeTimer();
       } else {
-        st.rec.forceUnread = true;
+        this.markUnread(st.rec);
         st.rec.updatedAt = this.isoNow();
         this.markDirty(st);
       }
@@ -962,29 +962,47 @@ export const hibernationPart = {
     return wakesOnStart(placeOf(rec), this.release);
   },
 
+  // Whether a thread whose time has passed sleeps on for now, to be looked at again.
+  sleepsOn(this: Runner, st: ThreadState): boolean {
+    // A check turn starts a CLI: not while main.ts is still starting (its
+    // tools aren't ready, holdWaits), nor on a runner that's handing its
+    // threads over or waiting to restart (the turn belongs to the next one).
+    if ((this.holdWaits || Boolean(this.draining) || Boolean(this.refusing)) && this.checksAtLatest(st)) return true;
+    // Its agent's snooze, while main.ts is starting: not before the
+    // schedules are in, as one booked keeps its wake quiet (wake).
+    if (this.holdWaits && this.agentTimeSnooze(st)) return true;
+    // Waiting on a council held for the handover that brought it here:
+    // its deadline is about to be moved on (reconcileCouncil).
+    return Boolean(st.rec.council?.held && this.parkedOnCouncil(st.rec));
+  },
+
+  // Cloud has done what was asked of it while it slept, in order: whatever is
+  // still over its time wakes, and what slept until it started, if it still does.
+  letSnoozesEnd(this: Runner): void {
+    this.holdSnoozes = false;
+    for (const id of this.heldRestarts) {
+      const st = this.threads.get(id);
+      try {
+        if (st && this.wakesOnStart(st.rec)) this.wake(st, 'restart');
+      } catch (e) {
+        this.log.error("couldn't wake a thread that slept until a restart", { threadId: id, error: String(e) });
+      }
+    }
+    this.heldRestarts.clear();
+    this.armSnoozeTimer();
+  },
+
   armSnoozeTimer(this: Runner): void {
     this.snoozeTimer?.cancel();
     this.snoozeTimer = undefined;
     if (this.stopping || this.draining) return;
     const now = this.clock.now();
     let next = Infinity;
-    // A check turn starts a CLI: not while main.ts is still starting (its
-    // tools aren't ready, holdWaits), nor on a runner that's handing its
-    // threads over or waiting to restart (the turn belongs to the next
-    // one). The thread sleeps on, its time passed, and is looked at again.
-    const noTurns = this.holdWaits || Boolean(this.draining) || Boolean(this.refusing);
     for (const st of this.threads.values()) {
       if (!st.rec.snoozedUntil) continue;
       const t = Date.parse(st.rec.snoozedUntil);
       if (t > now) next = Math.min(next, t);
-      else if (noTurns && this.checksAtLatest(st)) next = Math.min(next, now + 60_000);
-      // Its agent's snooze, while main.ts is starting: not before the
-      // schedules are in, as one booked keeps its wake quiet (wake). Looked
-      // at again once it has started.
-      else if (this.holdWaits && this.agentTimeSnooze(st)) next = Math.min(next, now + 60_000);
-      // Waiting on a council held for the handover that brought it here:
-      // its deadline is about to be moved on (reconcileCouncil).
-      else if (st.rec.council?.held && this.parkedOnCouncil(st.rec)) next = Math.min(next, now + 60_000);
+      else if (this.holdSnoozes || this.sleepsOn(st)) next = Math.min(next, now + 60_000);
       else {
         // One thread that can't be woken (its log can't be written) doesn't
         // stop the others' wakes or the timer: it's tried again in an hour.
@@ -1206,7 +1224,7 @@ export const hibernationPart = {
     // Its "Woke up" mark, until Mike looks (place.ts, wake).
     this.park(st, { kind: 'wake' });
     if (quiet) st.rec.quietWake = true;
-    else if (!check) st.rec.forceUnread = true;
+    else if (!check) this.markUnread(st.rec);
     st.rec.updatedAt = this.isoNow();
     this.markDirty(st);
     if (!check) this.kickQueue(st);
@@ -1238,8 +1256,12 @@ export const hibernationPart = {
       this.log.warn('a thread move refused', { threadId: st.rec.id, event: e.kind, why: res.reason });
       return false;
     }
-    // A new sleep: why it last woke by itself is old news (wakeAtTime).
-    if (e.kind === 'snooze') delete st.rec.wakeNews;
+    // A new sleep: why it last woke by itself is old news (wakeAtTime), and
+    // this start isn't the one it's until (letSnoozesEnd).
+    if (e.kind === 'snooze') {
+      delete st.rec.wakeNews;
+      this.heldRestarts.delete(st.rec.id);
+    }
     // A quiet wake (wake) lasts until Mike looks, a turn starts (startTurn)
     // or it's put away again: left on a thread hibernated or archived
     // since, it would bring it back unread when its schedule went. Not on

@@ -543,6 +543,104 @@ test('snooze releases the CLI, hides the thread, and brings it back unread', asy
   assert.equal(seen.woke, undefined);
 });
 
+// Cloud wakes to what was asked while it slept (docs/cloud-runner.md,
+// "Tidying while it's asleep") with a hibernation of its own that has run out.
+test("a Cloud just started ends no hibernation that ran out until it has done what was asked meanwhile", () => {
+  const h = makeHarness();
+  const { thread } = create(h);
+  h.adapter.last.init();
+  h.adapter.last.result();
+  h.runner.markSeen(thread.id, 99);
+  h.runner.holdSnoozes = true;
+  h.runner.update({ threadId: thread.id, snoozedUntil: new Date(h.clock.now() + 60 * MIN).toISOString() });
+  h.clock.advance(3 * 60 * MIN);
+  assert.ok(h.runner.get(thread.id).snoozedUntil, 'not before it has looked');
+  // Looked at on the phone before that ran out, or after: it comes back all the same.
+  h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq, h.clock.now() - 60 * MIN);
+  h.runner.letSnoozesEnd();
+  const t = h.runner.get(thread.id);
+  assert.deepEqual([t.snoozedUntil, t.needsYou, t.lastSeq > t.lastSeenSeq], [undefined, true, true]);
+});
+
+test('looked at a while ago, as a Cloud hears of it: only what had come by then is seen', () => {
+  const h = makeHarness();
+  const { thread } = create(h);
+  h.adapter.last.init();
+  h.adapter.last.result();
+  const seen = () => { const t = h.runner.get(thread.id); return [t.needsYou, t.lastSeq > t.lastSeenSeq]; };
+  const first = h.runner.get(thread.id).lastSeq;
+  h.clock.advance(MIN);
+  const looked = h.clock.now();
+  h.clock.advance(MIN);
+  h.runner.send(thread.id, 'and the hinges?');
+  h.adapter.last.result();
+  h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq, looked);
+  assert.deepEqual([...seen(), h.runner.get(thread.id).lastSeenSeq], [true, true, first]);
+  h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq, h.clock.now());
+  assert.deepEqual(seen(), [false, false]);
+  // Its hibernation ended since.
+  h.runner.update({ threadId: thread.id, snoozedUntil: new Date(h.clock.now() + 60 * MIN).toISOString() });
+  h.clock.advance(61 * MIN);
+  h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq, h.clock.now() - 30 * MIN);
+  assert.ok(h.runner.get(thread.id).woke);
+  assert.deepEqual(seen(), [true, true]);
+  // A note for its user since, which is no turn and leaves its last activity as it was.
+  h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq);
+  h.clock.advance(MIN);
+  h.runner.withhold(h.runner.threads.get(thread.id)!, 'a thread it started finished', 'Read it, and send a message here to carry on.');
+  h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq, h.clock.now() - 1000);
+  assert.deepEqual(seen(), [true, true]);
+  h.runner.markSeen(thread.id, h.runner.get(thread.id).lastSeq, h.clock.now());
+  assert.deepEqual(seen(), [false, false]);
+});
+
+test("a thread's record is said to be on disk only once it is", () => {
+  const h = makeHarness();
+  const { thread } = create(h);
+  h.adapter.last.init();
+  h.adapter.last.result();
+  const onDisk = () => (JSON.parse(fs.readFileSync(path.join(h.cfg.home, 'threads', thread.id, 'thread.json'), 'utf8')) as { title: string }).title;
+  h.runner.update({ threadId: thread.id, title: 'One' });
+  assert.equal(h.runner.savedNow(thread.id), true);
+  assert.equal(onDisk(), 'One');
+  const save = h.runner.store.save.bind(h.runner.store);
+  h.runner.store.save = () => { throw new Error('disk full'); };
+  h.runner.update({ threadId: thread.id, title: 'Two' });
+  assert.equal(h.runner.savedNow(thread.id), false);
+  h.runner.store.save = save;
+  assert.equal(h.runner.savedNow(thread.id), true);
+  assert.equal(onDisk(), 'Two');
+});
+
+test("a Cloud catching up wakes what slept until it started, unless what was asked meanwhile ended that", () => {
+  const h = makeHarness();
+  const ids = ['left', 'archived', 'later', 'again', 'cut off'].map((text) => {
+    const { thread } = create(h, { text });
+    h.adapter.last.init();
+    if (text !== 'cut off') h.adapter.last.result();
+    return thread.id;
+  });
+  const [left, archived, later, again, cut] = ids as [string, string, string, string, string];
+  for (const id of ids) h.runner.update({ threadId: id, snoozedUntil: 'restart' });
+  h.runner.threads.get(cut)!.rec.stoppedMidTurn = { turnId: 't', at: new Date(h.clock.now()).toISOString() };
+  h.runner.flush();
+  const next = h.restart((r) => (r.holdSnoozes = true));
+  const sleeping = (id: string) => Boolean(next.runner.get(id).snoozedUntil);
+  assert.deepEqual([left, archived, later].map(sleeping), [true, true, true], 'not before it has looked');
+  assert.equal(sleeping(cut), false, 'its turn goes on from where it was');
+  const tomorrow = new Date(h.clock.now() + 24 * 60 * MIN).toISOString();
+  next.runner.update({ threadId: archived, archived: true });
+  next.runner.update({ threadId: later, snoozedUntil: tomorrow });
+  // Until it next starts, asked for since it started.
+  next.runner.update({ threadId: again, snoozedUntil: 'restart' });
+  next.runner.letSnoozesEnd();
+  assert.equal(sleeping(left), false);
+  assert.ok(next.runner.get(left).woke);
+  assert.equal(next.runner.get(archived).woke, undefined);
+  assert.equal(next.runner.get(later).snoozedUntil, tomorrow);
+  assert.equal(sleeping(again), true);
+});
+
 // Archived while hibernating, it woke in the archive anyway: a "Woke up"
 // and an unread mark there, and any message it had queued started while it
 // was still archived (13 Nov 2026, the implicit state machines scan). Its

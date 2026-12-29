@@ -15,6 +15,7 @@ import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardK
 import { API_VERSION } from './version';
 import { badProjectTask, MAX_TASK_BYTES_PER_RUNNER, MAX_TASKS_PER_CALL, MAX_TASKS_PER_RUNNER, TASK_DOC_MAX, taskBytes } from '../runner/src/project-task-limits';
 import { endpointProblem } from './webPushEndpoint';
+import { adoptOnce, askAgain, forgetTidying, noteSleep, overIndex, overThread, tidyingFinished, tidyingFirst } from './cloudTidy';
 import { artifactAccessRequest, clear, cloudHost, command, machines } from './machines';
 import { senderGone } from './commandSender';
 import { CLEAR_RETRY_MS, clearStateFrom } from './clearStates';
@@ -25,6 +26,7 @@ import { scrubDoc, scrubEveryString, SCRUB_RULES_VERSION, HELD_BACK } from './re
 import { dropHead, seedHeads, syncHead, syncHeads } from './projectHeads';
 import { dropNotes, putNotes, syncNotes } from './projectNotes';
 import { badRunnerStats, cutBytes, docBytes, fitUsage, holdReviewNumbers, holdThreadTimes, impossibleUsage, isIsoTime, LOGIN_EMAIL, LOGIN_PROVIDER, loginKey, isThreadId, mayClaim, NAME_CHARS, mayFinish, mayTake, mayTouch, mayUseStorage, mayWrite, nameSkeleton, webLinksOnly, normalName, SCHEDULE_ID, utf8Bytes, wholeIn, type Caller, type UsageDoc } from './runnerAccess';
+import { CLEAR_WITHIN_MS, moveView, PUSH_COOLDOWN_MS, pushAllowed, PUSHES_PER_MINUTE, recountViews, refill, type Room, roomInView, THREADS_IN_VIEW, viewCountsOf } from './threadRows';
 import { dropWake, seedWakes, syncWake } from './wakes';
 import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
 import { pushFailing, pushOff } from './pushHealth';
@@ -569,6 +571,7 @@ async function freeStorage(ctx: MutationCtx, caller: Caller, storageId: Id<'_sto
 // only ever the old rows, and a thread made under it, or taken over, never
 // shows them. False: a takeover has to wait for that.
 async function clearThread(ctx: MutationCtx, threadId: string, runnerId: string | undefined, share: { slug: string } | undefined, mode: 'removed' | 'moving' = 'removed'): Promise<boolean> {
+  await forgetTidying(ctx, threadId);
   const clearing = await clearingOf(ctx, threadId);
   // A takeover goes on waiting for its rows. A removal while they go (a
   // takeover's or an earlier removal's) leaves them to it, and the id opens
@@ -820,7 +823,7 @@ export const RUNNER_KEY_CAPS = {
   threadText: 1_000, // title, preview, cwd, working line, each
   keywords: 400, // the runner's 200 characters (keywords.ts), with room for multi-byte text
   request: 400, // a threadIndex row's from a runner of API 96 or 97 (the Feed's, taken out 23 Nov 2026), 200 characters, likewise
-  threadsInView: 300, // per view the phone reads whole (inbox, hibernating)
+  threadsInView: THREADS_IN_VIEW, // per view the phone reads whole (inbox, hibernating)
   // Projects a thread is in: each is a lookup when the phones read it
   // (phone.ts projectOwners), so 300 inbox threads stay under 4,096 index reads.
   threadProjects: 10,
@@ -844,7 +847,7 @@ export const RUNNER_KEY_CAPS = {
   bodyDoc: 512 * 1024,
   bodyBytes: 32 * 1024 * 1024,
   bodyEvictPerWrite: 20,
-  pushesPerMinute: 10,
+  pushesPerMinute: PUSHES_PER_MINUTE,
   indexRow: 3_072, // with `recap` (1,000) next to the others' most
   indexRows: 800, // every row, tombstones too, archived ones too (API 54)
   // How many of its oldest rows a write past that looks through for an archived one to give way.
@@ -1235,22 +1238,10 @@ function fitProject<T extends Record<string, any>>(p: T): T | undefined {
   return docBytes(out) <= CAP.projectDoc ? (out as T) : undefined;
 }
 
-// A runner key's pushes: at most CAP.pushesPerMinute a minute, so flipping
-// threads to "needs you" can't flood the phone.
 export async function countMessageBytes(ctx: MutationCtx, runnerId: string, delta: number): Promise<void> {
   const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   if (usage) await ctx.db.patch(usage._id, { messageBytes: Math.max(0, (usage.messageBytes ?? 0) + delta) });
   else if (delta > 0) await ctx.db.insert('runnerStorage', { runnerId, bytes: 0, messageBytes: delta });
-}
-
-async function pushAllowed(ctx: MutationCtx, runnerId: string, now: number): Promise<boolean> {
-  const minute = Math.floor(now / 60_000);
-  const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  const pushes = usage?.pushMinute === minute ? (usage.pushes ?? 0) : 0;
-  if (pushes >= CAP.pushesPerMinute) return false;
-  if (usage) await ctx.db.patch(usage._id, { pushMinute: minute, pushes: pushes + 1 });
-  else await ctx.db.insert('runnerStorage', { runnerId, bytes: 0, pushMinute: minute, pushes: 1 });
-  return true;
 }
 
 // Every other runner's sidebar row for a thread, marked gone (watchers drop
@@ -1259,56 +1250,6 @@ export async function buryIndexRows(ctx: MutationCtx, threadId: string, keepRunn
   for (const row of await ctx.db.query('threadIndex').withIndex('by_threadId', (q) => q.eq('threadId', threadId)).collect()) {
     if (row.runnerId !== keepRunnerId && !row.deleted) await ctx.db.patch(row._id, { deleted: true, updatedMs: Date.now() });
   }
-}
-
-// ------------------------------------------------------------ view counts (API 30)
-type View = (typeof views)[number];
-
-// Counts a runner's threads from scratch: its first count, and each prune.
-async function recountViews(ctx: MutationCtx, runnerId: string): Promise<void> {
-  const counts = { hibernating: 0, den: 0, inbox: 0, overflow: 0, total: 0 };
-  for await (const t of ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId))) {
-    counts[t.view]++;
-    counts.total++;
-  }
-  const row = await ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  if (row) await ctx.db.patch(row._id, counts);
-  else await ctx.db.insert('viewCounts', { runnerId, ...counts });
-}
-
-// A runner's counts, counted from scratch the first time (or for a row from
-// before inbox, overflow and total were kept).
-async function viewCountsOf(ctx: MutationCtx, runnerId: string) {
-  let row = await ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  if (!row || row.inbox === undefined || row.overflow === undefined || row.total === undefined) {
-    await recountViews(ctx, runnerId);
-    row = await ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  }
-  return row!;
-}
-
-// A thread written or deleted: called after the write, so a runner with no
-// count yet is counted from what's there now, this write included.
-export async function moveView(ctx: MutationCtx, runnerId: string, from: View | 'overflow' | undefined, to: View | 'overflow' | undefined): Promise<void> {
-  if (from === to) return;
-  const row = await ctx.db.query('viewCounts').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  if (!row || row.inbox === undefined || row.overflow === undefined || row.total === undefined) return recountViews(ctx, runnerId);
-  const next = { hibernating: row.hibernating, den: row.den, inbox: row.inbox, overflow: row.overflow, total: row.total };
-  if (from) next[from] = Math.max(0, next[from] - 1);
-  else next.total++;
-  if (to) next[to]++;
-  else next.total = Math.max(0, next.total - 1);
-  await ctx.db.patch(row._id, next);
-}
-
-// A list (inbox or hibernating) with room again: its most recent
-// overflowed thread comes back to it, without waiting for its next write.
-async function refill(ctx: MutationCtx, runnerId: string, view: View | 'overflow' | undefined): Promise<void> {
-  if (view !== 'inbox' && view !== 'hibernating') return;
-  const back = await ctx.db.query('threads').withIndex('by_runner_want', (q) => q.eq('runnerId', runnerId).eq('wantView', view)).order('desc').first();
-  if (!back || back.view !== 'overflow') return;
-  await ctx.db.patch(back._id, { view, wantView: undefined, updatedMs: Date.now() });
-  await moveView(ctx, runnerId, 'overflow', view);
 }
 
 // ------------------------------------------------------------ project links (API 40)
@@ -1374,12 +1315,6 @@ export const linkProjects = internalMutation({
   },
 });
 
-// A push goes out when a thread starts needing Mike (needsYou goes from
-// false to true), at most one per thread this often, so a status that
-// flaps doesn't ring his phone over and over.
-const PUSH_COOLDOWN_MS = 30_000;
-const CLEAR_WITHIN_MS = 24 * 60 * 60_000;
-
 export const upsertThreads = mutation({
   args: { key: v.string(), threads: v.array(threadDoc) },
   // skipped: a runner key's rows left out for being over a cap (CAP); the
@@ -1388,6 +1323,7 @@ export const upsertThreads = mutation({
   returns: v.object({ skipped: v.array(v.string()), closed: v.optional(v.array(v.string())) }),
   handler: async (ctx, { key, threads }) => {
     const caller = await runnerAuth(ctx, key, 'upsertThreads');
+    const cloud = !caller.owner && (await cloudPlace(ctx))?.runnerId === caller.runnerId;
     threads = clean(threads);
     const closed: string[] = [];
     const now = Date.now();
@@ -1396,11 +1332,12 @@ export const upsertThreads = mutation({
       checkRunnerId(given.runnerId);
       // Every runner's links are held to web pages, the main Mac's too (webLinksOnly).
       const sent = fitWaits(webLinksOnly(given));
-      let t = caller.owner ? sent : fitThread(sent);
-      if (!t) {
+      const fit = caller.owner ? sent : fitThread(sent);
+      if (!fit) {
         skipped.push(given.threadId);
         continue;
       }
+      let t = fit;
       const existing = await threadRow(ctx, t.threadId);
       // A runner key writes only its own threads, and never one that's
       // another runner's: the row says where the phone's commands for it go
@@ -1474,6 +1411,8 @@ export const upsertThreads = mutation({
         if (caller.owner) closed.push(t.threadId);
         continue;
       }
+      // Tidied, and Cloud, its runner, has yet to do it: that stays over what it sends (cloudTidy.ts).
+      if (cloud && existing) t = await overThread(ctx, t);
       // A runner key's views are capped (CAP), the most recent in them: past
       // the cap, the view's oldest row moves out of the list (view
       // "overflow", wantView where it belongs), or this one does if it's
@@ -1484,22 +1423,14 @@ export const upsertThreads = mutation({
       // thousands of rows is never read whole here. A new thread past the
       // runner key's total (CAP.threads) waits: left out and said, so the
       // runner sends it again later; nothing is deleted to make room.
-      let stored: { view: Doc<'threads'>['view']; wantView?: (typeof views)[number] } = { view: t.view };
+      let stored: Room = { view: t.view };
       if (!caller.owner) {
         const vc = await viewCountsOf(ctx, t.runnerId);
         if (!existing && (vc.total ?? 0) >= CAP.threads) {
           skipped.push(t.threadId);
           continue;
         }
-        if ((t.view === 'inbox' || t.view === 'hibernating') && (!existing || existing.view !== t.view) && (vc[t.view] ?? 0) >= CAP.threadsInView) {
-          const oldest = await ctx.db.query('threads').withIndex('by_runner_view', (q) => q.eq('runnerId', t.runnerId).eq('view', t.view)).first();
-          if (!oldest || (oldest.lastActivityMs ?? 0) >= (t.lastActivityMs ?? 0)) stored = { view: 'overflow', wantView: t.view };
-          else {
-            const was = oldest.view;
-            await ctx.db.patch(oldest._id, { view: 'overflow', wantView: t.view, updatedMs: now });
-            await moveView(ctx, oldest.runnerId, was, 'overflow');
-          }
-        }
+        stored = await roomInView(ctx, t, existing);
       }
       // The owner making a thread, or taking one over: any other runner's
       // sidebar row for it goes, a fresh insert's included.
@@ -1530,7 +1461,7 @@ export const upsertThreads = mutation({
       const held = t.needsYou && before?.pushHeldAt && !wantsPush ? { pushHeldAt: before.pushHeldAt } : {};
       const row = { ...t, ...stored, updatedMs: now };
       // What it was, read before the write replaces the row.
-      const was = existing ? { view: existing.view, runnerId: existing.runnerId } : undefined;
+      const was = existing ? { view: existing.view, runnerId: existing.runnerId, snoozedUntil: existing.snoozedUntil, archivedAt: existing.archivedAt } : undefined;
       // Charged to the runner's allowance before the write, so the row's
       // alert is used up only by a clear that's really sent.
       const doPush = wantsPush && (caller.owner || (await pushAllowed(ctx, t.runnerId, now)));
@@ -1549,6 +1480,7 @@ export const upsertThreads = mutation({
       // Most writes are a status flip in the same projects: only a new
       // thread, one taken over, or one whose projects changed reads its links.
       if (!existing || transfer || projectKey(existing) !== projectKey(row)) await linkThread(ctx, t.threadId, row);
+      if (cloud) await noteSleep(ctx, row, transfer ? undefined : was);
       if (doPush) await ctx.scheduler.runAfter(0, internal.push.notify, { threadId: t.threadId });
       if (doClear) await ctx.scheduler.runAfter(0, internal.push.clear, { threadId: t.threadId });
     }
@@ -2020,7 +1952,9 @@ export const heartbeat = mutation({
     ownerKeyRotating: v.optional(v.boolean()),
     pushOff: v.optional(v.boolean()),
     pushFailing: v.optional(v.object({ failure: v.string(), since: v.number(), failed: v.number(), via: v.union(v.literal('apple'), v.literal('relay')) })),
-    cloudIdle: v.optional(v.object({ machineId: v.string(), seconds: v.number() })),
+    // changing (API 199): Cloud hasn't been given all there is to do: it's to be on its next
+    // release first, or what it had in hand as it stopped is being put back (cloudTidy.ts askAgain).
+    cloudIdle: v.optional(v.object({ machineId: v.string(), seconds: v.number(), changing: v.optional(v.boolean()) })),
   }),
   handler: async (ctx, { key, runner }) => {
     const caller = await runnerAuth(ctx, key, 'heartbeat');
@@ -2114,9 +2048,12 @@ export const heartbeat = mutation({
     const grant = await cloudPlace(ctx);
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
     // The authenticated runner can still idle when Fly access expires.
-    const cloudIdle = !caller.owner && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
-      ? { machineId: grant.machineId, seconds: Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300 }
+    const cloudIdle: { machineId: string; seconds: number; changing?: true } | undefined = !caller.owner && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
+      ? { machineId: grant.machineId, seconds: Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300, ...(grant.updating ? { changing: true } : {}) }
       : undefined;
+    if (cloudIdle && existing && existing.startedAt !== runner.startedAt) await askAgain(ctx, Date.now());
+    // Not for ever, if that broke: Cloud stays up until it's told.
+    if (cloudIdle && ((await ctx.db.query('cloudHosts').first())?.askingAgain ?? 0) > Date.now() - 10 * 60_000) cloudIdle.changing = true;
     if (grant && cloudIdle && grant.expiresAt > row.lastSeenAt) {
       const identity = { machineId: grant.machineId, keyId: grant.keyId };
       const boot = !existing?.lastSeenAt || existing.startedAt !== runner.startedAt;
@@ -2172,6 +2109,7 @@ export const heartbeat = mutation({
         await ctx.scheduler.runAfter(0, internal.shareRekey.rekeyShareImages, { cursor: started?.cursor ?? null });
       }
     }
+    if (grant) await adoptOnce(ctx);
     // 8 Nov 2026: a runner key's message bytes counted again, once
     // (recountMessageBytes). Marked before it runs, like linkProjects.
     if (!caller.owner) {
@@ -4127,6 +4065,7 @@ export async function cleanUntaken(ctx: MutationCtx, c: Doc<'commands'>, note: s
   await ctx.db.patch('commands', c._id, { args: finishedArgs(c.args), note });
   await endCommandFiles(ctx, c._id);
   for (const storageId of new Set(commandStorageIds(c.args))) await deleteIfUnused(ctx, storageId);
+  await tidyingFinished(ctx, c, false);
 }
 
 export async function canWake(ctx: QueryCtx, grant: CloudPlace): Promise<boolean> {
@@ -4223,6 +4162,8 @@ export const takeCommand = mutation({
         return false;
       }
     }
+    // Asked again as the list with the earlier one reaches it.
+    if (await tidyingFirst(ctx, c)) throw new ConvexError({ kind: 'retryLater', message: 'The thread has something asked before this still to do.' });
     return (await command.send(ctx, commandId, { type: 'TAKE', ...(attempt !== undefined ? { attempt } : {}) })).status === 'done';
   },
 });
@@ -4262,6 +4203,20 @@ export const dropSenderCommands = internalMutation({
       await failUntaken(ctx, c, 'SENDER_GONE', gone);
     }
     if (more) await ctx.scheduler.runAfter(0, internal.sync.dropSenderCommands, { tokenId });
+    return null;
+  },
+});
+
+// The same for a Cloud thread's tidying, as soon as anything new comes for that thread (cloudTidy.ts letGone).
+export const endGone = internalMutation({
+  args: { commandIds: v.array(v.id('commands')) },
+  returns: v.null(),
+  handler: async (ctx, { commandIds }) => {
+    for (const id of commandIds) {
+      const c = await ctx.db.get('commands', id);
+      const gone = c?.state === 'pending' ? await senderGone(ctx, c) : undefined;
+      if (c && gone) await failUntaken(ctx, c, 'SENDER_GONE', gone);
+    }
     return null;
   },
 });
@@ -4325,9 +4280,12 @@ const NOTE_MAX = 4_000;
 export const finishCommand = mutation({
   // result (API 44): a `call`'s answer as JSON text, kept only for one
   // (relay.ts), at most RESULT_MAX_BYTES. Text, so its size is what's stored.
-  args: { key: v.string(), commandId: v.id('commands'), ok: v.boolean(), note: v.optional(v.string()), resultThreadId: v.optional(v.string()), result: v.optional(v.string()) },
+  // rowsSent (API 199): Cloud's, for an `update`: whether the thread's rows as it
+  // left them went before this, and no older one can come after (cloudTidy.ts).
+  // False: one was left out.
+  args: { key: v.string(), commandId: v.id('commands'), ok: v.boolean(), note: v.optional(v.string()), resultThreadId: v.optional(v.string()), result: v.optional(v.string()), rowsSent: v.optional(v.boolean()) },
   returns: v.null(),
-  handler: async (ctx, { key, commandId, ok, note, resultThreadId, result }) => {
+  handler: async (ctx, { key, commandId, ok, note, resultThreadId, result, rowsSent }) => {
     const caller = await runnerAuth(ctx, key, 'finishCommand');
     const c = await ctx.db.get(commandId);
     if (!c) return null;
@@ -4335,8 +4293,10 @@ export const finishCommand = mutation({
     // Only a taken command finishes, or one whose lease ran out, which its
     // runner's answer still settles: the machine refuses the rest. One
     // already done or failed (finished before, cancelled, expired) stays as
-    // it ended, and null is all a runner ever got back.
-    if (c.commandState.kind !== 'taken' && c.commandState.kind !== 'lapsed') return null;
+    // it ended, and null is all a runner ever got back. Tidying waiting to be
+    // taken again (commandMachine.ts, `again`) is settled by the take before.
+    const hadIt = c.commandState.kind === 'pending' && c.takenAt !== undefined;
+    if (c.commandState.kind !== 'taken' && c.commandState.kind !== 'lapsed' && !hadIt) return null;
     // A call's answer, a slashCommands list (API 62), a design review (API 86)
     // a saved view read in words (API 159), PRs' states (API 175) or the
     // librarian's answer about a task (API 177).
@@ -4369,6 +4329,7 @@ export const finishCommand = mutation({
     // A lapsed command's own note ("never said how it went") goes with the lapse.
     if ((await command.send(ctx, commandId, { type: 'FINISH', ok })).status !== 'done') return null;
     await ctx.db.patch(commandId, { note: said, ...(made ? { resultThreadId: made } : {}), ...(kept !== undefined ? { result: kept } : {}) });
+    await tidyingFinished(ctx, c, ok, rowsSent);
     // Its words, and a secret's sealed answer (docs/protocol/threads.md, "Secrets"), have
     // done their job: see finishedArgs.
     await ctx.db.patch(commandId, { args: finishedArgs(c.args) });
@@ -4429,6 +4390,7 @@ export const commandEnded = internalMutation({
     const c = await ctx.db.get(commandId);
     if (!c) return null;
     if (why === 'lapsed' && c.commandState.kind !== 'lapsed') return null;
+    await tidyingFinished(ctx, c, false);
     const note = why === 'lapsed' ? LAPSED_NOTE : c.takenAt !== undefined ? 'Its runner never finished it.' : 'No runner took it in time.';
     await ctx.db.patch(commandId, { args: why === 'lapsed' ? lapsedArgs(c.args) : finishedArgs(c.args), note });
     await endCommandFiles(ctx, commandId);
@@ -4942,8 +4904,9 @@ export const pruneFiles = machines.internalMutation({
     // Waiting for weeks: its runner is gone, or never came back. Its timer
     // does this; the sweep is for rows from before the machine had timers.
     // Its words and photos go with it (commandEnded, scheduled by the machine).
-    // A taken one has lapsed long before (lapseCommands).
-    for await (const c of ctx.db.query('commands').withIndex('by_state_created', (q) => q.eq('state', 'pending').lt('createdAt', now - COMMAND_KEEP_MS))) {
+    // A taken one has lapsed long before (lapseCommands). Tidying a Cloud
+    // thread (`kept`) waits however long Cloud sleeps, and goes with it (cloudTidy.ts).
+    for await (const c of ctx.db.query('commands').withIndex('by_state_created', (q) => q.eq('state', 'pending').eq('kept', undefined).lt('createdAt', now - COMMAND_KEEP_MS))) {
       if (full()) break;
       charge(c, commandStorageIds(c.args).length);
       await command.send(machineCtx, c._id, { type: 'EXPIRE' });
@@ -5091,9 +5054,10 @@ const indexDoc = v.object({
 
 // Rows made or changed, and threads gone. With `keep`, every row of the
 // runner whose thread isn't in it goes too (the first write after start).
+// `skipped`: rows too big even when cut, which weren't written.
 export const setThreadIndex = mutation({
   args: { key: v.string(), runnerId: v.string(), rows: v.array(indexDoc), removed: v.array(v.string()), keep: v.optional(v.array(v.string())) },
-  returns: v.null(),
+  returns: v.union(v.null(), v.object({ skipped: v.array(v.string()) })),
   handler: async (ctx, { key, runnerId, rows, removed, keep }) => {
     if (rows.length > INDEX_ROWS_PER_CALL || !rows.every((r) => isThreadId(r.threadId)) || new Set(rows.map((r) => r.threadId)).size !== rows.length) throw new ConvexError({ kind: 'badArgs', message: `Send at most ${INDEX_ROWS_PER_CALL} distinct index rows at a time` });
     removed = threadIdsForCall(removed, THREAD_REMOVALS_PER_CALL);
@@ -5101,6 +5065,7 @@ export const setThreadIndex = mutation({
     const caller = await runnerAuth(ctx, key, 'setThreadIndex');
     rows = clean(rows);
     await actAs(ctx, caller, runnerId);
+    const cloud = !caller.owner && (await cloudPlace(ctx))?.runnerId === runnerId;
     // One runner's writes come one at a time, so its rows' updatedMs only
     // go up, which is what threadIndexSince relies on.
     const updatedMs = Date.now();
@@ -5110,9 +5075,14 @@ export const setThreadIndex = mutation({
     // listed too (API 54), so the main Mac's Archived list can reopen them;
     // rows too big even when cut are left out.
     let count = caller.owner ? 0 : (await ctx.db.query('threadIndex').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).take(CAP.indexRows + 1)).length;
+    const skipped: string[] = [];
     for (const given of rows) {
-      const row = caller.owner ? given : fitIndexRow(given);
-      if (!row) continue;
+      const fit = caller.owner ? given : fitIndexRow(given);
+      if (!fit) {
+        skipped.push(given.threadId);
+        continue;
+      }
+      let row = fit;
       const existing = await ctx.db
         .query('threadIndex')
         .withIndex('by_runner_thread', (q) => q.eq('runnerId', runnerId).eq('threadId', row.threadId))
@@ -5125,6 +5095,7 @@ export const setThreadIndex = mutation({
         if (existing && !existing.deleted) await ctx.db.patch(existing._id, { deleted: true, updatedMs });
         continue;
       }
+      if (cloud) row = await overIndex(ctx, runnerId, row);
       if (existing) await ctx.db.replace(existing._id, { ...row, runnerId, updatedMs });
       else {
         if (!caller.owner && count >= CAP.indexRows) {
@@ -5163,7 +5134,7 @@ export const setThreadIndex = mutation({
         if (!kept.has(row.threadId)) await bury(row);
       }
     }
-    return null;
+    return skipped.length ? { skipped } : null;
   },
 });
 
@@ -5733,7 +5704,7 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
     if (rows() === 0) await dropThread(ctx, t.threadId, t);
     return false;
   }
-  for (const table of ['threadIndex', 'runnerRequests', 'schedules', 'projects', 'projectHeads', 'projectNotes', 'accounts', 'runnerLogins', 'taskWorkspaces'] as const) {
+  for (const table of ['threadIndex', 'cloudTidies', 'runnerRequests', 'schedules', 'projects', 'projectHeads', 'projectNotes', 'accounts', 'runnerLogins', 'taskWorkspaces'] as const) {
     if (spent()) return false;
     for await (const r of ctx.db.query(table).withIndex('by_runnerId', (q: any) => q.eq('runnerId', runnerId)) as AsyncIterable<Doc<typeof table>>) {
       read(r);

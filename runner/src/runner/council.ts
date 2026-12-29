@@ -536,7 +536,7 @@ export const councilPart = {
     if (this.holdWaits || this.councilRestarting(st) || rt.turn || rec.queue.length || rt.editing || rt.holds?.size || movingFreezes(rt.moving) || this.councilRuns.get(rec.id)?.starting) return;
     if (!(this.clock.now() - Date.parse(rec.councilNext.askedAt) <= COUNCIL_QUEUE_MS)) {
       this.dropQueuedCouncil(st, "it waited over an hour for the runner, so it wasn't started. Ask again if you still want it");
-      rec.forceUnread = true;
+      this.markUnread(rec);
       this.markDirty(st);
       return;
     }
@@ -638,7 +638,7 @@ export const councilPart = {
       this.sendTo(st, notStartedNotice(), [], { origin: 'runner', queue: true, wakeReason: COUNCIL_NOT_STARTED_REASON, ceiling: ceilingMode(this.authorityNow(rec.id).mode) });
     } else {
       if (rt.turn) rt.turn.localCard = { needs: 'you', asks: [{ action: `The council you asked for didn't start: ${why}` }] };
-      rec.forceUnread = true;
+      this.markUnread(rec);
     }
     this.markDirty(st);
   },
@@ -1661,7 +1661,7 @@ export const councilPart = {
       // The user's to act on: the card under the answer, in Needs you.
       if (!wake) {
         turn.localCard = councilCard(c, tellAgent);
-        rec.forceUnread = true;
+        this.markUnread(rec);
       }
       // This turn is as long as the council was: its length is what an
       // app's "Worked for 9m" over the answer adds up (completeTurn

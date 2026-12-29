@@ -205,6 +205,9 @@ export const threadFields = {
   // Back from hibernating by itself and not opened yet: the row says
   // "Woke up" (docs/protocol.md, ThreadSummary.woke).
   woke: v.optional(v.object({ at: v.string(), since: v.optional(v.string()) })),
+  // Cloud's, since API 199: when something besides a turn (a note, a wake) last
+  // marked it unread, so what was seen before that isn't taken for seen (cloudTidy.ts fold).
+  newsAt: v.optional(v.string()),
   // Who started it, when that wasn't Mike: the row's byline
   // (docs/protocol/threads.md, "Who started a thread"). Since API 22.
   startedBy: v.optional(v.object({ kind: v.string(), label: v.string(), icon: v.optional(v.string()), why: v.optional(v.string()) })),
@@ -409,6 +412,35 @@ export const threadFields = {
   ),
 };
 
+// What tidying a Cloud thread while Cloud sleeps can change on its rows (cloudTidy.ts).
+export const tidiedFields = v.object({
+  title: threadFields.title,
+  archivedAt: threadFields.archivedAt,
+  starredAt: threadFields.starredAt,
+  snoozedUntil: threadFields.snoozedUntil,
+  snoozedUntilRestart: threadFields.snoozedUntilRestart,
+  wakeNote: threadFields.wakeNote,
+  wakeWhen: threadFields.wakeWhen,
+  woke: threadFields.woke,
+  unread: threadFields.unread,
+  needsYou: threadFields.needsYou,
+  waitState: threadFields.waitState,
+  lastActivityAt: threadFields.lastActivityAt,
+  newsAt: threadFields.newsAt,
+});
+// One change over what Cloud last sent. `commandId`: the update it's waiting
+// to do. `doneAt`: a Cloud
+// from before API 199 has done it, and may not have sent its rows yet.
+export const tidyChange = v.object({
+  op: v.union(v.literal('archive'), v.literal('unarchive'), v.literal('snooze'), v.literal('wake'), v.literal('star'), v.literal('title'), v.literal('seen')),
+  at: v.number(),
+  commandId: v.optional(v.id('commands')),
+  until: v.optional(v.string()),
+  on: v.optional(v.boolean()),
+  title: v.optional(v.string()),
+  doneAt: v.optional(v.number()),
+});
+
 // Which list a thread is in on the phone, worked out by the runner so the
 // phone and the Mac app agree: "inbox", "hibernating" (snoozed) or "den"
 // (archived). A starred thread that's snoozed stays in "inbox", as Starred
@@ -547,6 +579,12 @@ export const appSchema = defineSchema({
     // Mac runs, when an update was last begun, and one that never came up.
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- kept across states, and rows from before API 196 have none
     release: v.optional(v.object({ wanted: v.optional(v.string()), triedAt: v.optional(v.number()), failed: v.optional(v.string()) })),
+    // Starting it for hibernations that ran out: when it last was, a few times (cloudRunner.ts due).
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- kept across states, and rows from before API 199 have none
+    dueStarts: v.optional(v.array(v.number())),
+    // It has started again, and what it had in hand is being put back in its queue (cloudTidy.ts askAgain): since when.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- as above, and none once that's done
+    askingAgain: v.optional(v.number()),
     // The app's Fly key and the machine's boot token, under BOX_SEAL_KEY
     // (cloudHost.ts). Empty once there's nothing on Fly to reach.
     sealed: v.string(),
@@ -561,6 +599,19 @@ export const appSchema = defineSchema({
     hostState: hostStateV,
     hostStateTimers: machineTimers,
   }).index('by_bootTokenHash', ['bootTokenHash']),
+  // A Cloud thread tidied while Cloud sleeps (cloudTidy.ts): the changes its
+  // rows show over what Cloud last sent for it, which is kept here (`thread`
+  // for its threads row, `index` for its sidebar row). One row a thread, gone
+  // once Cloud has done them all.
+  cloudTidies: defineTable({
+    threadId: v.string(),
+    runnerId: v.string(),
+    changes: v.array(tidyChange),
+    thread: tidiedFields,
+    index: v.optional(tidiedFields),
+  })
+    .index('by_threadId', ['threadId'])
+    .index('by_runnerId', ['runnerId']),
   cloudIntervals: defineTable({
     machineId: v.string(),
     from: v.number(),
@@ -1314,6 +1365,9 @@ export const appSchema = defineSchema({
     // the deploy that runs it (stepping.ts).
     commandState: requiredUnlessStepping('commandState', commandStateV),
     commandStateTimers: requiredUnlessStepping('commandState', machineTimers),
+    // Tidying the thread's rows already show, though Cloud, maybe asleep, has yet to do it (cloudTidy.ts).
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- app data: it can come in pending and stays, and most commands have none
+    kept: v.optional(v.boolean()),
     note: v.optional(v.string()),
     createdAt: v.number(),
     takenAt: v.optional(v.number()),
@@ -1341,8 +1395,8 @@ export const appSchema = defineSchema({
     .index('by_issuer_state', ['issuerTokenId', 'state'])
     // pruneOld: finished ones by when they finished.
     .index('by_state_done', ['state', 'doneAt'])
-    // pruneOld: ones no runner took in COMMAND_KEEP_MS, by when they were made.
-    .index('by_state_created', ['state', 'createdAt'])
+    // pruneFiles: ones no runner took in COMMAND_KEEP_MS, by when they were made. `kept` ones wait longer.
+    .index('by_state_created', ['state', 'kept', 'createdAt'])
     // lapseCommands: taken ones whose lease has run out, by when they were taken.
     .index('by_state_taken', ['state', 'takenAt'])
     // The Machines page's counts and lists of commands in a state (viewer.ts).

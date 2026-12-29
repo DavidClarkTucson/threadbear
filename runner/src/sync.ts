@@ -20,6 +20,7 @@ import { wellFormedJson } from './well-formed-json.ts';
 import { moveInfoFrom, type MoveInfo, type MovePreview, type MoveRow, type MovesBackend } from './moves.ts';
 import { START_CARD } from './cross-runner.ts';
 import { asPushFailing, pushFailingText, type PushFailing } from './push-failing.ts';
+import { inWords } from './in-words.ts';
 import { wakeNote } from './wake-note.ts';
 import type { PoolBackend } from './shared-pools.ts';
 import type { DoneTasks } from './project-tasks-store.ts';
@@ -88,8 +89,10 @@ export const SYNC_COALESCE_MS = 2000;
 export const HEARTBEAT_MS = 60_000;
 // How soon a command for a thread between two runners is looked at again.
 export const ARRIVING_RETRY_MS = 5_000;
-// How many heartbeats a finishCommand that failed is tried again with.
+// How many times a finishCommand that failed is tried again, with each heartbeat.
 const FINISH_TRIES = 60;
+// How soon a Cloud's `update` is (runTaken): twice as long each time, up to the second.
+const KEPT_RETRY_MS = [2_000, 60_000] as const;
 // How often other runners' usage readings are read (followSharedUsage).
 export const SHARED_USAGE_POLL_MS = 5 * 60_000;
 // Threads per upsert mutation, and messages per append.
@@ -300,7 +303,10 @@ const SPEND_LIMIT_API_VERSION = 139;
 // (CLOUD_RELEASE_API_VERSION).
 // API 197: a cloud.prepare says which thread it's for (always sent).
 // API 198: Codex's sign-in on the cloud runner (CLOUD_CODEX_API_VERSION).
-export const BACKEND_API_VERSION = 198;
+// API 199: tidying a Cloud thread shows before Cloud has done it (TIDY_API_VERSION).
+export const BACKEND_API_VERSION = 199;
+// sync:finishCommand takes `rowsSent`, and a thread's row `newsAt` (convex/cloudTidy.ts).
+export const TIDY_API_VERSION = 199;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide
 // later for one question; before it the phone isn't told it may offer them.
@@ -974,6 +980,7 @@ export type ThreadDoc = {
   snoozedUntilRestart?: boolean;
   wakeNote?: string;
   woke?: { at: string; since?: string };
+  newsAt?: string; // Cloud's (Runner.markUnread)
   startedBy?: { kind: string; label: string; icon?: string; why?: string };
   asked?: string;
   keywords?: string;
@@ -1134,6 +1141,10 @@ type Host = {
   buttons?: (threadId: string) => ReplyButton[];
   // Whether its folder is private: then its row doesn't say whom it waits for.
   threadIsPrivate?: (threadId: string) => boolean;
+  // Whether its record is on disk as it is now, saved first if it wasn't.
+  savedNow?: (threadId: string) => boolean;
+  // When something besides a turn last marked it unread.
+  newsAt?: (threadId: string) => string | undefined;
 };
 
 // What the phone's commands are applied through: the runner's own
@@ -1171,8 +1182,8 @@ export type CommandHost = {
   hibernateWhen?(p: { threadId: string; said: string }): unknown;
   // "Not it, keep waiting" (threads.keepWaiting): a `keepWaiting` update from another Mac (API 173).
   keepWaiting?(threadId: string, id: string): unknown;
-  // Seen up to the last event it has.
-  markSeen(threadId: string): unknown;
+  // Seen up to the last event it has, or had `by` then.
+  markSeen(threadId: string, by?: number): unknown;
   create(p: { text: string; images?: ImageRef[]; videos?: PhoneVideoInput[]; cwd?: string; accountId?: string; poolId?: string; provider?: Provider; model?: string; effort?: EffortLevel; permissionMode?: PermissionMode; origin?: 'phone'; fromThread?: true; startedBy?: ThreadStartedBy; detached?: boolean; outside?: string; id?: string; fromMac?: FromMac }): { thread: ThreadSummary } | Promise<{ thread: ThreadSummary }>;
   // The Done card's "Start it in a new thread" (threads.carryOn): a `create` with `carryOn` (API 166).
   startFollowUp?(p: { threadId: string; index: number; text: string; origin?: 'phone' }): Promise<{ thread: ThreadSummary }>;
@@ -1782,6 +1793,7 @@ export const THREAD_DOC_SHAPE = {
   snoozedUntilRestart: 1,
   wakeNote: 1,
   woke: { at: 1, since: 1 },
+  newsAt: 1,
   startedBy: { kind: 1, label: 1, icon: 1, why: 1 },
   asked: 1,
   keywords: 1,
@@ -1881,6 +1893,7 @@ function threadSchemaFor(v: number, archived: boolean): { sid: string; shape: Fi
   if (v < ASKED_API_VERSION) delete out.asked;
   if (v < KEYWORDS_API_VERSION) delete out.keywords;
   if (v < WAKE_NOTE_API_VERSION) delete out.wakeNote;
+  if (v < TIDY_API_VERSION) delete out.newsAt;
   if (v < WAIT_STATE_API_VERSION) delete out.waitState;
   if (v < TURN_START_API_VERSION) delete out.turnStartedAt;
   if (v < NEXT_PICK_API_VERSION) {
@@ -2022,7 +2035,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   const asks = d.asks !== undefined || d.asksSeq !== undefined || d.next !== undefined;
   const sections = d.needs !== undefined || d.pendingReviews !== undefined || d.waitingForRoom !== undefined;
   const mobilePicker = d.poolId !== undefined || d.modelInUse !== undefined || d.effort !== undefined || d.effortInUse !== undefined;
-  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_PICTURES_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_POSE_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
+  if ((v >= MOBILE_PICKER_API_VERSION || !mobilePicker) && (v >= NEXT_PICK_API_VERSION || (!d.nextPick && d.nextSuggested === undefined)) && (v >= SHARE_PICTURES_API_VERSION || !d.share) && (v >= WOKE_API_VERSION || !d.woke) && (v >= ASKS_API_VERSION || !asks) && (v >= OPTION_NOTES_API_VERSION || !d.asks?.some((a) => a.optionNotes)) && (v >= ASK_RULE_API_VERSION || !d.asks?.some((a) => a.rule)) && (v >= LOOSE_ENDS_API_VERSION || !d.looseEnds) && (v >= DONE_TASKS_API_VERSION || !d.doneTasks) && (v >= RELAY_CARDS_API_VERSION || (!d.review && !d.cardTurn)) && (v >= SECTIONS_API_VERSION || !sections) && (v >= STARTED_BY_API_VERSION || !d.startedBy) && (v >= STARS_API_VERSION || !d.starredAt) && (v >= LINKS_API_VERSION || !d.links) && (v >= ASKED_API_VERSION || !d.asked) && (v >= KEYWORDS_API_VERSION || !d.keywords) && (v >= WAKE_NOTE_API_VERSION || !d.wakeNote) && (v >= TIDY_API_VERSION || !d.newsAt) && (v >= NETWORK_WAIT_API_VERSION || !d.waitingForNetwork) && (v >= COUNCIL_POSE_API_VERSION || !d.council) && (v >= KEEP_WAITING_API_VERSION || (!d.keepWaiting && !d.wakeWhen)) && (v >= WAIT_STATE_API_VERSION || !d.waitState) && (v >= TURN_START_API_VERSION || !d.turnStartedAt) && (v >= SECRETS_API_VERSION || d.pendingApproval?.kind !== 'secret') && (v >= RELAY_API_VERSION || d.pendingApproval?.seq === undefined) && (v >= PLAN_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.planSeq === undefined) && (v >= APPROVAL_REASON_API_VERSION || d.pendingApproval?.kind !== 'approval' || d.pendingApproval.reason === undefined)) return d;
   const out = { ...d };
   if (v < MOBILE_PICKER_API_VERSION) {
     delete out.poolId;
@@ -2063,6 +2076,7 @@ export function forBackend(d: ThreadDoc, v: number, now: number): ThreadDoc {
   if (v < ASKED_API_VERSION) delete out.asked;
   if (v < KEYWORDS_API_VERSION) delete out.keywords;
   if (v < WAKE_NOTE_API_VERSION) delete out.wakeNote;
+  if (v < TIDY_API_VERSION) delete out.newsAt;
   if (v < TURN_START_API_VERSION) delete out.turnStartedAt;
   if (v < WAIT_STATE_API_VERSION && out.waitState) {
     delete out.waitState;
@@ -2433,6 +2447,7 @@ export class ConvexSync {
   private cacheTimer?: TimerHandle;
   private cacheChanged = false;
   private backendHeard = false;
+  private queueRead = false; // what waited for Cloud as it started has been read
   private startupHeartbeatRetryMs = 1000;
   private settling = false;
   private settleTimer?: TimerHandle;
@@ -2804,6 +2819,24 @@ export class ConvexSync {
   cloudQuiet(): { generation: number; delay: number } | null {
     if (!this.running || !this.cloudIdleMs || this.commandsState !== 'on' || this.intake.size || this.applying.size) return null;
     return { generation: this.commandGeneration, delay: this.cloudIdleMs };
+  }
+
+  /** Whether everything that was waiting for Cloud as it started is done. */
+  caughtUp(): boolean {
+    return this.queueRead && !this.intake.size && !this.applying.size;
+  }
+
+  // Read once the backend says Cloud is on the release it's to be on: until
+  // then its subscription is given an empty list (convex/sync.ts pendingCommands).
+  private async readQueue(): Promise<void> {
+    try {
+      const waiting = await this.post('query', 'sync:pendingCommands', { key: this.deps.key, runnerId: this.runnerId });
+      if (!this.running || !Array.isArray(waiting)) return;
+      void this.takeCommands(waiting as Command[]);
+      this.queueRead = true;
+    } catch (e) {
+      this.deps.log.debug('could not read what was waiting for Cloud yet', { error: String(e) });
+    }
   }
 
   async prepareCloudSleep(): Promise<boolean> {
@@ -4738,6 +4771,8 @@ export class ConvexSync {
       );
     let doc = build(archivedCached ? undefined : this.earliestSeq(t));
     if (doc.wakeWhen && this.deps.runner.threadIsPrivate?.(t.id)) delete doc.wakeWhen;
+    const newsAt = this.deps.cloudMachineId ? this.deps.runner.newsAt?.(t.id) : undefined;
+    if (newsAt) doc.newsAt = newsAt;
     if (doc.doneTasks) this.withDoneTasks.add(t.id);
     else this.withDoneTasks.delete(t.id);
     // Against the row as this backend took it: `sent` holds that, without
@@ -5133,16 +5168,23 @@ export class ConvexSync {
   // finishes: the phone opens the thread as soon as it has the id, and a
   // row still waiting for the next flush (SYNC_COALESCE_MS) reads to it as
   // a deleted thread. If this write fails, the next flush tries again.
-  private async writeRowNow(threadId: string): Promise<void> {
+  // 'refused': the backend left it out, or it's another runner's now.
+  private async writeRowNow(threadId: string): Promise<'sent' | 'refused' | 'failed'> {
     const me = Symbol('writeRowNow');
     let failed = false;
+    let refused = false;
     let row: ThreadDoc | undefined;
     const done = await this.rowTurn();
     try {
-      if (this.deps.movedAway?.(threadId)) return;
+      if (this.deps.movedAway?.(threadId)) return 'refused';
       this.mark(this.getThread(threadId), true);
+      const held = this.held.get(threadId);
+      if (held) {
+        this.held.delete(threadId);
+        this.dirty.set(threadId, held.doc);
+      }
       const doc = this.dirty.get(threadId);
-      if (!doc) return;
+      if (!doc) return 'sent';
       const v = this.backendApiVersion ?? 0;
       row = forBackend(doc, v, this.deps.clock.now());
       // As a flush's batch is: a change while it's on its way is weighed
@@ -5159,7 +5201,7 @@ export class ConvexSync {
         this.sent.delete(threadId);
         this.lastWrite.delete(threadId);
         this.noteSent();
-        return;
+        return 'refused';
       }
       this.recordSent(row, v);
       if (this.dirty.get(threadId) === doc) this.dirty.delete(threadId);
@@ -5173,6 +5215,7 @@ export class ConvexSync {
       this.lastWrite.delete(threadId);
       this.linkUnsure(threadId, row);
       failed = true;
+      refused = refusedForGood(e);
       this.deps.log.debug('new thread row not written yet', { threadId, error: String(e) });
     } finally {
       this.doneWriting(threadId, me);
@@ -5190,6 +5233,24 @@ export class ConvexSync {
       }
       this.scheduleFlush();
     }
+    return refused ? 'refused' : failed ? 'failed' : 'sent';
+  }
+
+  // Both of a thread's rows as it is now, for a Cloud that's done an `update`:
+  // each writer has one write going at a time, so nothing older lands after. On
+  // disk first: stopped before that, Cloud wouldn't have done it.
+  // False: the backend won't have one of them, or the thread has gone.
+  private async sendRows(threadId: string): Promise<boolean> {
+    try {
+      this.getThread(threadId);
+    } catch {
+      return false;
+    }
+    if (this.deps.runner.savedNow?.(threadId) === false) throw new Error("the thread isn't saved yet");
+    const went = await this.writeRowNow(threadId);
+    if (went === 'failed') throw new Error("the thread's row didn't go up");
+    const listed = await this.index?.writeNow(() => this.getThread(threadId));
+    return went === 'sent' && listed !== false;
   }
 
   private doneWriting(threadId: string, by: symbol): void {
@@ -6408,7 +6469,9 @@ export class ConvexSync {
       (r) => {
         if (!this.backendHeard && this.startupHeartbeatRetryMs > 1000) this.deps.log.info('convex startup heartbeat recovered');
         this.sawBackend(r);
-        this.cloudIdleMs = cloudDelay(this.deps.cloudMachineId, (r as { cloudIdle?: unknown } | null)?.cloudIdle);
+        const cloudIdle = (r as { cloudIdle?: { changing?: unknown } } | null)?.cloudIdle;
+        this.cloudIdleMs = cloudDelay(this.deps.cloudMachineId, cloudIdle);
+        if (this.cloudIdleMs && !cloudIdle?.changing && !this.queueRead) void this.readQueue();
         // A start whose first flush went before a heartbeat said the
         // backend can list the shared rows checks them now.
         if (this.sharesCheckDue()) this.scheduleFlush();
@@ -7014,8 +7077,18 @@ export class ConvexSync {
     // that can't be written now goes with the next flush, and the
     // command is finished either way.
     if (resultThreadId) await this.writeRowNow(resultThreadId).catch((e) => this.deps.log.debug('could not write the row of a command thread yet', { threadId: resultThreadId, error: String(e) }));
-    const args = { key: this.deps.key, commandId: c.commandId, ok, ...(note ? { note } : {}), ...(resultThreadId ? { resultThreadId } : {}), ...(result !== undefined ? { result: JSON.stringify(result) } : {}) };
+    // The backend shows an update over Cloud's rows until it hears they have it.
+    const rowsOf = ok && c.kind === 'update' && this.deps.cloudMachineId && (this.backendApiVersion ?? 0) >= TIDY_API_VERSION ? c.threadId : undefined;
+    const args = { key: this.deps.key, commandId: c.commandId, ok, ...(rowsOf ? { rowsOf } : {}), ...(note ? { note } : {}), ...(resultThreadId ? { resultThreadId } : {}), ...(result !== undefined ? { result: JSON.stringify(result) } : {}) };
     await this.finishCommand(c.commandId, args);
+    if (!rowsOf) return;
+    // The backend hands out nothing else for the thread until it hears of this
+    // (convex/cloudTidy.ts tidyingFirst), so what's next in its line waits here.
+    for (let wait: number = KEPT_RETRY_MS[0]; this.running && this.intake.hasUnfinished(c.commandId); wait = Math.min(wait * 2, KEPT_RETRY_MS[1])) {
+      await new Promise<void>((done) => this.deps.clock.setTimeout(done, wait));
+      if (this.running) await this.finishCommand(c.commandId, args, { retry: true });
+    }
+    this.retryTakes();
   }
 
   // A thread's commands run one after another, in the order they were
@@ -7034,13 +7107,15 @@ export class ConvexSync {
   }
 
   // One finish of a command at a time: a retry (a heartbeat's, or flushAll's) waits for one already going, and doesn't send again if it
-  // went. `retry`: sent only while it's still waiting to go.
+  // went. `retry`: sent only while it's still waiting to go. `args.rowsOf`: the thread whose rows go first.
   private finishCommand(commandId: string, args: Record<string, unknown>, opts: { retry?: boolean } = {}): Promise<void> {
     return this.intake.runFinish(
       commandId,
       args,
       async () => {
-        await this.post('mutation', 'sync:finishCommand', args);
+        const { rowsOf, ...said } = args;
+        const rowsSent = typeof rowsOf === 'string' ? { rowsSent: await this.sendRows(rowsOf) } : {};
+        await this.post('mutation', 'sync:finishCommand', { ...said, ...rowsSent });
       },
       {
         retry: opts.retry,
@@ -7304,10 +7379,11 @@ export class ConvexSync {
           return { result: { permissionMode: isPermissionMode(now) ? now : a.permissionMode } };
         }
         if (a.snooze && typeof a.snooze === 'object') {
-          const s = a.snooze as { until?: string; untilRestart?: boolean; said?: string };
-          if (typeof s.said === 'string') {
+          const s = a.snooze as { until?: string; untilRestart?: boolean };
+          const said = inWords(s);
+          if (said) {
             if (!host.hibernateWhen) throw new Error("This runner can't hibernate a thread in words from another Mac.");
-            await host.hibernateWhen({ threadId: id, said: s.said });
+            await host.hibernateWhen({ threadId: id, said });
           } else await host.update({ threadId: id, snoozedUntil: s.untilRestart ? 'restart' : s.until ?? null, ...(a.by === 'agent' ? { byAgent: true } : {}) });
         } else if (typeof a.keepWaiting === 'string') {
           if (!host.keepWaiting) throw new Error("This runner can't put a thread back to waiting from another Mac.");
@@ -7339,9 +7415,12 @@ export class ConvexSync {
         // website or a phone (backend API 156) rides along as the Mac's does.
         else if (a.unarchive) {
           const wrong = a.verdict === 'shouldHaveShown' ? { verdict: 'shouldHaveShown' as const } : {};
+          // It hibernated too, and that ran out while Cloud slept: over in the
+          // archive, with nothing said, before it was brought back (convex/cloudTidy.ts fold).
+          if (this.deps.cloudMachineId && Date.parse(this.getThread(id).snoozedUntil ?? '') <= c.createdAt) await host.update({ threadId: id, snoozedUntil: null });
           await host.update({ threadId: id, archived: false, ...wrong, ...(a.by === 'agent' ? { byAgent: true } : {}), ...noteWhy(a.why) });
         }
-        else if (a.markSeen) await host.markSeen(id);
+        else if (a.markSeen) await (this.deps.cloudMachineId ? host.markSeen(id, c.createdAt) : host.markSeen(id));
         else if (typeof a.star === 'boolean') await host.update({ threadId: id, starred: a.star });
         else if (typeof a.title === 'string') await host.update({ threadId: id, title: a.title });
         else if (typeof a.accountId === 'string' || a.poolId !== undefined || a.model !== undefined || a.effort !== undefined) {

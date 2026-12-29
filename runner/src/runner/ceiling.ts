@@ -211,7 +211,7 @@ export const ceilingPart = {
       this.wake(st, { why, alone: true });
       this.armSnoozeTimer();
     } else {
-      st.rec.forceUnread = true;
+      this.markUnread(st.rec);
       st.rec.updatedAt = this.isoNow();
       this.markDirty(st);
     }

@@ -1027,4 +1027,14 @@
 //    it's about. Either sign-in's answer is cleared from its command after two
 //    minutes, and one not taken by then fails (cloudRunner:tidySignIn). A
 //    runner sends it only to 198 or later (CLOUD_CODEX_API_VERSION).
-export const API_VERSION = 198;
+// 199: tidying a Cloud thread (archiving, hibernating to a time, starring,
+//    renaming, marking seen) shows at once and is said to be done, whether
+//    Cloud has done it yet or not (convex/cloudTidy.ts). sync:finishCommand
+//    takes `rowsSent`, Cloud's for an `update`: whether its thread's rows went
+//    since it did it; sync:setThreadIndex answers which rows it left out as too
+//    big (`skipped`); a Cloud thread's row can have `newsAt`; a heartbeat's
+//    `cloudIdle` has `changing` until Cloud is on the release it's moving to and
+//    has been given all it's to do; and Cloud is started when a hibernation until
+//    a set time runs out there (cloudRunner:due). A runner sends `rowsSent` and
+//    `newsAt` only to 199 or later.
+export const API_VERSION = 199;

@@ -145,7 +145,7 @@
   },
   "convex/sync.ts": {
     "@convex-dev/explicit-table-ids": {
-      "count": 106
+      "count": 101
     },
     "@convex-dev/no-collect-in-query": {
       "count": 15

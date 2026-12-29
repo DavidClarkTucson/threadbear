@@ -251,6 +251,7 @@ export const dropKey = internalMutation({
   handler: async (ctx, { runnerId, keyId }) => {
     const key = await ctx.db.get('runnerKeys', keyId);
     if (key && !key.revokedAt) await endRunnerKey(ctx, runnerId);
+    await ctx.scheduler.runAfter(0, internal.cloudTidy.forgetAll, { runnerId });
     return null;
   },
 });

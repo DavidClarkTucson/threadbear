@@ -1084,6 +1084,11 @@ export class Runner {
   // (reconcileWaits) would start a CLI whose tools aren't ready, so they
   // wait for main.ts's own reconcileWaits once it's listening.
   holdWaits = false;
+  // Cloud, just woken: threads whose hibernation ran out meanwhile stay as
+  // they are until it has done what was asked while it slept (main.ts, letSnoozesEnd).
+  // `heldRestarts`: likewise those hibernating until it started.
+  holdSnoozes = false;
+  heldRestarts = new Set<string>();
   // The schedules that send to a thread (main.ts sets it from the
   // Scheduler), for the done card's loose ends.
   schedulesFor?: (threadId: string) => Schedule[];
@@ -1465,7 +1470,10 @@ export class Runner {
     this.bindOldWakeCeilings();
     for (const st of this.threads.values()) {
       try {
-        if (this.wakesOnStart(st.rec)) this.wake(st, 'restart');
+        if (!this.wakesOnStart(st.rec)) continue;
+        // One cut off mid-turn has to be up for carryOnStopped.
+        if (this.holdSnoozes && !st.rec.stoppedMidTurn) this.heldRestarts.add(st.rec.id);
+        else this.wake(st, 'restart');
       } catch (e) {
         this.recoveryFailed(st, e);
       }
@@ -5343,7 +5351,7 @@ export class Runner {
         // Since the helper's check: a new turn, Mike has looked, or it's
         // to archive once the threads it started are done.
         if (later && (rt.turn || rec.lastSeenSeq >= rec.lastTurnCompletedSeq || rt.quietOnceChildrenDone !== undefined)) return;
-        rec.forceUnread = true;
+        this.markUnread(rec);
         this.markDirty(st);
       };
       // A helper thread that may archive itself now (runner/quiet-inbox.ts)
@@ -5486,7 +5494,7 @@ export class Runner {
   notHibernatedAfterCheck(st: ThreadState, afterCheck = false): void {
     const { rec } = st;
     if ((!afterCheck && !rec.lateChecks) || this.bucket(rec) !== 'inbox') return;
-    rec.forceUnread = true;
+    this.markUnread(rec);
     this.markDirty(st);
   }
 
@@ -5562,7 +5570,7 @@ export class Runner {
     this.settleInstructionsNews(st, false);
     // A wake's check that failed before the CLI (its folder gone): unread
     // as a failed turn is, and its row says it woke.
-    if (rec.wakeNews?.check && turn.inputs?.has(rec.wakeNews.check)) rec.forceUnread = true;
+    if (rec.wakeNews?.check && turn.inputs?.has(rec.wakeNews.check)) this.markUnread(rec);
     this.persistInProgress(st, turn.turnId);
     this.expireApprovals(st, 'The turn ended.');
     const interrupted = turn.interruptRequested;
@@ -6824,10 +6832,32 @@ export class Runner {
     return rec.needs?.needs === 'nothing' && rec.needs.seq === rec.lastTurnCompletedSeq;
   }
 
-  markSeen(threadId: string, seq: number): { thread: ThreadSummary } {
+  // Something besides a finished turn wants the user: a note, a wake.
+  markUnread(rec: ThreadRecord): void {
+    rec.forceUnread = true;
+    rec.newsAt = this.isoNow();
+  }
+
+  /** When that last was (convex/cloudTidy.ts fold). */
+  newsAt(threadId: string): string | undefined {
+    return this.threads.get(threadId)?.rec.newsAt;
+  }
+
+  // `by`: when it was looked at, for a Cloud hearing of it later. Something may
+  // have come since, or its hibernation ended: that stays unread
+  // (convex/cloudTidy.ts fold goes by the same).
+  markSeen(threadId: string, seq: number, by = Infinity): { thread: ThreadSummary } {
     const st = this.mustGet(threadId);
     const { rec } = st;
     const last = Math.max(rec.lastSeq, this.store.log(threadId).lastSeq);
+    if (Math.max(...[rec.lastActivityAt, rec.woke?.at, rec.newsAt].map((x) => (x ? Date.parse(x) : 0))) > by) {
+      let seen: PersistedEvent | undefined;
+      for (let end = last + 1; !seen && end > rec.lastSeenSeq + 1; end -= 200) seen = this.events(threadId, { beforeSeq: end, limit: 200 }).events.findLast((e) => Date.parse(e.ts) <= by);
+      if (!seen || seen.seq <= rec.lastSeenSeq) return { thread: this.summary(st) };
+      rec.lastSeenSeq = seen.seq;
+      this.markDirty(st);
+      return { thread: this.summary(st) };
+    }
     const nextSeen = Math.max(rec.lastSeenSeq, Math.min(Math.floor(seq), last));
     this.threadTouched(threadId);
     const changed = nextSeen !== rec.lastSeenSeq || Boolean(rec.forceUnread) || Boolean(rec.quietWake) || Boolean(rec.woke);
@@ -7570,6 +7600,12 @@ export class Runner {
     if (this.flushScheduled) return;
     this.flushScheduled = true;
     this.defer(() => this.flush());
+  }
+
+  /** Whether a thread's record is on disk as it is now, saving it first if it wasn't. */
+  savedNow(threadId: string): boolean {
+    if (this.dirty.has(threadId)) this.flush();
+    return !this.dirty.has(threadId) && !this.drainLost();
   }
 
   // Schedules a thread.updated summary without rewriting thread.json: for
@@ -8744,7 +8780,7 @@ export class Runner {
       // answers it may ask its agent to act.
       startedBy: { kind: 'runner', label: 'Threadbear' },
     }).st;
-    st.rec.forceUnread = true;
+    this.markUnread(st.rec);
     st.rec.preview = oneLine(text, LIMITS.previewChars);
     this.emit(st, { type: 'system.note', text });
     this.markDirty(st);

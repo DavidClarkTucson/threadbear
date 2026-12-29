@@ -499,8 +499,8 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `runnersList` | owner only | every runner's id and name, which a Mac posing as another would want; a runner key's scheduler lists only its own runner |
 | `pendingCommands` | its own | `runnerId` only: `"any"` commands wait for the owner key |
 | `takeCommand` | its own | a command for its runner |
-| `finishCommand` | its own | a command for its runner |
-| `setThreadIndex` | its own | `runnerId`; a new row for a thread another runner has or had is left out, so one thread id is one runner's |
+| `finishCommand` | its own | a command for its runner; `rowsSent` (API 199) counts only for a Cloud's tidying (docs/cloud-runner.md) |
+| `setThreadIndex` | its own | `runnerId`; answers `skipped` (API 199), the rows too big to keep; a new row for a thread another runner has or had is left out, so one thread id is one runner's |
 | `otherRunnersList` | owner only | other runners' names, icons and when they were last heard |
 | `runnerOrder` | owner only | Mike's runner order, for the main Mac's Settings |
 | `setRunnerOrder` | owner only | a key that could move the order could put its own Mac first for Mike's phone's new threads |
