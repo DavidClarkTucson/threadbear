@@ -6,8 +6,7 @@ Feature: Setup and hooks waiting for a yes
   # Two things a folder has of its own run code: its setup for new threads
   # (.threadbear/worktree.json) and its Claude Code settings. In the mock,
   # "Pick a colour for the new Share button" has a setup that changed since it
-  # was trusted, and "Decide what to do about the native install scripts" has
-  # hooks never trusted.
+  # was trusted, and "Tidy up the build scripts" has hooks never trusted.
 
   Background:
     Given the app is connected to a runner with the demo threads
@@ -38,7 +37,7 @@ Feature: Setup and hooks waiting for a yes
 
   @setup.hooks
   Scenario: Claude Code hooks wait until they're trusted, then there's nothing left to show
-    When I open the thread "Decide what to do about the native install scripts"
+    When I open the thread "Tidy up the build scripts"
     And I show the "threadbear.patches" section of the pane
     Then "Claude Code settings" is waiting, saying "Hooks, commands and environment settings skipped until you trust them"
     When I trust "Claude Code settings"
