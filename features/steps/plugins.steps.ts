@@ -26,9 +26,12 @@ type Get = {
 // box, and `all` once See all is pressed.
 type Card = { name: string; line: string; kind: string; by: string };
 type Others = { newest: Card[]; all: Card[] | null; problem: string | null };
+// Patches from before there were plugins, by folder. `make` and `hide` are
+// their buttons' tooltips.
+type OldPatches = { name: string; files: string; make: string; hide: string; making: boolean; problem: string | null };
 type Plugins = {
   on: boolean; loaded: boolean; listRevision: number | null; groups: { name: string; rows: Row[] }[]; note: string | null; picture: number | null; detail: Detail | null; thread: string | null; sheet: Sheet | null;
-  refusal: string | null; busy: string[]; adding: boolean; get: Get; others: Others;
+  refusal: string | null; busy: string[]; adding: boolean; get: Get; others: Others; oldPatches: OldPatches[];
 };
 const plugins = (d: unknown): Plugins | undefined => (d as { sidebar?: { plugins?: Plugins } }).sidebar?.plugins;
 const detail = (d: unknown): Detail | null => plugins(d)?.detail ?? null;
@@ -196,13 +199,13 @@ When('I press {string} on the sheet', async function (this: ThreadbearWorld, lab
 // Down the plugin's page until the button's in view, as a person would: a
 // long page ends below the fold in the 1024 by 768 of GitHub's Mac and
 // Windows screens (22 Dec), and a click only finds what's showing.
-async function scrollTo(world: ThreadbearWorld, tip: string): Promise<void> {
+async function scrollTo(world: ThreadbearWorld, tip: string, overList = false): Promise<void> {
   const size = /^ok \S+ ([0-9.]+)x([0-9.]+)$/.exec(String(await world.app.do({ cmd: 'window' })));
   assert.ok(size, 'the window has a size');
   await world.until(`"${tip}" in view`, async () => {
     const labels = JSON.parse(await world.app.do({ cmd: 'labels' })) as { label: string }[];
     if (labels.some((l) => l.label === tip)) return true;
-    await world.app.do({ cmd: 'point', x: Number(size[1]) / 2, y: Number(size[2]) / 2, scrollY: -100 });
+    await world.app.do({ cmd: 'point', x: overList ? 200 : Number(size[1]) / 2, y: Number(size[2]) / 2, scrollY: -100 });
     return false;
   });
 }
@@ -410,4 +413,39 @@ Then('the plugin is shared by {string}', async function (this: ThreadbearWorld, 
 
 When('the version of {string} I have is blocked, because {string}', async function (this: ThreadbearWorld, id: string, why: string) {
   await this.app.do({ cmd: 'mock', method: 'pluginBlocked', params: { id, why } });
+});
+
+// ------------------------------------------------------------ old patches
+
+const oldPatches = (d: unknown, name: string): OldPatches | undefined => plugins(d)?.oldPatches.find((o) => o.name === name);
+
+async function pressOldPatches(world: ThreadbearWorld, name: string, button: 'make' | 'hide'): Promise<void> {
+  const tip = await world.until(`the old patches in "${name}"`, (d) => oldPatches(d, name)?.[button]);
+  await scrollTo(world, tip, true);
+  await world.app.do({ cmd: 'click', title: tip });
+}
+
+Then('the old patches are {string}', async function (this: ThreadbearWorld, want: string) {
+  await this.until(`the old patches ${want}`, (d) => plugins(d)?.oldPatches.map((o) => `${o.name}: ${o.files}`).join(' | ') === want);
+});
+
+Then('there are no old patches on the list', async function (this: ThreadbearWorld) {
+  await this.until('no old patches', (d) => plugins(d)?.oldPatches.length === 0);
+});
+
+When('I have the old patches in {string} made plugins', async function (this: ThreadbearWorld, name: string) {
+  await pressOldPatches(this, name, 'make');
+  await this.until('the thread that makes them', (d) => d.selection !== null && d.sidebar.mode !== 'plugins');
+});
+
+When('I hide the old patches in {string}', async function (this: ThreadbearWorld, name: string) {
+  await pressOldPatches(this, name, 'hide');
+});
+
+When('hiding old patches fails with {string}', async function (this: ThreadbearWorld, why: string) {
+  await this.app.do({ cmd: 'mock', method: 'keepOldPatches', params: { why } });
+});
+
+Then('the old patches in {string} say {string}', async function (this: ThreadbearWorld, name: string, why: string) {
+  await this.until(why, (d) => oldPatches(d, name)?.problem === why);
 });

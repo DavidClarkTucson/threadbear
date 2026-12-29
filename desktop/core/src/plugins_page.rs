@@ -27,6 +27,12 @@ pub const ABOUT: &str = "Plugins add buttons and side panels to your threads, an
 /// The warning over a Full access plugin.
 pub const FULL_ACCESS: &str = "Full access. It can do anything you can do on this computer.";
 /// A plugin that doesn't say what it looks like.
+/// The patches of before plugins that are still in your folders: their
+/// heading in the list, and the line under it.
+pub const OLD_PATCHES: &str = "Old patches";
+pub const OLD_PATCHES_LINE: &str =
+    "Threadbear doesn't run these any more. A plugin can do the same.";
+
 const PLAIN_ICON: &str = "shippingbox";
 const TURN_ON_TIP: &str = "See what it can do, then turn it on";
 const UNREAD: &str = "Threadbear hasn't finished reading it. Try again in a moment";
@@ -896,15 +902,62 @@ impl Suggested {
     }
 }
 
+/// A folder with patches in it, from before plugins. Threadbear only looks at
+/// their names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OldPatches {
+    /// Raw, as it's sent back.
+    pub repo: String,
+    pub name: String,
+    pub files: Vec<String>,
+}
+
+impl OldPatches {
+    fn decode(v: &Value) -> Option<Self> {
+        let repo = string(v, "repo").filter(|s| !s.is_empty())?;
+        let files: Vec<String> = strings(v, "files").iter().map(|f| line(f)).collect();
+        if files.is_empty() {
+            return None;
+        }
+        let name = if v["home"] == true {
+            "~/.threadbear".to_owned()
+        } else {
+            words(v, "repoName").unwrap_or_else(|| line(&crate::inbox::folder_name(&repo)))
+        };
+        Some(Self { repo, name, files })
+    }
+
+    /// The files' own names: the folder they're in is always the same one.
+    pub fn file_names(&self) -> String {
+        let name = |f: &String| f.rsplit(['/', '\\']).next().unwrap_or(f).to_owned();
+        self.files.iter().map(name).collect::<Vec<_>>().join(", ")
+    }
+
+    pub fn make_tip(&self) -> String {
+        format!(
+            "Start a thread that makes plugins of the ones in {}",
+            self.name
+        )
+    }
+
+    pub fn hide_tip(&self) -> String {
+        format!(
+            "Take {} off this list. Its files stay where they are",
+            self.name
+        )
+    }
+}
+
 /// `plugins.list`, whole.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
-    /// The experiment is on, and the page exists. False from an older runner.
+    /// The page exists. False from an older runner.
     pub ui: bool,
     /// It can look for a plugin by what you'd like (plugins_find.rs).
     pub find: bool,
     pub installed: Vec<Installed>,
     pub suggested: Vec<Suggested>,
+    pub old_patches: Vec<OldPatches>,
 }
 
 impl Snapshot {
@@ -914,6 +967,9 @@ impl Snapshot {
             find: v["find"] == true,
             installed: list(v, "plugins").filter_map(Installed::decode).collect(),
             suggested: list(v, "suggested").filter_map(Suggested::decode).collect(),
+            old_patches: list(v, "oldPatches")
+                .filter_map(OldPatches::decode)
+                .collect(),
         }
     }
 
@@ -2079,6 +2135,26 @@ mod tests {
     }
 
     #[test]
+    fn old_patches_are_the_folders_that_still_have_some() {
+        let list = Snapshot::decode(&json!({ "ui": true, "oldPatches": [
+            { "repo": "/Users/alex/dev/walkies", "repoName": "walkies", "files": [".threadbear/patches/checks.ts", ".threadbear/patches/re\u{202e}lease.ts"] },
+            { "repo": "/Users/alex", "repoName": "alex", "home": true, "files": [".threadbear/patches/notes.ts"] },
+            { "repo": "/Users/alex/dev/empty", "repoName": "empty", "files": [] },
+            { "repoName": "nowhere", "files": ["x.ts"] },
+        ] }));
+        let rows: Vec<(&str, String)> = (list.old_patches.iter())
+            .map(|o| (o.name.as_str(), o.file_names()))
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].0, "walkies");
+        assert!(rows[0].1.starts_with("checks.ts, re") && !rows[0].1.contains('\u{202e}'));
+        assert_eq!(rows[1], ("~/.threadbear", "notes.ts".to_owned()));
+        assert!(Snapshot::decode(&json!({ "ui": true }))
+            .old_patches
+            .is_empty());
+    }
+
+    #[test]
     fn an_older_runners_answer_has_no_page() {
         let snap = Snapshot::decode(&json!({ "enabled": true, "plugins": [weather()] }));
         assert!(!snap.ui);
@@ -2529,7 +2605,7 @@ mod tests {
             (row.title.as_str(), row.tone.as_deref()),
             ("Bondi", Some("done"))
         );
-        assert!(row.url.is_none() && row.path.is_none() && row.toggle.is_none());
+        assert!(row.url.is_none() && row.path.is_none());
         // With no made-up rows it says what the panel does.
         let panel = sketch(with(stats(), json!({ "page": null })))
             .unwrap()

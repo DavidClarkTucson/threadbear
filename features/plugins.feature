@@ -3,13 +3,13 @@ Feature: Plugins
   I want to see what a plugin is for, and agree to what it can do once
   So a new one never does more than I agreed to
 
-  # The Plugins page (docs/protocol/plugins.md, the `plugins` experiment): the
-  # GPUI app only. The mock's plugins (TB_MOCK_PLUGINS, seeded with @plugins):
+  # The Plugins page (docs/protocol/plugins.md). The mock's plugins (TB_MOCK_PLUGINS, seeded with @plugins):
   # Walkies suggests Walkies stats, and Threadbear Storybook and Release tools
   # (Full access). Added already: Rust checks, whose 1.4.0 wants to do more;
   # Worktrees, which updated itself to 2.0.2; Tandem (Full access); and Dev
   # server, a folder that has never been turned on. Five more are shared by
-  # other people, one of which can't be fetched.
+  # other people, one of which can't be fetched. Walkies and the home folder
+  # still have patches, from before there were plugins.
 
   Background:
     Given the app is connected to a runner with the demo threads
@@ -349,6 +349,35 @@ Feature: Plugins
     When I add the plugin folder "/Users/alex/photos"
     Then the Plugins page says no with "No plugin.json in that folder."
 
+  @plugins.old @plugins
+  Scenario: Patches still in my folders are at the end of the list, saying nothing runs them
+    When I open the Plugins page
+    Then the old patches are "~/.threadbear: notes.ts | walkies: release.ts, stats.ts"
+
+  @plugins.old @plugins
+  Scenario: A folder's old patches are made plugins in a thread of their own
+    When I open the Plugins page
+    And I have the old patches in "walkies" made plugins
+    Then the thread's folder is "/Users/alex/dev/walkies"
+    When I open the Plugins page
+    Then the old patches are "~/.threadbear: notes.ts | walkies: release.ts, stats.ts"
+
+  @plugins.old @plugins
+  Scenario: Hiding a folder's old patches takes them off the list, and the last one the heading too
+    When I open the Plugins page
+    And I hide the old patches in "walkies"
+    Then the old patches are "~/.threadbear: notes.ts"
+    When I hide the old patches in "~/.threadbear"
+    Then there are no old patches on the list
+
+  @plugins.old @plugins
+  Scenario: Old patches that couldn't be hidden come back, saying why
+    When I open the Plugins page
+    And hiding old patches fails with "Couldn't write the list."
+    And I hide the old patches in "walkies"
+    Then the old patches in "walkies" say "Couldn't write the list."
+
+  # A runner from before the page.
   @plugins.page @plugins-off
   Scenario: With no Plugins page on the runner there's no button and no page
     When I ask for the Plugins page

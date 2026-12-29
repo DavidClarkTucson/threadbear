@@ -3,10 +3,11 @@
 // views: the plugins you've added and the ones your repos suggest where the
 // threads' list is, and the one picked in the main panel. How a plugin looks
 // is look.rs, the sheet that asks what it may do is sheet.rs, and other
-// people's are listed.rs.
+// people's are listed.rs. The patches still in your folders from before
+// plugins are old_patches.rs, at the end of the list.
 //
-// All of it is there only while the runner says `ui` (its `plugins`
-// experiment). Settings > Plugins stays as it was, on its own copy of the
+// All of it is there only while the runner says `ui`, which one from before
+// the page doesn't. Settings > Plugins stays as it was, on its own copy of the
 // list (settings_window/plugins.rs).
 //
 // A plugin's own words are drawn as plain text and wrapped, never as a link:
@@ -17,6 +18,7 @@
 mod get;
 mod listed;
 mod look;
+mod old_patches;
 mod pictures;
 mod sheet;
 
@@ -132,6 +134,8 @@ pub(crate) struct PluginsState {
     get: get::Get,
     /// Other people's (listed.rs).
     others: listed::Others,
+    /// The patches still in your folders (old_patches.rs).
+    old: old_patches::Old,
 }
 
 impl PluginsState {
@@ -147,6 +151,7 @@ impl PluginsState {
                 p.enabled = on;
             }
         }
+        list.old_patches.retain(|o| !self.old.hiding(&o.repo));
         list
     }
 
@@ -246,8 +251,8 @@ impl PluginsState {
 impl Threadbear {
     // ------------------------------------------------------------ the list
 
-    /// After hello, on opening the page, on `plugins.updated` and when the
-    /// experiments change: the list, and whether the runner has the page.
+    /// After hello, on opening the page and on `plugins.updated`: the list,
+    /// and whether the runner has the page.
     pub(crate) fn load_plugins_page(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         self.plugins_page.asked += 1;
@@ -296,7 +301,7 @@ impl Threadbear {
         if !there {
             state.picked = None;
         }
-        // The experiment switched off with its page up: back to the Inbox.
+        // A runner without the page, with it up: back to the Inbox.
         if !state.on && self.mode == SidebarMode::Plugins {
             self.set_mode(SidebarMode::Inbox, cx);
         }
@@ -794,6 +799,7 @@ impl Threadbear {
                     .child(note),
             );
         }
+        rows = rows.children(self.render_old_patches(&list.old_patches, &p, cx));
         v_flex()
             .size_full()
             .bg(p.side)
@@ -1390,6 +1396,7 @@ impl Threadbear {
             "adding": state.adding,
             "turningAll": state.turning_all,
             "get": self.get_dump(),
+            "oldPatches": self.old_patches_dump(&list.old_patches),
             "others": self.others_dump(),
         })
     }

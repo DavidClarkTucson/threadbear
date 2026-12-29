@@ -490,7 +490,7 @@ fn panel_inside(of: &SketchPanel, tile: &Tile, cx: &App) -> Div {
         })
 }
 
-/// A row as a panel's list draws one (patches.rs, `list_row`), smaller.
+/// A row as a panel's list draws one (panels.rs, `list_row`), smaller.
 fn sketch_row(item: &PanelItem, cx: &App) -> Div {
     let quiet = style::secondary_text(cx);
     let tone = match item.tone_kind() {
