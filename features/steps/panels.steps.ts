@@ -1,3 +1,5 @@
+// A thread's own panels, its buttons above the message box, and which section
+// of the pane draws what (features/panels.feature).
 import { Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import type { Dump } from '../support/driver.ts';
@@ -11,16 +13,6 @@ When('I show the {string} section of the pane', async function (this: Threadbear
   await this.until(`the pane to be showing ${id}`, (d) => pane(d)?.section === id);
 });
 
-const patch = (d: Dump, id: string) => pane(d)?.patches?.find((p) => p.id === id);
-
-When('I follow the project heading in Patches', async function (this: ThreadbearWorld) {
-  await this.app.do({ cmd: 'click', tip: 'Open the project' });
-});
-
-Then("the patch's project page is open", async function (this: ThreadbearWorld) {
-  await this.until('the project page for Walkies', (d) => (d as unknown as { project?: { title: string } }).project?.title === 'Walkies');
-});
-
 When('I open Simulator from the picture', async function (this: ThreadbearWorld) {
   await this.app.do({ cmd: 'opened' });
   await this.app.do({ cmd: 'click', tip: 'Open Simulator' });
@@ -29,30 +21,6 @@ When('I open Simulator from the picture', async function (this: ThreadbearWorld)
 Then('Simulator was opened through the app', async function (this: ThreadbearWorld) {
   const opened = await this.app.do({ cmd: 'opened' });
   assert.ok(JSON.stringify(opened).includes('com.apple.iphonesimulator'), JSON.stringify(opened));
-});
-
-Then('the patch {string} comes from {string}', async function (this: ThreadbearWorld, id: string, source: string) {
-  await this.until(`${id} from ${source}`, (d) => patch(d, id)?.source === source);
-});
-
-Then('the patch {string} gives {string}', async function (this: ThreadbearWorld, id: string, gives: string) {
-  await this.until(`${id} giving "${gives}"`, (d) => patch(d, id)?.gives === gives);
-});
-
-Then('the patch {string} is waiting to be trusted, saying {string}', async function (this: ThreadbearWorld, id: string, words: string) {
-  await this.until(`${id} waiting`, (d) => patch(d, id)?.waiting === words);
-});
-
-Then('the patch {string} says {string}', async function (this: ThreadbearWorld, id: string, line: string) {
-  await this.until(`${id} saying "${line}"`, (d) => (patch(d, id)?.changes ?? []).includes(line));
-});
-
-Then('the patch {string} shows the changed lines of {string}', async function (this: ThreadbearWorld, id: string, file: string) {
-  await this.until(`${id} showing ${file}'s lines`, (d) => (patch(d, id)?.diffs ?? []).includes(file));
-});
-
-When('I trust the patch {string}', async function (this: ThreadbearWorld, id: string) {
-  await this.app.do({ cmd: 'trust', id });
 });
 
 Then('the list panel has the heading {string} with the rows {string}', async function (this: ThreadbearWorld, heading: string, rows: string) {
@@ -87,19 +55,6 @@ Then('the list row {string} has its globe and the mark {string} beside its title
 });
 
 const listRow = (d: Dump, title: string) => pane(d)?.list?.flatMap((s) => s.rows).find((r) => r.title === title);
-
-When('I press the switch on the list row {string}', async function (this: ThreadbearWorld, title: string) {
-  await this.until(`"${title}" with a switch`, (d) => Boolean(listRow(d, title)?.switch));
-  await this.app.do({ cmd: 'switch', row: title });
-});
-
-Then('the switch on the list row {string} is on, waiting for the runner', async function (this: ThreadbearWorld, title: string) {
-  await this.until(`"${title}"'s switch on and waiting`, (d) => listRow(d, title)?.switch?.on === true && listRow(d, title)?.switch?.pending === true);
-});
-
-Then('the switch on the list row {string} is {word}', async function (this: ThreadbearWorld, title: string, state: string) {
-  await this.until(`"${title}"'s switch ${state}`, (d) => listRow(d, title)?.switch?.on === (state === 'on') && listRow(d, title)?.switch?.pending === false);
-});
 
 Then('the image panel shows a picture', async function (this: ThreadbearWorld) {
   await this.until('a picture in the image panel', (d) => /^picture \d+x\d+/.test(pane(d)?.image ?? ''));
@@ -138,7 +93,7 @@ Then('the transcript shows a line about {string}', async function (this: Threadb
 });
 
 // Each section on show and what it drew (`panels.drawn`, the GPUI dump's own):
-// "highlights", "files", "patches", "panel <id>", "preview <title>".
+// "highlights", "files", "setup and hooks", "panel <id>", "preview <title>".
 type WithDrawn = Dump & { panels?: { drawn?: { id: string; draws: string }[] } | null };
 
 Then('the {string} section draws {string}', async function (this: ThreadbearWorld, id: string, draws: string) {

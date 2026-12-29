@@ -3162,16 +3162,12 @@ impl Render for Composer {
 }
 
 /// The folder's action chips on the box's edge, overlapping its border, so the
-/// two read as one piece. Measured for the tour's Patches step, and into
-/// `place` for a council's bears.
+/// two read as one piece. Measured into `place` for a council's bears.
 fn chips_on_edge(shelves: impl IntoElement, place: Option<Rc<Cell<Bounds<Pixels>>>>) -> Div {
     let chips = div()
         .relative()
         .flex_none()
         .child(shelves)
-        .children(crate::tour::mark(
-            threadbear_core::tour::Target::ActionChips,
-        ))
         .children(place.map(measured));
     div()
         .px(px(style::COMPOSER_RADIUS))

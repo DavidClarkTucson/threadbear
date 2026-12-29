@@ -28,7 +28,7 @@ use threadbear_core::updates::NextVersion;
 /// same in a short window, where the names go, so the
 /// panels beside it don't jump sideways as the window is resized.
 pub(crate) const BAR_WIDTH: f32 = 68.;
-/// The right rail's (`ActivityBar.width`): bare icons, as a patch's panel
+/// The right rail's (`ActivityBar.width`): bare icons, as a plugin's panel
 /// can be called anything.
 const RIGHT_RAIL_WIDTH: f32 = 44.;
 pub(crate) const BUTTON: f32 = 32.;
@@ -73,7 +73,7 @@ pub(crate) struct RailButton {
     pub(crate) symbol: &'static str,
     /// Its name, drawn under the icon (the left bar's, with room for them).
     pub(crate) label: Option<&'static str>,
-    /// Drawn instead of `symbol`: a patch panel's own icon and origin badge.
+    /// Drawn instead of `symbol`: a panel's own icon and origin badge.
     pub(crate) face: Option<AnyElement>,
     pub(crate) tip: String,
     /// What a screen reader (and automation) calls it, when the tip says
@@ -1025,6 +1025,14 @@ impl Threadbear {
             },
             cx,
         );
+        // The tour's Plugins step lights it.
+        let el = div()
+            .relative()
+            .child(el)
+            .children(crate::tour::mark(
+                threadbear_core::tour::Target::PluginsButton,
+            ))
+            .into_any_element();
         Some(self.with_left_bar_menu(el, "rail-plugins-wrap", Some(LeftButton::Plugins), cx))
     }
 
@@ -1252,8 +1260,8 @@ impl Threadbear {
     }
 
     /// The column down the right (`PanelRail`): Highlights at the top, a
-    /// button per panel, Files, and Patches at the foot. Only while a thread
-    /// is open.
+    /// button per panel, Files, and Setup and hooks at the foot when there's
+    /// any. Only while a thread is open.
     pub(crate) fn render_right_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         // On a project's page, the panels it borrows (`pane_thread`), with no
         // Highlights or Files: they're a thread's.
@@ -1266,7 +1274,7 @@ impl Threadbear {
         let showing = |panel: &str| dock.is_showing(panel);
         let highlights_shown = showing(shell::HIGHLIGHTS);
         let files_shown = showing(shell::FILES);
-        let patches_shown = showing(shell::PATCHES);
+        let setup_hooks_shown = showing(shell::SETUP_HOOKS);
         let browser_shown = showing(shell::BROWSER);
         let live_pages_shown = showing(shell::LIVE_PAGES);
         // The accent dot while the last turn's asks aren't all ticked.
@@ -1317,10 +1325,10 @@ impl Threadbear {
             let mut b = RailButton::new(
                 SharedString::from(format!("rail-panel-{}", panel.id)),
                 "square.dashed",
-                crate::patch_icons::panel_tip(&panel, &thread),
+                crate::panel_icons::panel_tip(&panel, &thread),
                 shown,
             );
-            b.face = Some(crate::patch_icons::panel_face(
+            b.face = Some(crate::panel_icons::panel_face(
                 &panel,
                 &thread,
                 &self.sidebar.project_icons,
@@ -1377,7 +1385,7 @@ impl Threadbear {
                 cx,
             ));
         }
-        let patches = thread.patches.as_ref().map_or(0, Vec::len);
+        let setup_hooks = thread.setup_and_hooks();
         let hairline = cx.theme().border;
         let mut rail = v_flex()
             .size_full()
@@ -1387,12 +1395,18 @@ impl Threadbear {
             .gap(px(4.))
             .children(column)
             .child(div().flex_1().min_h(px(8.)));
-        if patches > 0 {
-            let mut b = RailButton::new("rail-patches", "square.dashed", "Patches", patches_shown);
-            b.badge = Some(patches);
+        if !setup_hooks.is_empty() {
+            let mut b = RailButton::new(
+                "rail-setup-hooks",
+                "lock.shield",
+                threadbear_core::highlights::setup_hooks::TITLE,
+                setup_hooks_shown,
+            );
+            // Something waits to be trusted.
+            b.dot = setup_hooks.iter().any(|p| p.can_trust());
             rail = rail.child(rail_button(
                 b,
-                |this, _, cx| this.click_rail(shell::PATCHES, cx),
+                |this, _, cx| this.click_rail(shell::SETUP_HOOKS, cx),
                 cx,
             ));
         }
@@ -1512,8 +1526,9 @@ impl Threadbear {
             if !project_page {
                 right.push(json!({ "title": "Files", "active": showing(shell::FILES) }));
             }
-            if thread.patches.as_ref().is_some_and(|p| !p.is_empty()) {
-                right.push(json!({ "title": "Patches", "badge": thread.patches.as_ref().map(Vec::len), "active": showing(shell::PATCHES) }));
+            let setup_hooks = thread.setup_and_hooks();
+            if !setup_hooks.is_empty() {
+                right.push(json!({ "title": threadbear_core::highlights::setup_hooks::TITLE, "dot": setup_hooks.iter().any(|p| p.can_trust()), "active": showing(shell::SETUP_HOOKS) }));
             }
         }
         json!({ "activity": activity, "right": right, "names": NAMES.with(std::cell::Cell::get) })

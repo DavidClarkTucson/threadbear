@@ -1,9 +1,9 @@
-// The pictures patches give their panels and chips (docs/protocol/patches.md,
-// "Patches"): a patch's own picture (`iconFile`, drawn in colour), else its
-// SF Symbol from the bundled set, and the small badge saying where a panel or
-// chip came from (`PanelOriginBadge`). The rail, the dock's tabs and the chips'
-// shelves draw them the same way. Before this every patch panel was the same
-// dashed square, on the rail and nowhere else (Mike, 11 Nov).
+// The pictures panels and action chips have: a plugin's own picture
+// (`iconFile`, drawn in colour), else its SF Symbol from the bundled set, and
+// the small badge saying where a panel or chip came from
+// (`PanelOriginBadge`). The rail, the dock's tabs and the chips' shelves draw
+// them the same way. Before this every panel was the same dashed square, on
+// the rail and nowhere else (Mike, 11 Nov).
 use crate::icons;
 use crate::sidebar::ProjectIcon;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -36,9 +36,9 @@ pub(crate) fn glyph(symbol: &str, size: f32, color: Option<Hsla>) -> AnyElement 
     }
 }
 
-/// A panel's or a chip's icon: its patch's own picture, in colour, when it has
-/// one this app can draw, else its symbol.
-pub(crate) fn patch_icon(
+/// A panel's or a chip's icon: its own picture, in colour, when it has one
+/// this app can draw, else its symbol.
+pub(crate) fn own_icon(
     icon_file: Option<&str>,
     symbol: &str,
     size: f32,
@@ -115,9 +115,8 @@ pub(crate) struct ProjectMark {
 }
 
 /// `PanelOriginBadge`: a small circle over the icon's bottom corner with the
-/// project's own icon for a project's folder, else a glyph (a house for
-/// ~/.threadbear, a folder for the thread's own, a wrench for a tool patch, a
-/// box for a built-in). Grey and small, like the counts: it answers "where's
+/// project's own icon for a project's folder, else a glyph (a puzzle piece for
+/// a plugin, a folder for the thread's own, a box for a built-in). Grey and small, like the counts: it answers "where's
 /// this from?" and isn't there to be noticed. `side` is its width at 100%:
 /// 13 on the rail, smaller on a tab.
 pub(crate) fn origin_badge(
@@ -211,7 +210,7 @@ pub(crate) fn panel_face(
         .flex()
         .items_center()
         .justify_center()
-        .child(patch_icon(
+        .child(own_icon(
             panel.icon_file.as_deref(),
             &symbol,
             size,
@@ -231,13 +230,7 @@ pub(crate) fn project_mark(
     let PanelOrigin::Project(id) = origin else {
         return None;
     };
-    let title = thread
-        .projects
-        .iter()
-        .flatten()
-        .find(|p| &p.id == id)
-        .map(|p| p.title.clone())
-        .unwrap_or_default();
+    let title = project_title(id, thread).unwrap_or_default();
     let letter: SharedString = title
         .chars()
         .next()
@@ -250,20 +243,24 @@ pub(crate) fn project_mark(
     })
 }
 
+/// The title of one of the thread's projects, by the thread's own list.
+pub(crate) fn project_title(
+    id: &str,
+    thread: &threadbear_core::inbox::ThreadSummary,
+) -> Option<String> {
+    let mut of = thread.projects.iter().flatten();
+    of.find(|p| p.id == id).map(|p| p.title.clone())
+}
+
 /// "Convex, from the Threadbear project": the rail button's and the tab's tip.
 pub(crate) fn panel_tip(
     panel: &threadbear_core::highlights::Panel,
     thread: &threadbear_core::inbox::ThreadSummary,
 ) -> String {
     let origin = PanelOrigin::of_panel(panel, &thread.patches());
-    let project_title = match &origin {
-        PanelOrigin::Project(id) => thread
-            .projects
-            .iter()
-            .flatten()
-            .find(|p| &p.id == id)
-            .map(|p| p.title.clone()),
-        _ => None,
+    let from = match &origin {
+        PanelOrigin::Project(id) => project_title(id, thread),
+        _ => threadbear_core::highlights::plugin_name(&panel.patch),
     };
-    origin.tip(&panel.title, project_title.as_deref())
+    origin.tip(&panel.title, from.as_deref())
 }

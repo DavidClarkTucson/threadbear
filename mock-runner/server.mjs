@@ -49,9 +49,6 @@ function safeSlice(text, start, end = text.length) {
   return to <= from ? '' : text.slice(from, to);
 }
 
-// What a waiting (untrusted) demo patch gives once it's trusted, by file.
-const waitingPatchGives = new Map();
-
 const here = path.dirname(fileURLToPath(import.meta.url));
 // What ps and Activity Monitor call it, so anyone finding it running sees
 // it's the test stand-in, not their own runner. Its arguments stay, as the
@@ -1150,9 +1147,10 @@ function manageLivePage(p) {
 // plugins. Walkies suggests two and Threadbear one with Full access. Added
 // already: Rust checks, whose 1.4.0 wants to reach more; Worktrees, which
 // updated itself; Tandem, with Full access; and Dev server, a folder that's
-// never been allowed and has to be told its projects. `off` lists the added
-// ones without `ui`, as a runner with the experiment off does. Other people
-// share five more (`listed`), of which one can't be fetched. Without the
+// never been allowed and has to be told its projects. Two folders have old
+// patches. `off` lists the added ones without `ui`, as a runner from before
+// the page does. Other people share five more (`listed`), of which one can't
+// be fetched. Without the
 // switch there's no `plugins.list` at all, as on a runner from before it.
 // TB_MOCK_PLUGIN_SECTIONS as well: PR reviews, on already with two sections in
 // the thread list, and Handoffs, one of your own to turn on.
@@ -1349,6 +1347,10 @@ function pluginsDemo() {
       { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
       ...(sections ? [{ id: 'pr-reviews', dir: '/Users/alex/plugins/pr-reviews', enabled: true, file: files.reviews, mine: allowed(files.reviews, { versions: [version('pr-reviews', '1.0.0', 4, 'you')] }) }] : []),
     ],
+    oldPatches: [
+      { repo: '/Users/alex', repoName: 'alex', home: true, files: ['.threadbear/patches/notes.ts'] },
+      { repo: walkies, repoName: 'walkies', files: ['.threadbear/patches/release.ts', '.threadbear/patches/stats.ts'] },
+    ],
   };
 }
 // Other people's you haven't added, as plugins.directory has them.
@@ -1390,7 +1392,8 @@ function pluginsNow() {
     access: file.access ?? 'limited', ...(file.fullWhy ? { fullWhy: file.fullWhy, skills: file.skills ?? [], mcpCommands: file.mcpCommands ?? [] } : {}),
     adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}), digest: file.digest,
   }));
-  return { enabled: true, plugins, ui: true, find: true, suggested, sections: sectionsNow() };
+  const { oldPatches } = mockPlugins;
+  return { enabled: true, plugins, ui: true, find: true, suggested, sections: sectionsNow(), ...(oldPatches.length ? { oldPatches } : {}) };
 }
 // The sections in the thread list now: those of a plugin that's on.
 function sectionsNow() {
@@ -1513,7 +1516,17 @@ async function pluginsRequest(method, p) {
           .map((l) => ({ listing: listedPlugin(l), sure: l.file.title === 'Page weight' })),
       ] };
     }
+    case 'plugins.hideOldPatches':
+      if (mockPlugins.keepsOldPatches) throw rpcError(-32000, mockPlugins.keepsOldPatches);
+      mockPlugins.oldPatches = mockPlugins.oldPatches.filter((o) => o.repo !== p.repo);
+      pluginsChanged();
+      return {};
     case 'plugins.brief':
+      if (p.oldPatches !== undefined) {
+        const old = mockPlugins.oldPatches.find((o) => o.repo === p.oldPatches);
+        if (!old) throw bad('That folder has no old patches now.');
+        return { cwd: old.home ? '/Users/alex/.threadbear' : old.repo, text: `Make Threadbear plugins that do what these old patches did: ${old.files.join(', ')}` };
+      }
       if (typeof p.text !== 'string' || !p.text.trim()) throw bad('Say what you would like first.');
       if (p.project?.includes('gone')) throw bad("That project's folder isn't on this computer.");
       return { cwd: p.project ?? '/Users/alex/.threadbear', text: `Make me a Threadbear plugin: ${p.text}\n\nIt's for ${p.project ?? 'every project'}, and just for me.` };
@@ -1561,8 +1574,12 @@ async function pluginsRequest(method, p) {
       pluginsChanged();
       return {};
     }
-    // Specs only: trusted with the experiment off, so what it adds to
-    // threads has never been allowed.
+    // Specs only: hiding old patches is refused from now on.
+    case 'mock.keepOldPatches':
+      mockPlugins.keepsOldPatches = p.why;
+      return {};
+    // Specs only: trusted by a runner from before the page, so what it adds
+    // to threads has never been allowed.
     case 'mock.pluginUnseen': {
       const entry = mustGet();
       entry.trusted = entry.file.digest;
@@ -1947,12 +1964,14 @@ async function dispatch(client, method, p) {
     case 'plugins.remove':
     case 'plugins.find':
     case 'plugins.brief':
+    case 'plugins.hideOldPatches':
     case 'plugins.directory':
     case 'plugins.look':
     case 'plugins.addListed':
     case 'plugins.readSection':
     case 'mock.sectionSays':
     case 'mock.sectionReads':
+    case 'mock.keepOldPatches':
     case 'mock.pluginBlocked':
     case 'mock.pluginFilesChanged':
     case 'mock.pluginUnseen':
@@ -2190,10 +2209,8 @@ async function dispatch(client, method, p) {
       return { threads: newestFirst(list).slice(0, p.limit ?? 50) };
     }
     case 'threads.samples': {
-      // As the runner makes them (runner/src/samples.ts), each with the
-      // Welcome folder's Roll a die chip, as the runner would read it from
-      // the patch file the app wrote there.
-      // As the runner does: any there are go, and fresh ones are made.
+      // As the runner makes them (runner/src/samples.ts): any there are go,
+      // and fresh ones are made.
       for (const t of [...threads.values()].filter((t) => t.summary.sample)) {
         threads.delete(t.summary.id);
         broadcast('thread.deleted', { threadId: t.summary.id });
@@ -2208,8 +2225,6 @@ async function dispatch(client, method, p) {
           id: threadId, title: sample.title, cwd: p.cwd, accountId: defaults.accountId, provider,
           model: defaults.models[provider], permissionMode: 'full', status: 'idle', live: false, needsYou: false, sample: true,
           createdAt: now, updatedAt: now, lastActivityAt: now, preview: '', lastSeq: 0, lastSeenSeq: 0,
-          actions: [{ id: 'welcome.roll-a-die', title: 'Roll a die', kind: 'command', command: 'echo "You rolled a $(( RANDOM % 6 + 1 ))."', patch: 'welcome', icon: 'dice' }],
-          patches: [{ id: 'welcome', source: 'project', file: path.join(p.cwd, '.threadbear/patches/welcome.ts'), icon: 'dice' }],
         };
         threads.set(threadId, { summary, events: [], inProgress: new Map(), timers: [] });
         const turnId = 'turn_' + crypto.randomBytes(4).toString('hex');
@@ -2786,10 +2801,8 @@ async function dispatch(client, method, p) {
         for (const panel of t.summary.panels ?? []) if (panel.patch === action.patch) delete panel.mockWaits;
         broadcastSummary(t.summary.id);
       }
-      const ok = action.id !== 'tools.typecheck';
-      const text = action.patch === 'welcome'
-        ? `You rolled a ${1 + Math.floor(Math.random() * 6)}.\n`
-        : ok
+      const ok = action.id !== 'plugin.tools.typecheck';
+      const text = ok
         ? `$ ${action.command}\nDone in 2.1s.\n`
         : 'src/dashboard/UsageCard.tsx(42,7): error TS2322: Type \'string\' is not assignable to type \'number\'.\n\nFound 1 error in src/dashboard/UsageCard.tsx:42\n';
       const event = persist(t.summary.id, {
@@ -2799,14 +2812,14 @@ async function dispatch(client, method, p) {
       return { ok, exitCode: ok ? 0 : 2, durationMs: 2100, seq: event.seq };
     }
     case 'patches.trust': {
-      // As the real runner: the waiting files load, and give what they give.
+      // As the real runner: a repo's setup stays listed once it's trusted,
+      // and a folder's Claude Code settings, which are used from then on, go.
       const t = need(p.threadId);
       for (const { file, hash } of p.files ?? []) {
         const patch = (t.summary.patches ?? []).find((x) => x.file === file && x.untrusted);
-        if (!patch || patch.hash !== hash) throw rpcError(-32602, `${file} isn't one of this thread's patches waiting to be trusted`);
-        delete patch.untrusted;
-        delete patch.hash;
-        t.summary.actions = [...(t.summary.actions ?? []), ...(waitingPatchGives.get(file) ?? [])];
+        if (!patch || patch.hash !== hash) throw rpcError(-32602, `${file} isn't waiting to be trusted in this thread`);
+        for (const key of ['untrusted', 'hash', 'helpers', 'changes']) delete patch[key];
+        if (patch.source === 'claude') t.summary.patches = t.summary.patches.filter((x) => x !== patch);
       }
       broadcastSummary(t.summary.id);
       return { trusted: (p.files ?? []).map((f) => f.file) };
@@ -2889,10 +2902,10 @@ async function dispatch(client, method, p) {
       return { keyRequests: need(p.threadId).convexKeyRequests ?? [] };
     }
     case 'mock.urlPanel': {
-      // A patch's url panel showing any page (a local server playing media,
+      // A plugin's url panel showing any page (a local server playing media,
       // say), for its links and its closing to be tried.
       const t = need(p.threadId);
-      t.summary.panels = [{ id: 'mock.page', title: p.title ?? 'Page', kind: 'url', patch: 'mock', url: p.url }];
+      t.summary.panels = [{ id: 'mock.page', title: p.title ?? 'Page', kind: 'url', patch: 'plugin:mock', url: p.url }];
       broadcastSummary(t.summary.id);
       return { panels: t.summary.panels };
     }
@@ -2950,18 +2963,6 @@ async function dispatch(client, method, p) {
       const file = path.join(here, 'fixtures/demo-upload-resume/media/progress-after.png');
       await new Promise((r) => setTimeout(r, 300));
       return { image: { path: file, mediaType: 'image/png', ...imageSize(file) } };
-    }
-    case 'panels.toggle': {
-      // A list row's switch: a moment's wait, as a patch's function takes,
-      // then the rows again. The Docs preview has nothing to watch.
-      const t = need(p.threadId);
-      const panel = (t.summary.panels ?? []).find((x) => x.id === p.panelId && x.kind === 'list');
-      const item = panel?.mockItems?.find((i) => i.toggle?.id === p.toggleId);
-      if (!item) throw rpcError(-32602, 'This panel has no switches.');
-      await new Promise((r) => setTimeout(r, 1500));
-      if (p.toggleId === 'docs') throw rpcError(-32000, "Couldn't switch it: the Docs build has no preview to watch");
-      item.toggle = { ...item.toggle, on: p.on === true };
-      return { items: panel.mockItems };
     }
     case 'threads.hibernateWhen': {
       // Away at once, then a canned answer a moment later, as the real
@@ -3146,7 +3147,7 @@ async function dispatch(client, method, p) {
       // As the agent's show_panel tool would: {threadId, panel, where?, reload?}
       // (docs/protocol/panels.md, "Showing panels"). The panel isn't checked.
       const t = need(p.threadId);
-      const named = { highlights: 'Highlights', patches: 'Patches', usage: 'Usage', updates: 'Updates' };
+      const named = { highlights: 'Highlights', patches: 'Setup and hooks', usage: 'Usage', updates: 'Updates' };
       const title = named[p.panel] ?? t.summary.panels?.find((x) => x.id === p.panel)?.title ?? String(p.panel);
       t.summary.panelRequest = { id: 'pr_' + crypto.randomBytes(4).toString('hex'), panel: String(p.panel), title, ...(p.where ? { where: p.where } : {}), ...(p.reload ? { reload: true } : {}), at: iso() };
       broadcastSummary(t.summary.id);
@@ -6149,30 +6150,26 @@ function membersOf(projectId) {
   return [...threads.values()].map((t) => t.summary).filter((s) => s.projects?.some((x) => x.id === projectId));
 }
 
-/** Made-up patches, panels, actions and hooks of a real summary's size. */
+/** Made-up panels and actions of a real summary's size. */
 function perfExtras(project, i) {
   const slug = project.title.toLowerCase().replace(/ /g, '-');
-  const file = (id) => `/Users/alex/code/${slug}/.threadbear/patches/${id}.ts`;
   return {
     keywords: `${slug} task ${i + 1} build release fix tidy`,
     patches: [
       { id: 'convex', source: 'builtin' },
-      { id: 'store', source: 'project', file: file('store'), icon: 'pawprint', liveError: 'node scripts/status.mjs failed (exit 1): "links" was not found' },
-      { id: 'checks', source: 'project', file: file('checks'), icon: 'pawprint' },
-      { id: 'worktree', source: 'builtin' },
+      { id: 'worktree-setup', source: 'project', file: `/Users/alex/code/${slug}/.threadbear/worktree.json` },
     ],
     panels: [
       { id: 'convex.dashboard', title: 'Convex', kind: 'url', url: 'https://dashboard.convex.dev', icon: 'cylinder.split.1x2', patch: 'convex', note: 'No deployment in .env.local yet' },
-      { id: 'checks.worktrees', title: 'Worktrees', kind: 'list', patch: 'checks', icon: 'arrow.triangle.branch' },
-      { id: 'store.status', title: 'Store status', kind: 'url', url: `https://example.com/${slug}/status`, icon: 'app.badge', patch: 'store', summary: 'Waiting for review since Tuesday' },
+      { id: 'plugin.checks.worktrees', title: 'Worktrees', kind: 'list', patch: 'plugin:checks', icon: 'arrow.triangle.branch' },
+      { id: 'plugin.store.status', title: 'Store status', kind: 'url', url: `https://example.com/${slug}/status`, icon: 'app.badge', patch: 'plugin:store' },
     ],
     actions: [
-      { id: 'store.website', title: 'Website', kind: 'url', patch: 'store', url: `https://example.com/${slug}/`, icon: 'safari' },
-      { id: 'store.console', title: 'Console', kind: 'url', patch: 'store', url: `https://example.com/${slug}/console/distribution`, icon: 'app.badge' },
-      { id: 'store.errors', title: 'Errors', kind: 'url', patch: 'store', url: `https://example.com/${slug}/issues/?project=${1000 + i}`, icon: 'exclamationmark.triangle' },
+      { id: 'plugin.store.website', title: 'Website', kind: 'url', patch: 'plugin:store', url: `https://example.com/${slug}/`, icon: 'safari' },
+      { id: 'plugin.store.console', title: 'Console', kind: 'url', patch: 'plugin:store', url: `https://example.com/${slug}/console/distribution`, icon: 'app.badge' },
+      { id: 'plugin.store.errors', title: 'Errors', kind: 'url', patch: 'plugin:store', url: `https://example.com/${slug}/issues/?project=${1000 + i}`, icon: 'exclamationmark.triangle' },
       { id: 'worktree.land', title: 'Land', kind: 'command', command: 'tb land', patch: 'worktree', icon: 'arrow.down.to.line' },
     ],
-    hooks: [{ id: 'checks.typecheck', title: 'Typecheck', on: 'turn.end', command: 'npx tsc --noEmit -p .', tell: 'failures', patch: 'checks', edited: 'src/**/*.ts' }],
     startedBy: { kind: 'thread', threadId: `th_perf_${i + 1}`, title: `${project.title} task ${i + 2}` },
   };
 }
@@ -6207,8 +6204,8 @@ function addPerfProjects(count) {
       ...(open ? {} : { archivedAt: at }),
       ...(asking ? { needs: 'you', asks, asksSeq: 2 } : {}),
       // What a real summary carries besides (3.5 KB each on Mike's install,
-      // 13 Nov): its folder's patches, panels, actions and hooks. The app
-      // copies summaries about as it draws, so a light one hides that cost.
+      // 13 Nov): its folder's setup, panels and actions. The app copies
+      // summaries about as it draws, so a light one hides that cost.
       ...perfExtras(project, i),
     };
     join(summary, project, 'librarian', false, at);
@@ -6362,21 +6359,25 @@ function addDemoProjects() {
   put('demo_dark_mode', walkies, 'mike', true, 60 * 24 * 2);
 
   // Walkies' backend folder gives the dark mode thread (which is in misc)
-  // its Convex panel, and a patch of its own.
+  // its Convex panel, and a plugin's button.
   const dark = threads.get('demo_dark_mode');
   if (dark) {
     for (const panel of dark.summary.panels ?? []) if (panel.patch === 'convex') panel.projectId = walkies.id;
     dark.summary.actions = [
       ...(dark.summary.actions ?? []),
-      { id: 'walkies.seed-walks', title: 'Seed walks', kind: 'command', command: 'npx convex run seed:walks', patch: 'walkies',
-        folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id },
+      { id: 'plugin.walkies-tools.seed-walks', title: 'Seed walks', kind: 'command', command: 'npx convex run seed:walks', patch: 'plugin:walkies-tools',
+        folder: '/Users/alex/dev/walkies-backend' },
     ];
     dark.summary.patches = [
-      { id: 'tools', source: 'project', file: '/Users/alex/code/misc/.threadbear/patches/tools.ts', folder: '/Users/alex/code/misc' },
       { id: 'convex', source: 'builtin', folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id },
-      { id: 'walkies', source: 'project', file: '/Users/alex/dev/walkies-backend/.threadbear/patches/walkies.ts', folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id },
     ];
   }
+
+  // Its other folder's setup for new threads, trusted already.
+  threads.get('demo_button_colour')?.summary.patches?.push({
+    id: 'walkies-backend:worktree-setup', source: 'project', file: '/Users/alex/dev/walkies-backend/.threadbear/worktree.json',
+    folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id,
+  });
 
   // The librarian's note in the thread it has just put somewhere.
   const tabs = threads.get('demo_settings_tabs');
@@ -6548,17 +6549,15 @@ ${process.env.MOCK_SCRIPTED_TURNS ? '' : "<p>The mock runner's stand-in for the 
       id: 'convex.dashboard', title: 'Convex', kind: 'url', patch: 'convex',
       url: 'data:text/html;charset=utf-8,' + encodeURIComponent(page), note: 'happy-otter-123 (dev)',
     }];
-    // As a project's .threadbear/patches/tools.ts would give it.
+    // As a plugin of the project's own would give them.
+    const button = (name, rest) => ({ id: `plugin.tools.${name}`, patch: 'plugin:tools', ...rest });
     convex.summary.actions = [
-      { id: 'tools.typecheck', title: 'Typecheck', kind: 'command', command: 'npx tsc --noEmit', patch: 'tools' },
-      { id: 'tools.open-logs', title: 'Open logs', kind: 'prompt', prompt: 'Tail the Convex logs and tell me about any errors.', patch: 'tools' },
-      { id: 'tools.deploy-to-prod', title: 'Deploy to prod', kind: 'command', command: 'npx convex deploy', patch: 'tools', note: 'Asks nothing; be sure' },
-      { id: 'tools.reseed-dev-db', title: 'Reseed dev DB', kind: 'command', command: 'npx convex run seed:reset && npx convex import --replace fixtures/dev.zip', patch: 'tools' },
+      button('typecheck', { title: 'Typecheck', kind: 'command', command: 'npx tsc --noEmit' }),
+      button('open-logs', { title: 'Open logs', kind: 'prompt', prompt: 'Tail the Convex logs and tell me about any errors.' }),
+      button('deploy-to-prod', { title: 'Deploy to prod', kind: 'command', command: 'npx convex deploy', note: 'Asks nothing; be sure' }),
+      button('reseed-dev-db', { title: 'Reseed dev DB', kind: 'command', command: 'npx convex run seed:reset && npx convex import --replace fixtures/dev.zip' }),
     ];
-    convex.summary.patches = [
-      { id: 'convex', source: 'builtin' },
-      { id: 'tools', source: 'project', file: '/Users/alex/code/misc/.threadbear/patches/tools.ts' },
-    ];
+    convex.summary.patches = [{ id: 'convex', source: 'builtin' }];
   }
   const hooked = threads.get('demo_build_scripts');
   if (hooked) {
@@ -6571,24 +6570,18 @@ ${process.env.MOCK_SCRIPTED_TURNS ? '' : "<p>The mock runner's stand-in for the 
   }
   const ios = threads.get('demo_button_colour');
   if (ios) {
-    // A patch that came with a pull, not trusted yet: listed, not loaded.
     ios.summary.patches = [
       { id: 'xcode', source: 'builtin' },
       { id: 'convex', source: 'builtin' },
-      { id: 'release', source: 'project', file: '/Users/alex/dev/walkies/.threadbear/patches/release.ts', folder: '/Users/alex/dev/walkies',
-        untrusted: 'new', hash: 'a'.repeat(64) },
-      // One trusted before, asked about again after a merge changed the
-      // package.json it runs from: it says what changed and where from.
-      { id: 'stats', source: 'project', file: '/Users/alex/dev/walkies/.threadbear/patches/stats.ts', folder: '/Users/alex/dev/walkies',
-        untrusted: 'changed', hash: 'b'.repeat(64), helpers: ['/Users/alex/dev/walkies/package.json'],
+      // The repo's setup for new threads, trusted before and asked about again
+      // after a merge changed its script: it says what changed and where from.
+      { id: 'worktree-setup', source: 'project', file: '/Users/alex/dev/walkies/.threadbear/worktree.json', folder: '/Users/alex/dev/walkies',
+        untrusted: 'changed', hash: 'b'.repeat(64), helpers: ['/Users/alex/dev/walkies/.threadbear/setup.sh'],
         changes: { since: '2026-11-18T01:33:17.000Z', files: [
-          { path: 'package.json', was: 'changed', commits: [{ sha: '5c3fc77', subject: 'Upgrade fluent-convex to 0.15 (#57)' }],
-            diff: '    "dependencies": {\n-     "fluent-convex": "^0.13.0",\n+     "fluent-convex": "^0.15.0",\n      "react": "^19.3.1"' },
+          { path: '.threadbear/setup.sh', was: 'changed', commits: [{ sha: '5c3fc77', subject: 'Copy the simulator settings into new worktrees (#57)' }],
+            diff: '  npm ci\n- cp ../walkies/.env.local .\n+ cp ../walkies/.env.local ../walkies/.env.simulator .\n  npx convex codegen' },
         ] } },
     ];
-    waitingPatchGives.set('/Users/alex/dev/walkies/.threadbear/patches/release.ts', [
-      { id: 'release.upload-build', title: 'Upload build', kind: 'command', command: './scripts/upload.sh', patch: 'release' },
-    ]);
     ios.summary.panels = [
       { id: 'xcode.simulator', title: 'Simulator', kind: 'image', patch: 'xcode', note: 'Walkies' },
       { id: 'convex.dashboard', title: 'Convex', kind: 'url', patch: 'convex', url: 'data:text/html;charset=utf-8,' + encodeURIComponent(page), note: 'walkies-dev (dev)' },
@@ -6734,17 +6727,15 @@ The new hero is shorter, and every page now leads with what the app does.
         .map((rel) => path.join(root, rel)),
       brief: { text: 'The home page is rebuilt and pushed. Pricing and docs are still with their sub-agents, and the plan prices are placeholders until Alex sends the real ones.', at: iso() },
     });
-    // A list panel, as a project's patch with an `items` function gives one.
+    // A list panel, as a plugin's `read` gives one.
     site.summary.panels = [{
-      id: 'deploys.previews', title: 'Previews', kind: 'list', icon: 'paperplane', patch: 'deploys', note: 'landing-rebuild',
+      id: 'plugin.deploys.previews', title: 'Previews', kind: 'list', icon: 'paperplane', patch: 'plugin:deploys', note: 'landing-rebuild',
       mockItems: [
         // Grouped under headings, with a date at the end of the line and a
         // sentence long enough to wrap onto its second line.
         { title: 'Home', detail: 'Ready, with the new hero, the three plan cards and the footer links all pointing at the rebuilt pages', url: 'https://site-git-landing-rebuild.vercel.app', icon: 'globe', tone: 'done', section: 'This branch', trailing: '4m' },
-        // Pricing and Docs have a switch (`toggle`, panels.toggle): watch
-        // the preview. Docs' press fails, so its switch goes back off.
-        { title: 'Pricing', detail: 'Waiting on the plan prices', url: 'https://site-git-landing-rebuild.vercel.app/pricing', icon: 'globe', tone: 'attention', section: 'This branch', trailing: '12m', toggle: { id: 'pricing', on: false, icon: 'eye', title: 'Watch the Pricing preview' } },
-        { title: 'Docs', detail: 'Build failed: no image at /docs/hero.png', path: path.join(root, 'logs/docs-build.txt'), icon: 'globe', tone: 'failed', section: 'This branch', trailing: '20m', toggle: { id: 'docs', on: false, icon: 'eye', title: 'Watch the Docs preview' } },
+        { title: 'Pricing', detail: 'Waiting on the plan prices', url: 'https://site-git-landing-rebuild.vercel.app/pricing', icon: 'globe', tone: 'attention', section: 'This branch', trailing: '12m' },
+        { title: 'Docs', detail: 'Build failed: no image at /docs/hero.png', path: path.join(root, 'logs/docs-build.txt'), icon: 'globe', tone: 'failed', section: 'This branch', trailing: '20m' },
         { title: 'Local', detail: 'astro dev on port 4321', url: 'http://localhost:4321/', icon: 'laptopcomputer', section: 'Elsewhere' },
         { title: 'Production', detail: 'main, deployed 2 days ago', url: 'https://example.com', icon: 'globe', section: 'Elsewhere', trailing: '2d' },
         // One row of each tone with no icon of its own, so each shows its
@@ -6756,7 +6747,6 @@ The new hero is shorter, and every page now leads with what the app does.
         { title: 'Deploy', tone: 'done', section: 'Checks', trailing: '5m' },
       ],
     }];
-    site.summary.patches = [{ id: 'deploys', source: 'project', file: path.join(root, '.threadbear/patches/deploys.ts') }];
   }
   // The thread with open asks: Highlights lists them under Needs you.
   const beta = threads.get('demo_testflight_beta');
@@ -6817,7 +6807,7 @@ header p{color:var(--muted);margin:0 0 18px;max-width:30em}
 <section class="cards">
 <div class="card"><h3>Threads</h3><p>Claude and Codex side by side, on any of your accounts.</p></div>
 <div class="card"><h3>Highlights</h3><p>Files, links and commits stay put while the transcript scrolls.</p></div>
-<div class="card"><h3>Patches</h3><p>Buttons and panels your project gives its threads.</p></div>
+<div class="card"><h3>Plugins</h3><p>Buttons and panels your project gives its threads.</p></div>
 </section>`;
 }
 

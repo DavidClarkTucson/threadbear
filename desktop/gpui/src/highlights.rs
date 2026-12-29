@@ -1,8 +1,9 @@
-// The pane beside the thread: its sections (Highlights, a patch's panels, the
-// Patches list and the Files panel) and what's open over them, a port of the
+// The pane beside the thread: its sections (Highlights, a plugin's panels,
+// Setup and hooks and the Files panel) and what's open over them, a port of the
 // Swift app's DockPane, HighlightsView, PaneModel and PanelRail's data side. What
 // a row says comes from threadbear_core::highlights; the file and folder
-// viewers are in files.rs and folders.rs, patches and panels in patches.rs.
+// viewers are in files.rs and folders.rs, panels in panels.rs, and Setup and
+// hooks in setup_hooks.rs.
 //
 // One `SidePane` entity for the window, showing the selected thread, so the
 // shell can host it as a dock panel. `new` and `render` are all it needs.
@@ -24,14 +25,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use threadbear_client::runner::Client;
 use threadbear_core::highlights::{
-    self as core, fold, Highlight, HighlightKind, HighlightSections, Panel, ProjectInfo,
-    ProjectRow, Schedule, ThreadHighlights,
+    self as core, fold, Highlight, HighlightKind, HighlightSections, ProjectInfo, ProjectRow,
+    Schedule, ThreadHighlights,
 };
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::sidebar as side;
 
 pub(crate) const HIGHLIGHTS: &str = "threadbear.highlights";
-pub(crate) const PATCHES: &str = "threadbear.patches";
+pub(crate) const SETUP_HOOKS: &str = threadbear_core::panel_requests::SETUP_HOOKS;
 pub(crate) const FILES: &str = "threadbear.files";
 /// The Browser pane (agent_browser.rs).
 pub(crate) const BROWSER: &str = crate::agent_browser::BROWSER;
@@ -506,10 +507,11 @@ pub(crate) struct SidePane {
     pub(crate) project_briefs: crate::highlights_project::ProjectBriefUi,
     pub(crate) menu: Option<OpenMenu>,
     pub(crate) scroll: ScrollHandle,
-    /// What's being fetched or was fetched for the pane: files.rs, folders.rs, patches.rs.
+    /// What's being fetched or was fetched for the pane: files.rs, folders.rs, panels.rs.
     pub(crate) files: crate::files::FilesState,
     pub(crate) folders: crate::folders::FoldersState,
-    pub(crate) panels: crate::patches::PanelsState,
+    pub(crate) panels: crate::panels::PanelsState,
+    pub(crate) setup_hooks: crate::setup_hooks::SetupHooksState,
     pub(crate) viewer: crate::viewer::ViewerState,
     /// How wide the section being drawn or worked in is, for the folder
     /// list's columns: set from `widths` as each section draws.
@@ -564,6 +566,7 @@ impl SidePane {
             files: Default::default(),
             folders: Default::default(),
             panels: Default::default(),
+            setup_hooks: Default::default(),
             viewer: crate::viewer::ViewerState::new(cx),
             width: PANE_WIDTH,
             widths: HashMap::new(),
@@ -869,7 +872,7 @@ impl SidePane {
         let exists = remembered == HIGHLIGHTS
             || remembered == FILES
             || remembered == BROWSER
-            || (remembered == PATCHES && thread.patches.as_ref().is_some_and(|p| !p.is_empty()))
+            || (remembered == SETUP_HOOKS && thread.has_setup_or_hooks())
             || thread.panels().iter().any(|p| p.id == remembered);
         if exists {
             remembered
@@ -878,15 +881,15 @@ impl SidePane {
         }
     }
 
-    /// The buttons of the pane: Highlights, each panel, Files, Patches, what's
-    /// in the right-hand rail in the Swift app.
+    /// The buttons of the pane: Highlights, each panel, Files, Setup and
+    /// hooks, what's in the right-hand rail in the Swift app.
     pub(crate) fn section_ids(thread: &ThreadSummary) -> Vec<String> {
         let mut ids = vec![HIGHLIGHTS.to_owned()];
         ids.extend(thread.panels().into_iter().map(|p| p.id));
         ids.push(BROWSER.to_owned());
         ids.push(FILES.to_owned());
-        if thread.patches.as_ref().is_some_and(|p| !p.is_empty()) {
-            ids.push(PATCHES.to_owned());
+        if thread.has_setup_or_hooks() {
+            ids.push(SETUP_HOOKS.to_owned());
         }
         ids
     }
@@ -955,7 +958,7 @@ impl SidePane {
     pub(crate) fn section_shown(&mut self, id: &str, thread_id: &str, cx: &mut Context<Self>) {
         if id == FILES {
             self.load_folder_for_files(thread_id, cx);
-        } else if id != HIGHLIGHTS && id != PATCHES && id != BROWSER {
+        } else if id != HIGHLIGHTS && id != SETUP_HOOKS && id != BROWSER {
             self.refresh_panel(thread_id, id, cx);
         }
     }
@@ -1070,8 +1073,8 @@ impl SidePane {
             crate::open_gate::open_web(url, cx);
             return;
         };
-        // A Highlight is an ordinary link, even when a patch on the same
-        // site exists. Keep it out of the patch's signed-in session.
+        // A Highlight is an ordinary link, even when a plugin's panel is on
+        // the same site. Keep it out of that panel's signed-in session.
         let mut section = self.section_for(thread);
         if !app.read(cx).panel_available(&section, cx) {
             section = HIGHLIGHTS.to_owned();
@@ -1799,7 +1802,7 @@ pub(crate) fn palette(cx: &App) -> Palette {
 
 /// An SF Symbol's icon, at a point size and colour.
 pub(crate) fn icon(name: &str, size: f32, color: Hsla) -> Icon {
-    // A patch can name any SF Symbol; one with no bundled twin gets a plain
+    // A plugin can name any SF Symbol; one with no bundled twin gets a plain
     // square rather than `icons::symbol`'s question mark.
     icons::try_symbol(name)
         .unwrap_or_else(|| Icon::new(gpui_kit::assets::IconName::SquareDashed))
@@ -1893,7 +1896,7 @@ pub(crate) struct PaneRow {
     /// Its symbol turns, as a list row whose tone is `working` (the sidebar's
     /// arc, so working looks the same in both).
     pub turning: bool,
-    /// A switch at the end of the title's line (a list panel row's `toggle`).
+    /// A switch at the end of the title's line (a pull request's Auto-fix).
     pub switch: Option<RowSwitch>,
 }
 
@@ -2693,20 +2696,8 @@ impl SidePane {
             None => vec![],
         };
         let subagents = core::subagents_for_highlights(thread);
-        let tools: HashSet<String> = thread
-            .patches()
-            .into_iter()
-            .filter(|p| !p.matched.clone().unwrap_or_default().is_empty())
-            .map(|p| p.id)
-            .collect();
-        let tool_panels: Vec<Panel> = thread
-            .panels()
-            .into_iter()
-            .filter(|panel| tools.contains(&panel.patch))
-            .collect();
         if sections.is_empty()
             && projects.is_empty()
-            && tool_panels.is_empty()
             && scheduled.is_empty()
             && subagents.is_empty()
             && started.is_empty()
@@ -2716,9 +2707,6 @@ impl SidePane {
         let flags = self.flags.get(&thread.id).copied().unwrap_or_default();
         let mut list = v_flex().pb(px(16.));
 
-        for panel in tool_panels {
-            list = list.child(crate::patches::tool_card(&panel, thread.id.clone(), p, cx));
-        }
         if let Some(brief) = &sections.brief {
             let points = HighlightSections::points(brief);
             let many = points.len() > 1;
@@ -3237,7 +3225,7 @@ impl SidePane {
     pub(crate) fn section_title(&self, thread: &ThreadSummary, section: &str) -> String {
         match section {
             HIGHLIGHTS => "Highlights".to_owned(),
-            PATCHES => "Patches".to_owned(),
+            SETUP_HOOKS => core::setup_hooks::TITLE.to_owned(),
             FILES => "Files".to_owned(),
             BROWSER => "Browser".to_owned(),
             id => thread
@@ -3425,7 +3413,7 @@ impl SidePane {
             let note = match section {
                 HIGHLIGHTS => "Pick a thread to see its Highlights.",
                 FILES => "Pick a thread to see its Files.",
-                PATCHES => "Pick a thread to see its Patches.",
+                SETUP_HOOKS => "Pick a thread to see its setup and hooks.",
                 BROWSER => "Pick a thread to see its Browser.",
                 _ => "Pick a thread to see this panel.",
             };
@@ -3435,7 +3423,7 @@ impl SidePane {
                 .child(crate::files::pane_note(note, p))
                 .into_any_element();
         };
-        // A section the thread no longer has (a panel its patch took away).
+        // A section the thread no longer has (a panel its plugin took away).
         let section = if Self::section_ids(&thread).iter().any(|id| id == section) {
             section.to_owned()
         } else {
@@ -3474,7 +3462,10 @@ impl SidePane {
                     self.render_highlights(&thread, window, cx),
                     "highlights".to_owned(),
                 ),
-                PATCHES => (self.render_patches(&thread, cx), "patches".to_owned()),
+                SETUP_HOOKS => (
+                    self.render_setup_hooks(&thread, cx),
+                    "setup and hooks".to_owned(),
+                ),
                 FILES => (
                     self.render_files_panel(&thread, window, cx),
                     "files".to_owned(),
@@ -3589,20 +3580,10 @@ impl SidePane {
         items.push(
             json!({ "id": FILES, "title": "Files", "kind": "files", "active": section == FILES }),
         );
-        if thread.patches.as_ref().is_some_and(|p| !p.is_empty()) {
-            let summary = thread
-                .patches()
-                .iter()
-                .map(|p| {
-                    if p.error.is_some() {
-                        format!("{} (error)", p.id)
-                    } else {
-                        p.id.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            items.push(json!({ "id": PATCHES, "title": "Patches", "kind": "patches", "note": summary, "active": section == PATCHES }));
+        let setup_hooks = thread.setup_and_hooks();
+        if !setup_hooks.is_empty() {
+            let ids: Vec<String> = setup_hooks.into_iter().map(|p| p.id).collect();
+            items.push(json!({ "id": SETUP_HOOKS, "title": core::setup_hooks::TITLE, "kind": "setup-hooks", "note": ids.join(", "), "active": section == SETUP_HOOKS }));
         }
         let active_panel = self.active_preview_panel(cx);
         let preview = self
@@ -3714,7 +3695,7 @@ impl SidePane {
         }
         match section {
             HIGHLIGHTS => self.fill_highlights_dump(&mut pane, thread, cx),
-            PATCHES => self.fill_patches_dump(&mut pane, thread),
+            SETUP_HOOKS => self.fill_setup_hooks_dump(&mut pane, thread),
             FILES => {}
             BROWSER => self.fill_browser_dump(&mut pane, thread, cx),
             id => {
@@ -3755,20 +3736,8 @@ impl SidePane {
             None => vec![],
         };
         let subagents = core::subagents_for_highlights(thread);
-        let tools: HashSet<String> = thread
-            .patches()
-            .into_iter()
-            .filter(|p| !p.matched.clone().unwrap_or_default().is_empty())
-            .map(|p| p.id)
-            .collect();
-        let tool_panels: Vec<Panel> = thread
-            .panels()
-            .into_iter()
-            .filter(|panel| tools.contains(&panel.patch))
-            .collect();
         if sections.is_empty()
             && projects.is_empty()
-            && tool_panels.is_empty()
             && scheduled.is_empty()
             && subagents.is_empty()
             && started.is_empty()
@@ -3782,18 +3751,6 @@ impl SidePane {
             let folded = self.collapsed.contains(key);
             out.push(json!({ "key": key, "title": title, "count": count, "folded": folded, "rows": if folded { vec![] } else { rows } }));
         };
-        if !tool_panels.is_empty() {
-            pane.insert(
-                "cards".into(),
-                json!(tool_panels
-                    .iter()
-                    .map(|p| match p.summary.as_ref().or(p.note.as_ref()) {
-                        Some(s) => format!("{}: {s}", p.title),
-                        None => p.title.clone(),
-                    })
-                    .collect::<Vec<_>>()),
-            );
-        }
         if let Some(brief) = &sections.brief {
             pane.insert("brief".into(), json!(HighlightSections::points(brief)));
         }
@@ -3964,8 +3921,7 @@ impl SidePane {
 /// Scripted commands for the pane, the same names and shapes as the Swift
 /// app's (app/README.md): `panel`, `highlight`, `preview`, `folder`,
 /// `trust`, `action`, `project-why`, and `collapse`/`expand` with
-/// `highlightSection`. `switch` (`row`, a list row's title) is GPUI's own:
-/// it presses that row's switch in the list panel showing.
+/// `highlightSection`.
 #[cfg(feature = "automation")]
 pub(crate) fn automation(
     app: &Entity<Threadbear>,
@@ -4016,9 +3972,8 @@ pub(crate) fn automation(
         "highlight" => highlight_command(&side, &thread, cmd, window, cx),
         "preview" => crate::files::preview_command(app, &side, &thread, cmd, window, cx),
         "folder" => crate::folders::folder_command(&side, &thread, cmd, window, cx),
-        "trust" => crate::patches::trust_command(&side, &thread, cmd, cx),
-        "action" => crate::patches::action_command(&side, &thread, cmd, cx),
-        "switch" => crate::patches::switch_command(&side, &thread, cmd, cx),
+        "trust" => crate::setup_hooks::trust_command(&side, &thread, cmd, cx),
+        "action" => crate::panels::action_command(&side, &thread, cmd, cx),
         other => Err(format!("unknown pane command {other:?}")),
     }
 }

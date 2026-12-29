@@ -175,7 +175,7 @@ pub struct Threadbear {
     /// popover leaves the closing to the button's click (header.rs).
     pub(crate) share_press_on_button: bool,
     /// ⌘K's box while it's up (open_anything.rs), what it calls Recent,
-    /// and the patch panels showing last time the layout changed.
+    /// and the thread's panels showing last time the layout changed.
     pub(crate) anything: Option<crate::open_anything::OpenAnything>,
     pub(crate) anything_recent: Vec<String>,
     pub(crate) anything_panels_shown: std::collections::HashSet<String>,
@@ -326,7 +326,7 @@ pub struct Threadbear {
     pub(crate) slash: crate::slash_palette::SlashState,
     /// The Move sheet, while it's up (move_sheet.rs).
     pub(crate) move_sheet: Option<Entity<crate::move_sheet::MoveSheet>>,
-    /// The pane beside the thread: Highlights, previews, Patches, Files (highlights.rs).
+    /// The pane beside the thread: Highlights, previews, Setup and hooks, Files (highlights.rs).
     pub(crate) side: Entity<SidePane>,
     /// A view per pane section the dock has shown, each drawing its own
     /// section from `side` (side_sections.rs).
@@ -2860,7 +2860,7 @@ impl Threadbear {
             "richWindows": crate::rich_boxes::windows_dump(cx),
             // The web panels' pages, and the links that left them (web_panels.rs).
             "webPanels": crate::web_panels::dump(cx),
-            "actions": self.side.read(cx).thread(cx).map(|t| crate::patches::actions_dump(self.side.read(cx), &t)).unwrap_or_else(|| json!([])),
+            "actions": self.side.read(cx).thread(cx).map(|t| crate::panels::actions_dump(self.side.read(cx), &t)).unwrap_or_else(|| json!([])),
             "terminal": crate::terminal::dump(self, cx),
         });
         // The left bar is in its place or out on hover (left_bar.rs).

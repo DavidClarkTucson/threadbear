@@ -216,7 +216,7 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   if (pickle.tags.some((t) => t.name === '@live-pages-off')) process.env.TB_MOCK_PAGES_LIST_OFF = '1';
   else delete process.env.TB_MOCK_PAGES_LIST_OFF;
   // The Plugins page: seeds the mock's made-up plugins (@plugins), or lists
-  // the added ones without `ui`, as with the experiment off (@plugins-off).
+  // the added ones without `ui`, as an older runner does (@plugins-off).
   if (pickle.tags.some((t) => t.name === '@plugins')) process.env.TB_MOCK_PLUGINS = '1';
   else if (pickle.tags.some((t) => t.name === '@plugins-off')) process.env.TB_MOCK_PLUGINS = 'off';
   else delete process.env.TB_MOCK_PLUGINS;

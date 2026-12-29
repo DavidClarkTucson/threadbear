@@ -13,8 +13,8 @@ use std::collections::HashSet;
 pub struct PanelRequest {
     #[serde(default, deserialize_with = "crate::wire::id")]
     pub id: String,
-    /// "highlights", "browser", "patches", "usage", "updates", "connectors",
-    /// or one of the thread's panels' ids.
+    /// "highlights", "browser", "patches" (Setup and hooks), "usage",
+    /// "updates", "connectors", or one of the thread's panels' ids.
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub panel: String,
     #[serde(default, deserialize_with = "crate::wire::field")]
@@ -36,7 +36,7 @@ pub struct PanelRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestedPanel {
     /// One of the thread's pane sections, by the dock's id: Highlights,
-    /// Patches or one of its own panels.
+    /// Setup and hooks or one of its own panels.
     Section(String),
     Usage,
     Updates,
@@ -54,18 +54,18 @@ pub enum RequestedPlace {
 
 /// The dock's ids for the pane sections a request can name.
 pub const HIGHLIGHTS: &str = "threadbear.highlights";
-pub const PATCHES: &str = "threadbear.patches";
+/// Setup and hooks. Its id is from when it was Patches: people's saved
+/// layouts have it.
+pub const SETUP_HOOKS: &str = "threadbear.patches";
 
 /// The panel a request names, or None when the thread hasn't got it (a
-/// patch can go between the request and the look).
+/// panel can go between the request and the look).
 pub fn panel(request: &PanelRequest, thread: &ThreadSummary) -> Option<RequestedPanel> {
     match request.panel.as_str() {
         "highlights" => Some(RequestedPanel::Section(HIGHLIGHTS.to_owned())),
         "patches" => thread
-            .patches
-            .as_ref()
-            .is_some_and(|p| !p.is_empty())
-            .then(|| RequestedPanel::Section(PATCHES.to_owned())),
+            .has_setup_or_hooks()
+            .then(|| RequestedPanel::Section(SETUP_HOOKS.to_owned())),
         "usage" => Some(RequestedPanel::Usage),
         "updates" => Some(RequestedPanel::Updates),
         "connectors" => Some(RequestedPanel::Connectors),
@@ -171,7 +171,22 @@ mod tests {
             None,
             "a panel the thread hasn't got"
         );
-        assert_eq!(panel(&request("patches", None), &t), None, "no patches");
+        let with = |patch: serde_json::Value| thread(json!({ "patches": [patch] }));
+        assert_eq!(
+            panel(
+                &request("patches", None),
+                &with(json!({ "id": "convex", "source": "builtin" }))
+            ),
+            None,
+            "a built-in alone gives no Setup and hooks"
+        );
+        assert_eq!(
+            panel(
+                &request("patches", None),
+                &with(json!({ "id": "claude-settings", "source": "claude" }))
+            ),
+            Some(RequestedPanel::Section(SETUP_HOOKS.into()))
+        );
         assert_eq!(
             panel(&request("usage", None), &t),
             Some(RequestedPanel::Usage)

@@ -181,12 +181,11 @@ Scenarios passing: Mac: 214 of 225, Windows: 192 of 225, Linux: 214 of 225.
 | `highlights.changes` Changes | pass | pass | pass |
 | `highlights.rowmenus` Row menus | pass | pass | pass |
 
-### 10. Patches panels and web panels
+### 10. Panels, buttons and web panels
 
 | Feature | Mac | Windows | Linux |
 |---|---|---|---|
-| `patches.list` Patches list | pass | pass | pass |
-| `patches.run` Patch chips run | pass | pass | pass |
+| `actions.run` Buttons above the box run | pass | pass | pass |
 | `panel.list` List panel | pass | pass | pass |
 | `panel.image` Image panel | pass | pass | pass |
 

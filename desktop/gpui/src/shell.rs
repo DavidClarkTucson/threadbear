@@ -27,7 +27,7 @@ pub(crate) const THREADS: &str = "threadbear.threads";
 pub(crate) const MAIN: &str = "threadbear.thread";
 pub(crate) const HIGHLIGHTS: &str = "threadbear.highlights";
 pub(crate) const FILES: &str = "threadbear.files";
-pub(crate) const PATCHES: &str = "threadbear.patches";
+pub(crate) const SETUP_HOOKS: &str = threadbear_core::panel_requests::SETUP_HOOKS;
 pub(crate) const BROWSER: &str = crate::agent_browser::BROWSER;
 pub(crate) const USAGE: &str = "threadbear.usage";
 pub(crate) const TERMINAL: &str = "threadbear.terminal";
@@ -309,10 +309,10 @@ impl DockContent for Panels {
                     .into_any_element(),
             );
         }
-        // A patch's panel: its own picture or symbol, as on the rail.
-        let (found, thread) = self.patch_panel(panel, cx)?;
+        // A plugin's panel or a built-in: its own picture or symbol, as on the rail.
+        let (found, thread) = self.thread_panel(panel, cx)?;
         let symbol = threadbear_core::highlights::panel_symbol(&found).to_owned();
-        let icon = crate::patch_icons::patch_icon(
+        let icon = crate::panel_icons::own_icon(
             found.icon_file.as_deref(),
             &symbol,
             13.,
@@ -328,14 +328,14 @@ impl DockContent for Panels {
     }
 
     fn badge(&self, panel: &str, _window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        // Where a patch's panel came from, over its icon's corner, smaller
+        // Where a panel came from, over its icon's corner, smaller
         // than the rail's (`PanelOriginBadge(side: 11)` on a tab).
-        let (found, thread) = self.patch_panel(panel, cx)?;
+        let (found, thread) = self.thread_panel(panel, cx)?;
         let origin = threadbear_core::highlights::PanelOrigin::of_panel(&found, &thread.patches());
         let icons = self.app.upgrade()?.read(cx).sidebar.project_icons.clone();
-        crate::patch_icons::origin_badge(
+        crate::panel_icons::origin_badge(
             &origin,
-            crate::patch_icons::project_mark(&origin, &thread, &icons),
+            crate::panel_icons::project_mark(&origin, &thread, &icons),
             10.,
             cx,
         )
@@ -416,7 +416,7 @@ impl DockContent for Panels {
         app.read(cx).panel_available(panel, cx)
     }
 
-    /// Pin on a thread's patch panel, Unpin on a pinned one (pinned_panels.rs).
+    /// Pin on one of a thread's panels, Unpin on a pinned one (pinned_panels.rs).
     fn menu_items(&self, panel: &str, cx: &App) -> Vec<threadbear_dock::DockMenuItem> {
         let Some(app) = self.app.upgrade() else {
             return vec![];
@@ -454,8 +454,8 @@ impl DockContent for Panels {
 
 /// `WindowDock.symbol(of:)`: the icon on a panel's tab.
 impl Panels {
-    /// The open thread's patch panel with this id, and the thread.
-    fn patch_panel(
+    /// The open thread's panel with this id, and the thread.
+    fn thread_panel(
         &self,
         panel: &str,
         cx: &App,
@@ -485,7 +485,7 @@ fn panel_symbol(panel: &str) -> Option<&'static str> {
         FILES => "folder",
         BROWSER => "globe",
         LIVE_PAGES => "macwindow",
-        PATCHES => "square.dashed",
+        SETUP_HOOKS => "lock.shield",
         // A thread in a panel of its own, as the main panel's.
         _ if crate::thread_panels::pinned_thread(panel).is_some() => "text.alignleft",
         _ => return None,
@@ -816,7 +816,7 @@ impl Threadbear {
             FILES => "Files".into(),
             BROWSER => "Browser".into(),
             LIVE_PAGES => threadbear_core::live_pages::TITLE.into(),
-            PATCHES => "Patches".into(),
+            SETUP_HOOKS => threadbear_core::highlights::setup_hooks::TITLE.into(),
             _ => {
                 let titled = |t: &ThreadSummary| {
                     t.panels
@@ -925,7 +925,7 @@ impl Threadbear {
             BROWSER => !project_page && self.browser_rail(&thread.id, cx).is_some(),
             // While the thread's in a project with a page, as the rail's button.
             LIVE_PAGES => self.live_pages_panel_count() > 0,
-            PATCHES => thread.patches.as_ref().is_some_and(|p| !p.is_empty()),
+            SETUP_HOOKS => thread.has_setup_or_hooks(),
             other => thread
                 .panels
                 .iter()
@@ -1180,7 +1180,7 @@ impl Threadbear {
         self.settings.saved.dock_layout =
             serde_json::to_value(self.layout_for_save(&layout, cx)).ok();
         self.save_settings_soon(cx);
-        // A patch panel come into sight goes in ⌘K's Recent.
+        // A thread's panel come into sight goes in ⌘K's Recent.
         self.note_panels_shown(&layout, cx);
         self.pinned_panels_layout_changed(&layout);
         cx.notify();
@@ -2995,8 +2995,8 @@ impl Threadbear {
             _ if crate::review_window::review_panel_thread(panel).is_some() => {
                 self.review_panel_view(panel, ghost, cx)
             }
-            // Highlights, Files, Patches and a patch's own panels are sections of
-            // the one pane beside the thread (highlights.rs), each its own panel
+            // Highlights, Files, Setup and hooks and a thread's own panels are
+            // sections of the one pane beside the thread (highlights.rs), each its own panel
             // in the dock, as in the Swift app.
             _ if !ghost && self.is_side_section(panel) => {
                 self.render_side_section(panel, window, cx)
@@ -3134,9 +3134,9 @@ impl Threadbear {
     }
 
     /// Whether a panel is one of the side pane's sections: Highlights, Files,
-    /// Patches or one of the thread's patch panels (highlights.rs).
+    /// Setup and hooks or one of the thread's panels (highlights.rs).
     fn is_side_section(&self, panel: &str) -> bool {
-        matches!(panel, HIGHLIGHTS | FILES | PATCHES | BROWSER)
+        matches!(panel, HIGHLIGHTS | FILES | SETUP_HOOKS | BROWSER)
             || self.pane_thread().is_some_and(|t| {
                 t.panels
                     .iter()

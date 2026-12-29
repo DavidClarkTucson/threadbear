@@ -344,7 +344,7 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "arrow.right.circle" => IconName::CircleArrowRight,
         "minus.circle" => IconName::CircleMinus,
         "plus.square.on.square" => IconName::CopyPlus,
-        // The pane beside the thread: Highlights, previews, Patches, folders.
+        // The pane beside the thread: Highlights, previews, folders.
         "doc.text" => IconName::FileText,
         "doc.richtext" => IconName::FileText,
         "doc" => IconName::File,
@@ -403,7 +403,6 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "sparkle.magnifyingglass" => IconName::Search,
         "text.quote" => IconName::TextQuote,
         "arrow.up.circle.fill" => IconName::CircleArrowUp,
-        // A list panel row's switch when its patch names no icon.
         "power" => IconName::Power,
         _ if name.starts_with("task.") => return task_mark(name),
         _ if name.starts_with(BUNDLED_PREFIX) => return draw_bundled(name),
@@ -417,7 +416,7 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
     Some(Icon::new(lucide))
 }
 
-/// What only plugins and patches name, for their tiles, panels and rows.
+/// What only plugins name, for their tiles, panels and rows.
 fn plugin_symbol(name: &str) -> Option<IconName> {
     Some(match name {
         "app.badge" => IconName::SquareDot,
