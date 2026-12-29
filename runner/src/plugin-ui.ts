@@ -573,7 +573,7 @@ export function every(ms: number): string {
 /** When an afterTurn runs. */
 export function afterWhat(c: Pick<PluginContribution, 'edited'>): string {
   const which = (c.edited ?? []).map((p) => `“${p}”`);
-  return which.length ? `after a turn that changes ${which.length > 1 ? `${which.slice(0, -1).join(', ')} or ${which.at(-1)}` : which[0]}` : 'after every turn';
+  return which.length ? `by itself when an agent finishes, if it changed ${which.length > 1 ? `${which.slice(0, -1).join(', ')} or ${which.at(-1)}` : which[0]}` : 'by itself every time an agent finishes';
 }
 
 // A host asked for over http, as a computer at home often is: said in full, so
@@ -622,7 +622,7 @@ function reachOf(ui: PluginUi): PluginReach[] {
       add('section', [c.id, c.title], `Add “${name}” to your thread list`);
       for (const words of Object.values(c.commands ?? {})) add('sectionRun', [c.id, c.read!.cacheMs, ...words], `Run by itself every ${every(c.read!.cacheMs)} while Threadbear is open, in no project,`, commandLine(words));
     } else if (c.kind === 'afterTurn') {
-      const told = c.tell === 'always' ? ', and tell the agent what it says' : c.tell === 'failures' ? ', and tell the agent if it fails' : '';
+      const told = c.tell === 'always' ? ', and send the agent back to work with what it says' : c.tell === 'failures' ? ', and send the agent back to work if it fails' : '';
       add('turn', [c.id, c.title, c.edited ?? [], c.tell, ...c.run!], `Run “${name}” ${afterWhat(c)}${told}:`, commandLine(c.run!));
     } else if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press “${name}”:`, c.prompt);
     else if (c.run && c.kind === 'button') add('press', [c.id, c.title, ...c.run], `Run, when you press “${name}”,`, commandLine(c.run));

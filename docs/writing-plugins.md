@@ -301,6 +301,7 @@ export async function read({ panel, run }) {
 - It runs at the top of the project once a turn has changed a file `edited` matches, and the
   agent gets what it printed if it fails. `"tell": "always"` tells it either way, `"never"`
   only leaves the result in the thread.
+- Turning the plugin on says that it does this, on which files and with what command.
 - Make it quick, and quiet when all is well: it runs after every matching turn.
 - The same rules as any command: a list of words, no shell, no file of the plugin's own.
 - In a thread without Full access it waits as a button instead of running by itself.

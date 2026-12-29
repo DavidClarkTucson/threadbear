@@ -102,9 +102,11 @@ export function readPluginPage(section: unknown, ui: PluginUi | undefined, readF
     if (!Array.isArray(raw.use)) left('use is a list');
     else {
       if (raw.use.length > USE_MAX) left(`use has over ${USE_MAX} lines, and only the first ${USE_MAX} are shown`);
-      const use = (raw.use as unknown[]).slice(0, USE_MAX).flatMap((u) => {
-        const text = isObject(u) ? shownLine(u.text, USE_TEXT_MAX) : undefined;
-        if (!text) return left('each line of use needs its text'), [];
+      const use = (raw.use as unknown[]).slice(0, USE_MAX).flatMap((u, i) => {
+        const whole = isObject(u) ? shownLine(u.text, USE_TEXT_MAX + 1) : undefined;
+        if (!whole) return left('each line of use needs its text'), [];
+        if (whole.length > USE_TEXT_MAX) left(`line ${i + 1} of use is cut at ${USE_TEXT_MAX} characters`);
+        const text = whole.slice(0, USE_TEXT_MAX);
         const icon = (u as { icon?: unknown }).icon;
         const bad = icon === undefined ? undefined : iconProblem(icon);
         if (bad) left(`“${text}” has no icon: an ${bad}`);

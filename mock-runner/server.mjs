@@ -1202,9 +1202,9 @@ function pluginsDemo() {
       name: 'storybook', title: 'Storybook', version: '1.8.0', description: 'Your Storybook beside the thread',
       adds: [
         { id: 'book', kind: 'panel', title: 'Storybook', detail: 'shows localhost:6006' },
-        { id: 'stories', kind: 'afterTurn', title: 'Story tests', detail: 'runs after a turn that changes “src/**/*.stories.tsx”' },
+        { id: 'stories', kind: 'afterTurn', title: 'Story tests', detail: 'runs by itself when an agent finishes, if it changed “src/**/*.stories.tsx”' },
       ],
-      reach: [reach('page', 'Show the page', 'http://localhost:6006'), reach('turn', 'Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails:', 'npx test-storybook')],
+      reach: [reach('page', 'Show the page', 'http://localhost:6006'), reach('turn', 'Run “Story tests” by itself when an agent finishes, if it changed “src/**/*.stories.tsx”, and send the agent back to work if it fails:', 'npx test-storybook')],
       page: { icon: 'book', color: 'pink', about: "Shows this project's Storybook next to the conversation, so you can watch a component change as the agent works on it.", use: [{ icon: 'sidebar.right', text: 'Open Storybook on the right of the thread' }, { icon: 'arrow.clockwise', text: 'It redraws as the agent saves' }, { icon: 'arrow.uturn.backward', text: 'A story test that fails after a turn goes back to the agent' }] },
     },
     release: {
@@ -1262,12 +1262,12 @@ function pluginsDemo() {
       name: 'page-weight', title: 'Page weight', version: '1.2.0', description: 'Weighs each page after a change, and tells the agent if one got heavier',
       adds: [
         { id: 'weight', kind: 'panel', title: 'Page weight', detail: "reads while it's open" },
-        { id: 'heavier', kind: 'afterTurn', title: 'Page weight', detail: 'runs after a turn that changes “src/**”' },
+        { id: 'heavier', kind: 'afterTurn', title: 'Page weight', detail: 'runs by itself when an agent finishes, if it changed “src/**”' },
       ],
-      reach: [run('npx vite build --mode weigh'), reach('turn', 'Run “Page weight” after a turn that changes “src/**”, and tell the agent if it fails:', 'npx vite build --mode weigh')],
+      reach: [run('npx vite build --mode weigh'), reach('turn', 'Run “Page weight” by itself when an agent finishes, if it changed “src/**”, and send the agent back to work if it fails:', 'npx vite build --mode weigh')],
       page: {
         icon: 'gauge.with.dots.needle.33percent', color: 'orange', about: 'Weighs each page after the agent changes the site. If one got a lot heavier, the agent hears about it straight away and can fix it before you look.',
-        use: [{ icon: 'arrow.clockwise', text: 'It runs after a turn that changes the site' }, { icon: 'bell', text: 'Orange means a page got heavier' }, { icon: 'sidebar.right', text: 'Open Page weight to see each one' }],
+        use: [{ icon: 'arrow.clockwise', text: 'It runs when an agent changes the site' }, { icon: 'bell', text: 'Orange means a page got heavier' }, { icon: 'sidebar.right', text: 'Open Page weight to see each one' }],
         sample: [{ panel: 'weight', title: 'Page weight', summary: '412 KB, 31 KB more than main', items: [
           { title: '/pricing', detail: '188 KB · 29 KB more', tone: 'attention' }, { title: '/', detail: '142 KB · 2 KB more' }, { title: '/docs', detail: '82 KB · no change', tone: 'done' },
         ] }],
@@ -1291,7 +1291,7 @@ function pluginsDemo() {
     },
     'sol-ito': {
       name: 'spelling', title: 'Spelling', version: '1.1.0', description: 'Checks the spelling after an agent edits the docs',
-      adds: [{ id: 'spell', kind: 'afterTurn', title: 'Spelling', detail: 'runs after a turn that changes “docs/**”' }], reach: [reach('turn', 'Run “Spelling” after a turn that changes “docs/**”, and tell the agent if it fails:', 'npx cspell docs')],
+      adds: [{ id: 'spell', kind: 'afterTurn', title: 'Spelling', detail: 'runs by itself when an agent finishes, if it changed “docs/**”' }], reach: [reach('turn', 'Run “Spelling” by itself when an agent finishes, if it changed “docs/**”, and send the agent back to work if it fails:', 'npx cspell docs')],
       page: { icon: 'textformat', color: 'green' },
     },
   };

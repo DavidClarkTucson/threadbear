@@ -101,6 +101,11 @@ worktree of is the worktree's own copy, not the main checkout.
 
 ### After a turn
 
+Plugins can check an agent's work and send it back to fix things, as long as whoever turns one
+on is told so (Mike, 29 Dec 2026): each check is one of the things listed on the sheet, saying
+when it runs, on which files, and that the agent goes back to work. Anything about it that
+changes is asked about again.
+
 An `afterTurn` runs its command by itself when an agent finishes a turn (not one that was
 stopped or failed, or that a background job woke), at the top of the thread's checkout, as
 a patch's hook does.

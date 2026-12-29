@@ -976,6 +976,9 @@ pub enum PanelOrigin {
     Home,
     /// A `.threadbear/patches` in the thread's folder or one above it.
     Folder,
+    /// A plugin you turned on, wherever it's kept: there's no badge, as it's
+    /// there in every thread it works in, not this one's folder's.
+    Plugin,
     Builtin,
 }
 
@@ -1002,6 +1005,9 @@ impl PanelOrigin {
         {
             return PanelOrigin::Tool(matched.clone());
         }
+        if patch.starts_with("plugin:") {
+            return PanelOrigin::Plugin;
+        }
         match info.map(|p| p.source.as_str()) {
             Some("home") => PanelOrigin::Home,
             Some("builtin") => PanelOrigin::Builtin,
@@ -1009,10 +1015,11 @@ impl PanelOrigin {
         }
     }
 
-    /// The badge's symbol; None for a project, whose own icon is drawn.
+    /// The badge's symbol; None for a project, whose own icon is drawn, and
+    /// for a plugin, which has none.
     pub fn symbol(&self) -> Option<&'static str> {
         match self {
-            PanelOrigin::Project(_) => None,
+            PanelOrigin::Project(_) | PanelOrigin::Plugin => None,
             PanelOrigin::Tool(_) => Some("wrench.and.screwdriver.fill"),
             PanelOrigin::Home => Some("house.fill"),
             PanelOrigin::Folder => Some("folder.fill"),
@@ -1043,6 +1050,7 @@ impl PanelOrigin {
             }
             PanelOrigin::Home => format!("{title}, from ~/.threadbear"),
             PanelOrigin::Folder => format!("{title}, from this folder's .threadbear"),
+            PanelOrigin::Plugin => format!("{title}, from a plugin"),
             PanelOrigin::Builtin => format!("{title}, built in"),
         }
     }
@@ -2297,6 +2305,7 @@ mod tests {
             action("sentry", "app-store"),
             action("cut", "tandem"),
             action("note", "mine"),
+            action("book", "plugin:storybook"),
         ];
         let shelves = ActionShelf::shelves(&actions, &patches);
         let shape: Vec<(PanelOrigin, Vec<Vec<&str>>)> = shelves
@@ -2324,12 +2333,18 @@ mod tests {
                     vec![vec!["cut"]]
                 ),
                 (PanelOrigin::Home, vec![vec!["note"]]),
+                (PanelOrigin::Plugin, vec![vec!["book"]]),
             ]
         );
         assert_eq!(
             PanelOrigin::Tool(vec!["/Users/alex/v/cut.tandem".into()]).tip("Cut", None),
             "Cut, for cut.tandem"
         );
+        assert_eq!(
+            PanelOrigin::Plugin.tip("Storybook", None),
+            "Storybook, from a plugin"
+        );
+        assert_eq!(PanelOrigin::Plugin.symbol(), None);
         assert_eq!(
             PanelOrigin::Project("p1".into()).tip("Convex", Some("Threadbear")),
             "Convex, from the Threadbear project"

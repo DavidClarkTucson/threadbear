@@ -1325,8 +1325,9 @@ impl SidePane {
                         None => div().into_any_element(),
                     }
                 }
+                // The box the Plugins page has on the left bar.
                 other => crate::patch_icons::glyph(
-                    other.symbol().unwrap_or("folder.fill"),
+                    other.symbol().unwrap_or("shippingbox"),
                     10.,
                     Some(p.secondary),
                 ),

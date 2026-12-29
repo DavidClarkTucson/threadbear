@@ -74,8 +74,8 @@ Feature: Plugins
     When I press "Turn on" on the plugin's page
     Then the plugin's sheet asks "Turn on Storybook?"
     And the sheet lists under "It will be able to":
-      | Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails npx test-storybook |
-      | Show the page http://localhost:6006                                                                                   |
+      | Run “Story tests” by itself when an agent finishes, if it changed “src/**/*.stories.tsx”, and send the agent back to work if it fails npx test-storybook |
+      | Show the page http://localhost:6006                                                                                                                      |
     When I press "Cancel" on the sheet
     Then no plugin's sheet is up
     And the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem | Off: Dev server | Suggested: Walkies stats, Storybook, Release tools"
@@ -173,9 +173,9 @@ Feature: Plugins
       | Open, when you press “Website” https://walkies.example/        |
       | See the thread's title                                         |
     And the sheet lists under "Storybook":
-      | From /Users/alex/code/threadbear/tools/storybook                                                                      |
-      | Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails npx test-storybook |
-      | Show the page http://localhost:6006                                                                                   |
+      | From /Users/alex/code/threadbear/tools/storybook                                                                                                         |
+      | Run “Story tests” by itself when an agent finishes, if it changed “src/**/*.stories.tsx”, and send the agent back to work if it fails npx test-storybook |
+      | Show the page http://localhost:6006                                                                                                                      |
     When I press "Turn them on" on the sheet
     # Full access is still agreed to on a page of its own.
     Then the Plugins list reads "Needs you: Rust checks | On: Worktrees, Tandem, Walkies stats, Storybook | Off: Dev server | Suggested: Release tools"
@@ -318,8 +318,8 @@ Feature: Plugins
     When I press "Turn on" on the plugin's page
     Then the plugin's sheet asks "Turn on Page weight?"
     And the sheet lists under "It will be able to":
-      | Run, by itself npx vite build --mode weigh                                                                               |
-      | Run “Page weight” after a turn that changes “src/**”, and tell the agent if it fails npx vite build --mode weigh |
+      | Run, by itself npx vite build --mode weigh                                                                                                          |
+      | Run “Page weight” by itself when an agent finishes, if it changed “src/**”, and send the agent back to work if it fails npx vite build --mode weigh |
     When I press "Turn on" on the sheet
     Then the plugin's switch is on
     And the plugin is shared by "northwind-labs"

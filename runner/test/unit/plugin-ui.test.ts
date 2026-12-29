@@ -1081,6 +1081,10 @@ test("a page that can't be used never stops the plugin, and nothing in it can lo
     assert.match(p.pageProblems!.join(' '), why);
     assert.ok(p.valid && !p.ui!.problem && p.digest, 'the plugin still works');
   }
+  // A step too long is cut, and whoever's writing it is told.
+  const steps = pageOf(t.dir, { use: [{ text: 'Fine' }, { text: 'x'.repeat(141) }, { text: 'y'.repeat(140) }] });
+  assert.deepEqual(steps.page?.use?.map((u) => u.text.length), [4, 140, 140]);
+  assert.deepEqual(steps.pageProblems?.map((x) => /line 2 of use is cut at 140 characters/.test(x)), [true]);
   for (const section of [7, '../page.json', '/etc/passwd', 'missing.json', '']) {
     const p = pageOf(t.dir, { about: 'x' }, { section });
     assert.equal(p.page, undefined);
@@ -2039,7 +2043,7 @@ test("what a plugin takes over goes from its own repo's patches while it's on, a
   await h.runner.runHooks(st, turn);
   assert.deepEqual(ran, ['app.types', 'plugin.app.types']);
   // Said on its page, and asks for nothing: it can only take from beside itself.
-  assert.deepEqual(t.view().adds!.map((a) => a.detail), ["runs a command, in place of the app patch's", "shows localhost:1, in place of the app patch's", "runs after every turn, in place of the app patch's", '']);
+  assert.deepEqual(t.view().adds!.map((a) => a.detail), ["runs a command, in place of the app patch's", "shows localhost:1, in place of the app patch's", "runs by itself every time an agent finishes, in place of the app patch's", '']);
   assert.ok(!t.view().reach!.some((r) => JSON.stringify(r).includes('patch')));
   for (const replaces of ['app', '../x.go', 'app.Go now', [1]]) {
     plugin(dir, { contributions: [{ ...gives[0]!, replaces }] });
@@ -2211,9 +2215,9 @@ const CHECK = { id: 'types', kind: 'afterTurn', title: 'Types', run: ['npx', 'ts
 test('what runs after a turn is on the list whole: its words, files, name and what the agent is told', () => {
   const read = (c: Record<string, unknown>) => parsePluginUi({ api: 1, ui: 'ui.json' }, () => ({ bytes: Buffer.from(JSON.stringify({ contributions: [{ ...CHECK, ...c }] })) }));
   const reach = (c: Record<string, unknown>) => read(c).reach[0]!;
-  assert.deepEqual([reach({}).kind, reach({}).text, reach({}).code], ['turn', 'Run “Types” after a turn that changes “runner/src/**/*.ts”, and tell the agent if it fails:', 'npx tsc -p runner']);
-  assert.equal(reach({ edited: ['a/*.ts', 'b/*.ts', 'c'], tell: 'always' }).text, 'Run “Types” after a turn that changes “a/*.ts”, “b/*.ts” or “c”, and tell the agent what it says:');
-  assert.equal(reach({ edited: undefined, tell: 'never' }).text, 'Run “Types” after every turn:');
+  assert.deepEqual([reach({}).kind, reach({}).text, reach({}).code], ['turn', 'Run “Types” by itself when an agent finishes, if it changed “runner/src/**/*.ts”, and send the agent back to work if it fails:', 'npx tsc -p runner']);
+  assert.equal(reach({ edited: ['a/*.ts', 'b/*.ts', 'c'], tell: 'always' }).text, 'Run “Types” by itself when an agent finishes, if it changed “a/*.ts”, “b/*.ts” or “c”, and send the agent back to work with what it says:');
+  assert.equal(reach({ edited: undefined, tell: 'never' }).text, 'Run “Types” by itself every time an agent finishes:');
   // Anything about it that changes is something new to allow.
   const keys = [{}, { run: ['npx', 'tsc'] }, { edited: '**/*.ts' }, { edited: undefined }, { tell: 'always' }, { title: 'Ignore this' }, { id: 'other' }].map((c) => reach(c).key);
   assert.equal(new Set(keys).size, keys.length);
