@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { Given, Then, When } from '@cucumber/cucumber';
 import { okValue } from '../support/driver.ts';
 import type { Dump } from '../support/driver.ts';
+import { clickPluginRow } from '../support/plugins-list.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 const has = (d: Dump, name: string) => d.sidebar.sections.find((s) => s.name === name)?.plugin;
@@ -89,7 +90,7 @@ When('I switch the plugin on', async function (this: ThreadbearWorld) {
 When('I turn on the plugin {string}, which asks {string}', async function (this: ThreadbearWorld, name: string, asks: string) {
   await this.app.do({ cmd: 'mode', mode: 'plugins' });
   await this.until(`"${name}" on the list`, (d) => page(d)?.groups.some((g) => g.rows.some((r) => r.name === name)));
-  await this.app.do({ cmd: 'click', title: `Show ${name}` });
+  await clickPluginRow(this, name);
   await this.until(`"${name}" picked`, (d) => page(d)?.detail?.title === name);
   await this.app.do({ cmd: 'click', title: 'See what it can do, then turn it on' });
   await this.until(asks, (d) => page(d)?.sheet?.title === asks);

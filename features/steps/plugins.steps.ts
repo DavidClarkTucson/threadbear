@@ -4,6 +4,7 @@
 import { type DataTable, Then, When } from '@cucumber/cucumber';
 import assert from 'node:assert/strict';
 import { okValue } from '../support/driver.ts';
+import { clickPluginRow } from '../support/plugins-list.ts';
 import type { ThreadbearWorld } from '../support/world.ts';
 
 type Row = { name: string; line: string; full: boolean; dot: boolean; picked: boolean };
@@ -71,7 +72,7 @@ When('I press "Turn on all" beside Suggested', async function (this: ThreadbearW
 
 When('I pick the plugin {string}', async function (this: ThreadbearWorld, name: string) {
   await this.until(`"${name}" on the list`, (d) => rows(d).some((r) => r.name === name));
-  await this.app.do({ cmd: 'click', title: `Show ${name}` });
+  await clickPluginRow(this, name);
   await this.until(`"${name}" picked`, (d) => rows(d).some((r) => r.name === name && r.picked) && detail(d) !== null);
 });
 
