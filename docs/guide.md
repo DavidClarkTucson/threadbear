@@ -4544,8 +4544,7 @@ back. That Mac's build is what yours runs next, so name one you trust as
 much as this one: a check host (`checkHosts`) only runs tests and never
 builds the app by being one. With neither set it builds on this Mac in the
 background. With check hosts set but no update build host it builds
-nothing, and its Updates panel says to name one, unless `this-mac` is one of
-the check hosts: then it builds here too. With update build hosts
+nothing, and its Updates panel says to name one. With update build hosts
 set but none answering, the panel says it's waiting for a Mac and it tries
 again later. When that Mac is busy with other builds and tests, the panel
 names it and says how long it's been busy, then, once the build has taken

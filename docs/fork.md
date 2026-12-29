@@ -55,6 +55,21 @@ agent puts the card up again. If you leave the thread open, a newer
 release goes into the same thread, unless you already said go there: then
 the newer one starts a fresh thread, back on your default mode.
 
+## Landing with only Linux check hosts
+
+Extends [forking.md](forking.md)'s paragraph on check hosts. Mike's check
+refuses a landing that needs a Mac (one that touches `ios/`, say) when only
+Linux hosts are set. Here `"this-mac"` can go in `checkHosts` beside them
+(this Mac has `["foundry-linux", "this-mac"]`): a check that needs a Mac is
+split, the Linux host runs its steps, and this Mac runs only the steps that
+need one, at low priority (`scripts/check-remote.sh`, `run_here`). The Linux
+host's steps never come here: with it out of reach the landing waits for it,
+then stops. With `this-mac` among the check hosts this Mac also goes on
+building its own app updates, where Mike's builds nothing until an update
+build host is named (`desktop/scripts/stage-update.sh`,
+`switch-from-swift.sh`). The update's own checks never use it
+(`runner/src/update.ts`, `runner/scripts/deploy-steps.mjs`).
+
 ## Long threads
 
 A long conversation costs more with every reply, as the agent re-reads all
@@ -233,4 +248,5 @@ against it.
 | Android APKs for the fork | `.github/workflows/android-autotag.yml`; docs/android-native.md says how to turn it on | `ANDROID_RELEASE=on` in the repo's variables | Delete the workflow. |
 | Checks that can't pass on an Intel Mac or on raven | `aheadFsWhy` in `runner/src/look-record.ts` lets the look-ahead tests in `claude-trust.test.ts` and `trust-off-thread.test.ts` skip where `/` or the temp folder is overlayfs (raven's Docker); `mail-watch.test.ts` allows for a coarse ctime; `web/src/share-history.test.ts` allows 300 ms of CPU on an Intel Mac, not 100; the whole-landing tests (`land-culprit.test.ts`, `land-culprit-fixes.test.ts`, `land-machine.test.ts`, with `runner/test/helpers/worktrees-git.ts`) get 20 minutes, not the suite's 5; `main.test.ts` retries its connection for three minutes and waits for the drain check's line, not just its file; `archive-proof.test.ts` waits by the clock and gives its random searches a longer deadline | Always on | A few lines each, and worth offering Mike. |
 | Faster landing checks on this Mac | `scripts/check-cache.mjs` (a path a doc only names doesn't count as read), `runner/test/helpers/run-test-files.mjs` and `test-concurrency.mjs` (an Intel Mac runs as many test files at once as it has real cores) | Always on | Keep them on bring-ins; worth offering Mike. |
+| `this-mac` in check hosts | `run_here` in `scripts/check-remote.sh`; `THIS_MAC` in `runner/src/worktrees.ts`; left out of the update's hosts in `runner/src/update.ts` and `runner/scripts/deploy-steps.mjs`; `desktop/scripts/stage-update.sh` and `switch-from-swift.sh` | `"checkHosts": ["foundry-linux", "this-mac"]` in runner.json | Keep it on bring-ins; worth offering Mike. |
 | Fixes not yet in Mike's copy | `runner/src/secrets-guard.ts` refuses a wildcard under a login folder only where it could reach the old token; a phone answer with a line break goes through (`Asks.kt` in `android-native/kit`, `Backend.swift` and `PendingCard.swift` in `ios/`, `web/src/App.tsx`); a page of failed timers that times out on a busy self-hosted backend is tried again, smaller (`runner/scripts/backend-stones.mjs`, `deploy-backend.mjs`, `convex/machines.ts`) | Always on | Small; worth offering Mike. |
