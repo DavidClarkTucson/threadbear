@@ -45,9 +45,11 @@ another.
    deploy keys can also add tunnels into the organization's private networks,
    so [fly-key.ts](../runner/src/fly-key.ts) limits it to the one app before
    it leaves the Mac. A key it can't limit isn't used. Then it ends the Fly sign-in, which was only ever in
-   memory. If Fly won't end it, `create` says so.
-4. **The machine.** The key goes to your Convex deployment, which makes the
-   disk and machine in the Fly region nearest your Mac, or where Fly is moving
+   memory. If Fly won't end it, `create` says so. The same approval makes
+   [the Sprites key](#the-sprites-key).
+4. **The machine.** The keys go to your Convex deployment, which makes the
+   disk and machine in Virginia (`iad`), next to Fly's Sprites. If there's no
+   Sprites key it's the Fly region nearest your Mac, or where Fly is moving
    that region to, as it closes 11 of them by the end of March 2027.
 
 Setup gives your deployment `BOX_SEAL_KEY` if it has none: 32 random bytes in
@@ -150,9 +152,8 @@ A [Sprite](https://sprites.dev) is a small Linux machine on Fly that sleeps
 while nothing runs in it. A new Claude thread gets one of its own, with a fresh
 clone of its repo from origin, when all of these hold:
 
-- Cloud has a key for Sprites (`SpritesAccess`,
-  [sprites-access.ts](../runner/src/sprites-access.ts)), which reaches only names
-  with this Cloud's own prefix;
+- Cloud has [the Sprites key](#the-sprites-key), which reaches only names with this
+  Cloud's own prefix;
 - the thread's login has a [year-long token](protocol/settings.md), as a sign-in
   that lives in a file never leaves Cloud's machine;
 - its repo has an https origin.
@@ -292,26 +293,91 @@ machine, going back to an earlier message, plugins and MCP servers of your own, 
 Mac's connectors, a repo's own setup scripts and panels, checks after a turn, and
 opening a server the agent started.
 
+### The Sprites key
+
+Lets Cloud give a thread a [Sprite](https://docs.sprites.dev) of its own, and is
+never needed: without one every thread shares the machine.
+[sprites-mint.ts](../runner/src/sprites-mint.ts) makes it while the Fly sign-in
+is still there.
+
+- It reaches only Sprites whose names start with this Cloud's own prefix,
+  `tb-<the 8 characters in its runner id>-`, and can only read, create, exec,
+  use files, start, stop, destroy, checkpoint and fork them. It can't make, see
+  or end any key. It lasts a year, the longest Fly gives, so it runs out with the
+  app's key and one approval renews both.
+- Fly gives a sign-in only a key for the whole organization, so one of those (the
+  root) is made first and the kept key from it. The root is listed on fly.io as
+  "Threadbear Cloud tb-… (…)" and its value is forgotten once the kept key is stored.
+  Ending it there ends the kept key too.
+- Before it's kept, Fly is asked what the key can do
+  ([sprites-scope.ts](../runner/src/sprites-scope.ts)): anything not understood is a
+  no. Then it's tried on what it shouldn't do: listing the organization's keys, which
+  has to be a 403, and making a Sprite (not started) under another name, which has to be
+  a 403 that says `sprite_name_prefix`, as a plan or billing problem is one too. The backend
+  asks Fly what the key can do as well, with the key itself, before it seals it, so it keeps no wider one,
+  whoever sends it. Fly is asked again once the sign-in has ended.
+- A key stops when its root does, though it goes on saying otherwise, so one whose root
+  ends more than a day before it is turned down too. What a refusal says is what Fly answered as
+  dates, names and kinds of value, never the values: enough to put the check right.
+- One that isn't kept is ended by its own id and its root's, and only counts as ended
+  once Fly turns it down. If Fly won't, the app says so, with the name to
+  remove on fly.io.
+- An answer lost as a key is made can leave one nobody has. An approval ends its own
+  lost ones by name, and says so while Fly's list still has them.
+- Nothing from before is ended until the new key is stored. Then every root of this
+  Cloud's that was there before it goes, the last key's among them, if the backend says just
+  before that it still has the new one. So whatever an approval leaves is ended by the next.
+- No answer from the backend isn't a no. The runner allows it a minute, longer than it can
+  take, then asks which root it holds. The new one: as if it had answered. Another: the new one
+  is ended. If it can't be asked, none is ended, the app says so, and the next approval settles it.
+- An organization without Sprites, or still on the first version of it, gives no
+  such key. Cloud is made all the same, near you, and says why.
+
+The key is sealed in Convex with the app's. The cloud runner asks for it on
+its own key when it needs it, and keeps it in memory for a minute
+([sprites-key.ts](../runner/src/sprites-key.ts)): never on the disk, where a
+thread's agent could read it. Nobody else is given it.
+
+A Cloud that's there gets one with Allow… in Settings > Runners (`cloudRunner.allow`),
+which replaces the app's key as well and then ends the Sprites key before it. One approval
+runs at a time (`cloudHost:keysTurn`, up to 10 minutes): keys made in a turn that has
+passed or been given up aren't stored. Nothing is
+picked: the organization is the one Cloud's app is in, whichever Mac made it. Renew… is there
+from then on, as a key ended on fly.io looks the same to Settings as one that works.
+
+**Deleting Cloud** deletes its Sprites too, once its machine has gone, or if Fly won't take
+the app's key any more. Saying you've deleted the app yourself lets go of Cloud only
+once Fly lists none of its Sprites. If the Sprites key doesn't work either, the app says which to
+delete on fly.io, and takes your word for that. The key can't
+end itself, and no key Cloud has can end it: that takes a Fly sign-in. So every copy
+of it is deleted, and it stays listed, usable by nobody, until it runs out or you
+remove it in the organization's Sprites tokens on fly.io.
+
 ### Who holds what
 
 | Secret | Where | Reaches |
 |---|---|---|
 | Your Fly sign-in | the Mac runner's memory, until the app's key is made | your whole Fly account |
 | The app's Fly key | your Convex deployment, sealed | makes, wakes and deletes machines in that one app |
+| The Sprites key | your Convex deployment, sealed, and the cloud runner's memory | makes, uses and deletes Sprites named for this Cloud |
 | The boot token | the machine's settings | says which key is the runner's, once, before it first checks in |
 | Claude logins you share, and its own to Codex and GitHub | the machine's disk, and for Claude and GitHub the environment of the Claude in each thread's Sprite | those accounts, for every agent on the machine, and the ones a Sprite's thread is on for its agent |
-| The Sprites key | the machine's memory | makes, uses and deletes Sprites with this Cloud's prefix |
-| The runner key | the machine's disk, where it's made | that runner's own threads and commands |
+| The runner key | the machine's disk, where it's made | that runner's own threads and commands, and the Sprites key, by asking for it |
 
 Convex can wake the machine for a year without your Mac. The price is that
 whoever controls the deployment can also create machines in that one app.
-The machine never has a Fly key. Anyone you let into that Fly organization
+The machine has no key for its own app. Anyone you let into that Fly organization
 can reach the machine and its disk, so they can act as the runner.
+
+So can a Full access thread on the shared machine: it runs as the same user, so it can
+read the runner key as it can the logins there, and with it get the Sprites key, which
+reaches every Sprite of this Cloud's. A thread in a Sprite of its own can't: neither key
+is ever in one.
 
 ### Lifecycle
 
 [cloudHostMachine.ts](../convex/cloudHostMachine.ts) holds it: `creating`,
-`booting`, `ready`, `updating`, `reverting`, `removing` and `failed`. Each step on Fly lists what's
+`booting`, `ready`, `updating`, `reverting`, `moving`, `movingBack`, `removing` and `failed`. Each step on Fly lists what's
 there first, so a lost answer never makes a second machine.
 
 - Making it is tried again every 90 seconds for up to 10 minutes.
@@ -326,7 +392,8 @@ there first, so a lost answer never makes a second machine.
   until the app itself is gone, with the machine and disk in it.
   Anything you put in that app yourself is left alone, and so is the app.
 - If Fly stops taking the app's key first, only you can delete the app, on
-  fly.io. Saying you have (`gone`) then puts the runner away here.
+  fly.io. Saying you have (`gone`) then puts the runner away here, once its
+  Sprites have gone too.
 - A copy of the data on another deployment never touches the machine.
   Deleting the runner there only drops the row.
 
@@ -508,6 +575,57 @@ to Codex or GitHub does so only until its code is entered or runs out, so an
 update never stops one. Logins, copies and threads are all on the disk
 (`/data`), which an update leaves alone.
 
+## Moving it
+
+Sprites are only in Virginia, so Cloud belongs there. `cloudRunner.move` asks for
+a region, from Move to Virginia… in Settings > Runners. The backend moves it with
+the app's key alone, as every step is in the one app.
+
+1. It waits until Cloud is asleep with nothing waiting for it, as an update does.
+   While a move waits, Cloud sleeps after 10 quiet seconds instead of five minutes.
+   A schedule keeps it awake, and so where it is: pause it.
+2. `moving`: Fly must say its machine is off. Which disk it has is saved.
+3. The machine is deleted, not by force, so Fly refuses if it was started a moment
+   ago ([a 412](https://fly.io/docs/machines/api/machines-resource/) for any that's on). Its disk stays: Fly keeps a volume when its machine goes, "unattached"
+   ([Fly's volumes](https://fly.io/docs/volumes/overview/)). Nothing goes on until Fly
+   lists the machine no more.
+4. Only then is a name chosen for the disk's copy, so a copy with that name can't have
+   been begun while the disk could still change. The disk is copied to the new region
+   ([`source_volume_id`](https://fly.io/docs/machines/api/volumes-resource/), by the id
+   saved in step 2), and a machine made on the copy, not started.
+5. Which machine that is is saved, and it's started. The first heartbeat on
+   Cloud's own key is the switch: there's no other machine it could be from.
+   The old disk is kept 14 days.
+
+So two Clouds can't run at once, and nothing written can be missed, without anything
+having to be watched: a disk no machine has can't be written to, and nobody can start
+a machine that isn't there. The price is that going back means making a machine again.
+It's made on the old disk, where that is, as the first was. A size changed by hand on
+fly.io isn't kept, whichever way it goes.
+
+- Before step 3, anything Fly refuses, or 20 minutes, leaves Cloud as it was, at once.
+  If its machine turns out to be on, it moves the next time it sleeps.
+- After it (`movingBack`), the new machine is deleted, and once Fly lists none, the old
+  one is used if it's still there, or one is made on the old disk, asleep.
+- If Fly won't do that (no room for it there, say), Settings says why, messages fail with
+  that, and it's tried again up to 10 minutes apart for as long as it takes. The old
+  disk is never deleted on the way. Move to Virginia… is there meanwhile, and starts again
+  from the old disk without waiting (`MOVE_ANYWAY`), with a new copy.
+- The new machine isn't deleted until the old disk has been found. If that's gone from
+  Fly, nothing is deleted, and Settings says it can't be found.
+
+One that failed isn't tried again until it's asked for, and Settings says why it
+failed. What it made is deleted, now and in an hourly look (`cloudHost:tidy`) that also
+removes the old disk when its 14 days are up. A lost answer or a crash at any step is picked up
+by the state's timer, which looks at what's on Fly first.
+
+Moving back is the same move to the old region, from the disk Cloud has now, so nothing
+done since is lost. If the disk in the new place is no good, `npx convex run --prod
+cloudHost:useOldDisk` in this repo puts Cloud back on the one it had, while that's kept:
+the machine on the bad disk is deleted and one is made on the old disk, which hasn't
+changed since the move. The bad disk is kept 14 days then, in case. If Fly hasn't got the
+old disk any more, it says so and changes nothing.
+
 ## Private usage estimate
 
 Convex reads [Fly machine events](https://fly.io/docs/machines/api/machines-resource/)
@@ -536,6 +654,4 @@ backups and discounts. Fly's invoice is authoritative.
 
 ## Not built yet
 
-- Getting the key for Sprites. Until there's one, every thread gets a copy.
-- Renewing the app's Fly key before its year is up.
 - Its threads stay listed after it's deleted, on a runner that's offline.

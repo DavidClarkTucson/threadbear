@@ -7,7 +7,6 @@ import type { Doc, Id } from './_generated/dataModel';
 import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
 import { type CloudPlace, cloudPlace, cloudUp, readIntervals, requestsCompute, startIfNeeded } from './cloudControl';
 import { openGrant } from './cloudHost';
-import { UPDATE_MS } from './cloudHostStates';
 import { lookAgain, tidyingFirst } from './cloudTidy';
 import { senderGone } from './commandSender';
 import { command, machines } from './machines';
@@ -17,9 +16,6 @@ const identity = { keyId: v.string(), machineId: v.string() };
 const work = { commandId: v.id('commands'), ...identity };
 type Work = { commandId: Id<'commands'>; keyId: string; machineId: string };
 const delays = [3_000, 5_000, 7_000, 9_000, 12_000, 15_000, 15_000, 14_000];
-// While it changes release (cloudHostMachine.ts) a message waits: for the new
-// one to come up, or for the last to be put back.
-const UPDATE_WAIT_MS = UPDATE_MS + 5 * 60_000;
 const failed = 'The cloud runner could not be reached. Check its connection and try again.';
 
 async function problem(ctx: QueryCtx, c: Doc<'commands'>, job: Work) {
@@ -51,13 +47,15 @@ export const pending = internalQuery({
 export const dispatch = machines.internalMutation({
   args: { ...work, attempt: v.number(), refusedUntil: v.optional(v.number()) },
   returns: v.null(),
-  handler: async (ctx, { attempt, refusedUntil, ...job }) => {
-    const c = await ctx.db.get('commands', job.commandId);
+  handler: async (ctx, { attempt, refusedUntil, ...asked }) => {
+    const c = await ctx.db.get('commands', asked.commandId);
     if (!c || c.state !== 'pending' || !requestsCompute(c.kind, c.args)) return null;
     const place = await cloudPlace(ctx);
+    // It may have moved to another machine since: the same runner, by its key.
+    const job = place?.keyId === asked.keyId ? { ...asked, machineId: place.machineId } : asked;
     if (refusedUntil !== undefined && place?.expiresAt !== refusedUntil) return null; // replaced while in flight
     const why = await problem(ctx, c, job);
-    if (!why && place?.updating && Date.now() - c.createdAt < UPDATE_WAIT_MS) {
+    if (!why && place?.updating && Date.now() - c.createdAt < place.holdMs) {
       // From the first attempt again once that's over. (A refusal has its next check armed.)
       if (refusedUntil === undefined) await ctx.scheduler.runAfter(5_000, internal.cloudRunner.dispatch, { ...job, attempt: 0 });
       return null;

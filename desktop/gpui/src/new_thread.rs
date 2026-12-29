@@ -594,14 +594,21 @@ impl Threadbear {
                 &draft_rules::short_folder(&d.cwd()),
                 &d.provider(),
                 self.cloud.answer.state(),
+                &threadbear_core::chrono::Local::now(),
             )
         })
     }
 
-    /// The link after that note, to Cloud's setup window, until it's ready.
-    fn cloud_hint_link(&self) -> Option<&'static str> {
+    /// The link after that note: to Cloud's setup until it's ready, then to
+    /// what it needs in Settings.
+    fn cloud_hint_link(&self) -> Option<cloud::CardButton> {
         (self.new_thread.picks.service.as_deref() == Some(cloud::CLOUD))
-            .then(|| cloud::hint_link(self.cloud.answer.state()))
+            .then(|| {
+                cloud::hint_link(
+                    self.cloud.answer.state(),
+                    &threadbear_core::chrono::Local::now(),
+                )
+            })
             .flatten()
     }
 
@@ -1041,19 +1048,21 @@ impl Threadbear {
                     .justify_center()
                     .gap(px(6.))
                     .child(note_text)
-                    .children(self.cloud_hint_link().map(|label| {
+                    .children(self.cloud_hint_link().map(|link| {
+                        let press = link.press;
                         div()
                             .id("new-thread-cloud-setup")
+                            .test_support()
                             .role(Role::Button)
-                            .aria_label(label)
+                            .aria_label(link.label.clone())
                             .cursor_pointer()
                             .text_size(px(size::LABEL))
                             .text_color(style::link_text(cx))
                             .hover(|s| s.underline())
-                            .child(label)
-                            .tip("Open Cloud's setup")
-                            .on_click(cx.listener(|t, _: &ClickEvent, window, cx| {
-                                t.press_cloud(None, cloud::Press::Show, window, cx)
+                            .child(link.label)
+                            .tip(link.tip)
+                            .on_click(cx.listener(move |t, _: &ClickEvent, window, cx| {
+                                t.press_cloud(None, press.clone(), window, cx)
                             }))
                     })),
             )
@@ -1832,7 +1841,7 @@ pub(crate) fn page_dump(t: &Threadbear, _cx: &App) -> Value {
     json!({
         "heading": draft_rules::HEADING,
         "note": note,
-        "noteLink": t.cloud_hint_link(),
+        "noteLink": t.cloud_hint_link().map(|l| l.label),
         "project": project,
         "rooms": rooms.iter().map(|r| json!({ "label": r.label, "line": r.line, "selected": r.selected, "note": r.note })).collect::<Vec<_>>(),
     })

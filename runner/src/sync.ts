@@ -73,6 +73,7 @@ import { cutSafely } from './safe-cut.ts';
 import { isPlaceNote } from './place-notes.ts';
 import { siteOf } from './convex-admin.ts';
 import { markReply, withNetworkCause } from './network-cause.ts';
+import { KEEP_MS } from './sprites-scope.ts';
 import { credentialUrlProblem } from './secure-url.ts';
 import type { FailedRunner, RemoteFailure, UpdateFailure } from './fix-update.ts';
 import { atomicWriteFileSync, isReallyIn } from './fsutil.ts';
@@ -304,7 +305,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 197: a cloud.prepare says which thread it's for (always sent).
 // API 198: Codex's sign-in on the cloud runner (CLOUD_CODEX_API_VERSION).
 // API 199: tidying a Cloud thread shows before Cloud has done it (TIDY_API_VERSION).
-export const BACKEND_API_VERSION = 199;
+// API 200: the owner's cloud runner can use Sprites, and moves
+// (CLOUD_SPRITES_API_VERSION).
+export const BACKEND_API_VERSION = 200;
 // sync:finishCommand takes `rowsSent`, and a thread's row `newsAt` (convex/cloudTidy.ts).
 export const TIDY_API_VERSION = 199;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
@@ -778,6 +781,7 @@ const CLOUD_HOST_API_VERSION = 176;
 const CLOUD_SIZE_API_VERSION = 194;
 const CLOUD_RELEASE_API_VERSION = 196;
 const CLOUD_CODEX_API_VERSION = 198;
+const CLOUD_SPRITES_API_VERSION = 200;
 // Moving a thread to another runner (convex/moves.ts).
 const MOVES_API_VERSION = 64;
 // sync:takeCommand takes `attempt`, and relay:decideRequest `claim`, so a take
@@ -1390,7 +1394,7 @@ export function convexPoster(url: string, fetchFn: typeof fetch = fetch): Post {
       // the phone and the website read these back strictly too (well-formed-json.ts).
       body: wellFormedJson(JSON.stringify({ path: fn, args, format: 'json' })),
       redirect: 'error',
-      signal: AbortSignal.timeout(fn === 'archive:readText' || fn === 'archive:others' ? ARCHIVE_AGENT_TIMEOUT_MS : fn === 'archive:search' ? (args.withinMs === undefined ? ARCHIVE_SEARCH_TIMEOUT_MS : ARCHIVE_AGENT_TIMEOUT_MS) : POST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(fn === 'cloudHost:setUpCloud' || fn === 'cloudHost:renewCloudKeys' ? KEEP_MS : fn === 'archive:readText' || fn === 'archive:others' ? ARCHIVE_AGENT_TIMEOUT_MS : fn === 'archive:search' ? (args.withinMs === undefined ? ARCHIVE_SEARCH_TIMEOUT_MS : ARCHIVE_AGENT_TIMEOUT_MS) : POST_TIMEOUT_MS),
     }).catch((e: unknown) => { throw withNetworkCause(e); });
     // A gateway's 5xx, or a good answer cut short, may come after the write
     // was made. Not a 4xx, which turned it down, or Convex's own 560, which
@@ -3936,6 +3940,17 @@ export class ConvexSync {
   /** The backend passes on a sign-in to Codex there. */
   cloudCodexReady(): boolean {
     return this.cloudHostReady() && (this.backendApiVersion ?? 0) >= CLOUD_CODEX_API_VERSION;
+  }
+
+  /** The backend can keep the cloud runner's Sprites key, and move it. */
+  cloudSpritesReady(): boolean {
+    return this.cloudHostReady() && (this.backendApiVersion ?? 0) >= CLOUD_SPRITES_API_VERSION;
+  }
+
+  /** On the cloud machine: its own Sprites key (sprites-key.ts). Undefined from a backend that has none to give. */
+  spritesKey(): Promise<unknown> | undefined {
+    if (this.backendApiVersion === undefined) return Promise.reject(new Error('not connected yet'));
+    return this.backendApiVersion >= CLOUD_SPRITES_API_VERSION ? this.ownerCall('action', 'cloudHost:spritesKey', {}) : undefined;
   }
 
   /** A call on this runner's own key, its args as given (a secret must reach it whole). */

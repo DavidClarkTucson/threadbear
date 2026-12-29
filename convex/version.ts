@@ -1037,4 +1037,16 @@
 //    has been given all it's to do; and Cloud is started when a hibernation until
 //    a set time runs out there (cloudRunner:due). A runner sends `rowsSent` and
 //    `newsAt` only to 199 or later.
-export const API_VERSION = 199;
+// 200: the owner's cloud runner can use Fly's Sprites, and moves.
+//    cloudHost:setUpCloud takes `sprites` (a key for its threads' own
+//    Sprites), cloudHost:renewCloudKeys puts new keys on one that's there in
+//    the turn cloudHost:keysTurn gives (both answer why the Sprites key
+//    wasn't kept, if so; keysTurn answers which one it has, for a runner that
+//    never heard),
+//    cloudHost:moveCloud asks for it to be moved to a region (or not to be),
+//    and cloudHost:cloudSprites lists its Sprites by name: all the owner's
+//    alone. cloudHost:spritesKey gives the key to that cloud runner's own
+//    key and to nobody else. cloudHost:cloud says `sprites` (never the key),
+//    `move` and `kept`. A runner uses any of it only with 200 or later
+//    (CLOUD_SPRITES_API_VERSION); a Cloud on an older release can be moved too.
+export const API_VERSION = 200;

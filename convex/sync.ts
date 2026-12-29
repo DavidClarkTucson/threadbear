@@ -9,7 +9,7 @@ import { boundedReviewResult } from './reviewResult';
 import { ConvexError, v, type GenericValidator, type Infer } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { changingRelease, cloudPlace, releaseName, type CloudPlace } from './cloudControl';
+import { changingRelease, cloudPlace, movable, releaseName, type CloudPlace } from './cloudControl';
 import { internal } from './_generated/api';
 import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
@@ -2040,7 +2040,9 @@ export const heartbeat = mutation({
     const booting = !caller.owner && caller.keyId ? await ctx.db.query('cloudHosts').first() : null;
     if (!caller.owner && booting && booting.keyId === caller.keyId) {
       const state = booting.hostState;
-      if (state.kind === 'booting' || ((state.kind === 'updating' || state.kind === 'reverting') && runner.release === releaseName(state.commit))) await cloudHost.send(ctx, booting._id, { type: 'READY' });
+      // The new machine of a move: the old one was deleted before that was made.
+      if (state.kind === 'moving') await cloudHost.send(ctx, booting._id, { type: 'ARRIVED' });
+      else if (state.kind === 'booting' || ((state.kind === 'updating' || state.kind === 'reverting') && runner.release === releaseName(state.commit))) await cloudHost.send(ctx, booting._id, { type: 'READY' });
       // Only one that says it's on the release being put back. From before 196
       // none says, and any other may be the one that's about to be stopped.
       else if (state.kind === 'reverting' && runner.release === releaseName(booting.commit)) await cloudHost.send(ctx, booting._id, { type: 'BACK' });
@@ -2049,7 +2051,8 @@ export const heartbeat = mutation({
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
     // The authenticated runner can still idle when Fly access expires.
     const cloudIdle: { machineId: string; seconds: number; changing?: true } | undefined = !caller.owner && grant?.runnerId === runner.runnerId && caller.keyId === grant.keyId
-      ? { machineId: grant.machineId, seconds: Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300, ...(grant.updating ? { changing: true } : {}) }
+      // One that's to be moved goes to sleep as soon as it's quiet, as it's moved then.
+      ? { machineId: grant.machineId, seconds: booting && movable(booting) ? 10 : Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200 ? seconds : 300, ...(grant.updating ? { changing: true } : {}) }
       : undefined;
     if (cloudIdle && existing && existing.startedAt !== runner.startedAt) await askAgain(ctx, Date.now());
     // Not for ever, if that broke: Cloud stays up until it's told.
@@ -4138,7 +4141,7 @@ export const takeCommand = mutation({
     if (c.state !== 'pending') return false;
     if (!(await mayConsume(ctx, caller, c))) throw forbidden("take that command: it isn't for its runner");
     // It asks again with its next heartbeat.
-    if (await changingRelease(ctx, caller.owner ? undefined : caller.keyId)) throw new ConvexError({ kind: 'retryLater', message: 'Cloud is changing release.' });
+    if (await changingRelease(ctx, caller.owner ? undefined : caller.keyId)) throw new ConvexError({ kind: 'retryLater', message: 'Cloud is changing release or moving.' });
     // In the same transaction as the take, so a revoke either comes first
     // and this fails it, or comes after a take that already had it.
     const gone = await senderGone(ctx, c);
@@ -5414,7 +5417,7 @@ export const revokeRunnerKey = mutation({
 // so it would stay awake, and be paid for. Deleting it ends the key too.
 async function notTheCloudRunner(ctx: MutationCtx, runnerId: string): Promise<void> {
   const row = await ctx.db.query('cloudHosts').first();
-  if (row?.runnerId === runnerId && row.url === process.env.CONVEX_CLOUD_URL && ['creating', 'booting', 'ready', 'updating', 'reverting'].includes(row.hostState.kind)) {
+  if (row?.runnerId === runnerId && row.url === process.env.CONVEX_CLOUD_URL && !['removing', 'failed', 'removed'].includes(row.hostState.kind)) {
     throw new ConvexError({ kind: 'conflict', message: "That's your cloud runner. Delete it instead: its key stops working at once, and so does its machine." });
   }
 }

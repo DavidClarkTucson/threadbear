@@ -2786,10 +2786,30 @@ and only while it's asleep. That turns it on for a few minutes, which costs
 less than a cent. A message sent in the middle of one waits for it. If an update
 goes wrong it goes back to the version it had.
 
+Cloud can give each of its threads a small machine of its own, on Fly's
+[Sprites](https://sprites.dev). It needs your say on fly.io once: a new Cloud
+asks with the rest of its setup, and one you already have shows Allow… in
+Settings > Runners. What you allow is a key that can only make and delete
+machines named for this Cloud, for a year. The row warns you from a month before it
+runs out. Renew… is the same one approval, at any time: use it too if you've
+removed the key on fly.io. Each thread's machine costs from
+about 3 cents an hour while its agent is thinking to about 50 cents flat out,
+and next to nothing asleep. Without it, Cloud works as before, with all its
+threads on one machine.
+
+Sprites are only in Virginia, so a new Cloud that can use them is made
+there. Move to Virginia… moves one that isn't, with its threads, logins and
+repos: it waits until Cloud is asleep, takes about five minutes, and messages you
+send meanwhile wait. If anything goes wrong Cloud goes back to where it was. If Fly
+has no room for it there, Settings says so and offers the move again. Its old
+disk is kept for 14 days (about 70 cents), and until then Move back… takes it back
+to where it was, with what it's done since.
+
 Settings > Runners says how Cloud is, who pays for it, where it is and which
 Codex logins it has. Sign in to Codex there does so before any thread needs
 it, and its models then show in the model picker of threads on Cloud.
-Delete Cloud… there deletes the machine and everything on its disk, so push
+Delete Cloud… there deletes the machine, everything on its disk and any
+machines its threads have of their own, and says how many, so push
 work you want to keep first. If Fly stops taking Threadbear's key, it names
 the app to delete on fly.io yourself.
 

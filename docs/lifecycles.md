@@ -21,7 +21,7 @@ reading the code, unless it says it was tested.
 Commands, moves, runner requests and thread clears are now state machines (below).
 The old virtual runners' boxes and cloud tokens were too, until they were
 deleted on 28 Dec 2026.
-Visitor access requests on private hosted HTML pages (`artifactAccessRequests.requestState`, `convex/artifactAccessRequestMachine.ts`: pending/approved/ignored/expired, API 129) were also born as a state machine with a 24-hour expiry timer. So was the owner's cloud runner on Fly (`cloudHosts.hostState`, `convex/cloudHostMachine.ts`: creating/booting/ready/removing/failed, API 172, and updating/reverting, API 196, [cloud-runner.md](cloud-runner.md)): whatever fails before it checks in goes through `removing`, so nothing is left being billed.
+Visitor access requests on private hosted HTML pages (`artifactAccessRequests.requestState`, `convex/artifactAccessRequestMachine.ts`: pending/approved/ignored/expired, API 129) were also born as a state machine with a 24-hour expiry timer. So was the owner's cloud runner on Fly (`cloudHosts.hostState`, `convex/cloudHostMachine.ts`: creating/booting/ready/removing/failed, API 172, updating/reverting, API 196, and moving/movingBack, API 200, [cloud-runner.md](cloud-runner.md)): whatever fails before it checks in goes through `removing`, so nothing is left being billed.
 
 ## Still to do, most worth it first
 

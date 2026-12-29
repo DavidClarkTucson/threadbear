@@ -1,5 +1,6 @@
 // The Convex mirror (src/sync.ts) against a fake deployment: what it
 // writes, when it coalesces, and how it carries on when Convex is away.
+import { CHECK_MS, CHECKS, KEEP_MS } from '../../src/sprites-scope.ts';
 import { matchAnswers, wireAnswers } from '../../src/runner/messages.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -607,6 +608,10 @@ test("a search of the archive in Convex may take longer than any other call: it 
   await post('action', 'archive:search', {});
   await post('action', 'archive:putSegment', {});
   assert.deepEqual(limits, [40_000, 15_000]);
+  // And so may keeping a cloud runner's keys, which asks Fly about them first.
+  for (const fn of ['cloudHost:setUpCloud', 'cloudHost:renewCloudKeys']) await post('action', fn, {});
+  assert.deepEqual(limits.slice(2), [KEEP_MS, KEEP_MS]);
+  assert.ok(KEEP_MS > CHECKS * CHECK_MS + 20_000);
 });
 
 // Daybreak, 7 Nov: sync took any http:// URL, and every post carries the

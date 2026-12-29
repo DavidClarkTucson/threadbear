@@ -15,7 +15,7 @@ test("a schedule's check or a button's command can't use Cloud, or hear its code
   const did: string[] = [];
   const run = (name: string) => (...args: unknown[]) => (did.push([name, ...args].join(' ')), {} as never);
   const methods = cloudMethods({
-    runner: { state: run('state'), connect: run('connect'), cancel: run('cancel'), create: run('create'), remove: run('remove') },
+    runner: { state: run('state'), connect: run('connect'), cancel: run('cancel'), create: run('create'), allow: run('allow'), move: run('move'), sprites: run('sprites'), remove: run('remove') },
     codex: { start: run('codex start'), cancel: run('codex cancel') },
     starts: { act: run('act') },
   });
@@ -35,13 +35,13 @@ test("a schedule's check or a button's command can't use Cloud, or hear its code
   try {
     const asks: [string, Record<string, unknown>][] = [
       ['threads.cloudStart', { threadId: 't', action: 'other', email: 'two@example.com' }], ['cloudRunner.state', {}], ['cloudRunner.connect', {}], ['cloudRunner.cancel', {}],
-      ['cloudRunner.create', { orgId: 'o', shareLogins: true, size: 'small' }], ['cloudRunner.remove', { runnerId: 'r' }], ['cloudRunner.codex', { action: 'start' }], ['cloudRunner.codex', { action: 'cancel' }],
+      ['cloudRunner.create', { orgId: 'o', shareLogins: true, size: 'small' }], ['cloudRunner.allow', {}], ['cloudRunner.move', { to: 'iad' }], ['cloudRunner.sprites', {}], ['cloudRunner.remove', { runnerId: 'r' }], ['cloudRunner.codex', { action: 'start' }], ['cloudRunner.codex', { action: 'cancel' }],
     ];
     assert.deepEqual(Object.keys(methods).sort(), [...new Set(asks.map(([m]) => m))].sort());
     for (const [method, params] of asks) await assert.rejects(job.call(method, params), (e: RpcError) => e.code === ErrorCode.notAllowed, method);
     assert.deepEqual(did, []);
     for (const [method, params] of asks) await app.call(method, params);
-    assert.deepEqual(did, ['act t other two@example.com', 'state', 'connect', 'cancel', 'create o true small', 'remove r false', 'codex start', 'codex cancel']);
+    assert.deepEqual(did, ['act t other two@example.com', 'state', 'connect', 'cancel', 'create o true small', 'allow', 'move iad', 'sprites', 'remove r false', 'codex start', 'codex cancel']);
     await assert.rejects(app.call('cloudRunner.codex', { action: 'constructor' }), /start or cancel/);
     // Its state, with GitHub's code or Codex's.
     server.notifyClients({ method: 'cloudRunner.changed', params: { state: { fly: { step: 'idle' } } as never } });

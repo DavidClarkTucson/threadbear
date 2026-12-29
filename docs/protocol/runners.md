@@ -32,6 +32,10 @@ still live. A command the runner has taken follows the ordinary delivery
 rules. If the backend cannot reach the machine, it can fail a still pending
 command without leaving a second copy to run later.
 
+A cloud runner that's being moved ([moving it](../cloud-runner.md#moving-it)) is given
+no command until its first heartbeat from the new machine, on the same key. Its old
+machine is deleted before the new one is made, so no other can send one (API 200).
+
 Only the enrolled runner's heartbeat can return
 `cloudIdle: { machineId: string, seconds: number, changing?: true }`. Older runners ignore
 that field. `changing` (API 199) is set while the machine is to move to another

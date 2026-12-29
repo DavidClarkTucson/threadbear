@@ -585,7 +585,24 @@ export const appSchema = defineSchema({
     // It has started again, and what it had in hand is being put back in its queue (cloudTidy.ts askAgain): since when.
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- as above, and none once that's done
     askingAgain: v.optional(v.number()),
-    // The app's Fly key and the machine's boot token, under BOX_SEAL_KEY
+    // The key for its threads' own Sprites, which is sealed with the others
+    // below: the names it reaches, when it runs out, whose they are, as
+    // fly.io's addresses have it, and Fly's id for the key it was made from
+    // (sprites-mint.ts). None: threads share its machine.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- kept across states, and rows from before API 200 have none
+    sprites: v.optional(v.object({ prefix: v.string(), expiresAt: v.number(), org: v.string(), root: v.string() })),
+    // The approval that may put new keys on it, until then (cloudHost.ts keysTurn).
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- whatever its state, and only while one is under way
+    approval: v.optional(v.object({ attempt: v.string(), until: v.number() })),
+    // Where the owner wants it moved, begun once it's asleep (cloudHost.ts
+    // considerUpdate). `error`: it was tried, and why it's still where it was.
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- asked for in one state and acted on in another
+    move: v.optional(v.object({ to: v.string(), error: v.optional(v.string()) })),
+    // Disks a move left in its app, by name: deleted from `until`, their
+    // machines at once (cloudHost.ts tidy).
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- kept across states, and rows from before API 200 have none
+    left: v.optional(v.array(v.object({ disk: v.string(), region: v.string(), until: v.number() }))),
+    // The app's Fly key, the Sprites key and the machine's boot token, under BOX_SEAL_KEY
     // (cloudHost.ts). Empty once there's nothing on Fly to reach.
     sealed: v.string(),
     keyExpiresAt: v.number(),

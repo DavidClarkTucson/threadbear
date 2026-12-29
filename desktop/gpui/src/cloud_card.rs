@@ -20,6 +20,7 @@
 use crate::a11y::A11yRole as _;
 use crate::app::Threadbear;
 use crate::composer::Composer;
+use crate::settings_window::Tab;
 use crate::style::{self, px};
 use crate::thread::ThreadPane;
 use crate::tips::Tip as _;
@@ -360,6 +361,8 @@ impl Threadbear {
     ) {
         match press {
             Press::Remove(id) => return self.ask_to_delete_cloud(id, window, cx),
+            Press::Move(to) => return self.ask_to_move_cloud(to, window, cx),
+            Press::Settings => return self.open_settings(Some(Tab::Runners), cx),
             Press::Show => return self.open_cloud_setup(thread.is_some(), window, cx),
             Press::Close => return self.close_cloud_setup(window, cx),
             Press::StartAgent => return self.start_provider_thread(window, cx),
@@ -423,6 +426,9 @@ impl Threadbear {
             }
             Press::Connect => ("cloudRunner.connect", json!({})),
             Press::Cancel => ("cloudRunner.cancel", json!({})),
+            Press::Allow => ("cloudRunner.allow", json!({})),
+            Press::Move(to) => ("cloudRunner.move", json!({ "to": to })),
+            Press::Stay => ("cloudRunner.move", json!({})),
             Press::Create { org, share, size } => {
                 let mut params = json!({ "orgId": org });
                 // Small is what a runner from before there was a choice makes.
@@ -443,7 +449,9 @@ impl Threadbear {
             Press::StopCodex => ("cloudRunner.codex", json!({ "action": "cancel" })),
             // One thread's, or the window's.
             Press::Here | Press::Retry | Press::GitHub | Press::UseOther(_) => return,
-            Press::Show | Press::Close | Press::Start | Press::StartAgent => return,
+            Press::Show | Press::Close | Press::Start | Press::StartAgent | Press::Settings => {
+                return
+            }
         };
         if self.cloud.busy.is_some() {
             return;
@@ -466,7 +474,8 @@ impl Threadbear {
                             t.cloud.error = Some(cloud::STILL_SIGNED_IN.to_owned());
                         }
                     }
-                    if let (Press::Connect, Some(url)) = (&press, v["url"].as_str()) {
+                    if let (Press::Connect | Press::Allow, Some(url)) = (&press, v["url"].as_str())
+                    {
                         crate::files::open_web(url, cx);
                     }
                     if for_box {
@@ -544,7 +553,7 @@ impl Threadbear {
     }
 
     /// Cancel and delete it, and Settings' Delete Cloud…: there's no going
-    /// back, so it asks.
+    /// back, so it asks, once it knows how many machines its threads have.
     fn ask_to_delete_cloud(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let runner = self
             .cloud
@@ -552,18 +561,88 @@ impl Threadbear {
             .state()
             .and_then(|s| s.runner.as_ref())
             .filter(|r| r.runner_id == id);
-        let (title, text, ok) = cloud::delete_question(runner);
+        if runner.is_none_or(|r| r.sprites.is_none() || !r.is_ready()) {
+            return self.confirm_delete_cloud(id, None, window, cx);
+        }
+        if self.cloud.busy.is_some() {
+            return;
+        }
+        self.cloud.busy = Some(Press::Remove(id.clone()));
+        self.cloud.error = None;
+        cx.notify();
+        let going = crate::call(self.client.clone(), "cloudRunner.sprites", json!({}));
+        cx.spawn_in(window, async move |this, cx| {
+            // Fly not answering doesn't stop them deleting it.
+            let count = going.await.ok().and_then(|v| v["count"].as_u64());
+            this.update_in(cx, |t, window, cx| {
+                t.cloud.busy = None;
+                t.confirm_delete_cloud(id, count, window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn confirm_delete_cloud(
+        &mut self,
+        id: String,
+        machines: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let runner = self
+            .cloud
+            .answer
+            .state()
+            .and_then(|s| s.runner.as_ref())
+            .filter(|r| r.runner_id == id);
         let no = if runner.is_some_and(cloud::CloudRunner::being_made) {
             "Keep Going"
         } else {
             "Cancel"
         };
+        let (title, text, ok) = cloud::delete_question(runner, machines);
+        self.confirm_cloud(
+            (title.into(), text.into(), ok),
+            no,
+            window,
+            cx,
+            move |t, cx| t.delete_cloud(id.clone(), cx),
+        );
+    }
+
+    fn ask_to_move_cloud(&mut self, to: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(runner) = self.cloud.answer.state().and_then(|s| s.runner.as_ref()) else {
+            return;
+        };
+        let (title, text, ok) = cloud::move_question(runner, &to);
+        self.confirm_cloud(
+            (title.into(), text.into(), ok),
+            "Cancel",
+            window,
+            cx,
+            move |t, cx| t.do_cloud(None, Press::Move(to.clone()), cx),
+        );
+    }
+
+    /// Asks before `yes`: a title, its words and the button that says it, and
+    /// the one that says `no`.
+    fn confirm_cloud(
+        &mut self,
+        (title, text, ok): (SharedString, SharedString, &'static str),
+        no: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        yes: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         let app = cx.entity().downgrade();
+        let yes = std::rc::Rc::new(yes);
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (app, id) = (app.clone(), id.clone());
+            let (app, yes) = (app.clone(), yes.clone());
             alert
-                .title(title)
-                .description(text)
+                .title(title.clone())
+                .description(text.clone())
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(ok)
@@ -571,7 +650,7 @@ impl Threadbear {
                         .show_cancel(true),
                 )
                 .on_ok(move |_, _, cx| {
-                    app.update(cx, |t, cx| t.delete_cloud(id.clone(), cx)).ok();
+                    app.update(cx, |t, cx| yes(t, cx)).ok();
                     true
                 })
         });

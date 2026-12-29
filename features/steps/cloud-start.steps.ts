@@ -9,7 +9,7 @@ type Card = { title: string; text: string; orgs: string[]; code: string | null; 
 const card = (d: unknown): Card => (d as { cloudCard?: Card }).cloudCard ?? null;
 type Setup = (NonNullable<Card> & { step: string; rows: string[]; links: string[]; size: string | null; words: string | null }) | null;
 const setup = (d: unknown): Setup => (d as { cloudSetup?: Setup }).cloudSetup ?? null;
-type Section = { busy: boolean; state: string; facts: string[]; buttons: string[]; codex: Card; error: string | null } | null;
+type Section = { busy: boolean; state: string; facts: string[]; notes: string[]; buttons: string[]; codex: Card; error: string | null } | null;
 const section = (d: unknown): Section => (d as { settingsWindow?: { cloud?: Section } | null }).settingsWindow?.cloud ?? null;
 
 const mock = (world: ThreadbearWorld, method: string, params: object = {}) => world.app.do({ cmd: 'mock', method, params });
@@ -246,6 +246,16 @@ When("I open Cloud's setup from the note under the box", async function (this: T
 });
 
 const noteLink = (d: unknown) => (d as { newThread?: { noteLink?: string | null } | null }).newThread?.noteLink ?? null;
+Then('the note under the box links to nothing', async function (this: ThreadbearWorld) {
+  await this.until('no link', (d) => (d as { newThread?: object | null }).newThread != null && noteLink(d) === null);
+});
+
+When('I press the link under the box', async function (this: ThreadbearWorld) {
+  const title = noteLink(await this.app.dump());
+  assert.ok(title, 'no link under the box');
+  okValue(await this.app.do({ cmd: 'click', title }));
+});
+
 Then('the note under the box links to {string}', async function (this: ThreadbearWorld, label: string) {
   await this.until(`the link ${label}`, (d) => noteLink(d) === label);
 });
@@ -331,6 +341,59 @@ Then("Settings says Cloud's Codex is {string} with {string}", async function (th
 
 Then("Settings shows Cloud's Codex code {string}", async function (this: ThreadbearWorld, code: string) {
   await this.until(`the code ${code} in Settings`, (d) => section(d)?.codex?.code === code);
+});
+
+const DAY = 86_400_000;
+const sprites = (days = 365) => ({ prefix: 'tb-0a1b2c3d-', org: 'personal', expiresAt: Date.now() + days * DAY });
+
+Given("a Cloud in Singapore that can be allowed Fly's Sprites", async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { canAllow: true, runner: { state: 'ready', region: 'sin' } });
+});
+
+Given('a Cloud in Singapore whose keys run out in {int} days, with {int} threads on their own machines', async function (this: ThreadbearWorld, days: number, threads: number) {
+  await mock(this, 'cloud', { canAllow: true, sprites: threads, runner: { state: 'ready', region: 'sin', sprites: sprites(days) } });
+});
+
+Given("a Cloud in Singapore whose keys are good for a year, that Fly can't put back after a move", async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { canAllow: true, runner: { state: 'ready', region: 'sin', sprites: sprites(), error: 'Fly answered 422.', move: { to: 'iad', step: 'moving', again: true } } });
+});
+
+When('Fly has no Sprites for Cloud', async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { allow: { step: 'failed', message: "Sprites isn't turned on for Personal on Fly." } });
+});
+
+When('Fly gives Cloud its Sprites key', async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { allow: null, runner: { sprites: sprites() } });
+});
+
+When('Cloud starts moving', async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { runner: { updating: true, move: { to: 'iad', step: 'moving' } } });
+});
+
+When('Cloud has moved', async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { runner: { updating: false, region: 'iad', move: null, kept: [{ region: 'sin', until: Date.now() + 14 * DAY }] } });
+});
+
+Then('the runner was asked to move Cloud to {string}', async function (this: ThreadbearWorld, to: string) {
+  const moves = (await calls(this)).filter((c) => c.method === 'cloudRunner.move');
+  assert.deepEqual(moves.map((c) => c.params), [{ to }]);
+});
+
+Then("Settings' Cloud has {string}", async function (this: ThreadbearWorld, fact: string) {
+  await this.until(`Cloud with ${fact}`, (d) => section(d)?.facts.some((f) => f.startsWith(fact)) === true);
+});
+
+Then("Settings' Cloud notes {string}", async function (this: ThreadbearWorld, words: string) {
+  await this.until(`Cloud noting ${words}`, (d) => section(d)?.notes.some((n) => n.includes(words)) === true);
+});
+
+Then("Cloud's buttons in Settings are waiting", async function (this: ThreadbearWorld) {
+  await this.until("Cloud's buttons waiting", (d) => section(d)?.busy === true);
+});
+
+// What the question says is cloud.rs's own test: a dialog's words aren't in the dump.
+Then("the runner was asked how many machines Cloud's threads have", async function (this: ThreadbearWorld) {
+  assert.equal((await calls(this)).filter((c) => c.method === 'cloudRunner.sprites').length, 1);
 });
 
 Then('Settings has no Cloud', async function (this: ThreadbearWorld) {

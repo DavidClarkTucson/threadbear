@@ -2664,8 +2664,9 @@ async function main(): Promise<void> {
     on: () => experimentOn(cfg.home, 'cloudRunner') && sync.cloudHostReady(),
     sizes: () => sync.cloudSizesReady(),
     releases: () => sync.cloudReleasesReady(),
+    sprites: () => sync.cloudSpritesReady(),
     call: (kind, fn, args) => sync.ownerCall(kind, fn, args),
-    fly: new FlyConnect({ changed: () => cloudRunner.look() }),
+    fly: new FlyConnect({ changed: () => cloudRunner.flyChanged() }),
     runnerId: syncRunnerId,
     url: cfg.sync.url ?? '',
     commit: () => readRelease()?.commit,
@@ -2689,7 +2690,7 @@ async function main(): Promise<void> {
     // Just started, and the backend's version not heard yet.
     if (!sync.cloudHostReady()) throw new Error("Cloud can't be used yet: this Mac couldn't reach your backend, or it isn't up to date.");
     const at = (await cloudRunner.state()).runner;
-    return at && { runnerId: at.runnerId, ready: at.state === 'ready', ...(at.updating ? { updating: at.updating } : {}), ...(at.state === 'ready' && at.error ? { error: at.error } : {}) };
+    return at && { runnerId: at.runnerId, ready: at.state === 'ready', ...(at.updating ? { updating: at.updating } : {}), ...(at.move?.step === 'moving' ? { moving: true as const } : {}), ...(at.state === 'ready' && at.error ? { error: at.error } : {}) };
   };
   const cloudCodex = new CloudCodex({
     cloud: cloudNow,

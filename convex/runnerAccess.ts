@@ -345,6 +345,12 @@ export const ACCESS: Record<string, Access> = {
   removeCloud: 'owner',
   offerRelease: 'owner',
   cloud: 'owner',
+  renewCloudKeys: 'owner',
+  moveCloud: 'owner',
+  keysTurn: 'owner',
+  cloudSprites: 'owner',
+  // For the cloud runner's own key: cloudHost.ts answers no other.
+  spritesKey: 'own',
 };
 
 // A runner name as lists show it, for a runner key's heartbeat: folded to

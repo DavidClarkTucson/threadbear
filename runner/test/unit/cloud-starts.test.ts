@@ -39,7 +39,7 @@ function machine() {
 }
 
 type Cloud = {
-  up?: boolean; gone?: boolean; updating?: boolean; error?: string; prepare: () => Prepared | Promise<Prepared>; gitHub: () => GitHubState | Promise<GitHubState>; share: { state: string; message?: string };
+  up?: boolean; gone?: boolean; updating?: boolean; moving?: boolean; error?: string; prepare: () => Prepared | Promise<Prepared>; gitHub: () => GitHubState | Promise<GitHubState>; share: { state: string; message?: string };
   // The Codex logins the backend has for it, and how often a sign-in was asked for.
   codexThere: string[]; signIns: number;
   give: (deliver: () => Promise<void>) => Promise<void>; asked: unknown[]; m: ReturnType<typeof machine>; at: string; repo: () => void;
@@ -59,7 +59,7 @@ function make(home?: string, over: Partial<Cloud> = {}) {
     save: (id, start) => h.runner.setCloudStart(id, start),
     release: (id) => h.runner.endCloudStart(id),
     remove: (id, to) => void h.runner.delete(id, to),
-    cloud: async () => (cloud.gone ? undefined : { runnerId: cloud.at, ready: cloud.up!, ...(cloud.updating ? { updating: true as const } : {}), ...(cloud.error ? { error: cloud.error } : {}) }),
+    cloud: async () => (cloud.gone ? undefined : { runnerId: cloud.at, ready: cloud.up!, ...(cloud.updating ? { updating: true as const } : {}), ...(cloud.moving ? { moving: true as const } : {}), ...(cloud.error ? { error: cloud.error } : {}) }),
     codeChanged: () => {},
     repo: async () => (cloud.repo(), { repo: { origin: 'https://github.com/me/app', subfolder: '', baseBranch: 'main' }, note: 'Stayed.' }),
     signInToCodex: async () => void cloud.signIns++,
@@ -400,8 +400,11 @@ test("it outlasts an update of Cloud and going back from it, and says so", async
   for (let i = 0; i < 20; i++) await s.wait(60_000);
   assert.deepEqual([s.step(t.id)?.step, s.cloud.asked], ['starting', []]);
   assert.match(s.step(t.id)!.message!, /Cloud is updating/);
+  s.cloud.moving = true;
+  await s.wait(3000);
+  assert.match(s.step(t.id)!.message!, /Cloud is moving/);
   // Its answers late at first, once it's back.
-  s.cloud.updating = false;
+  s.cloud.updating = s.cloud.moving = false;
   let late = 3;
   s.cloud.prepare = () => { if (late-- > 0) throw new Error("Cloud hasn't answered yet."); return s.READY; };
   await s.wait(3000);

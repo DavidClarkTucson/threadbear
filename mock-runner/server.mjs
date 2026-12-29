@@ -4110,8 +4110,20 @@ async function dispatch(client, method, p) {
       return { url: 'https://fly.io/app/auth/cli/mock' };
     case 'cloudRunner.cancel':
       await cloudAsk(method, p);
-      setCloud({ fly: { step: 'idle' } });
+      setCloud({ fly: { step: 'idle' }, allow: undefined });
       return { flySignedOut: true };
+    // It stays at the sign-in until mock.cloud says what Fly said.
+    case 'cloudRunner.allow':
+      await cloudAsk(method, p);
+      setCloud({ allow: { step: 'signIn', url: 'https://fly.io/app/auth/cli/mock' } });
+      return { url: 'https://fly.io/app/auth/cli/mock' };
+    case 'cloudRunner.move':
+      await cloudAsk(method, p);
+      setCloud({ runner: { ...cloud.state.runner, move: p.to ? { to: p.to, step: 'waiting' } : undefined } });
+      return { changed: true };
+    case 'cloudRunner.sprites':
+      await cloudAsk(method, p);
+      return { count: cloud.sprites ?? 0 };
     case 'cloudRunner.create': {
       await cloudAsk(method, p);
       const org = CLOUD_ORGS.find((o) => o.id === p.orgId);
@@ -4161,6 +4173,10 @@ async function dispatch(client, method, p) {
       if (p.sizes !== undefined) next.sizes = p.sizes;
       if (p.codex !== undefined) setCodex(p.codex ?? undefined);
       if (p.codex?.email && !cloud.codexLogins.includes(p.codex.email)) cloud.codexLogins.push(p.codex.email);
+      if (p.canAllow !== undefined) next.canAllow = p.canAllow;
+      // null takes these away, as undefined isn't sent.
+      if (p.allow !== undefined) next.allow = p.allow ?? undefined;
+      if (p.sprites !== undefined) cloud.sprites = p.sprites;
       if (p.runner === null) next.runner = undefined;
       else if (p.runner) next.runner = { ...(cloud.state.runner ?? cloudRunner({})), ...p.runner };
       setCloud(next);

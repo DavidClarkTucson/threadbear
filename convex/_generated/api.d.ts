@@ -25,6 +25,7 @@ import type * as cloudHost from "../cloudHost.js";
 import type * as cloudHostMachine from "../cloudHostMachine.js";
 import type * as cloudHostStates from "../cloudHostStates.js";
 import type * as cloudRunner from "../cloudRunner.js";
+import type * as cloudSprites from "../cloudSprites.js";
 import type * as cloudTidy from "../cloudTidy.js";
 import type * as commandMachine from "../commandMachine.js";
 import type * as commandSender from "../commandSender.js";
@@ -102,6 +103,7 @@ declare const fullApi: ApiFromModules<{
   cloudHostMachine: typeof cloudHostMachine;
   cloudHostStates: typeof cloudHostStates;
   cloudRunner: typeof cloudRunner;
+  cloudSprites: typeof cloudSprites;
   cloudTidy: typeof cloudTidy;
   commandMachine: typeof commandMachine;
   commandSender: typeof commandSender;

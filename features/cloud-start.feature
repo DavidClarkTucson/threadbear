@@ -381,3 +381,56 @@ Feature: Starting a thread on Cloud
     When I click "Add another login" in Settings
     Then Settings shows Cloud's Codex code "WXYZ-12345"
     And Settings' Cloud has the error ""
+
+  @cloud.settings @cloud.sprites @cloud-start
+  Scenario: I let Cloud give each thread a machine, then move it next to them, and can go back
+    Given a Cloud in Singapore that can be allowed Fly's Sprites
+    When I start a new thread
+    And I pick "Cloud" in Runs on
+    Then the note under the box links to "Give each thread its own machine…"
+    When I open Settings on "runners"
+    Then Settings' Cloud has "A machine for each thread: Not allowed yet"
+    When the runner holds Cloud's answers
+    And I click "Allow…" in Settings
+    Then Cloud's buttons in Settings are waiting
+    When the runner lets Cloud's answers through
+    Then the browser is sent to "https://fly.io/app/auth/cli/mock"
+    And Settings' Cloud notes "Approve Threadbear on fly.io's page"
+    When Fly has no Sprites for Cloud
+    Then Settings' Cloud notes "Sprites isn't turned on for Personal on Fly. Its threads share one machine meanwhile."
+    When Fly gives Cloud its Sprites key
+    Then Settings' Cloud has "A machine for each thread: Allowed until"
+    And the note under the box links to nothing
+    When I click "Move to Virginia…" in Settings
+    And I click "Move Cloud" in Settings
+    Then Settings' Cloud notes "It moves to Virginia once it's asleep."
+    And the runner was asked to move Cloud to "iad"
+    When Cloud starts moving
+    Then Settings says Cloud is "Moving. A message sent now waits for it." with "Delete Cloud…, Renew…"
+    When Cloud has moved
+    Then Settings' Cloud has "Region: Virginia (iad)"
+    And Settings' Cloud has "Old disk: Singapore (sin), kept until"
+    And Settings says Cloud is "Ready" with "Delete Cloud…, Move back…, Renew…"
+
+  @cloud.settings @cloud.sprites @cloud-start
+  Scenario: Cloud that Fly has no room for back where it was can be moved from there
+    Given a Cloud in Singapore whose keys are good for a year, that Fly can't put back after a move
+    When I open Settings on "runners"
+    Then Settings says Cloud is "Can't be used just now. Fly answered 422." with "Delete Cloud…, Move to Virginia…, Renew…"
+    And Settings' Cloud notes "Fly can't put it back here yet."
+    When I click "Move to Virginia…" in Settings
+    And I click "Move Cloud" in Settings
+    Then the runner was asked to move Cloud to "iad"
+
+  @cloud.settings @cloud.sprites @cloud-start
+  Scenario: Cloud's keys running out is said a month before, and deleting it says what its threads have
+    Given a Cloud in Singapore whose keys run out in 9 days, with 2 threads on their own machines
+    When I start a new thread
+    And I pick "Cloud" in Runs on
+    Then the note under the box links to "Renew…"
+    When I press the link under the box
+    Then Settings' Cloud notes "After that a message can't wake it."
+    When I click "Delete Cloud…" in Settings
+    And I click "Delete Cloud" in Settings
+    Then the runner was asked how many machines Cloud's threads have
+    And Settings says Cloud is "Being deleted" with ""

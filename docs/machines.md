@@ -526,8 +526,26 @@ started and never checked in isn't tried
 again. No runner on it takes a message
 meanwhile.
   end note
+  state "moving" as moving
+  moving : machineId, to, volume?, disk?, made?, retryAt, giveUpAt
+  note right of moving
+Its machine is deleted, then its disk is
+copied to another region and a machine
+made and started on that. Nothing can
+write to the disk once its machine has
+gone, so the copy has everything.
+Messages for it wait.
+  end note
+  state "movingBack" as movingBack
+  movingBack : machineId, to, volume?, disk?, why?, retryAt, tries, error?
+  note right of movingBack
+Whatever is on the disk it is not to use
+is deleted, then it is put on its own
+disk again where that is, on the machine
+it had or one made the same.
+  end note
   state "removing" as removing
-  removing : settledAt, retryAt, tries, error?, refused?
+  removing : settledAt, retryAt, tries, error?, refused?, appGone?
   note right of removing
 Its key is dead, and its machine, disk
 and app are being deleted. This goes on
@@ -556,6 +574,8 @@ that put it here.
   booting --> removing : BOOT_TIMEOUT at giveUpAt / bootTimeout
   booting --> removing : REMOVE (owner) / remove
   ready --> updating : UPDATE(commit) (server) / update
+  ready --> moving : MOVE(region) (server) / move
+  ready --> movingBack : USE_OLD_DISK(disk) (server) [isKept] / useOldDisk
   ready --> removing : REMOVE (owner) / remove
   updating --> ready : READY (runner) / updated
   updating --> ready : AWAKE (server) / leftAlone
@@ -571,11 +591,29 @@ that put it here.
   reverting --> reverting : STUCK(error) (server) / stuck
   reverting --> reverting : RETRY at retryAt / revertAgain
   reverting --> removing : REMOVE (owner) / remove
+  moving --> moving : ASLEEP(volume) (server) / asleep
+  moving --> moving : CLEARED (server) / cleared
+  moving --> moving : MADE(machineId) (server) / made
+  moving --> ready : ARRIVED (runner) [itIsMade] / arrived
+  moving --> ready : AWAKE (server) / putOff
+  moving --> ready : FAILED(error) (server) [1. notClearedYet] / moveFailed
+  moving --> movingBack : FAILED(error) (server) [else] / moveRefused
+  moving --> moving : RETRY at retryAt [1. timeLeft] / moveAgain
+  moving --> ready : RETRY at retryAt [2. notClearedYet] / moveTimeout
+  moving --> movingBack : RETRY at retryAt [else] / neverArrived
+  moving --> removing : REMOVE (owner) / removeMoving
+  movingBack --> ready : RETURNED(machineId) (server) / returned
+  movingBack --> movingBack : STUCK(error) (server) / stuck
+  movingBack --> movingBack : RETRY at retryAt / goBackAgain
+  movingBack --> moving : MOVE_ANYWAY(region) (owner) [stuckOnItsDisk] / moveAnyway
+  movingBack --> removing : REMOVE (owner) / removeMoving
   removing --> failed : GONE (server) [1. neverCameUp] / gone
   removing --> removed : GONE (server) [2. settled] / removed
+  removing --> removing : SPRITES_REFUSED (server) / spritesRefused
   removing --> removing : REFUSED (server) / refused
   removing --> removing : RETRY at retryAt / removeAgain
-  removing --> removed : FORGET (owner) [outOfReach] / removed
+  removing --> removed : FORGET (owner) [1. outOfReach] / removed
+  removing --> removing : FORGET (owner) [2. appOutOfReach] / appGone
   failed --> removed : REMOVE (owner) / removed
   removed --> [*]
 ```
@@ -603,6 +641,8 @@ From `booting`:
 From `ready`:
 
 - `UPDATE(commit) (server)` → `updating`. It is asleep with nothing waiting for it, and the main Mac runs another release: it is started on that one.
+- `MOVE(region) (server)` → `moving`. The owner wants it in another region, and it is asleep with nothing waiting for it.
+- `USE_OLD_DISK(disk) (server)` [isKept] → `movingBack`. By hand, when its disk in the new place turned out bad: the one it had before is the one in use, and the bad one is kept two weeks.
 - `REMOVE (owner)` → `removing`. The owner deletes it, with everything on its disk.
 
 From `updating`:
@@ -627,14 +667,40 @@ From `reverting`:
 - `RETRY at retryAt` stays put. Fly is asked again, up to an hour apart.
 - `REMOVE (owner)` → `removing`. The owner deletes it.
 
+From `moving`:
+
+- The clock sends `RETRY` at retryAt. It hasn't checked in from there yet.
+- `ASLEEP(volume) (server)` stays put. Fly says its machine is off. Which disk it has is kept, and then the machine is asked to go.
+- `CLEARED (server)` stays put. Fly lists that machine no more, and its disk is still there. Only now is the name chosen for the copy.
+- `MADE(machineId) (server)` stays put. The new machine is there, on the copy, not started. Which one it is is kept, and then it is started.
+- `ARRIVED (runner)` [itIsMade] → `ready`. Its runner checks in, which only the new machine can: that is the one in use now. The old disk is deleted two weeks later.
+- `AWAKE (server)` → `ready`. Fly says its machine is on after all, so nothing was changed. It is moved another time.
+- `FAILED(error) (server)` [1. notClearedYet] → `ready`. Fly said no in a way that trying again won't change. It stays where it was, and the owner is told why.
+- `FAILED(error) (server)` [else] → `movingBack`. Fly said no once its machine may have gone: one is made on the old disk.
+- `RETRY at retryAt` [1. timeLeft] stays put. Fly is looked at again, and what is left to do is done.
+- `RETRY at retryAt` [2. notClearedYet] → `ready`. Twenty minutes, and Fly never answered. It stays where it was.
+- `RETRY at retryAt` [else] → `movingBack`. Twenty minutes, and the new one never checked in.
+- `REMOVE (owner)` → `removing`. The owner deletes it, with both disks.
+
+From `movingBack`:
+
+- The clock sends `RETRY` at retryAt. Fly hasn't said it's back.
+- `RETURNED(machineId) (server)` → `ready`. Its machine is there on its own disk, asleep, and no other is left.
+- `STUCK(error) (server)` stays put. Fly won't delete the one or make the other. The owner is told why, messages fail with that, and it goes on being tried. Its disk stays as it is.
+- `RETRY at retryAt` stays put. Fly is asked again, up to ten minutes apart, for as long as it takes.
+- `MOVE_ANYWAY(region) (owner)` [stuckOnItsDisk] → `moving`. The owner would rather have it moved than wait for room where its disk is. The disk is copied again: what the first move made isn't used.
+- `REMOVE (owner)` → `removing`. The owner deletes it, with both disks.
+
 From `removing`:
 
 - The clock sends `RETRY` at retryAt. Fly hasn't said it's all gone.
 - `GONE (server)` [1. neverCameUp] → `failed`. Nothing is left on Fly. What went wrong is kept for the owner.
 - `GONE (server)` [2. settled] → `removed`. Nothing is left on Fly, and the row goes in this step.
-- `REFUSED (server)` stays put. Fly turned the app's key down: the owner is asked to delete the app on fly.io. It goes on being tried.
+- `SPRITES_REFUSED (server)` stays put. Its machine, disk and app have gone, but its Sprites can't be deleted with the key for them: the owner is asked to delete those on fly.io. It goes on being tried.
+- `REFUSED (server)` stays put. Fly turned the app's key down: the owner is asked to delete the app on fly.io. Its Sprites are deleted all the same. It goes on being tried.
 - `RETRY at retryAt` stays put. Fly is asked again.
-- `FORGET (owner)` [outOfReach] → `removed`. The owner says they have deleted the app on fly.io themselves, or a copy of the data lets go of it.
+- `FORGET (owner)` [1. outOfReach] → `removed`. The owner says they have deleted what was left on fly.io themselves, or a copy of the data lets go of it.
+- `FORGET (owner)` [2. appOutOfReach] stays put. The owner says they have deleted the app on fly.io themselves. Its Sprites are not in the app, so it is not let go of until Fly says they have gone too.
 
 From `failed`:
 

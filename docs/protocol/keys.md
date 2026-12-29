@@ -574,6 +574,11 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `removeCloud` | owner only | deletes the cloud runner's machine, disk and app, and its key stops working at once (API 172) |
 | `cloud` | owner only | the cloud runner's state, who pays, and what went wrong if it never came up (API 172), and the release it runs (API 196); never a key |
 | `offerRelease` | owner only | the release the main Mac runs, for the cloud runner to move to while it's asleep (API 196) |
+| `keysTurn` | owner only | the one approval that may renew the cloud runner's keys for the next 10 minutes: a conflict while another's is under way. `done` gives it up, and nothing is stored in it after. Answers whether that runner has a place here, and the id of what its Sprites key now was made from, so an approval that never heard whether its keys were stored can tell (API 200) |
+| `renewCloudKeys` | owner only | new keys for the cloud runner that's there, in that turn: its app's, and one for its threads' own Sprites, sealed as `setUpCloud`'s are once Fly has said it's the narrow one. Why that one wasn't kept, or null (API 200) |
+| `moveCloud` | owner only | the Fly region the cloud runner is to be moved to once it's asleep, or none to call that off. At once if it can't be put back after another move (API 200) |
+| `cloudSprites` | owner only | the names of the Sprites the cloud runner's threads have (API 200); never a key |
+| `spritesKey` | its own | the cloud runner's own key: the key for its threads' Sprites, `{ token, prefix, expiresAt }`, or null when it has none, or for any other runner's key and the owner's (API 200) |
 
 `sync:claimUpload` and `sync:finishUpload` are internal, for
 `/runner/upload` (`phone:claimPhoneUpload`/`finishPhoneUpload` and
