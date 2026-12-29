@@ -481,6 +481,7 @@ let moveLeftBehind = ['1 background job, which gets stopped'];
 let moveClone;
 let lastMove;
 let lastSendSpeed = {};
+let lastReply;
 // The last archive's thread and verdict, for the specs (mock.lastArchive).
 let lastArchive;
 // The last follow-up started in a new thread, for the specs (mock.lastCarryOn).
@@ -1650,6 +1651,7 @@ let pendingRestart;
 // by default.
 let slow = { ms: 0, queueMs: 0, closingMs: 0, settingsMs: 0 };
 let heldTaskWrites;
+let heldSubscriptions;
 // A send to another runner whose confirmation Convex loses (mock.unconfirmed),
 // answered as relay.ts does: 'arrives' shows it in the thread first, 'lost' doesn't.
 let unconfirmed = '';
@@ -2321,6 +2323,7 @@ async function dispatch(client, method, p) {
         unconfirmedAnswers++;
         throw Object.assign(rpcError(-32000, "Convex didn't confirm that, so mac-mini may still get it: look there before trying again."), { data: { mayHaveArrived: true } });
       }
+      lastReply = { text: p.text, answers: p.answers ?? [], images: p.images ?? [] };
       lastSendSpeed = { text: p.text, speed: p.persistentOnce ? 'persistent' : p.fastOnce ?? 'ordinary' };
       // A message declines any secret card still open, first (docs/
       // protocol/threads.md, "Secrets"), as the real runner does.
@@ -2496,6 +2499,7 @@ async function dispatch(client, method, p) {
     }
     case 'threads.subscribe': {
       const t = need(p.threadId);
+      if (heldSubscriptions) await heldSubscriptions.promise;
       client.subs.add(t.summary.id);
       const after = p.afterSeq ?? t.summary.lastSeq;
       const inProgress = [...t.inProgress.entries()].map(([itemId, v]) => ({ itemId, type: v.type, text: v.text }));
@@ -3789,6 +3793,7 @@ async function dispatch(client, method, p) {
       return { clone: moveClone ?? null };
     case 'mock.lastMove':
       return { params: lastMove ?? null };
+    case 'mock.lastReply': return lastReply ?? {};
     case 'mock.lastSendSpeed': return lastSendSpeed;
     case 'mock.lastArchive':
       return { params: lastArchive ?? null };
@@ -3948,6 +3953,14 @@ async function dispatch(client, method, p) {
     case 'mock.relist': {
       need(p.threadId);
       broadcastSummary(p.threadId);
+      return { ok: true };
+    }
+    case 'mock.holdSubscriptions': {
+      if (p.hold) heldSubscriptions ??= Promise.withResolvers();
+      else {
+        heldSubscriptions?.resolve();
+        heldSubscriptions = undefined;
+      }
       return { ok: true };
     }
     case 'mock.holdTaskWrites': {
