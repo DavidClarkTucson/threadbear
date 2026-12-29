@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { reviewDraft, reviewReply, sameDraft } from '../runner/src/reviews.ts';
 import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
 import { wellFormedJson } from '../runner/src/well-formed-json.ts';
+import { pluginSignIns, signInFiles } from './plugin-sign-ins.mjs';
 
 // Outgoing JSON must have no lone UTF-16 surrogates (serde_json drops the
 // whole WebSocket message), and text cuts / streaming deltas shouldn't split
@@ -1157,10 +1158,15 @@ function manageLivePage(p) {
 // TB_MOCK_PLUGIN_APP_PANELS as well: two that are on with panels in no thread.
 // Channel has a list and a page for northwind, both waiting for its Start, and
 // Server health is in no project, so it needs none.
+// TB_MOCK_PLUGIN_SIGN_INS as well: two that use an account of yours
+// (plugin-sign-ins.mjs).
 const pluginDigest = (name, version) => crypto.createHash('sha256').update(`${name} ${version}`).digest('hex');
 // The page of the one that shows a page, tall enough to scroll.
 const appPage = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>Video numbers</title><style>body{margin:0;padding:20px;font:14px system-ui;background:#1c1c1e;color:#eee}h1{font-size:18px}section{padding:14px;margin:12px 0;border-radius:8px;background:#2c2c2e}b{display:block;font-size:24px}</style><h1>Video numbers</h1>${['Views today|4,218', 'Watch time|311 h', 'New subscribers|86', 'Comments|12', 'Likes|402', 'Shares|57', 'Average watch|4:12', 'Returning viewers|61%'].map((x) => x.split('|')).map(([name, n]) => `<section>${name}<b>${n}</b></section>`).join('')}`)}`;
 const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
+const mockSignIns = process.env.TB_MOCK_PLUGIN_SIGN_INS
+  ? pluginSignIns({ added: () => mockPlugins?.added ?? [], changed: () => broadcast('plugins.updated', {}), badParams: (message) => rpcError(-32602, message), busy: (message) => rpcError(-32020, message) })
+  : null;
 function pluginsDemo() {
   const reach = (kind, text, code) => ({ key: `${kind}:${code ?? text}`, kind, text, ...(code ? { code } : {}) });
   const run = (command) => reach('run', 'Run, by itself,', command);
@@ -1327,6 +1333,7 @@ function pluginsDemo() {
       reach: [panel('Server health'), reach('appRun', 'Run by itself every 5 minutes while Threadbear is open, in no project,', 'uptime-check --json')],
     };
   }
+  if (process.env.TB_MOCK_PLUGIN_SIGN_INS) Object.assign(files, signInFiles(reach));
   for (const f of [...Object.values(files), ...Object.values(listed)]) f.digest = pluginDigest(f.name, f.version);
   const allowed = (file, { without = [], versions }) => ({
     allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), versions, runs: versions[0].digest,
@@ -1388,6 +1395,7 @@ function pluginsDemo() {
       { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
       ...(appPanels ? ['channel', 'health'].map((key) => ({ id: files[key].name, dir: `/Users/alex/plugins/${files[key].name}`, enabled: true, file: files[key], mine: allowed(files[key], { versions: [version(files[key].name, '1.0.0', 4, 'you')] }) })) : []),
       ...(sections ? [{ id: 'pr-reviews', dir: '/Users/alex/plugins/pr-reviews', enabled: true, file: files.reviews, mine: allowed(files.reviews, { versions: [version('pr-reviews', '1.0.0', 4, 'you')] }) }] : []),
+      ...[files.issues, files.films].filter(Boolean).map((file) => ({ id: file.name, dir: `/Users/alex/plugins/${file.name}`, enabled: true, file, mine: allowed(file, { versions: [version(file.name, file.version, 3, 'you')] }) })),
     ],
     oldPatches: [
       { repo: '/Users/alex', repoName: 'alex', home: true, files: ['.threadbear/patches/notes.ts'] },
@@ -1424,7 +1432,7 @@ function pluginsNow() {
       ...(more.length ? { more } : {}), ...(only ? { only } : {}), everywhere: true,
       ...(running ? { running: { digest: running.digest, version: running.version, at: running.at } } : {}),
       ...((trusted && !mine) || (mine && mine.runs !== file.digest && !held) ? { waiting: { digest: file.digest, version: file.version, ...(later === file.digest ? { later: true } : {}) } } : {}),
-      ...(held ? { held } : {}),
+      ...(held ? { held } : {}), ...(mockSignIns?.of(id) ?? {}),
       versions: (mine?.versions ?? []).map((v) => ({ ...v, ...(v === running ? { running: true } : {}), ...(mine.full ? { gone: true } : {}) })),
     };
   });
@@ -1491,6 +1499,12 @@ async function pluginsRequest(method, p) {
     case 'plugins.list':
     case 'plugins.reload':
       return pluginsNow();
+    case 'plugins.signIn':
+    case 'plugins.signOut':
+    case 'mock.pluginSignInBack':
+    case 'mock.pluginSignInBusy':
+      if (!mockSignIns) throw bad('No such plugin.');
+      return mockSignIns.request(method, p);
     case 'plugins.add': {
       if (typeof p.dir !== 'string' || !path.posix.isAbsolute(p.dir)) throw bad('Pick a folder.');
       const suggested = mockPlugins.suggested.find((s) => path.posix.join(s.repo, s.path) === p.dir);
@@ -2058,6 +2072,10 @@ async function dispatch(client, method, p) {
     case 'plugins.readSection':
     case 'plugins.readPanel':
     case 'plugins.startPanel':
+    case 'plugins.signIn':
+    case 'plugins.signOut':
+    case 'mock.pluginSignInBack':
+    case 'mock.pluginSignInBusy':
     case 'mock.sectionSays':
     case 'mock.sectionReads':
     case 'mock.keepOldPatches':
@@ -3009,6 +3027,12 @@ async function dispatch(client, method, p) {
       broadcastSummary(t.summary.id);
       return {};
     }
+    // Specs only: the thread has the panels of the plugins that sign in.
+    case 'mock.pluginSignInPanels': {
+      need(p.threadId).summary.panels = mockSignIns.panels();
+      broadcastSummary(p.threadId);
+      return {};
+    }
     case 'panels.convexDeployments': {
       const t = need(p.threadId);
       return { deployments: [
@@ -3047,6 +3071,8 @@ async function dispatch(client, method, p) {
       if (!panel) throw rpcError(-32602, `This thread has no panel called ${p.panelId}`);
       if (panel.kind === 'list') {
         await new Promise((r) => setTimeout(r, 200));
+        const signIn = mockSignIns?.render(panel.id);
+        if (signIn) return signIn;
         if (panel.mockWaits) return { note: panel.mockWaits };
         return { items: panel.mockItems ?? [] };
       }
