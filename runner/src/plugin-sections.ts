@@ -37,7 +37,8 @@ export type ActiveSection = { plugin: ActivePluginUi; c: PluginContribution };
 
 // `digest`: the version it was read by. `triedAt`: when its commands last ran, whatever came of it.
 type Kept = { plugin: string; digest: string; rows: SectionRow[]; at?: number; error?: string; triedAt: number; fails: number; again?: true };
-type Going = { plugin: string; still: () => boolean; stop: AbortController; done: Promise<void> };
+// `others`: it was read as somebody else.
+type Going = { plugin: string; others?: true; still: () => boolean; stop: AbortController; done: Promise<void> };
 
 type PluginSectionsDeps = {
   plugins: Pick<AgentPluginsStore, 'activeSection' | 'isAdded' | 'noteRead'>;
@@ -58,7 +59,6 @@ export class PluginSections {
   // often it does, however many versions go in by themselves meanwhile.
   private kept = new Map<string, Kept>();
   private reading = new Map<string, Going>();
-  private accounts = new Map<string, number>();
 
   constructor(deps: PluginSectionsDeps) {
     this.deps = deps;
@@ -109,7 +109,6 @@ export class PluginSections {
 
   /** You signed in to something of this plugin's, or out of it: what it read before was somebody else's to see, so whoever asks next has it read again. */
   accountChanged(id: string): void {
-    this.accounts.set(id, this.account(id) + 1);
     for (const k of this.kept.values()) {
       if (k.plugin !== id) continue;
       Object.assign(k, { rows: [], fails: 0, again: true });
@@ -117,12 +116,11 @@ export class PluginSections {
       delete k.error;
     }
     // Nor does what's being read carry on: it would tell one account what it read as another.
-    for (const r of this.reading.values()) if (r.plugin === id) r.stop.abort();
-  }
-
-  /** Goes up each time that happens, for an app that's waiting to ask again. */
-  account(id: string): number {
-    return this.accounts.get(id) ?? 0;
+    for (const r of this.reading.values()) {
+      if (r.plugin !== id) continue;
+      r.others = true;
+      r.stop.abort();
+    }
   }
 
   private mustBeOn(key: string, digest?: string): ActiveSection {
@@ -146,7 +144,6 @@ export class PluginSections {
 
   private async readNow(key: string, { plugin, c }: ActiveSection, still: () => boolean, stop: AbortSignal): Promise<void> {
     const had = this.kept.get(key);
-    const account = this.account(plugin.id);
     const last = { rows: had?.rows ?? [], ...(had?.at === undefined ? {} : { at: had.at }) };
     let ran = false;
     const run = sectionHost(c, [plugin.dir, ...plugin.kept], () => {
@@ -189,7 +186,7 @@ export class PluginSections {
     const its = { plugin: plugin.id, digest: plugin.digest, triedAt: this.now() };
     if (!still()) {
       if (!this.deps.plugins.isAdded(plugin.id)) return;
-      if (account !== this.account(plugin.id)) this.kept.set(key, { ...its, rows: [], fails: 0, again: true });
+      if (this.reading.get(key)?.others) this.kept.set(key, { ...its, rows: [], fails: 0, again: true });
       else if (ran) this.kept.set(key, { ...last, ...its, error: 'it was stopped part way, as its plugin was turned off or changed', fails: 0 });
       return;
     }

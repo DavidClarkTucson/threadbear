@@ -118,7 +118,7 @@ pub struct PluginSection {
     pub digest: String,
     pub title: &'static str,
     pub icon: &'static str,
-    /// Goes up as you sign in or out of something its plugin uses
+    /// Changes as you sign in or out of something its plugin uses
     /// (plugin_sign_ins.rs). None from a runner that never says.
     pub account: i64,
 }

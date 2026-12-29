@@ -119,6 +119,20 @@ export class PluginSignIns {
     });
   }
 
+  /**
+   * A number for which of your accounts it's signed in to, for an app to see
+   * that it's changed: from when you signed in to each, so it's the same from
+   * the next runner. Nothing if it's to none.
+   */
+  account({ id, ui }: Plugin): number | undefined {
+    const since = Object.entries(ui.signIns).flatMap(([name, ask]) => {
+      const kept = this.kept(id, name, ask);
+      return kept ? [[name, kept.at]] : [];
+    });
+    // Six bytes of it, which a number holds exactly.
+    return since.length ? Buffer.from(hash(JSON.stringify(since)), 'base64url').readUIntBE(0, 6) : undefined;
+  }
+
   /** The keys for one read of one version of a plugin, noting in `wanted` the ones it had to do without. Each is one sign-in's all through, or it could tell one account what it read as another. */
   keys({ id, ui }: Plugin, wanted?: Set<string>): SiteKeys {
     const as = new Map<string, number>();

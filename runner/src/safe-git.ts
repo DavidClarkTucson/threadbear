@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { dataDirFor, noHooksPath } from './platform.ts';
+import { dataDirFor, noHooksPath, pathNamedIn } from './platform.ts';
 import os from 'node:os';
 import fs, { digestOf } from './trusted-fs.ts';
 import type { Stats } from 'node:fs';
@@ -485,7 +485,9 @@ function gitfileTarget(file: string): string | undefined {
   if (fs.statSync(file).size > 64 * 1024) throw refuse(`the .git file ${file} is too big to be one.`);
   const named = fs.readFileSync(file, 'utf8').slice(8).replace(/[\r\n]+$/, '');
   // Relative to the file's folder as written, as git's read_gitfile joins it.
-  const target = path.isAbsolute(named) ? named : `${file.slice(0, Math.max(file.lastIndexOf('/'), file.lastIndexOf(path.sep)))}${path.sep}${named}`;
+  const dir = file.slice(0, Math.max(file.lastIndexOf('/'), file.lastIndexOf(path.sep)));
+  if (pathNamedIn(dir, named) === undefined) throw refuse(`the .git file ${file} is for a folder on another computer.`);
+  const target = path.isAbsolute(named) ? named : `${dir}${path.sep}${named}`;
   try {
     return fs.realpathSync.native(target); // the OS's, which resolves `..` after a link
   } catch {

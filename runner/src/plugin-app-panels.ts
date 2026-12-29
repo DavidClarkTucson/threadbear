@@ -67,7 +67,7 @@ type PluginAppPanelsDeps = {
   panels: Pick<PluginPanels, 'answer' | 'pressed'>;
   engine: Pick<PluginEngine, 'read'>;
   /** The accounts of yours their scripts can use. Without it, none is signed in to. */
-  signIns?: Pick<PluginSignIns, 'keys' | 'of'>;
+  signIns?: Pick<PluginSignIns, 'keys' | 'of' | 'account'>;
   /** What asks a site, once it may be: a test's own. */
   send?: SiteSend;
   /** Threadbear's own folder, which the empty one is made in. */
@@ -95,7 +95,6 @@ export class PluginAppPanels {
   // now (another branch, say).
   private where = new Map<string, string[]>();
   private projects = new Map<string, { project: string | undefined; at: number }>();
-  private accounts = new Map<string, number>();
   private said = '[]';
 
   constructor(deps: PluginAppPanelsDeps) {
@@ -168,6 +167,7 @@ export class PluginAppPanels {
     // failure you'd be looking at.
     const itself = c.read?.live === true && this.mayItself(h);
     if (said && hides(c, said) && k!.digest === plugin.digest && !k!.signIn && (itself || (k!.error === undefined && !this.isDue(h)))) return undefined;
+    const account = this.deps.signIns?.account(plugin);
     const url = port ? said?.port && c.url!.replace('{port}', String(said.port)) : c.url;
     return {
       key,
@@ -185,7 +185,7 @@ export class PluginAppPanels {
       ...(folder === undefined ? {} : { folder, folderName: shownLine(path.basename(folder), 80) ?? folder }),
       ...(waits ? { start: { commands: runsByItself(plugin.ui, this.platform) } } : {}),
       ...(k?.triedAt === OVERTAKEN && !this.reading.has(key) ? { again: true as const } : {}),
-      ...(this.accounts.has(plugin.id) ? { account: this.accounts.get(plugin.id) } : {}),
+      ...(account === undefined ? {} : { account }),
     };
   }
 
@@ -289,7 +289,6 @@ export class PluginAppPanels {
 
   /** You signed in to something of this plugin's, or out of it: what it read before, or is reading, was somebody else's to see. */
   accountChanged(id: string): void {
-    this.accounts.set(id, (this.accounts.get(id) ?? 0) + 1);
     for (const [key, k] of this.kept) {
       if (k.plugin !== id) continue;
       forget(k);

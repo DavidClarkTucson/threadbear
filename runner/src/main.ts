@@ -520,7 +520,7 @@ async function main(): Promise<void> {
       pluginAppPanels?.changed();
     },
     signIns: (plugin) => pluginSignIns?.of(plugin) ?? [],
-    account: (id) => pluginSections?.account(id) ?? 0,
+    account: (plugin) => pluginSignIns?.account(plugin),
     appPanels: () => pluginAppPanels?.list() ?? [],
     handedOver: () => draining,
     wasOff: () => (peekRunnerJson(cfg.home).experiments as Record<string, unknown> | undefined)?.plugins !== true,

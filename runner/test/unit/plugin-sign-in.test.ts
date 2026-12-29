@@ -339,6 +339,33 @@ test('a runner that has been taken over from hears of a sign-in or out on the ne
   assert.equal(t.state.changes, 2);
 });
 
+test("an app can tell whose account it is by a number that's the same from the next runner", async () => {
+  const t = signIns({ signIn: { tracker, films } });
+  const next = () => new PluginSignIns(t.deps);
+  const now = () => {
+    const n = t.s.account({ id: 'p', ui: t.state.ui! });
+    assert.equal(next().account({ id: 'p', ui: t.state.ui! }), n);
+    assert.ok(n === undefined || Number.isSafeInteger(n));
+    return n;
+  };
+  const signIn = (key: string) => {
+    t.clock.advance(1);
+    return t.s.signIn('p', 'tracker', t.keyOf('tracker'), key);
+  };
+  assert.equal(now(), undefined);
+  await signIn(KEY);
+  const first = now();
+  assert.notEqual(first, undefined);
+  await assert.rejects(t.get(ask('https://api.tracker.example/items', { signIn: 'tracker' }), network(json({}, 401)).send), NotSignedIn);
+  assert.deepEqual([t.view('tracker').state, now()], ['refused', first], 'it is still that account');
+  await signIn('another-key-of-mine');
+  const second = now();
+  t.s.signOut('p', 'tracker');
+  assert.equal(now(), undefined);
+  await signIn(KEY);
+  assert.equal(new Set([undefined, first, second, now()]).size, 4);
+});
+
 /** The browser coming back from the sign-in page, or anything else that calls the address. */
 const come = (url: string, headers: Record<string, string> = {}) =>
   new Promise<{ status: number; text: string }>((resolve, reject) => {
@@ -687,9 +714,7 @@ test('a section in the thread list: reads again as you sign in or out, and forge
   sections = new PluginSections({ plugins: { activeSection: () => ({ plugin, c: ui.contributions[0]! }), isAdded: () => true, noteRead: (_id, problem) => void problems.push(problem) }, engine, signIns: t.s, send: site.send, home: tmpDir(), log: quiet() });
   const first = await sections.read('k');
   assert.match(first.error!, /Sign in to Tracker on its page in Plugins/);
-  const before = sections.account('p');
   await t.s.signIn('p', 'tracker', ui.signIns.tracker!.reach, KEY);
-  assert.ok(sections.account('p') > before, 'an app that was told to wait an hour asks now');
   assert.deepEqual((await sections.read('k')).rows.map((r) => r.title), ['Secret plan']);
   t.s.signOut('p', 'tracker');
   const after = await sections.read('k');

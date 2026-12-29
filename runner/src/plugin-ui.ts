@@ -524,7 +524,8 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     if (!out.read) throw new BadPluginUi(`${what} has commands and no read to run them`);
     Object.assign(out, readOwnCommands(c.run, what, 'panel'));
   }
-  if (out.read && inNoProject({ kind, ...out })) out.read = inMinutes(out.read);
+  // What the list says of how often is what it does.
+  if (out.read && out.app) out.read = inWhole(out.read, inNoProject({ kind, ...out }) || out.read.cacheMs > MINUTE ? MINUTE : 1000);
   if (c.server !== undefined) {
     if (!isObject(c.server)) throw new BadPluginUi(`${what}'s server is an object with a run`);
     // Anything it asks for that we'd leave undone would be shown as nothing.
@@ -548,14 +549,14 @@ function readSection(c: Record<string, unknown>, title: string, files: boolean, 
   if (odd) throw new BadPluginUi(`${what} is a section in the thread list, which can't have ${odd}`);
   if (OWN_SECTIONS.has(sameLetters(title))) throw new BadPluginUi(`${what} is one of Threadbear's own sections, so this one needs another title`);
   const read = readRead(c.read, what, readFile);
-  return { ...readOwnCommands(c.run, what, 'section'), read: inMinutes(read) };
+  return { ...readOwnCommands(c.run, what, 'section'), read: inWhole(read, MINUTE) };
 }
 
 /** Whether it's in no project: its commands are its own, and run in a folder with nothing in it (plugin-sections.ts). */
 export const inNoProject = (c: Pick<PluginContribution, 'kind' | 'app' | 'files'>) => c.kind === 'section' || (c.app === true && !c.files);
 
 // In whole minutes, so how often it says it runs is how often it does.
-const inMinutes = (read: PluginRead): PluginRead => ({ ...read, cacheMs: Math.max(1, Math.ceil(read.cacheMs / MINUTE)) * MINUTE });
+const inWhole = (read: PluginRead, unit: number): PluginRead => ({ ...read, cacheMs: Math.max(1, Math.ceil(read.cacheMs / unit)) * unit });
 
 // The commands of something in no project.
 function readOwnCommands(v: unknown, what: string, kind: string): Pick<PluginContribution, 'commands'> {
@@ -648,8 +649,9 @@ function reachOf(ui: PluginUi): PluginReach[] {
     for (const h of sites) {
       const yours = Object.values(ui.signIns).filter((s) => s.hosts.includes(h)).map((s) => s.title);
       const as = yours.length ? `, signed in to your ${yours.map((t) => `“${quoted(t)}”`).join(' or ')} account` : '';
-      const prints = inNoProject(c) ? c.commands !== undefined : runs;
-      add(kind, [c.id, ...how, prints, h, ...yours], `Talk to this site ${when}${as}, and send it whatever “${quoted(c.title)}” reads${printed(prints)}:`, h);
+      const nowhere = inNoProject(c);
+      const prints = nowhere ? c.commands !== undefined : runs;
+      add(kind, [c.id, ...how, prints, h, ...yours], `Talk to this site ${when}${as}, and send it whatever “${quoted(c.title)}” reads${nowhere ? '' : " in the project it's for"}${printed(prints)}:`, h);
     }
   };
   for (const c of on) {
@@ -663,7 +665,9 @@ function reachOf(ui: PluginUi): PluginReach[] {
         // As a section's are, below. Apart from those too: this one can be only
         // while you have it open. One in a project has none of its own.
         for (const words of Object.values(c.commands ?? {})) add('appRun', [c.id, ...how, ...words], `Run ${when}, in no project,`, commandLine(words));
-        talks(c, 'appFetch', how, when);
+        // Whether it's in a project too: there it has that one's git and what its
+        // commands print to send, and in none it waits for no Start.
+        talks(c, 'appFetch', [...how, !inNoProject(c)], when);
       }
     }
     // By which button it is and what it says too, or "Deploy" could become
@@ -726,11 +730,12 @@ function terms(key: string): Terms | undefined {
     const id = said.shift();
     const itself = !app || said.shift();
     const ms = said.shift();
+    const inProject = kind === 'appFetch' ? [said.shift()] : [];
     // Every word of a command is what it runs. After a site come the accounts it's asked with.
     const site = kind.endsWith('Fetch');
     const prints = site && said.shift() === true;
     const as = site ? said.splice(1) : [];
-    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= LIVE_MIN_MS ? { of: JSON.stringify([kind, id, ...said]), ms, itself, prints, as } : undefined;
+    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= LIVE_MIN_MS ? { of: JSON.stringify([kind, id, ...inProject, ...said]), ms, itself, prints, as } : undefined;
   } catch {
     return undefined;
   }

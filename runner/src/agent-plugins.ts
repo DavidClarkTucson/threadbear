@@ -1253,8 +1253,8 @@ export type AgentPluginsDeps = {
   };
   /** What one that's on signs in to (plugin-sign-ins.ts). */
   signIns?: (plugin: ActivePluginUi) => PluginSignIn[];
-  /** Goes up as you sign in to something of a plugin's, or out of it (plugin-sections.ts). */
-  account?: (id: string) => number;
+  /** Changes as you sign in to something of a plugin's, or out of it (plugin-sign-ins.ts). */
+  account?: (plugin: ActivePluginUi) => number | undefined;
   now?: () => number;
 };
 
@@ -1908,7 +1908,10 @@ export class AgentPluginsStore {
   }
 
   private sections(): PluginSection[] {
-    return this.onSections().map(({ key, plugin, c }) => ({ key, plugin: plugin.id, digest: plugin.digest, title: c.title, ...(c.icon ? { icon: c.icon } : {}), everyMs: c.read!.cacheMs, ...(this.deps.account?.(plugin.id) ? { account: this.deps.account(plugin.id) } : {}) }));
+    return this.onSections().map(({ key, plugin, c }) => {
+      const account = this.deps.account?.(plugin);
+      return { key, plugin: plugin.id, digest: plugin.digest, title: c.title, ...(c.icon ? { icon: c.icon } : {}), everyMs: c.read!.cacheMs, ...(account === undefined ? {} : { account }) };
+    });
   }
 
   /** The section with this key, if it's on now: asked again before each thing of it runs. */

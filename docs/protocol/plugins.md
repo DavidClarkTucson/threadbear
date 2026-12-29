@@ -271,10 +271,13 @@ stays as it is as you go from one to another. `"scope": "thread"` is what a pane
 - **A repo's own plugin can't add one**, as it can't a section: it's on in its repo alone (`only`).
 - **It's asked for by name.** `reach` has `appPanel` for each (by its id and title), and `appFetch` for
   each site any of them can ask, for a project or not, as `sectionFetch` is but for whether the panel is
-  `live` too: one that only asks a site has no Start to wait for. One in no
+  `live`, and whether it's for a project, too: one that only asks a site has no Start to wait for, and one
+  in a project has that project's git and what its commands print to send. One in a project has its
+  `cacheMs` rounded up as well, to whole minutes once it's over one, so what's asked for is what it does. One in no
   project has `appRun` for each of its commands, by the panel's id, whether it's `live`, how often and
   the words. So a yes to a command or a site for a section or a thread's panel never covers it here, and one
-  run or asked more often, or by itself where it only was while the panel was open, waits for you.
+  run or asked more often, by itself where it only was while the panel was open, or in a project where it was in none
+  (or the other way round), waits for you.
 
 **When it runs anything.** One in no project is on when its plugin is. For one in a project, where
 the plugin runs commands:
@@ -309,7 +312,7 @@ type AppPanel = {
   folder?: string; folderName?: string;    // the project it's for: none for one in no project
   start?: { commands: string[] };          // it waits for Start there: all it would run by itself, as written. Empty: git, only to read
   again?: true;                 // what it said may not hold (a command of its was pressed, you signed in): ask again if it's open
-  account?: number;             // goes up as you sign in or out of something its plugin uses: what's on show from before goes
+  account?: number;             // changes as you sign in or out of something its plugin uses: what's on show from before goes
 };
 ```
 
@@ -538,9 +541,9 @@ type PluginSignIn = {
 A `PluginView` has `signIns: PluginSignIn[]` for the version that's running, and the answer of
 `panels.render` has the ones that read wanted and couldn't have (`signIn`), for a button above
 its rows. Both come from the runner, so a script can neither draw one nor hide it. A
-section in `plugins.list` has `account`, a number that goes up as you sign in or out of
-something its plugin uses: take its rows down and ask for it again then, whatever `nextMs` said. So has a
-panel in no thread. A thread's panels have no such number: `signIns` says it's changed.
+section in `plugins.list` has `account`, a number that changes as you sign in or out of
+something its plugin uses (there's none while you're signed in to nothing of its): take its rows down and ask for it again then, whatever `nextMs` said. So has a
+panel in no thread. It's the same number from the next runner, so what's on show stays through a restart. A thread's panels have no such number: `signIns` says it's changed.
 
 **One read is one account's.** The key a script's first ask as you went with is the one the rest of that
 read goes with. Sign out, or in as somebody else, and it ends there: no more is asked, its commands are
