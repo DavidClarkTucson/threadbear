@@ -154,7 +154,7 @@ export async function runner(extra: Extra = {}) {
   be.noted = cs.took;
   be.neverName = cs.unname;
   Object.defineProperty(be, 'taken', { get: cs.taken, set: () => undefined });
-  const sw = { on: true, share: true, sync: true, segments: true, owner: true, tooOld: false, nums: true, reports: true };
+  const sw: { on: boolean; share: boolean; sync: boolean; segments: boolean; owner: boolean; tooOld: boolean; nums: boolean; reports: boolean; keyId?: string } = { on: true, share: true, sync: true, segments: true, owner: true, tooOld: false, nums: true, reports: true };
   if (extra.share === false) sw.share = false;
   if (extra.sync === false) sw.sync = false;
   cs.hooks.put = (a) => (puts.push({ t0: a.span.t0, t1: a.span.t1, span: folded(a.span, now()), exact: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
@@ -192,7 +192,7 @@ export async function runner(extra: Extra = {}) {
       ...(extra.handingOver ? { handingOver: extra.handingOver } : {}),
       text: {
         backend: (): ArchiveTextBackend | 'tooOld' | undefined =>
-          !sw.sync ? undefined : sw.tooOld ? 'tooOld' : { ...be.api, runnerId: 'laptop000001', usage: cs.usage, nums: async (ids) => (sw.nums ? ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) : Promise.reject(new Error('no answer'))), ...(sw.segments && sw.owner ? { segments: cs.api } : {}), ...(sw.segments ? { report: async (report, taken, after) => {
+          !sw.sync ? undefined : sw.tooOld ? 'tooOld' : { ...be.api, runnerId: 'laptop000001', ...(sw.keyId ? { keyId: sw.keyId } : {}), usage: cs.usage, nums: async (ids) => (sw.nums ? ids.map((threadId) => ({ threadId, num: threadId === A ? 1 : 2 })) : Promise.reject(new Error('no answer'))), ...(sw.segments && sw.owner ? { segments: cs.api } : {}), ...(sw.segments ? { report: async (report, taken, after) => {
             if (!sw.reports) throw new Error('no answer');
             const r = await cs.word(report, taken, after);
             if (r && 'stale' in r) return r;

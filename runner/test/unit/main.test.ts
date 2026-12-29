@@ -3,6 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { makeHarness, tick, tmpDir } from '../helpers/fakes.ts';
@@ -12,6 +14,7 @@ import { RpcServer } from '../../src/rpc.ts';
 import { RunnerClient } from '../../src/client.ts';
 import { writeDrainInfo } from '../../src/handover.ts';
 import { nullLogger } from '../../src/log.ts';
+import { BACKEND_API_VERSION } from '../../src/sync.ts';
 import { PatchTrust } from '../../src/patch-trust.ts';
 import { checkStateFile } from '../../src/schedule-check.ts';
 import { Scheduler } from '../../src/schedules.ts';
@@ -207,5 +210,50 @@ for (const createdAway of [false, true]) test(`the production scheduler runs a d
     await oldServer.close();
     oldProcess.kill('SIGTERM');
     await oldExited;
+  }
+});
+
+test("a runner tells Convex of thread search as runner.json has it, and that its user turned sending on only where they did", async () => {
+  // A Convex that answers each heartbeat, and nothing else.
+  const beats: Record<string, unknown>[] = [];
+  const convex = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => {
+      const { path: fn, args } = JSON.parse(body || '{}') as { path?: string; args?: { runner: Record<string, unknown> }[] };
+      if (fn === 'sync:heartbeat') beats.push([args].flat()[0]!.runner);
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ status: 'success', value: fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null }));
+    });
+  });
+  await new Promise<void>((r) => convex.listen(0, '127.0.0.1', r));
+  try {
+    for (const [experiments, want] of [
+      [{ archiveSearch: true }, ['here', undefined]],
+      [{ archiveSearch: true, archiveShare: true }, ['shared', undefined]],
+      [{ archiveSearch: true, archiveShare: true, archiveShareByUser: true }, ['shared', true]],
+    ] as const) {
+      beats.length = 0;
+      const home = tmpDir();
+      fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { ...experiments, taskWorkspace: true }, sync: { url: `http://127.0.0.1:${(convex.address() as AddressInfo).port}`, runnerId: 'mini00000001' } }));
+      fs.mkdirSync(path.join(home, 'secrets'));
+      fs.writeFileSync(path.join(home, 'secrets', 'convex-key'), 'tbr_test');
+      const r = startRunner(home);
+      try {
+        await r.listening;
+        await patiently(() => beats.length > 0);
+        // The first goes before Convex's version is known, so it says neither: an urgent task brings the next forward.
+        const client = await connectOwner(await r.listening, readToken(home)!);
+        await client.call('tasks.create', { projectId: 'unfiled', title: 'Now', priority: 'urgent' });
+        client.close();
+        await patiently(() => beats.length > 1);
+        assert.deepEqual([beats.at(-1)!.threadSearch, beats.at(-1)!.sendsThreads], want);
+      } finally {
+        r.proc.kill('SIGTERM');
+        await r.exited;
+      }
+    }
+  } finally {
+    convex.close();
   }
 });

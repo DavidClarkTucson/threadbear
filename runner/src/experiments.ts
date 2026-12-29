@@ -106,7 +106,7 @@ export const STANDARD_NOW: readonly ExperimentId[] = [];
 // error, and neither does anything but where one says so.
 export const REMOVED_EXPERIMENTS: readonly ExperimentId[] = [
   'coordinators', // 16 Dec 2026: project coordinators
-  'archiveShare', // 29 Dec 2026: part of Thread search now; off in runner.json still counts (archive-share.ts)
+  'archiveShare', // 29 Dec 2026: part of Thread search now; its key still says whether this computer sends (archive-share.ts)
 ];
 
 // hello's `experiments`: the ones on here, then the ones made standard.

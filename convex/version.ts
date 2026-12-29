@@ -1003,11 +1003,10 @@
 //    (small, medium or large; none is small, as every one before was), and
 //    cloudHost:cloud says its `size`. A runner offers the choice, and sends
 //    it, only to 194 or later (CLOUD_SIZE_API_VERSION).
-// 195: a runner key's runner uploads its archive's text and index with no
-//    leave of the owner's: archive:allowTextUploads is gone. One the owner
-//    had said no to (or whose archive they cleared) is still refused, as
-//    before, until its heartbeat's `threadSearch` goes from `off` or `here`
-//    to `shared`. archive:listRunnerArchives' `shares` says that.
-//    archive:clearRunnerArchive refuses (`badArgs`) one that's sending. A
-//    runner asks for that from 195 on only: before, it left it switched off.
+// 195: whether a runner key's archive text is taken is its own user's to
+//    say: sync:heartbeat takes `sendsThreads`, true once they switched it on
+//    at that computer, and only that allows it (an older runner never says
+//    it; archive:allowTextUploads is gone). It ends an earlier no of the main
+//    Mac's. One allowed before stays so. archive:clearRunnerArchive refuses
+//    (`badArgs`) a runner that's sending.
 export const API_VERSION = 195;

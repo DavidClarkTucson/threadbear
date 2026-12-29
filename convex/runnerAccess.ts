@@ -169,7 +169,8 @@ export const ACCESS: Record<string, Access> = {
   listTokens: 'owner',
   revokeToken: 'owner',
   appendMessages: 'own',
-  // The archive's text files (archive.ts): a runner's own threads only.
+  // The archive's text files (archive.ts): a runner's own threads only, and a
+  // runner key only once its own user switched that on (archiveFiles.ts allowArchive).
   textUploadUrl: 'own',
   addText: 'own',
   dropText: 'own',
@@ -181,7 +182,8 @@ export const ACCESS: Record<string, Access> = {
   listRunnerArchives: 'owner',
   clearRunnerArchive: 'owner',
   // An index segment's part, the runner's live segments and its put (stage
-  // 3, piece B): a runner's own, a runner key's from API 179.
+  // 3, piece B): a runner's own, a runner key's (API 179) only once
+  // allowed, as its text.
   indexUploadUrl: 'own',
   liveSegments: 'own',
   putSegment: 'own',

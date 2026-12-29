@@ -10,7 +10,7 @@ import { claimMove } from '../helpers/move-claim.ts';
 import { call } from '../helpers/convex-memory.ts';
 import { ARCHIVE_FORMAT, packFiles } from '../../src/archive-format.ts';
 import { OLDER_LIMITS } from '../../src/archive-texts.ts';
-import { OWNER, LAPTOP, STUDIO, MINI, MINI_KEY, T, U, MIB, T0, ASKER, moves, archive, setup, type S, type Doc, segment, thread, fine, report, where, events, simple } from '../helpers/archive-memory.ts';
+import { OWNER, LAPTOP, STUDIO, MINI, MINI_KEY, T, U, MIB, T0, ASKER, moves, archive, setup, type S, type Doc, segment, thread, fine, report, where, events, simple, letSend } from '../helpers/archive-memory.ts';
 
 const keyOf = (runnerId: string) => (runnerId === MINI ? MINI_KEY : OWNER);
 const markOf = (s: S, id = T) => s.b.rows('archiveMarks').find((m) => m.threadId === id)!;
@@ -43,7 +43,7 @@ const note = (seq: number, text = 'Moved from elsewhere'): Doc => ({ num: 7, seq
 async function moved(t: TestContext): Promise<S> {
   const s = await setup(t);
   const seg = await simple(s);
-  await s.b.ctx.db.insert('archiveUsage', { runnerId: STUDIO, bytes: 0, files: 0 });
+  await s.b.ctx.db.insert('archiveUsage', { runnerId: STUDIO, bytes: 0, files: 0, allowed: true });
   for (const r of [LAPTOP, STUDIO]) await report(s, r, fine());
   await move(s, STUDIO);
   await retire(s, seg);
@@ -101,7 +101,7 @@ test("once a thread has moved, its old computer's late text is refused, on the m
 test('the old computer still has it in its index: each event once', async (t) => {
   const s = await setup(t);
   await simple(s, T, LAPTOP, 7, 6);
-  await s.b.ctx.db.insert('archiveUsage', { runnerId: STUDIO, bytes: 0, files: 0 });
+  await s.b.ctx.db.insert('archiveUsage', { runnerId: STUDIO, bytes: 0, files: 0, allowed: true });
   for (const r of [LAPTOP, STUDIO]) await report(s, r, fine());
   await move(s, STUDIO, { rows: false });
   for (const [mode, n] of [['ranked', 4], ['exact', 6]] as const) {
@@ -123,7 +123,7 @@ test("the end the old computer never sent: said to be missing, before the new on
 test('taken out to be sent again as it moved, and never sent: said to be missing', async (t) => {
   const s = await setup(t);
   const seg = await simple(s, T, LAPTOP, 7, 5);
-  await s.b.ctx.db.insert('archiveUsage', { runnerId: STUDIO, bytes: 0, files: 0 });
+  await s.b.ctx.db.insert('archiveUsage', { runnerId: STUDIO, bytes: 0, files: 0, allowed: true });
   for (const r of [LAPTOP, STUDIO]) await report(s, r, fine());
   await call(s.b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq: 2, keep: true });
   await move(s, STUDIO);
@@ -144,6 +144,7 @@ test('a hole the new computer has later, in its own text, says nothing of what w
 test('on to a third computer, and back to the first: all of it from before the last move is found', async (t) => {
   const s = await moved(t);
   await send(s, STUDIO, [note(3, 'apple moved from the Laptop')]);
+  await letSend(s.b, MINI, true);
   assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report: fine() })));
   await move(s, MINI, { from: STUDIO });
   await send(s, MINI, [note(4, 'apple moved from the Studio')]);
@@ -338,7 +339,7 @@ test("what was before is shown as the old computer sent it, whatever the new one
   const s = await setup(t);
   // The thread itself, with the value in it, goes over with the move, and is never sent (archive-upload.ts firstToSend, with its own tests).
   await thread(s, T, LAPTOP, 7, [[[note(0, 'apple token [secret removed] pear')]]]);
-  await s.b.ctx.db.insert('archiveUsage', { runnerId: STUDIO, bytes: 0, files: 0 });
+  await s.b.ctx.db.insert('archiveUsage', { runnerId: STUDIO, bytes: 0, files: 0, allowed: true });
   for (const r of [LAPTOP, STUDIO]) await report(s, r, fine());
   await move(s, STUDIO);
   await send(s, STUDIO, [note(1)]);

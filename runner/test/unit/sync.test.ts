@@ -4,6 +4,7 @@ import { matchAnswers, wireAnswers } from '../../src/runner/messages.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import net from 'node:net';
 import { patientConnects } from '../../src/network-cause.ts';
@@ -4323,8 +4324,7 @@ test("a call's answer is still JSON after scrubbing, whatever a file is called",
 // status, the app's notice, one error in the log), and once tb runner add
 // has put a new key in secrets/convex-key it restarts onto it by itself.
 test('a key the backend turns down is said once, plainly, and a new key on disk restarts the runner onto it', async () => {
-  const rejected = () => Object.assign(new Error('[Request ID: x] Server Error\nUncaught ConvexError: {"kind":"auth","message":"bad runner key"}'), { data: { kind: 'auth', message: 'bad runner key' } });
-  let bad = true;
+  const rejected = () => Object.assign(new Error('[Request ID: x] Server Error\nUncaught ConvexError: {"kind":"auth","message":"bad runner key"}'), { data: { kind: 'auth', message: 'bad runner key' } });  let bad = false;
   let onDisk = 'k';
   const notices: { level: string; message: string }[] = [];
   const restarts: string[] = [];
@@ -4334,9 +4334,10 @@ test('a key the backend turns down is said once, plainly, and a new key on disk 
     fail: () => (bad ? rejected() : undefined),
     answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION } : null),
     extra: { log, notice: (level, message) => void notices.push({ level, message }), restart: (reason) => void restarts.push(reason), readKey: () => onDisk },
-  });
-  sync.start();
+  });  sync.start();
   await tick();
+  assert.equal(typeof sync.archiveText(), 'object');
+  bad = true;
   h.clock.advance(HEARTBEAT_MS);
   await tick();
   h.clock.advance(HEARTBEAT_MS);
@@ -4344,6 +4345,7 @@ test('a key the backend turns down is said once, plainly, and a new key on disk 
   const s = sync.status();
   assert.equal(s.state, 'error');
   assert.equal(s.keyRejected, true);
+  assert.equal(sync.archiveText(), undefined, "nothing more is asked of Convex for the archive with it");
   assert.match(s.lastError ?? '', /turned down this runner's key/);
   assert.match(s.lastError ?? '', /tb runner add/);
   assert.equal(notices.length, 1, 'said once, not every minute');
@@ -4360,9 +4362,27 @@ test('a key the backend turns down is said once, plainly, and a new key on disk 
   // The key working again clears it.
   bad = false;
   h.clock.advance(HEARTBEAT_MS);
-  await tick();
-  assert.equal(sync.status().keyRejected, undefined);
+  await tick();  assert.equal(sync.status().keyRejected, undefined);
+  assert.equal(typeof sync.archiveText(), 'object');
   await sync.stop();
+});
+
+test("on a key of its own the archive is told which key, never the key, and why Convex would take nothing: its user's to start, Convex too old, or about to", async () => {
+  for (const [key, byUser, apiVersion, want] of [
+    ['tbr_one', false, BACKEND_API_VERSION, 'notChosen'],
+    ['tbr_one', false, 194, 'notChosen'],
+    ['tbr_one', true, 194, 'tooOld'],
+    ['tbr_two', true, 195, 'soon'],
+    ['k', true, 195, undefined],
+  ] as const) {
+    const { sync } = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion } : null), extra: { key, threadSearch: { here: () => 'shared', byUser: () => byUser } } });
+    sync.start();
+    await tick();
+    const b = sync.archiveText();
+    assert.ok(b && b !== 'tooOld');
+    assert.deepEqual([b.untaken, b.keyId], [want, key === 'k' ? undefined : crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)]);
+    await sync.stop();
+  }
 });
 
 // Moving a runner onto its own key while the main key still works (as

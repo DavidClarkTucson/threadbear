@@ -2833,12 +2833,26 @@ test('a computer Convex takes nothing from waits, plainly, with nothing tried; r
   assert.equal(u.status().state, 'notAllowed');
   assert.equal(u.status().error, undefined);
   assert.equal(be.calls.filter((c) => c === 'uploadUrl').length, 0);
-  assert.match(formatArchiveUpload(u.status()), /waiting, as your Convex takes no threads from this computer: it isn't updated yet, or/);
+  assert.match(formatArchiveUpload(u.status()), /: off \(to start it, turn Thread search off and on in Settings > Advanced > Experiments\)$/);
   // Allowed: on after its pause.
   be.allowed = true;
   clock.t += 16 * 60_000;
   await u.run();
   assert.equal(be.stored.get(A)!.throughSeq, 1);
+  // Why, one cause at a time, and how soon it's asked again.
+  for (const [untaken, says, min] of [['notChosen', /: off \(to start it, turn Thread search off and on/, 15], ['tooOld', /: waiting, as your Convex is too old to take this computer's threads\. Update Threadbear on your main Mac/, 15], ['soon', /: starting, within a minute or two$/, 1]] as const) {
+    const no = new FakeBackend();
+    no.allowed = false;
+    const x = uploader({ index, backend: () => ({ ...no.api, untaken }), clock });
+    await x.run();
+    assert.match(formatArchiveUpload(x.status()), says);
+    assert.equal(Date.parse(x.status().retryAt!) - clock.t, min * 60_000, untaken);
+    // Switched off and on again meanwhile: at once.
+    no.allowed = true;
+    x.forgetMarks();
+    await x.run();
+    assert.equal(no.stored.get(A)?.throughSeq, 1, untaken);
+  }
   // With no usage in the marks (an older answer), the URL's refusal pauses it the same way.
   const be2 = new FakeBackend();
   be2.allowed = false;
@@ -3033,7 +3047,7 @@ test('a computer whose text is taken again asks what Convex still holds before i
       more();
       await u.run();
       assert.equal(u.status().state, 'notAllowed');
-      assert.match(formatArchiveUpload(u.status()), /waiting, as your Convex takes no threads from this computer: it isn't updated yet, or the main Mac switched that off .*starts it\)/);
+      assert.match(formatArchiveUpload(u.status()), /: off \(to start it, /);
       clock.t += 16 * 60_000;
       // Each look while it's off asks for its usage alone.
       if (saw === 'twice') await u.run();

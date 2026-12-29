@@ -10,7 +10,7 @@ import type { Notification } from './runner.ts';
 import type { Models } from './models/index.ts';
 import type { BringInSetting } from './bring-in.ts';
 import { DEFAULT_BRING_IN_DAYS, parseBringIn } from './bring-in.ts';
-import { turnedOn, type AskedBy } from './archive-share.ts';
+import { switched, type AskedBy } from './archive-share.ts';
 import { EXPERIMENTS, REMOVED_EXPERIMENTS, experimentOn, type Experiment } from './experiments.ts';
 
 // One experiment as Settings > General lists it, with its switch.
@@ -241,9 +241,8 @@ export class SettingsService {
     }
     // Read at each use (experimentOn), so this takes effect at once.
     if (Object.keys(experiments).length) {
-      const next = { ...json.experiments, ...experiments };
-      // Thread search turned on by the user ends an older no to sending its threads (archive-share.ts).
-      json.experiments = by?.user === true ? turnedOn(json.experiments, next) : next;
+      // Whether thread search sends this computer's threads goes by who turned it on.
+      json.experiments = switched(json.experiments, { ...json.experiments, ...experiments }, by?.user === true);
     }
     writeRunnerJson(this.cfg.home, json);
     return this.changed();

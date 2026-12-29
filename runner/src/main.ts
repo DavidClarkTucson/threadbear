@@ -56,8 +56,8 @@ import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
 import { ElsewhereSearch } from './archive-elsewhere.ts';
-import { keptHere, type AskedBy } from './archive-share.ts';
-import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
+import { archiveSwitches, type AskedBy } from './archive-share.ts';
+import { ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
 import { PluginDirectory, directoryBase, listedPlugin, pluginDirectoryMethods } from './plugin-directory.ts';
@@ -284,8 +284,7 @@ async function main(): Promise<void> {
   useYearTokenHome(cfg, !copyOfReal && !errorEnv.devRunner);
 
   // Thread search here, and whether it sends its threads to Convex for the user's other computers (archive-share.ts).
-  const searchOn = () => experimentOn(cfg.home, ARCHIVE_SEARCH_EXPERIMENT);
-  const shareOn = () => !copyOfReal && !keptHere(cfg.home);
+  const threadSearch = archiveSwitches(cfg.home, !!copyOfReal);
   if (!fs.existsSync(cfg.claudePath)) log.warn('claude CLI not found', { path: cfg.claudePath });
   // A sync or gateway URL that would send keys in the clear (secure-url.ts):
   // left unused, and said here as well as in tb status and Settings > Connectors.
@@ -1376,7 +1375,7 @@ async function main(): Promise<void> {
     pools: sharedPools,
     memory: memorySync,
     sharedUsage: usage,
-    threadSearch: () => (!searchOn() ? 'off' : shareOn() ? 'shared' : 'here'),
+    threadSearch,
     taskWorkspace: () => taskStore.workspace(),
     taskBadge: () => taskBadge(taskStore.list(), localDay(new Date())),
     taskBadges: (views) => countTaskBadges(views),
@@ -1748,8 +1747,8 @@ async function main(): Promise<void> {
       : new ArchiveSearch({
           home: cfg.home,
           log,
-          on: searchOn,
-          share: shareOn,
+          on: threadSearch.searches,
+          share: threadSearch.sends,
           known: scrubber.known,
           scrub: scrubber.safeText,
           threads: () => [...[...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []), ...keptIds().flatMap((id) => keptThread(id) ?? [])],

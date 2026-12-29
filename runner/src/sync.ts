@@ -294,8 +294,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 192: only the archive marks changed since a time (ARCHIVE_MARKS_SINCE_API_VERSION).
 // API 193: the name and picture the phones show (PROFILE_API_VERSION).
 // API 194: how big the owner's cloud runner is (CLOUD_SIZE_API_VERSION).
-// API 195: a runner key's runner sends its archive with no leave of the main
-// Mac's, and one is cleared only while it doesn't (archive-access.ts).
+// API 195: the heartbeat's `sendsThreads` (ARCHIVE_BY_USER_API_VERSION).
 export const BACKEND_API_VERSION = 195;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide
@@ -641,6 +640,10 @@ export const ASK_TASK_API_VERSION = 177;
 export const THREAD_SEARCH_API_VERSION = 183;
 // archive:liveSegments gives the newest it can when asked, of more than it gives at once.
 const ARCHIVE_NEWEST_API_VERSION = 184;
+// The heartbeat's `sendsThreads`: the user turned on sending this computer's
+// threads here (archive-share.ts), which is what has Convex take them from a
+// key of its own.
+export const ARCHIVE_BY_USER_API_VERSION = 195;
 export type ThreadSearchHere = 'off' | 'here' | 'shared';
 // Not started past this: the box takes one back after 45 seconds unstarted,
 // and a change made after it said nothing was would be a surprise.
@@ -1265,7 +1268,7 @@ export type SyncDeps = {
   findProfile?: (missing: { name: boolean; picture: boolean }) => Promise<FoundProfile>;
   taskWorkspace?: () => boolean;
   // How far thread search is on here (threadSearch on the heartbeat).
-  threadSearch?: () => ThreadSearchHere;
+  threadSearch?: { here: () => ThreadSearchHere; byUser: () => boolean };
   // The Tasks badge's count and tone, or nothing pressing (task-badge.ts).
   taskBadge?: () => { count: number; tone: 'amber' | 'red' } | undefined;
   // Each badge colour's pill from the synced saved views (task-badge.ts
@@ -3770,7 +3773,7 @@ export class ConvexSync {
    */
   archiveText(): ArchiveTextBackend | 'tooOld' | undefined {
     const key = this.deps.key;
-    if (this.off || !this.running || !key || this.backendApiVersion === undefined) return undefined;
+    if (this.off || this.keyRejected || !this.running || !key || this.backendApiVersion === undefined) return undefined;
     if (this.backendApiVersion < ARCHIVE_TEXT_API_VERSION) return 'tooOld';
     const runnerId = this.runnerId;
     const post = (kind: 'mutation' | 'query', fn: string, args: Record<string, unknown>) => this.post(kind, fn, { key, runnerId, ...args });
@@ -3794,6 +3797,7 @@ export class ConvexSync {
         await post('mutation', 'archive:discardText', { storageIds });
       },
       runnerId,
+      ...(this.ownerKey() ? {} : { keyId: crypto.createHash('sha256').update(key).digest('hex').slice(0, 16), untaken: !this.deps.threadSearch?.byUser() ? ('notChosen' as const) : this.backendApiVersion < ARCHIVE_BY_USER_API_VERSION ? ('tooOld' as const) : ('soon' as const) }),
       ...(this.backendApiVersion >= ARCHIVE_NUMS_API_VERSION ? { nums: async (threadIds: string[]) => (await post('mutation', 'archive:nums', { threadIds })) as { threadId: string; num: number }[] } : {}),
       // From before 179 only the owner key's.
       ...(this.backendApiVersion >= ARCHIVE_SEGMENTS_API_VERSION && this.backendApiVersion < ARCHIVE_KEYED_SEGMENTS_API_VERSION && !this.ownerKey() ? { segmentsOwnerOnly: true as const } : {}),
@@ -6352,7 +6356,8 @@ export class ConvexSync {
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
       // The website offers saved views in words only to a runner that says so.
       ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
-      ...((this.backendApiVersion ?? 0) >= THREAD_SEARCH_API_VERSION && this.deps.threadSearch ? { threadSearch: this.deps.threadSearch() } : {}),
+      ...((this.backendApiVersion ?? 0) >= THREAD_SEARCH_API_VERSION && this.deps.threadSearch ? { threadSearch: this.deps.threadSearch.here() } : {}),
+      ...((this.backendApiVersion ?? 0) >= ARCHIVE_BY_USER_API_VERSION && this.deps.threadSearch?.byUser() ? { sendsThreads: true } : {}),
       ...((this.backendApiVersion ?? 0) >= PR_STATES_API_VERSION && this.deps.commands?.prStates ? { prStates: true } : {}),
       ...((this.backendApiVersion ?? 0) >= ASK_TASK_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.askTask ? { askTask: true } : {}),
       ...(() => {

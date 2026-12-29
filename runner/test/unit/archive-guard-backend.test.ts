@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { claimMove as claim } from '../helpers/move-claim.ts';
+import { letSend } from '../helpers/archive-memory.ts';
 import { call, claimAndFinish, load, memoryBackend, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { ARCHIVE_FORMAT } from '../../src/archive-format.ts';
 
@@ -47,7 +48,7 @@ async function threadOf(b: B, threadId: string, runnerId: string, num: number, n
   await b.ctx.db.insert('archiveNums', { threadId, num });
   const u = b.rows('archiveUsage').find((x) => x.runnerId === runnerId);
   if (u) await b.ctx.db.patch(u._id, { bytes: u.bytes + n * MIN, files: u.files + n });
-  else await b.ctx.db.insert('archiveUsage', { runnerId, bytes: n * MIN, files: n });
+  else await b.ctx.db.insert('archiveUsage', { runnerId, bytes: n * MIN, files: n, allowed: true });
 }
 const FRONT = { format: 1, tokenizer: 't', rules: 1, seed: 0, docs: 1, tokens: 1, slots: 1, postingsStart: 0, bytes: 100 };
 const segment = async (b: B, runnerId: string, builtRev = 3, o: { retireAt?: number } = {}) => (await b.ctx.db.insert('archiveSegments', { runnerId, put: 'seeded', replaces: [], t0: 0, t1: null, builtRev, buildSeq: 1, parts: 1, bytes: 100, at: 1, front: FRONT, ...o })) as string;
@@ -105,12 +106,14 @@ test('a place is shown only while the text it was built from is what Convex hold
   const now = Date.now();
   const old = await segment(b, LAPTOP, 3, { retireAt: now + 30_000 });
   assert.deepEqual([await shown(b, old, 7, [0], now), await shown(b, old, 7, [0], now + 30_000)], [[0], []]);
-  // A runner on its own key: only once it has said it shares.
+  // A runner on its own key: only once it has said so with that key, and while its text is taken.
   await threadOf(b, U, MINI, 9, 1, MINI_KEY);
   const its = await segment(b, MINI);
   assert.deepEqual(await shown(b, its, 9, [0]), []);
   await report(b, MINI, FINE, MINI_KEY);
   assert.deepEqual(await shown(b, its, 9, [0]), [0]);
+  await letSend(b, MINI, false);
+  assert.deepEqual(await shown(b, its, 9, [0]), []);
 });
 
 test("a runner whose search is off shares nothing, and one that has said nothing only what its own segments hold", async () => {
@@ -269,31 +272,25 @@ test("a runner purged: its segments end in the first call, before any of its row
   assert.deepEqual([b.rows('archiveText').length, b.rows('archiveMarks').length, b.rows('archiveSegments').map((s) => s._id), reports(b)], [0, 0, [other], []]);
 });
 
-test("switched off, cleared, or its key replaced or revoked, a runner's threads are hidden in the same call, and stay so with a new key till it says it shares", async () => {
-  for (const how of ['off', 'cleared', 'replaced', 'revoked'] as const) {
+test("switched off, cleared or its key revoked, a runner's threads are hidden in the same call, and a new key starts off", async () => {
+  for (const how of ['off', 'cleared', 'revoked'] as const) {
     const b = await setup();
     await threadOf(b, U, MINI, 9, 2, MINI_KEY);
     const seg = await segment(b, MINI);
     await report(b, MINI, FINE, MINI_KEY);
     assert.deepEqual(await shown(b, seg, 9, [0]), [0]);
-    let key = MINI_KEY;
-    const newKey = async () => void (key = (await call(b.ctx, sync.addRunnerKey, { key: OWNER, runnerId: MINI, name: 'mini', ownerRunnerId: LAPTOP, replace: true })).key);
-    if (how === 'off') await report(b, MINI, null, key);
-    else if (how === 'replaced') await newKey();
+    if (how === 'off') await letSend(b, MINI, false);
     else if (how === 'cleared') assert.equal((await call(b.ctx, archive.clearRunnerArchive, { key: OWNER, runnerId: MINI })).done, false);
     else await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
     assert.deepEqual(await shown(b, seg, 9, [0]), [], how);
-    // As if its index were live again: it still says nothing.
+    // As if its report and its index were live again: its text isn't taken.
     await b.ctx.db.patch(b.rows('archiveSegments').find((s) => s._id === seg)!._id, { retireAt: undefined });
-    assert.deepEqual(await shown(b, seg, 9, [0]), [], how);
-    // Its report put back by hand: a key that doesn't work still shows nothing.
-    if (how === 'revoked') {
-      const said = await b.ctx.db.insert('archiveReports', { runnerId: MINI, at: 1, ...FINE });
-      assert.deepEqual(await shown(b, seg, 9, [0]), [], 'no key');
-      await b.ctx.db.delete(said);
-      await newKey();
-      assert.deepEqual(await shown(b, seg, 9, [0]), [], 'a new key, nothing said with it');
-    }
+    const key = how === 'revoked' ? (await call(b.ctx, sync.addRunnerKey, { key: OWNER, runnerId: MINI, name: 'mini', ownerRunnerId: LAPTOP, replace: true })).key : MINI_KEY;
+    await report(b, MINI, FINE, key);
+    assert.deepEqual(await shown(b, seg, 9, [0]), [], `${how}, and its user hasn't switched it on since`);
+    if (how === 'cleared') continue;
+    await letSend(b, MINI, true);
+    assert.deepEqual(await shown(b, seg, 9, [0]), [], `${how}: not before it says so with the key it has`);
     await report(b, MINI, FINE, key);
     assert.deepEqual(await shown(b, seg, 9, [0]), [0], how);
   }
@@ -308,6 +305,8 @@ test('a runner purged with more segments than a call ends: none is shown between
     if (said !== undefined) await report(b, MINI, said, MINI_KEY);
     await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
     const purge = async () => (await call(b.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done;
+    // Its leave given again by hand: what the purge says of it is enough.
+    await letSend(b, MINI, true);
     assert.equal(await purge(), false);
     assert.ok(b.rows('archiveSegments').some((s) => s.retireAt === undefined), 'some not ended yet');
     do for (const seg of segs) assert.deepEqual(await shown(b, seg, 7, [0]), []);
@@ -325,6 +324,8 @@ test("a runner whose key is revoked shares no more than before, its thread or an
   const both = async () => [await shown(b, laptops, 7, [0]), await shown(b, minis, 8, [0])];
   await report(b, MINI, { cant: 'unsure' }, MINI_KEY);
   assert.deepEqual(await both(), [[0], [0]]);
+  await letSend(b, MINI, false);
+  assert.deepEqual(await both(), [[], []]);
   await call(b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
   assert.deepEqual(await both(), [[], []]);
 });
@@ -332,6 +333,7 @@ test("a runner whose key is revoked shares no more than before, its thread or an
 test('a thread moved to a runner on its own key that has not said it shares: hidden till it does, which it says for itself alone', async () => {
   const b = await setup();
   await threadOf(b, T, LAPTOP, 7, 3);
+  await b.ctx.db.insert('archiveUsage', { runnerId: MINI, bytes: 0, files: 0, allowed: true });
   const seg = await segment(b, LAPTOP);
   // By a version that doesn't say the folder is private.
   await claim(b, T, MINI, { toKey: MINI_KEY });
@@ -618,3 +620,13 @@ for (const order of ['finishDrop first', 'rehomeRows first'] as const) {
     assert.equal((b.scheduled as Job[]).length, 0);
   });
 }
+
+test('a thread moved to a runner the owner has not let share: hidden by the switch', async () => {
+  const b = await setup();
+  await threadOf(b, T, LAPTOP, 7, 3);
+  const seg = await segment(b, LAPTOP);
+  await claim(b, T, MINI, { toKey: MINI_KEY });
+  do assert.deepEqual(await shown(b, seg, 7, [0]), []);
+  while (await step(b, { rehomeRows: moves }));
+  assert.equal(text(b, T).length, 0);
+});

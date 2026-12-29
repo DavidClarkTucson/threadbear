@@ -197,11 +197,13 @@ With the same experiment on, agents can search every word of this computer's
 threads, tool output included, with `search_threads`, and open what they find
 with `read_thread`. Ask one "find the thread where we fixed the land queue" and
 it looks there. Text is scrubbed of secrets first, and threads in a folder
-marked private are left out. With Convex connected, this one switch also sends
-that text to your own Convex, tool output included, so your other computers can
-be searched too: secrets are masked, which can miss one, and private folders
-stay out. Each computer has its own: turn it off there and that
-computer stops sending, and what it sent is in no search. On the main Mac
+marked private are left out. With Convex connected, turning it on yourself also
+sends that text to your own Convex, tool output included, so your other
+computers can be searched too: secrets are masked, which can miss one, and
+private folders stay out. Each computer has its own: turn it off there and that
+computer stops sending, and what it sent is in no search. An update never starts
+sending. If `tb status` on a computer says its threads aren't sent, turn it off
+and on again there. On the main Mac
 agents search all
 your computers, asleep or not, and the answer names each one that wasn't
 searched (`tb runner archive` lists them). A thread started by an email or

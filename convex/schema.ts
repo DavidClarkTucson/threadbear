@@ -1094,11 +1094,11 @@ export const appSchema = defineSchema({
     // Index segments' parts (stage 3); none: 0.
     indexBytes: v.optional(v.number()),
     indexFiles: v.optional(v.number()),
-    // Before API 195 a runner key uploaded only with true here. False still
-    // stands as the owner's no (archiveFiles.ts declined); true says nothing.
+    // Whether a runner key's text is taken: its runner's user switched that on
+    // there (archiveFiles.ts allowArchive), or before API 195 the owner let it.
     allowed: v.optional(v.boolean()),
     // Whether its agents may search and read the others' (API 182,
-    // archive:allowSearch), sharing or not. Its key's: gone with it.
+    // archive:allowSearch), sharing or not. Its key's, as `allowed` is: gone with it.
     searches: v.optional(v.boolean()),
     // How many times text of its that could be found was taken out of reach
     // (API 178, archiveFiles.ts noteTaken), or a thread of its was made

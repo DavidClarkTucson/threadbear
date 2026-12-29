@@ -3,7 +3,7 @@
 // Convex functions in memory. That no thread may is rpc-gate.test.ts's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { saidNo } from '../helpers/archive-memory.ts';
+import { letSend } from '../helpers/archive-memory.ts';
 import { call, load, memoryBackend } from '../helpers/convex-memory.ts';
 import { accessInTime, archiveAccessLines, clearArchiveOf, formatArchiveAccess, listArchiveAccess, runnerArchive, setArchiveSearch, type ArchiveAccess, type ArchiveAccessRow, type ArchiveAccessDeps } from '../../src/archive-access.ts';
 
@@ -14,6 +14,7 @@ const SELF = 'laptop000001';
 const BRUCE = 'bruce0000001';
 const CLOUD = 'cloud0000001';
 const MIB = 1024 * 1024;
+const NOT = "it isn't sending its threads (to start it, turn Thread search off and on there, in Settings > Advanced > Experiments)";
 
 async function world(over: Partial<ArchiveAccessDeps> = {}) {
   process.env.RUNNER_KEY = OWNER;
@@ -42,7 +43,6 @@ async function world(over: Partial<ArchiveAccessDeps> = {}) {
     'runners.archiveAccess': () => listArchiveAccess(deps),
     'runners.setArchiveSearch': (p) => setArchiveSearch(deps, p.runnerId, p.on),
     'runners.clearArchive': (p) => clearArchiveOf(deps, p.runnerId),
-    'archive.limits': async () => ({ limits: await call(b.ctx, archive.textLimits, { key: OWNER }) }),
   };
   const tb = async (line: string) => {
     out.length = err.length = 0;
@@ -68,7 +68,7 @@ test('the switch there was for a computer to share says that it sends by itself 
   for (const line of ['share on', 'share off', 'share on --yes', 'share']) {
     const said = await w.tb(`${BRUCE} ${line}`);
     assert.deepEqual([said.code, said.out], [2, ''], line);
-    assert.match(said.err, /^Nothing has changed: a computer sends its threads by itself now, while Thread search is on there [^\n]*$/);
+    assert.match(said.err, /^Nothing has changed: a computer sends its threads by itself now, once you turn Thread search on there [^\n]*$/);
   }
   assert.deepEqual([w.asked, w.b.rows('archiveUsage')], [[], []]);
 });
@@ -85,12 +85,13 @@ test("letting a computer's agents search the others says what they can read and 
   // tb status has it, though it sends nothing, with what its agents did today.
   const now = Date.now();
   const lines = async () => archiveAccessLines(await listArchiveAccess(w.deps), now);
-  assert.equal((await lines())[1], "  bruce (bruce0000001): it hasn't said whether Thread search is on there; its agents search the others: none yet today (UTC)");
+  assert.equal((await lines())[1], `  bruce (bruce0000001): ${NOT}; its agents search the others: none yet today (UTC)`);
   const key = w.b.rows('runnerKeys').find((k) => k.runnerId === BRUCE)!._id;
   const use = (over: Record<string, unknown>) => ({ from: now - (now % 3_600_000), reads: 0, bytes: 0, ...over });
   await w.b.ctx.db.insert('archiveSearchUse', { key: `key:${key}`, hour: use({ reads: 14_500 }), day: use({ from: now - (now % 86_400_000), bytes: 3 * MIB, searches: 280, texts: 1 }) });
   assert.match((await lines())[1]!, /; its agents search the others: 280 searches and 1 read today \(UTC\), 3\.0 MiB read, and stopped at its limit for this hour$/);
   assert.match((await w.tb('')).out, /280 searches[^]*\ntb runner archive <runnerId> search on\|off chooses whether its agents may search/);
+  await letSend(w.b, BRUCE, true);
   await w.beat('shared');
   const off = await w.tb(`${BRUCE} search off`);
   assert.equal(off.code, 0);
@@ -117,29 +118,15 @@ test('a backend from before that switch, or a runner that never heard of it: the
   assert.equal(w.searches(BRUCE), undefined);
 });
 
-test('a backend from before API 195: nothing is cleared, as it would leave the computer switched off with no way to switch it on again', async () => {
-  const w = await world({ apiVersion: () => 194 });
-  await w.hold(BRUCE);
-  await assert.rejects(w.tb(`${BRUCE} clear --yes`), /needs backend API 195; it's on 194/);
-  assert.ok(!w.calls.includes('archive:clearRunnerArchive'));
-  assert.equal((await w.tb(`${BRUCE} search on --yes`)).code, 0, 'the rest as before');
-});
-
-test('a computer that sends by itself is not cleared: turn Thread search off there first, or revoke its key', async () => {
+test('a computer that is sending is not cleared, as Convex says: turn Thread search off there first, or revoke its key', async () => {
   const w = await world();
   await w.hold(BRUCE);
+  await letSend(w.b, BRUCE, true);
   await w.beat('shared');
-  const said = await w.tb(`${BRUCE} clear --yes`);
-  assert.deepEqual([said.code, said.out], [2, '']);
-  assert.match(said.err, /^Thread search is on at bruce \(bruce0000001\), so it would send it all again\. Turn it off there first .*tb runner revoke/);
-  await assert.rejects(clearArchiveOf(w.deps, BRUCE), /Turn it off there first/);
-  assert.ok(!w.calls.includes('archive:clearRunnerArchive'));
+  assert.match((await w.tb(`${BRUCE} clear`)).out, /It's refused while that computer is sending, .*turn Thread search off there first/);
+  await assert.rejects(w.tb(`${BRUCE} clear --yes`), /^Error: Thread search is on at bruce, so it would send its threads again\. Turn it off there first, or revoke its key/);
+  assert.equal(w.b.rows('archiveMarks').length, 450);
   await w.beat('off');
-  assert.equal((await w.tb(`${BRUCE} clear --yes`)).code, 0);
-  // One gone for good, last heard with it on.
-  await w.hold(BRUCE);
-  await w.beat('shared');
-  await call(w.b.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: BRUCE });
   assert.equal((await w.tb(`${BRUCE} clear --yes`)).code, 0);
   assert.equal(w.b.rows('archiveMarks').length, 0);
 });
@@ -202,13 +189,14 @@ test('each computer in a line: whether it sends, what it holds, what may be miss
   await w.beat('shared');
   await w.hold(BRUCE);
   await w.hold(CLOUD);
-  await saidNo(w.b, CLOUD);
+  await letSend(w.b, BRUCE, true);
+  await letSend(w.b, CLOUD, false);
   await w.b.ctx.db.insert('archiveReports', { runnerId: BRUCE, at: now - 5 * 60_000, to: 1, gaps: [], threads: [{ why: 'sending', n: 3, from: 0, some: [] }] });
   assert.deepEqual(await lines(), [
     "Other computers' threads in search:",
     '  bruce (bruce0000001): sends its threads; 3.0 MiB of text and 2.0 MiB of search index, of the 300.0 MiB it may hold; some may be missing, of 3 threads (said 5 min ago)',
     // Its name, which that computer gives itself, can't move the cursor.
-    "  cloud [2J (cloud0000001): nothing of it is taken, as your Convex isn't updated yet or its sharing was switched off here before (turn Thread search off there, and on again a few minutes later, to start it); 5.0 MiB from before is still in Convex, and hidden (tb runner archive cloud0000001 clear removes it)",
+    `  cloud [2J (cloud0000001): ${NOT}; 5.0 MiB from before is still in Convex, and hidden (tb runner archive cloud0000001 clear removes it)`,
   ]);
   const saying = (says: string, over: Partial<ArchiveAccessRow> = {}) => formatArchiveAccess({ runners: [{ runnerId: BRUCE, name: 'bruce', live: true, shares: true, there: 'shared', textBytes: 0, indexBytes: 0, files: 0, allowance: MIB, movedIn: 0, said: says === 'none' ? null : { at: now, says: says as 'all', threads: 0, gaps: 0 }, ...over }] }, now).split('\n')[0]!;
   assert.match(saying('none'), /hasn't said yet/);
@@ -250,17 +238,26 @@ test('there is no switch for this Mac, a computer with no key, sync off, a runne
   }
 });
 
-test('off there, kept there by the switch it had, said no to here before, or a runner from before it says: each said as it is, and how to start it', async () => {
-  const w = await world();
+test("why one sends nothing, in one plain reason with what to do: off there, not turned on by its user, or this Convex too old", async () => {
+  let api = 195;
+  const w = await world({ apiVersion: () => api });
   const line = async () => (await w.tb('')).out.split('\n').find((l) => l.startsWith('bruce'))!;
-  assert.equal(await line(), "bruce (bruce0000001): it hasn't said whether Thread search is on there");
-  await w.beat('shared');
-  assert.match(await line(), /: sends its threads; .*it hasn't said yet what can be found$/);
+  assert.equal(await line(), `bruce (bruce0000001): ${NOT}`);
   await w.beat('off');
   assert.equal(await line(), 'bruce (bruce0000001): thread search is off there, so it sends nothing');
+  for (const there of ['here', 'shared'] as const) {
+    await w.beat(there);
+    for (const said of [undefined, false]) {
+      if (said === false) await letSend(w.b, BRUCE, false);
+      assert.equal(await line(), `bruce (bruce0000001): ${NOT}`, `${there}, ${said}`);
+    }
+  }
+  // It would send, and no user of it could change that.
+  api = 194;
+  assert.equal(await line(), 'bruce (bruce0000001): it sends nothing, as your Convex is too old to take its threads (it deploys with the next update)');
   await w.beat('here');
-  assert.equal(await line(), 'bruce (bruce0000001): it sends nothing, as sending was switched off there while it had a switch of its own (turn Thread search off there, and on again a few minutes later, to start it)');
-  await saidNo(w.b, BRUCE);
+  assert.equal(await line(), `bruce (bruce0000001): ${NOT}`);
+  await letSend(w.b, BRUCE, true);
   await w.beat('shared');
-  assert.match(await line(), /: nothing of it is taken, as .* or its sharing was switched off here before \(turn Thread search off there, and on again a few minutes later, to start it\)$/);
+  assert.match(await line(), /: sends its threads; .*it hasn't said yet what can be found$/);
 });

@@ -720,14 +720,12 @@ as files in `runner/src/archive-format.ts`'s format (`convex/archive.ts`,
   thread's rows (`clearRows`) and its runner's purge.
 - `archiveUsage`: bytes (each file at least 4 KiB) and files per runner;
   the deployment total is their sum, held to the text limit and 50,000
-  files. A runner key uploads up to 300 MiB and 20,000 files, by itself since
-  API 195. Before that it took `archive:allowTextUploads`, which left `allowed`
-  on the row: only `false` still means anything, that the owner said no, and it
-  goes when that computer's heartbeat goes from `off` or `here` to `shared`.
-  None of it counts against the picture allowance.
+  files. A runner key uploads only once `allowed` on this row is true, up to 300 MiB
+  and 20,000 files: its own heartbeat's `sendsThreads` sets it (API 195), once
+  the user turned Thread search on at that computer, whatever was there before;
+  a new, revoked or audited key loses it. None of it counts against the picture allowance.
   `archive:clearRunnerArchive` (owner only, API 180) takes out all one
-  runner has and leaves its row at nothing (refused while that runner is
-  `shared`, 195); `archive:listRunnerArchives`
+  runner has and leaves its row at nothing (refused while that runner is sending, 195); `archive:listRunnerArchives`
   reads every other runner's for `tb runner archive`. `searches` on the same
   row (`archive:allowSearch`, owner only, API 182) lets that runner's agents
   search and read what the others share, and goes with the key too; what each

@@ -1243,11 +1243,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   then), which hides what it sent from every search and keeps it stored. On
   again, all of that is looked through first, with every secret known by then
   masked, and only then can it be found; then it sends what was missed.
-  From 24 to 29 Dec 2026 sending had a switch of its own (`archiveShare` in
-  `runner.json`), off for anyone who turned Thread search on in those days.
-  Off there still counts (`runner/src/archive-share.ts`), so an update never
-  starts sending: `tb status` says so, and turning Thread search off and on
-  again yourself starts it. A thread that does that doesn't.
+  An update never starts sending: a computer sends once you've turned Thread
+  search on there yourself, which `runner.json` keeps (`archiveShare` and
+  `archiveShareByUser`; `runner/src/archive-share.ts`). One that was sending
+  before 29 Dec 2026 goes on. Where it's on and nothing is sent, `tb status` says
+  so, and turning it off and on again starts it. A thread or a recipe turning it
+  on gives search on that computer alone.
   For the next stage (search from other computers) the index also keeps,
   in the same file, what Convex says it holds of each thread, each
   thread's number in Convex, and which UTC days have changed since
@@ -1264,15 +1265,15 @@ output cannot renew image work. Rejected oversized output imports no images.
   `tb archive search <words>` (the main Mac's, backend API 178) looks words
   up in Convex and in this Mac's own index, and prints what either has that
   the other hasn't, with why. It prints threads' names and snippets.
-  Your other computers send theirs by themselves too, each while Thread search
-  is on there, every thread that isn't in one of its own private folders.
+  Your other computers send theirs by themselves too, each once you've turned
+  Thread search on there, every thread that isn't in one of its own private folders.
   Private folders are set on each computer, so check them there first.
   `tb runner archive` on the main Mac lists each one, whether it sends, how
   much it has sent and what it says may be missing (`tb status` there has the
   same lines). `tb runner archive <runnerId> clear --yes` takes its
   text and index out of Convex and leaves its threads, messages, schedules and
-  key alone. It's refused while Thread search is on there, as it would all be
-  sent again: turn it off there first, or for a computer that's gone, revoke
+  key alone. It's refused while that computer is sending, as it would all be
+  sent again: turn Thread search off there first, or for a computer that's gone, revoke
   its key. Text of threads that moved to another computer stays, as that
   computer's; what a thread moved to the cleared one had before the move goes,
   and isn't sent again if it's turned on later.

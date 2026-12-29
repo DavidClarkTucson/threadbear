@@ -28,7 +28,15 @@ export const sync = load('sync');
 export const moves = load('moves');
 export const archive = load('archive');
 export const archiveSearch = load('archiveSearch');
-export const { noteTaken } = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number }) => Promise<number> };
+const files = load('archiveFiles') as unknown as { noteTaken: (ctx: unknown, runnerId: string, what: { from: number; to: number }) => Promise<number>; allowArchive: (ctx: unknown, runnerId: string) => Promise<void>; forgetReport: (ctx: unknown, runnerId: string) => Promise<void> };
+export const { noteTaken } = files;
+/** Whether a computer on a key of its own has its text taken: as its own user leaves it since API 195, or the main Mac's switch did before. */
+export async function letSend(b: ReturnType<typeof memoryBackend>, runnerId: string, allowed: boolean): Promise<void> {
+  await files.allowArchive(b.ctx, runnerId);
+  if (allowed) return;
+  await b.ctx.db.patch(b.rows('archiveUsage').find((x) => x.runnerId === runnerId)!._id as string, { allowed: false });
+  await files.forgetReport(b.ctx, runnerId);
+}
 export const { SEARCH_BUDGET } = archiveSearch as { SEARCH_BUDGET: Record<'owner' | 'key' | 'keys', Record<'hour' | 'day', { reads: number; bytes: number }>> };
 
 export type Read = { computer: string; title: string; events: { seq: number; ts: number; kind: string; tool?: string; text: string; from?: number; big?: true }[]; next?: number; nextOffset?: number; holes: { from: number; to: number; some?: true }[]; through: number; stopped?: string } | null;
@@ -128,9 +136,7 @@ export async function thread(s: S, threadId: string, runnerId: string, num: numb
   }
   await b.ctx.db.insert('archiveMarks', { threadId, runnerId, throughSeq: Math.max(...stretches.flat(2).map((d) => d.seq)), rules: 1, rev: 1, updatedAt: 1 });
   await b.ctx.db.insert('archiveNums', { threadId, num });
-  await b.ctx.db.insert('archiveUsage', { runnerId, bytes, files });
-  // One on a key of its own is found once it has said it shares.
-  if (o.key && !b.rows('archiveReports').some((r) => r.runnerId === runnerId)) await call(b.ctx, archive.indexReport, { key: o.key, runnerId, report: fine() });
+  await b.ctx.db.insert('archiveUsage', { runnerId, bytes, files, allowed: true });
 }
 export const fine = (to = Date.now()) => ({ to, gaps: [], threads: [] });
 export const report = async (s: S, runnerId: string, r: unknown, taken?: number) => {
@@ -144,15 +150,4 @@ export async function simple(s: S, threadId = T, runnerId = LAPTOP, num = 7, n =
   const docs = events(num, n);
   await thread(s, threadId, runnerId, num, docs.map((d) => [[d]]));
   return segment(s, runnerId, docs);
-}
-
-/** What the main Mac's old `tb runner archive <id> share off` left (before
- *  API 195, which has no such step): no text taken from it, and nothing said of
- *  its index kept. Nothing writes it now, so tests write it themselves. */
-export async function saidNo(b: ReturnType<typeof memoryBackend>, runnerId: string): Promise<void> {
-  const usage = b.rows('archiveUsage').find((u) => u.runnerId === runnerId);
-  if (usage) await b.ctx.db.patch(usage._id, { allowed: false });
-  else await b.ctx.db.insert('archiveUsage', { runnerId, bytes: 0, files: 0, allowed: false });
-  const said = b.rows('archiveReports').find((r) => r.runnerId === runnerId);
-  if (said && !said.off) await b.ctx.db.delete(said._id);
 }

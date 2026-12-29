@@ -37,7 +37,7 @@ export const MAX_TEXT_LIMIT = 1024 * 1024 * MIB;
 // whole deployment, not each runner's: past it re-sends wait too.
 export const RESEND_BYTES = 64 * MIB;
 export const RESEND_FILES = 2_000;
-// What a runner key may store.
+// What a runner key may store, once `allowed` (allowArchive).
 export const RUNNER_ARCHIVE_BYTES = 300 * 1024 * 1024;
 // The least a file counts as: about what its row and its stored file's own
 // overhead cost, so tiny files can't pile up uncounted, and under what a
@@ -169,7 +169,7 @@ export async function textLimit(ctx: QueryCtx | MutationCtx): Promise<number> {
  * Whether `runnerId` may store `bytes` more in `files` more files (with 0
  * and 0: whether what it has now is within them, after the fact): within
  * the deployment's limit, and for a runner on a key of its own (`charged`),
- * within its allowance.
+ * within its allowance, which is nothing until it's `allowed` (allowArchive).
  * `resend`: text Convex held before, sent again (its mark's `high` said
  * so, never the caller's word), which may go RESEND_BYTES and
  * RESEND_FILES past both.
@@ -181,7 +181,7 @@ export async function archiveRoom(ctx: QueryCtx | MutationCtx, runnerId: string,
   if (total.bytes + bytes > (await textLimit(ctx)) + extra || total.files + files > ARCHIVE_CAP_FILES + extraFiles) return false;
   if (!charged) return true;
   const row = await archiveUsageRow(ctx, runnerId);
-  return usageBytes(row) + bytes <= RUNNER_ARCHIVE_BYTES + extra && usageFiles(row) + files <= RUNNER_ARCHIVE_FILES + extraFiles;
+  return row?.allowed === true && usageBytes(row) + bytes <= RUNNER_ARCHIVE_BYTES + extra && usageFiles(row) + files <= RUNNER_ARCHIVE_FILES + extraFiles;
 }
 
 export type Staging = Doc<'archiveStaging'>;
@@ -249,7 +249,8 @@ export async function leavingBytes(ctx: QueryCtx | MutationCtx): Promise<number>
  * So nothing but the one put in flight, no more of it than what it
  * replaces, and for 30 s what puts just replaced, ever takes the total past that
  * share. A replacement that doesn't grow is never refused for room, even with the total past a limit the
- * owner has lowered, while every segment it names is live.
+ * owner has lowered, while every segment it names is live. A charged runner
+ * that isn't `allowed` (any more) gets nothing, not even that.
  *
  * "gone": a segment it names isn't a live one of this runner's (the put
  * would be refused, so nothing of it is stored); "tooMany": its stored
@@ -267,6 +268,7 @@ export async function indexRoom(ctx: QueryCtx | MutationCtx, runnerId: string, s
     old.files += seg.parts;
   }
   const row = await archiveUsageRow(ctx, runnerId);
+  if (charged && row?.allowed !== true) return 'later';
   // Taken out of the totals: what they count of this put's, and of the put it drops.
   const stored = { bytes: 0, files: 0 };
   for (const p of o.dropping?.parts ?? []) {
@@ -667,30 +669,32 @@ export async function addHole(ctx: MutationCtx, threadId: string, from: number, 
 }
 
 /**
- * A runner's key replaced or revoked. What it said of its index goes, with
- * the threads it names, as it can't put that right meanwhile: nothing it sent
- * is found till it says it anew, with a key that works (archiveGuard.ts
- * sharingOf). That its search is off stays, as that names none. A later key
- * for the runner id searches nothing until the owner allows it again.
+ * Its text isn't taken any more: what it said of its index goes, with the
+ * threads it names, as it can't put that right meanwhile; taken again, it
+ * says it anew, and till then nothing it sent is found (archiveGuard.ts
+ * sharingOf). That its search is off stays, as that names none.
  */
-export async function endArchiveKey(ctx: MutationCtx, runnerId: string): Promise<void> {
-  const report = await archiveReport(ctx, runnerId);
-  if (report && !report.off) await ctx.db.delete('archiveReports', report._id);
-  const row = await archiveUsageRow(ctx, runnerId);
-  if (row?.searches !== undefined) await ctx.db.patch('archiveUsage', row._id, { searches: undefined });
+export async function forgetReport(ctx: MutationCtx, runnerId: string): Promise<void> {
+  const row = await archiveReport(ctx, runnerId);
+  if (row && !row.off) await ctx.db.delete('archiveReports', row._id);
 }
 
 /**
- * Whether the owner said no to this runner's threads while each needed their
- * leave (before API 195). It stands, over a new key too, until sending is
- * switched on anew at that computer (endDeclined).
+ * That a runner's own user switched sending on there, as its heartbeat says
+ * with its own key (API 195): from then on its text is taken, whatever was
+ * said before. Nothing else sets it: until 195 the owner did (allowTextUploads).
  */
-export const declined = (row: Doc<'archiveUsage'> | null): boolean => row?.allowed === false;
-
-/** Thread search was switched on at a computer where it was off (sync.ts heartbeat). */
-export async function endDeclined(ctx: MutationCtx, runnerId: string): Promise<void> {
+export async function allowArchive(ctx: MutationCtx, runnerId: string): Promise<void> {
   const row = await archiveUsageRow(ctx, runnerId);
-  if (row && declined(row)) await ctx.db.patch('archiveUsage', row._id, { allowed: undefined });
+  if (!row) await ctx.db.insert('archiveUsage', { runnerId, bytes: 0, files: 0, allowed: true });
+  else if (row.allowed !== true) await ctx.db.patch('archiveUsage', row._id, { allowed: true });
+}
+
+/** A key replaced or revoked: a later key for the runner id uploads nothing until its runner says its user switched that on (allowArchive), and searches nothing until the owner allows it again. */
+export async function clearArchiveAllowed(ctx: MutationCtx, runnerId: string): Promise<void> {
+  await forgetReport(ctx, runnerId);
+  const row = await archiveUsageRow(ctx, runnerId);
+  if (row?.allowed !== undefined || row?.searches !== undefined) await ctx.db.patch('archiveUsage', row._id, { allowed: undefined, searches: undefined });
 }
 
 // An archive text file of S's to T (archive.ts), counted in T's archive
@@ -705,7 +709,7 @@ export async function rehomeText(ctx: MutationCtx, row: Doc<'archiveText'>, from
   const charge = textCharge(row.bytes);
   if (await hasLiveKey(ctx, to)) {
     const usage = await archiveUsageRow(ctx, to);
-    if (usageBytes(usage) + charge > RUNNER_ARCHIVE_BYTES || usageFiles(usage) + 1 > RUNNER_ARCHIVE_FILES) {
+    if (usage?.allowed !== true || usageBytes(usage) + charge > RUNNER_ARCHIVE_BYTES || usageFiles(usage) + 1 > RUNNER_ARCHIVE_FILES) {
       await dropTextFile(ctx, row);
       await addHole(ctx, row.threadId, row.fromSeq, row.toSeq);
       return;
@@ -726,15 +730,16 @@ export type ClearBudget = { read: (doc: unknown, checks?: number) => void; spent
  * goes: from here on no search reads one, and one that was reading asks
  * again (archiveGuard.ts). Due now, so pruneFiles takes them if this is
  * never called again; clearArchive takes them otherwise. It shares nothing
- * from the first call, however many they take: said in its report. False
- * while there may be more to end.
+ * from the first call, however many they take: said in its report, unless
+ * the caller has switched its sharing off (`off`). False while there may be
+ * more to end.
  */
-export async function endArchive(ctx: MutationCtx, runnerId: string, now: number, most: number): Promise<boolean> {
+export async function endArchive(ctx: MutationCtx, runnerId: string, now: number, most: number, off = false): Promise<boolean> {
   const live = (retired: boolean) => ctx.db.query('archiveSegments').withIndex('by_runner_retire_t0', (q) => (retired ? q.eq('runnerId', runnerId).gt('retireAt', now) : q.eq('runnerId', runnerId).eq('retireAt', undefined))).take(most);
   const ending = [...(await live(false)), ...(await live(true))];
   for (const seg of ending) await ctx.db.patch('archiveSegments', seg._id, { retireAt: now });
-  const report = await archiveReport(ctx, runnerId);
-  if (!report?.off) {
+  const report = off ? null : await archiveReport(ctx, runnerId);
+  if (!off && !report?.off) {
     if (report) await ctx.db.replace('archiveReports', report._id, { runnerId, at: Math.max(now, report.at + 1), off: true });
     else if (ending.length) await ctx.db.insert('archiveReports', { runnerId, at: now, off: true });
   }

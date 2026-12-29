@@ -30,7 +30,7 @@ import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemor
 import { pushFailing, pushOff } from './pushHealth';
 import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { cleanReply, shownWords } from '../runner/src/mail-reply';
-import { clearArchive, type ClearBudget, dropNum, dropTextFile, endArchive, endArchiveKey, endDeclined, expireIndexParts, markGone, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
+import { allowArchive, clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, markGone, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
 import {
   ACCESS_REQUEST_LIMITS,
@@ -1997,8 +1997,10 @@ export const heartbeat = mutation({
       prStates: v.optional(v.boolean()),
       // API 177: it answers the phones' and website's askTask commands.
       askTask: v.optional(v.boolean()),
-      // API 183: thread search there, and whether its threads are sent here for it (runner/src/archive-share.ts).
+      // API 183: thread search there, and whether its threads are shared for it (runner/src/archive-share.ts).
       threadSearch: v.optional(v.union(v.literal('off'), v.literal('here'), v.literal('shared'))),
+      // API 195: its user switched on sending them at that computer (archive-share.ts byUser). Acted on, never kept.
+      sendsThreads: v.optional(v.boolean()),
       // API 161: the tasks an agent says it finished (runner/src/project-tasks-store.ts agentFinished).
       agentFinished: v.optional(agentFinishedValidator),
     }),
@@ -2042,6 +2044,12 @@ export const heartbeat = mutation({
     // refused heartbeat would leave that Mac showing offline.
     if (!caller.owner) for (const field of ['version', 'release', 'startedAt', 'icon', 'rpcUrl'] as const) if (typeof runner[field] === 'string') (runner as Record<string, unknown>)[field] = cutBytes(runner[field], CAP.runnerField);
     if (!caller.owner && runner.followProblem !== undefined) runner = { ...runner, followProblem: cutBytes(runner.followProblem, CAP.followProblem) };
+    // Its own key's word alone (actAs): the owner key has no such switch.
+    if (runner.sendsThreads !== undefined) {
+      const { sendsThreads, ...rest } = runner;
+      runner = rest;
+      if (sendsThreads && !caller.owner) await allowArchive(ctx, runner.runnerId);
+    }
     // Never kept: the replace below clears a row's old one too.
     if (runner.screen !== undefined) {
       const { screen: _screen, ...rest } = runner;
@@ -2118,8 +2126,6 @@ export const heartbeat = mutation({
       if (runner.taskWorkspace && !optIn) await ctx.db.insert('taskWorkspaces', { runnerId: runner.runnerId });
       if (!runner.taskWorkspace && optIn) await ctx.db.delete('taskWorkspaces', optIn._id);
     }
-    // Switched on at that computer, not just updated: an older no of the owner's to its threads is over.
-    if (runner.threadSearch === 'shared' && (existing?.threadSearch === 'off' || existing?.threadSearch === 'here')) await endDeclined(ctx, runner.runnerId);
     // Presence is setPresence's to change, and whether it gets the main Mac's
     // memory the owner's (setRunnerMemoryAccess); a heartbeat keeps both.
     if (existing) await ctx.db.replace(existing._id, { ...row, wakesSeeded: true, ...(existing.atMac !== undefined ? { atMac: existing.atMac, atMacAt: existing.atMacAt } : {}), ...(existing.memoryAccess !== undefined ? { memoryAccess: existing.memoryAccess } : {}) });
@@ -5375,8 +5381,8 @@ export async function putRunnerKey(ctx: MutationCtx, runnerId: string, name: str
   // it may be a different Mac under the same id. It gets no memory either.
   await dropRunnerLogins(ctx, runnerId);
   await clearMemoryAccess(ctx, runnerId);
-  // Nor may its agents search the archive, or what it sent be found, until that's said again.
-  await endArchiveKey(ctx, runnerId);
+  // Nor is its archive text taken till its runner says so with the new key (heartbeat).
+  await clearArchiveAllowed(ctx, runnerId);
   const id = await ctx.db.insert('runnerKeys', { runnerId, keyHash, name: label, createdAt: now });
   // It's no longer the main key's runner: off the phone's default at once,
   // not when it next heartbeats (phone.ts mainRunner).
@@ -5439,10 +5445,10 @@ export async function endRunnerKey(ctx: MutationCtx, runnerId: string): Promise<
     await ctx.db.patch(row._id, { revokedAt: Date.now() });
     n++;
   }
-  // What it shared goes with it (dropRunnerLogins), its memory switch and its agents' search of the archive.
+  // What it shared goes with it (dropRunnerLogins), its memory switch and its archive upload switch.
   await dropRunnerLogins(ctx, runnerId);
   await clearMemoryAccess(ctx, runnerId);
-  await endArchiveKey(ctx, runnerId);
+  await clearArchiveAllowed(ctx, runnerId);
   return n;
 }
 
@@ -5621,7 +5627,7 @@ export const auditRemove = mutation({
           await dropRunnerLogins(ctx, row.runnerId);
           // As revokeRunnerKey does: a key made for that id later starts from never chosen.
           await clearMemoryAccess(ctx, row.runnerId);
-          await endArchiveKey(ctx, row.runnerId);
+          await clearArchiveAllowed(ctx, row.runnerId);
           n++;
         } else {
           await ctx.db.delete(row._id);

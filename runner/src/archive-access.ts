@@ -1,7 +1,7 @@
 // What the other computers send for search (docs/protocol/keys.md, "Archive
 // text"; docs/archive-search-plan.md, stage 4), which each does by itself
-// while Thread search is on there. Taking one computer's archive out again
-// (archive:clearRunnerArchive). And, apart from that, which computers' agents
+// once its user has turned Thread search on there. Taking one computer's
+// archive out again (archive:clearRunnerArchive). And, apart from that, which computers' agents
 // may search what all the others send (archive:allowSearch, API 182).
 //
 // The rules and words are here; main.ts wires them to
@@ -13,8 +13,8 @@ import { ErrorCode, RpcError } from './protocol.ts';
 
 const ARCHIVE_ACCESS_API_VERSION = 180;
 const ARCHIVE_SEARCH_ACCESS_API_VERSION = 182;
-// Before it, a clear left the computer switched off, and only the main Mac could switch it on again.
-const ARCHIVE_CLEAR_API_VERSION = 195;
+// Before it Convex takes nothing on the word of a computer's own user.
+const ARCHIVE_BY_USER_API_VERSION = 195;
 
 /** Throws unless the user asks: not for the runner's own jobs either (a schedule's check), as a thread writes those. */
 export function usersOnly(by: AskedBy | undefined): void {
@@ -22,9 +22,10 @@ export function usersOnly(by: AskedBy | undefined): void {
 }
 
 type Said = { at: number; says: 'all' | 'some' | 'reading' | 'unsure' | 'off'; threads: number; gaps: number; more?: true };
-/** One computer: what it holds in Convex and what it last said of it. `shares`: whether its threads are taken (not of a revoked key, nor of one the user said no to before API 195; before that, only of one they let). `searches`: whether its agents may search the others, and `used`, what they have today, in UTC (none of either from a backend before API 182). `live`: its key works. `there`: whether thread search is on at that computer, and sends its threads (`shared`) or not (none: a runner or backend from before API 183). `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
+/** One computer: what it holds in Convex and what it last said of it. `shares`: whether its threads are taken (its key works, and its user turned Thread search on there; before API 195, the main Mac let it). `searches`: whether its agents may search the others, and `used`, what they have today, in UTC (none of either from a backend before API 182). `live`: its key works. `there`: whether thread search is on at that computer, and sends its threads (`shared`) or not (none: a runner or backend from before API 183). `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
 export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null; there?: 'off' | 'here' | 'shared'; searches?: boolean; used?: { searches: number; texts: number; bytes: number; full?: 'hour' | 'day' } };
-export type ArchiveAccess = { runners: ArchiveAccessRow[]; blocked?: string };
+// `tooOld`: Convex is from before API 195.
+export type ArchiveAccess = { runners: ArchiveAccessRow[]; blocked?: string; tooOld?: true };
 
 export type ArchiveAccessDeps = {
   // The backend's API version once sync is on and it has answered; undefined with sync off.
@@ -49,7 +50,7 @@ export async function listArchiveAccess(deps: ArchiveAccessDeps): Promise<Archiv
   const blocked = archiveAccessBlocked(deps);
   if (blocked) return { runners: [], blocked };
   const rows = (await deps.call('query', 'archive:listRunnerArchives', {})) as ArchiveAccessRow[];
-  return { runners: rows.filter((r) => r.runnerId !== deps.selfId()) };
+  return { runners: rows.filter((r) => r.runnerId !== deps.selfId()), ...(deps.apiVersion()! < ARCHIVE_BY_USER_API_VERSION ? { tooOld: true as const } : {}) };
 }
 
 // The computer asked for, as the backend has it.
@@ -75,21 +76,17 @@ export async function setArchiveSearch(deps: ArchiveAccessDeps, runnerId: string
 // A call takes out 200 rows, so this is far past what one computer may hold.
 const MOST_CALLS = 2000;
 
-// Why one can't be cleared now: it would send it all again. Convex refuses it too.
-const clearRefused = (r: ArchiveAccessRow) => (r.live && r.shares && r.there === 'shared' ? `Thread search is on at ${nameOf(r)}, so it would send it all again. Turn it off there first (Settings > Advanced > Experiments on that computer), and clear it a minute or two later. If that computer is gone for good, revoke its key instead (tb runner revoke), then clear it.` : undefined);
-
 /** `runners.clearArchive`: takes out one computer's archive and nothing else; what it held. Throws with why it couldn't, or if it was cut off: asked again, it goes on. */
 export async function clearArchiveOf(deps: ArchiveAccessDeps, runnerId: string): Promise<ArchiveAccessRow> {
   const row = await rowOf(deps, runnerId);
-  const api = deps.apiVersion() ?? 0;
-  if (api < ARCHIVE_CLEAR_API_VERSION) throw new Error(`Clearing what a computer sent needs backend API ${ARCHIVE_CLEAR_API_VERSION}; it's on ${api}. Deploy it from the main Mac.`);
-  const refused = clearRefused(row);
-  if (refused) throw new Error(refused);
   let why = "there's more than one go takes out";
   for (let i = 0; i < MOST_CALLS; i++) {
     try {
       if (((await deps.call('mutation', 'archive:clearRunnerArchive', { runnerId })) as { done?: boolean }).done) return row;
     } catch (e) {
+      const said = (e as { data?: { kind?: string; message?: string } } | null)?.data;
+      // It's sending again (convex/archive.ts clearRunnerArchive).
+      if (said?.kind === 'badArgs' && said.message) throw new Error(said.message);
       why = e instanceof Error ? e.message : String(e);
       // Whether the first got there isn't known.
       if (!i) throw new Error(`Clearing ${nameOf(row)} didn't get an answer, so it may not have begun (${why}). Run it again to go on.`);
@@ -108,7 +105,7 @@ export async function runnerArchive(client: { call: (method: string, params?: Re
   const [id, verb, word, ...more] = args;
   const usage = 'tb runner archive [<runnerId> search on|off | <runnerId> clear] (tb runner archive lists them)';
   // It was a switch of its own until 29 Dec 2026.
-  if (verb === 'share') return fail('Nothing has changed: a computer sends its threads by itself now, while Thread search is on there (Settings > Advanced > Experiments on that computer).');
+  if (verb === 'share') return fail('Nothing has changed: a computer sends its threads by itself now, once you turn Thread search on there (Settings > Advanced > Experiments on that computer).');
   const search = verb === 'search' && (word === 'on' || word === 'off') ? word : undefined;
   if (more.length || (id !== undefined && !search && !(verb === 'clear' && word === undefined))) return fail(`usage: ${usage}`);
   const all = (await client.call('runners.archiveAccess', {})) as ArchiveAccess;
@@ -130,8 +127,6 @@ export async function runnerArchive(client: { call: (method: string, params?: Re
     print(`Off. Agents on ${nameOf(row)} can't search or read any other computer's threads from now. What they have read already is in their threads.${row.there === 'shared' && row.shares ? ' It still sends its own.' : ''}`);
     return 0;
   }
-  const refused = clearRefused(row);
-  if (refused) return fail(refused);
   print(beforeClearing(row));
   if (!f.yes) return fail(again);
   await client.call('runners.clearArchive', { runnerId: id });
@@ -193,21 +188,18 @@ function searchesLine(r: ArchiveAccessRow): string {
 
 const held = (r: ArchiveAccessRow) => `${mib(r.textBytes)} of text and ${mib(r.indexBytes)} of search index, of the ${mib(r.allowance)} it may hold`;
 
-const TURN_ON = 'turn Thread search off there, and on again a few minutes later, to start it';
-
-// Why one sends nothing, or nothing of it is taken, or that isn't known; undefined: it sends.
-function sendsNothing(r: ArchiveAccessRow): string | undefined {
+// Why one sends nothing; undefined: it sends.
+function sendsNothing(r: ArchiveAccessRow, tooOld?: true): string | undefined {
   if (!r.live) return 'its key is revoked, so it sends nothing';
   if (r.there === 'off') return 'thread search is off there, so it sends nothing';
-  if (r.there === 'here') return `it sends nothing, as sending was switched off there while it had a switch of its own (${TURN_ON})`;
-  if (!r.shares) return `nothing of it is taken, as your Convex isn't updated yet or its sharing was switched off here before (${TURN_ON})`;
-  if (!r.there && !r.said && !r.files) return "it hasn't said whether Thread search is on there";
-  return undefined;
+  if (r.shares && r.there !== 'here') return undefined;
+  if (tooOld && r.there === 'shared') return 'it sends nothing, as your Convex is too old to take its threads (it deploys with the next update)';
+  return "it isn't sending its threads (to start it, turn Thread search off and on there, in Settings > Advanced > Experiments)";
 }
 
 /** One computer's line, in `tb runner archive`. */
-function rowLine(r: ArchiveAccessRow, now: number): string {
-  const why = sendsNothing(r);
+function rowLine(r: ArchiveAccessRow, now: number, tooOld?: true): string {
+  const why = sendsNothing(r, tooOld);
   if (!why) return `${nameOf(r)}: sends its threads; ${held(r)}; ${saidLine(r, now)}${searchesLine(r)}`;
   // Till it has told Convex so, what it sent can still be found.
   const hidden = !r.live || !r.shares || !r.said || r.said.says === 'off';
@@ -219,13 +211,13 @@ function rowLine(r: ArchiveAccessRow, now: number): string {
 export function formatArchiveAccess(a: ArchiveAccess, now: number): string {
   if (a.blocked) return a.blocked;
   if (!a.runners.length) return 'No other computer has a key of its own, so there is none to send its threads.';
-  return [...a.runners.map((r) => rowLine(r, now)), 'A computer sends its threads by itself while Thread search is on there. With it off, tb runner archive <runnerId> clear takes out what it sent.', ...(a.runners.some((r) => r.searches !== undefined) ? ['tb runner archive <runnerId> search on|off chooses whether its agents may search and read the others that send theirs.'] : [])].join('\n');
+  return [...a.runners.map((r) => rowLine(r, now, a.tooOld)), 'A computer sends its threads by itself once you turn Thread search on there. With it off, tb runner archive <runnerId> clear takes out what it sent.', ...(a.runners.some((r) => r.searches !== undefined) ? ['tb runner archive <runnerId> search on|off chooses whether its agents may search and read the others that send theirs.'] : [])].join('\n');
 }
 
 /** `tb status`' lines on the main Mac: the computers that send, have something there still, or whose agents may search the others. None: no line. */
 export function archiveAccessLines(a: ArchiveAccess | undefined, now: number): string[] {
   const rows = (a?.runners ?? []).filter((r) => r.there === 'shared' || r.files || r.searches);
-  return rows.length ? ['Other computers\' threads in search:', ...rows.map((r) => `  ${rowLine(r, now)}`)] : [];
+  return rows.length ? ['Other computers\' threads in search:', ...rows.map((r) => `  ${rowLine(r, now, a?.tooOld)}`)] : [];
 }
 
 /** What's said before a computer's agents are let search the others. */
@@ -243,6 +235,7 @@ function beforeClearing(r: ArchiveAccessRow): string {
   return [
     `Clearing ${nameOf(r)} removes the text and search index it has in your Convex: ${mib(r.textBytes)} of text and ${mib(r.indexBytes)} of search index, in ${r.files} files, with the record of what it had sent.`,
     "Its threads, messages, schedules and key stay, and so does everything on that computer.",
+    "It's refused while that computer is sending, as it would send it all again: turn Thread search off there first.",
     "Text of threads that have moved off it to another computer stays: it's that computer's now.",
     `If Thread search is turned on there again, it sends its threads anew, but not what a thread moved to it had before the move. That part goes now and isn't sent again${r.movedIn ? ` (${r.movedIn > 20 ? 'more than 20' : r.movedIn} of its threads came in a move)` : ''}.`,
   ].join('\n');

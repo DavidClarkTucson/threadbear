@@ -11,7 +11,7 @@ import { ARCHIVE_FORMAT, packFiles } from '../../src/archive-format.ts';
 import { saidLines, type Computer } from '../../src/archive-said.ts';
 import { ElsewhereSearch, writeElsewhere, type FarBackend } from '../../src/archive-elsewhere.ts';
 import { nullLogger } from '../../src/log.ts';
-import { OWNER, MINI_KEY, LAPTOP, STUDIO, MINI, T, U, HOUR, MIB, ASKER, T0, sync, moves, archive, archiveSearch, noteTaken, SEARCH_BUDGET, type Answer, setup, type S, segment, thread, fine, report, where, events, simple, bruce, saidNo } from '../helpers/archive-memory.ts';
+import { OWNER, MINI_KEY, LAPTOP, STUDIO, MINI, T, U, HOUR, MIB, ASKER, T0, sync, moves, archive, archiveSearch, noteTaken, SEARCH_BUDGET, type Answer, setup, type S, segment, thread, fine, report, where, events, simple, bruce, letSend } from '../helpers/archive-memory.ts';
 
 test('it finds the text of every computer that has any, says which, and never the thread that asks', async (t) => {
   const s = await setup(t);
@@ -141,27 +141,30 @@ test('a segment replaced as it was being read still answers; one whose files hav
   assert.match(saidLines(a, Date.now()).join(), /Part of Laptop's index couldn't be read/);
 });
 
-test("a computer the owner said no to, or that has yet to say it shares with the key it has, is said to be off, and none of its files are read", async (t) => {
+test("a computer that isn't allowed to share is said to be off, and none of its files are read", async (t) => {
   const s = await setup(t);
   await simple(s);
   const laptops = new Set(s.blobs.keys());
   const docs = events(8, 2);
   await thread(s, U, MINI, 8, docs.map((d) => [[d]]), { key: MINI_KEY });
   await segment(s, MINI, docs);
+  const say = () => call(s.b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report: fine() });
   const off = async () => {
     s.fetched.length = 0;
     const a = await s.search('apple');
     return [where(a), a.computers.filter((c) => c.off && c.name !== 'Studio').map((c) => c.name), s.fetched.some((f) => !laptops.has(f))];
   };
+  assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false], 'it has said nothing with this key');
+  assert.ok('at' in (await say()));
   assert.deepEqual(await off(), [['10', '11', '12', '20', '21'], [], true]);
-  await saidNo(s.b, MINI);
-  assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
-  // A new key, its no gone too, and nothing said with it yet.
   await s.b.ctx.db.patch(s.b.rows('archiveUsage').find((u) => u.runnerId === MINI)!._id, { allowed: undefined });
-  const { key } = await call(s.b.ctx, sync.addRunnerKey, { key: OWNER, runnerId: MINI, name: 'mini', ownerRunnerId: LAPTOP, replace: true });
   assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
-  assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key, runnerId: MINI, report: fine() })));
+  // Switched off after it had said what it holds, which goes then.
+  await letSend(s.b, MINI, true);
   assert.deepEqual(await off(), [['10', '11', '12', '20', '21'], [], true]);
+  await letSend(s.b, MINI, false);
+  assert.deepEqual(s.b.rows('archiveReports').filter((r) => r.runnerId === MINI), []);
+  assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
 });
 
 test('text being sent again is named in the answer, by its thread', async (t) => {
@@ -615,7 +618,7 @@ async function searchesAtRandom(t: TestContext, seed: number): Promise<{ hits: n
     log.push(`${during}${name}`);
     await ops[name]!();
   };
-  for (const r of both) await ctx.db.insert('archiveUsage', { runnerId: r, bytes: 0, files: 0 });
+  for (const r of both) await ctx.db.insert('archiveUsage', { runnerId: r, bytes: 0, files: 0, allowed: true });
   const count = { hits: 0, covered: 0, during: 0 };
   for (let i = 0; i < 6; i++) await thread();
   for (let i = 0; i < 60; i++) {
@@ -728,6 +731,7 @@ test("a thread that has moved is found by the computer it's on, and not at all b
   await s.b.ctx.db.delete(s.b.rows('archiveUsage').at(-1)!._id);
   await report(s, LAPTOP, fine());
   const its = new Set(s.b.rows('archiveText').filter((f) => f.threadId === T).map((f) => f.storageId));
+  await letSend(s.b, MINI, true);
   for (const id of [STUDIO, MINI]) assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: id === MINI ? MINI_KEY : OWNER, runnerId: id, report: fine() })));
   const move = async (threadId: string, to: string) => {
     await s.b.ctx.db.patch(s.b.rows('threads').find((x) => x.threadId === threadId)!._id, { runnerId: to });
