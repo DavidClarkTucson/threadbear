@@ -204,7 +204,7 @@ function kindLabel(connection: UpstreamConnection): string {
   const config = connection.config;
   if (config.type === "google") return "Google sign-in";
   if (config.type === "stdio") return "local command";
-  return config.auth.type === "none" ? "no sign-in" : config.auth.type;
+  return config.auth.type === "none" ? "no sign-in" : config.auth.type === "google" ? "Google sign-in" : config.auth.type;
 }
 
 const CHECK = new Html(
