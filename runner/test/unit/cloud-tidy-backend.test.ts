@@ -618,7 +618,7 @@ test('many due together get one start, and one archived, woken, put off or until
   }
 });
 
-test("a start Fly turns down is tried again as a message's is, then every hour for a day; none for a Cloud that's updating, being deleted or can't be started", async () => {
+test("a start Fly turns down is tried again as a message's is, then every hour for a day; none for a Cloud that's updating, moving, being deleted or can't be started", async () => {
   const put = async () => {
     const s = await world({ rec: { ...seenByMike } });
     await s.ask('phone', { snooze: { until: inAnHour() } });
@@ -640,7 +640,7 @@ test("a start Fly turns down is tried again as a message's is, then every hour f
 
   const host = (kind: string, more: Thing = {}) => ({ hostState: { kind, machineId: 'abc', commit: 'b'.repeat(40), retryAt: 0, giveUpAt: Date.now() + DAY, tries: 0, at: 1, ...more } });
   const removing = { hostState: { kind: 'removing', settledAt: 0, retryAt: 0, tries: 0 } };
-  for (const [why, patch] of [['updating', host('updating')], ['being deleted', removing], ['its key has run out', { keyExpiresAt: 1 }]] as const) {
+  for (const [why, patch] of [['updating', host('updating')], ['moving', host('moving', { to: 'iad' })], ['being put back', host('movingBack', { to: 'iad' })], ['being put back, and stuck', host('movingBack', { to: 'iad', error: 'No room.' })], ['being deleted', removing], ['its key has run out', { keyExpiresAt: 1 }]] as const) {
     const one = await put();
     const row = one.rows('cloudHosts')[0]!;
     const was = { hostState: row.hostState, keyExpiresAt: row.keyExpiresAt };

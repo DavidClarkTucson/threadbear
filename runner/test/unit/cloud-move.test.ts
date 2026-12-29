@@ -6,7 +6,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { call, load, memoryBackend, outcome } from '../helpers/convex-memory.ts';
+import { call, load, memoryBackend, outcome, THREAD_BASICS } from '../helpers/convex-memory.ts';
 import { actionCtx, later, OWNER, SEAL_KEY } from '../helpers/action-backend.ts';
 import { FakeClock } from '../../src/clock.ts';
 import { spritesAccess } from '../../src/sprites-key.ts';
@@ -152,7 +152,7 @@ async function setup(t: TestContext, o: { sprites?: boolean; over?: Parameters<t
   const state = (): string | undefined => b.rows('cloudHosts')[0]?.hostState.kind;
   const beat = async (m: Thing) => {
     assert.ok(ON.includes(m.state), 'only one that is on says anything');
-    const r = await call(b.ctx, sync.heartbeat, { key: KEY, runner: { release: `cloud-${COMMIT.slice(0, 12)}`, runnerId: RUNNER, name: 'Cloud', version: 'v', draining: false, threadCount: 3, startedAt: new Date().toISOString() } });
+    const r = await call(b.ctx, sync.heartbeat, { key: KEY, runner: { release: `cloud-${COMMIT.slice(0, 12)}`, runnerId: RUNNER, name: 'Cloud', version: 'v', draining: false, threadCount: 3, startedAt: new Date(Date.now()).toISOString() } });
     await run();
     return r as Thing;
   };
@@ -604,6 +604,68 @@ test('a message that comes as it moves waits, takes nothing on the way, and goes
   await call(s.ctx, cloudRunner.dispatch, mine[0]!.args);
   assert.deepEqual(s.jobs.filter((j) => j.fn.endsWith('wake')).map((j) => j.args.machineId), [s.row().hostState.machineId], 'not the machine it was asked of');
   assert.equal((await call(s.ctx, sync.pendingCommands, { key: KEY, runnerId: RUNNER })).length, 1);
+});
+
+test('a hibernation that runs out during a move or a delete starts no machine, and the one it ends up with ends it', async (t) => {
+  // Cloud asleep and about to go to iad, with a thread back in five minutes. `due`: that look, `ms` from now, and the starts it asked Fly for.
+  const world = async (refused?: string) => {
+    const s = await setup(t);
+    const until = new Date(Date.now() + 5 * MIN).toISOString();
+    await s.ctx.db.insert('threads', { ...THREAD_BASICS, threadId: 't1', runnerId: RUNNER, title: 't', needsYou: false, view: 'hibernating', snoozedUntil: until });
+    const due = async (ms: number, before: () => Promise<unknown> = async () => {}) => {
+      s.fly.seen.length = s.jobs.length = 0;
+      await later(ms, async () => {
+        await call(s.ctx, cloudRunner.due, { threadId: 't1', until, attempt: 0 });
+        await before();
+        for (const j of s.jobs.filter((x) => x.fn.endsWith('.startDue'))) await call(s.actions, cloudRunner.startDue, j.args);
+      });
+      return { starts: s.fly.seen.filter((l) => l === 'POST machines start').length, again: s.jobs.some((j) => j.fn.endsWith('.due')) };
+    };
+    if (refused) s.fly.answer = (line) => (line === refused ? 422 : undefined);
+    await s.move('iad');
+    await s.sleep();
+    return { s, due };
+  };
+  const { s, due } = await world();
+  assert.equal(s.state(), 'moving');
+  assert.deepEqual(await due(6 * MIN), { starts: 0, again: true }, 'looked at again later');
+  await later(8 * MIN, () => s.beat(s.other()!));
+  assert.equal(s.state(), 'ready');
+  assert.deepEqual(await due(9 * MIN), { starts: 0, again: false }, 'the new machine started after its time');
+
+  const back = await world('POST machines');
+  assert.equal(back.s.state(), 'movingBack');
+  assert.deepEqual(await back.due(6 * MIN), { starts: 0, again: true });
+  back.s.fly.answer = () => undefined;
+  await back.s.pass(12 * MIN);
+  back.s.beHome();
+  assert.deepEqual(await back.due(13 * MIN), { starts: 1, again: true }, 'back where it was, asleep');
+  assert.deepEqual(back.s.fly.on().map((m) => m.region), ['sin']);
+
+  // Begun between the look and the start.
+  for (const begin of ['move', 'delete'] as const) {
+    const late = await setup(t);
+    const until = new Date(Date.now() + 5 * MIN).toISOString();
+    await late.sleep();
+    await late.ctx.db.insert('threads', { ...THREAD_BASICS, threadId: 't1', runnerId: RUNNER, title: 't', needsYou: false, view: 'hibernating', snoozedUntil: until });
+    await later(6 * MIN, async () => {
+      late.jobs.length = 0;
+      await call(late.ctx, cloudRunner.due, { threadId: 't1', until, attempt: 0 });
+      const [start] = late.jobs.filter((j) => j.fn.endsWith('.startDue'));
+      assert.ok(start && late.row().dueStarts.length === 1);
+      late.jobs.length = 0;
+      if (begin === 'move') await call(late.ctx, cloudHost.moveCloud, { key: OWNER, runnerId: RUNNER, to: 'iad' });
+      else await call(late.ctx, cloudHost.removeCloud, { key: OWNER, runnerId: RUNNER });
+      await late.ctx.db.patch((await late.ctx.db.query('runners').first())!._id, { lastSeenAt: 0 });
+      if (begin === 'move') await call(late.ctx, cloudHost.considerUpdate, {});
+      assert.equal(late.state(), begin === 'move' ? 'moving' : 'removing');
+      late.fly.seen.length = 0;
+      await call(late.actions, cloudRunner.startDue, start.args);
+      assert.deepEqual([late.fly.seen, late.row().dueStarts], [[], []], begin);
+      await late.run();
+      assert.equal(late.fly.on().filter((m) => m.region === 'sin').length, 0);
+    });
+  }
 });
 
 test('deleted part way through a move, both sets go', async (t) => {

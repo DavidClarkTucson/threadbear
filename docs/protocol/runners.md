@@ -38,8 +38,8 @@ machine is deleted before the new one is made, so no other can send one (API 200
 
 Only the enrolled runner's heartbeat can return
 `cloudIdle: { machineId: string, seconds: number, changing?: true }`. Older runners ignore
-that field. `changing` (API 199) is set while the machine is to move to another
-release, or what it had taken as it last stopped is still being put back in its queue. A
+that field. `changing` (API 199) is set while the machine is changing
+release or being moved, or what it had taken as it last stopped is still being put back in its queue. A
 short `sync:pendingCommands` then doesn't mean nothing else is waiting. A matching Fly machine can exit once the entire runner has been
 idle for the interval. It must finish active turns, hooks, commands and
 background tasks, flush changes and check for pending work. Stop accepting

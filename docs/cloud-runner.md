@@ -440,8 +440,9 @@ have awake, with its note, unread mark and notification. The backend never ends 
   the row says otherwise by then. Threads due together share a start, and an archived
   thread doesn't start Cloud.
 - A start Fly turns down is tried again as a message's is, then every hour for a day. After
-  that the thread comes back when Cloud next starts. While Cloud changes release, it looks
-  again each minute.
+  that the thread comes back when Cloud next starts. While Cloud changes release or
+  [moves](#moving-it), it looks again each minute and starts nothing: the machine Cloud
+  comes up on ends the hibernation, or is started for it. A Cloud being deleted isn't started.
 - One time gets three starts at most, however many threads are due then: a start Fly took
   counts even if Cloud was never heard from after it, and the next waits 90 seconds or more.
 - If Cloud starts and is heard from, but dies before it has ended the hibernation, it isn't
