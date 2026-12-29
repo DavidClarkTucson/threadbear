@@ -412,7 +412,7 @@ export class PluginAppPanels {
           if (kind === 'fetch') ran = true;
           const out = own
             ? await (kind === 'fetch' ? siteAnswer(plugin.ui, arg, { keys, signal, still, send: this.deps.send }) : own(kind, arg, signal))
-            : await this.deps.panels.answer(plugin, folder!, kind, arg, { signal, still, maxAge: fresh ? 0 : c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)), wanted });
+            : await this.deps.panels.answer(plugin, folder!, kind, arg, { signal, still, maxAge: fresh ? 0 : c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)), keys });
           if (!still()) throw new Error('it was turned off');
           return out;
         },

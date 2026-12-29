@@ -91,6 +91,12 @@ test('the sites and accounts it asks for are whole, plain, and each in the list'
   assert.equal(Object.keys(read({ signIn: { constructor: tracker } }).signIns).length, 1);
 });
 
+test('two sign-ins with one title are refused, as the list tells them apart by it', () => {
+  const problem = (title: string) => read({ signIn: { tracker, other: { ...tracker, title } } }).problem;
+  assert.match(problem('tracker')!, /Two sign-ins in reach\.signIn are called tracker/);
+  assert.equal(problem('Tracker at work'), undefined);
+});
+
 test('a version that changes where a sign-in goes, or what it asks for, waits for a yes', () => {
   const had = read({ signIn: { tracker, films } }).reach.map((r) => r.key);
   const more = (signIn: unknown) => newReach(read({ signIn }), had).length;
@@ -620,6 +626,50 @@ test('a panel: says what to sign in to, then has its rows, and its script never 
   store.trust(plugin.id, true, store.reload().plugins[0]!.digest);
   assert.equal(store.activeById(plugin.id), undefined);
   assert.equal(fs.existsSync(file), false);
+});
+
+test("a panel's read is one account's, though a command of its was pressed or a newer runner heard of the change", { skip: !canRun && 'needs Node 25' }, async () => {
+  const root = fs.realpathSync(tmpDir('plugin-sign-in-one'));
+  const dir = path.join(root, 'plugin');
+  fs.mkdirSync(path.join(dir, PLUGIN_NAMESPACE), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'p', version: '1.0.0', extensions: { [PLUGIN_NAMESPACE]: { api: 1, title: 'P', ui: `${PLUGIN_NAMESPACE}/ui.json` } } }));
+  fs.writeFileSync(path.join(dir, PLUGIN_NAMESPACE, 'read.js'), "export async function read({ fetch }) { const get = async (o) => (await (await fetch('https://api.tracker.example/', o)).json()).you; const as = { signIn: 'tracker' }; return { items: [{ title: [await get(as), await get({}), await get(as)].join(' ') }] }; }");
+  fs.writeFileSync(path.join(dir, PLUGIN_NAMESPACE, 'ui.json'), JSON.stringify({ reach: { signIn: { tracker } }, contributions: [{ id: 'items', kind: 'panel', title: 'Items', read: { script: `${PLUGIN_NAMESPACE}/read.js` }, needs: ['reach.signIn'] }] }));
+  const store = new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), skillRoots: () => [] });
+  const who = (a: { headers: Record<string, string> }) => a.headers.authorization?.slice('Bearer account-'.length) ?? 'nobody';
+  let during: (() => Promise<void>) | undefined;
+  const { asked, send } = network(async (a) => {
+    const act = during;
+    during = undefined;
+    await act?.();
+    return json({ you: who(a) });
+  });
+  let panels: PluginPanels | undefined;
+  const { plugin } = store.add(dir);
+  store.trust(plugin.id, true, plugin.digest, plugin.reach!.map((r) => r.key));
+  const clock = new FakeClock();
+  const deps = { clock, secrets: path.join(root, 'data', 'secrets'), log: quiet(), on: (id: string) => store.activeById(id), keeps: (id: string) => store.keepsSignIns(id), said: () => {} };
+  const s = new PluginSignIns({ ...deps, changed: (id) => panels!.accountChanged(id) });
+  const newer = new PluginSignIns({ ...deps, changed: () => {} });
+  panels = new PluginPanels({ plugins: store, engine, log: quiet(), signIns: s, send, changed: () => {} });
+  const as = async (who: PluginSignIns, key: string) => {
+    who.signOut(plugin.id, 'tracker');
+    clock.advance(1);
+    await who.signIn(plugin.id, 'tracker', s.of(store.activeById(plugin.id)!)[0]!.key, `account-${key}`);
+  };
+  const render = () => panels.render({ id: 't1', cwd: root, title: 'x', projects: [], live: false, full: () => false } as never, `plugin.${plugin.id}.items`);
+  const went = () => asked.splice(0).map(who);
+  await as(s, 'one');
+  during = async () => {
+    panels!.pressed(`plugin:${plugin.id}`, root);
+    await as(s, 'two');
+  };
+  assert.equal((await render())!.items![0]!.title, 'two nobody two');
+  assert.deepEqual(went(), ['one', 'two', 'nobody', 'two'], 'the read that began as one ends there');
+  panels.accountChanged(plugin.id);
+  during = () => as(newer, 'three');
+  assert.match((await render())!.note!, /signed in to Tracker again/);
+  assert.deepEqual(went(), ['two', 'nobody']);
 });
 
 test('a section in the thread list: reads again as you sign in or out, and forgets what it had', { skip: !canRun && 'needs Node 25' }, async () => {

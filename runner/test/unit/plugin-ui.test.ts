@@ -1465,6 +1465,8 @@ test("a repo whose worktree setup or check may have been in an old patch is told
   // Said once, in the first thread to start there.
   const h = makeHarness(tmpDir('ui-lost-home'));
   const notes = (cwd: string) => h.events(h.runner.create({ text: 'hi', accountId: 'claude-3', cwd }).thread.id).filter((e) => e.type === 'system.note' && /old patches/.test((e as { text: string }).text)).length;
+  // Not in one only made ready as New Thread opens, which nobody reads.
+  h.runner.warm({ cwd: web, accountId: 'claude-3' });
   assert.deepEqual([notes(web), notes(top)], [1, 0]);
 });
 
@@ -3176,7 +3178,7 @@ test("a panel in no thread is asked for by name, and one in no project by what i
   const its = (u: ReturnType<typeof load>) => u.reach.filter((r) => r.kind.startsWith('app')).map((r) => [r.key, r.text, r.code]);
   assert.deepEqual(its(load(appPanel())), [[named(), 'Show “YouTube comments” on the right of every thread, and with none open', undefined]]);
   assert.deepEqual(its(load(alone({ read: read(true) }))).at(-1), [run(true, 5), 'Run by itself every 5 minutes while Threadbear is open, in no project,', 'gh status']);
-  assert.deepEqual(its(load(alone({ read: read(false) }))).at(-1), [run(false, 5), 'Run at most every 5 minutes, while “YouTube comments” is open, in no project,', 'gh status']);
+  assert.deepEqual(its(load(alone({ read: read(false) }))).at(-1), [run(false, 5), "Run when you open “YouTube comments”, and at most every 5 minutes while it's open, in no project,", 'gh status']);
   // The same words said yes to for a thread's panel or a section aren't a yes to these, nor these to those.
   const keys = (u: ReturnType<typeof load>, allowed: string[]) => newReach(u, allowed).map((r) => r.key);
   const others = [...load(panel(), section({ id: 'tube', run: { waiting: ['gh', 'status'] } })).reach.map((r) => r.key)];
@@ -3208,31 +3210,42 @@ test('what something in no project asks a site is said of it: by itself, how oft
   const read = (cacheMs: number, live?: boolean) => ({ script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs, ...(live === undefined ? {} : { live }) });
   const talks = (u: PluginUi) => u.reach.filter((r) => /fetch$/i.test(r.kind)).map((r) => [r.key, r.text, r.code]);
   const quietly = { run: undefined };
-  const sectionFetch = (min: number, ...as: string[]) => `sectionFetch:${JSON.stringify(['reviews', min * 60_000, site, ...as])}`;
-  const appFetch = (live: boolean, min: number, ...as: string[]) => `appFetch:${JSON.stringify(['tube', live, min * 60_000, site, ...as])}`;
+  const sectionFetch = (min: number, prints: boolean, ...as: string[]) => `sectionFetch:${JSON.stringify(['reviews', min * 60_000, prints, site, ...as])}`;
+  const appFetch = (live: boolean, min: number, prints: boolean, ...as: string[]) => `appFetch:${JSON.stringify(['tube', live, min * 60_000, prints, site, ...as])}`;
   // Alone it says all there is, so the line for a project's isn't there to be taken for it.
-  assert.deepEqual(talks(load({ signIn: { tracker } }, section(quietly))), [[sectionFetch(5, 'Tracker'), 'Talk to this site by itself every 5 minutes while Threadbear is open, signed in to your “Tracker” account, and send it whatever “Review requests” reads:', site]]);
-  assert.deepEqual(talks(load({ fetch: [site] }, section())), [[sectionFetch(5), 'Talk to this site by itself every 5 minutes while Threadbear is open, and send it whatever “Review requests” reads, what its commands print too:', site]]);
-  assert.deepEqual(talks(load({ fetch: [site] }, alone({ read: read(300_000, true) }))), [[appFetch(true, 5), 'Talk to this site by itself every 5 minutes while Threadbear is open, and send it whatever “YouTube comments” reads, what its commands print too:', site]]);
-  assert.deepEqual(talks(load({ fetch: [site] }, alone({ ...quietly, read: read(300_000, false) }))), [[appFetch(false, 5), 'Talk to this site at most every 5 minutes, while “YouTube comments” is open, and send it whatever “YouTube comments” reads:', site]]);
+  assert.deepEqual(talks(load({ signIn: { tracker } }, section(quietly))), [[sectionFetch(5, false, 'Tracker'), 'Talk to this site by itself every 5 minutes while Threadbear is open, signed in to your “Tracker” account, and send it whatever “Review requests” reads:', site]]);
+  assert.deepEqual(talks(load({ fetch: [site] }, section())), [[sectionFetch(5, true), 'Talk to this site by itself every 5 minutes while Threadbear is open, and send it whatever “Review requests” reads, what its commands print too:', site]]);
+  assert.deepEqual(talks(load({ fetch: [site] }, alone({ read: read(300_000, true) }))), [[appFetch(true, 5, true), 'Talk to this site by itself every 5 minutes while Threadbear is open, and send it whatever “YouTube comments” reads, what its commands print too:', site]]);
+  assert.deepEqual(talks(load({ fetch: [site] }, alone({ ...quietly, read: read(300_000, false) }))), [[appFetch(false, 5, false), "Talk to this site when you open “YouTube comments”, and at most every 5 minutes while it's open, and send it whatever “YouTube comments” reads:", site]]);
   const everywhere = `fetch:"${site}"`;
-  assert.deepEqual(talks(load({ fetch: [site], run: { a: ['gh', 'status'] } }, panel())), [[everywhere, 'Talk to this site by itself, and send it whatever the plugin reads, what its commands print too:', site]]);
-  assert.deepEqual(talks(load({ fetch: [site] }, panel(), section(quietly), appPanel())).map(([k]) => k), [everywhere, sectionFetch(5)], 'a panel in a project goes by the line for all of those');
+  const printed = `fetch:${JSON.stringify([site, true])}`;
+  assert.deepEqual(talks(load({ fetch: [site], run: { a: ['gh', 'status'] } }, panel())), [[printed, 'Talk to this site by itself, and send it whatever the plugin reads, what its commands print too:', site]]);
+  assert.deepEqual(talks(load({ fetch: [site] }, panel(), section(quietly), appPanel())).map(([k]) => k), [everywhere, sectionFetch(5, false), appFetch(true, 1, false)]);
+  // One in a project says it too, though nothing of a section's or in no project does: it's read by itself as well, with no Start if it only asks a site.
+  assert.deepEqual(talks(load({ fetch: [site] }, appPanel({ read: read(5_000, true) }))), [[`appFetch:${JSON.stringify(['tube', true, 20_000, false, site])}`, 'Talk to this site by itself every 20 seconds while Threadbear is open, and send it whatever “YouTube comments” reads:', site]]);
+  assert.deepEqual(talks(load({ fetch: [site], run: { a: ['gh', 'status'] } }, appPanel({ read: read(300_000, true) }))).map(([k]) => k), [appFetch(true, 5, true)]);
   assert.deepEqual(talks(load({ fetch: [site] }, { id: 'b', kind: 'button', title: 'B', prompt: 'x' })).map(([k]) => k), [everywhere]);
 
   // A yes to a site for a panel you open is none to a section asking it all day, nor the other way round.
   const keys = (u: PluginUi, allowed: PluginUi | string[]) => newReach(u, Array.isArray(allowed) ? allowed : allowed.reach.map((r) => r.key)).map((r) => r.key);
-  assert.deepEqual(keys(load({ fetch: [site] }, panel(), section(quietly)), load({ fetch: [site] }, panel())), [adds(), sectionFetch(5)]);
+  assert.deepEqual(keys(load({ fetch: [site] }, panel(), section(quietly)), load({ fetch: [site] }, panel())), [adds(), sectionFetch(5, false)]);
   assert.deepEqual(keys(load({ fetch: [site] }, panel(), section(quietly)), load({ fetch: [site] }, section(quietly))), [everywhere]);
+  // Nor is one to a panel in no project a yes to it by itself, or more often, once it's for a project.
+  const tube = (over: object) => load({ fetch: [site] }, panel(), over);
+  assert.deepEqual(keys(tube(appPanel({ where: { files: ['*'] }, read: read(5_000, true) })), tube(alone({ ...quietly, read: read(3_600_000, false) }))), [`appFetch:${JSON.stringify(['tube', true, 20_000, false, site])}`]);
+  // One that comes to have a command has what it prints to send, which the list says beside the site. One that had it needs no yes to send less.
+  const runs = { fetch: [site], run: { a: ['gh', 'status'] } };
+  assert.deepEqual([keys(load(runs, panel()), load({ fetch: [site] }, panel())), keys(load({ fetch: [site] }, panel()), load(runs, panel()))], [['run:["gh","status"]', printed], []]);
+  assert.deepEqual([keys(load({ fetch: [site] }, section()), load({ fetch: [site] }, section(quietly))), keys(load({ fetch: [site] }, section(quietly)), load({ fetch: [site] }, section()))], [[everyMinutes(5), sectionFetch(5, true)], []]);
   // Less often, only while it's open, or no longer as you, is within what it had.
   const every = (min: number, reach: Record<string, unknown> = { fetch: [site] }) => load(reach, section({ ...quietly, read: read(min * 60_000) }));
-  assert.deepEqual([keys(every(60), every(5)), keys(every(5), every(60))], [[], [sectionFetch(5)]]);
+  assert.deepEqual([keys(every(60), every(5)), keys(every(5), every(60))], [[], [sectionFetch(5, false)]]);
   assert.deepEqual(keys(every(60), every(5, { fetch: [site], signIn: { tracker } })), []);
-  assert.deepEqual(keys(every(5, { signIn: { tracker } }), every(5)).filter((k) => !k.startsWith('signIn')), [sectionFetch(5, 'Tracker')]);
+  assert.deepEqual(keys(every(5, { signIn: { tracker } }), every(5)).filter((k) => !k.startsWith('signIn')), [sectionFetch(5, false, 'Tracker')]);
   const shows = (live: boolean, min: number) => load({ fetch: [site] }, alone({ ...quietly, read: read(min * 60_000, live) }));
-  assert.deepEqual([keys(shows(false, 5), shows(true, 5)), keys(shows(true, 5), shows(false, 5)), keys(shows(false, 4), shows(false, 5))], [[], [appFetch(true, 5)], [appFetch(false, 4)]]);
+  assert.deepEqual([keys(shows(false, 5), shows(true, 5)), keys(shows(true, 5), shows(false, 5)), keys(shows(false, 4), shows(false, 5))], [[], [appFetch(true, 5, false)], [appFetch(false, 4, false)]]);
   // Nor is one for a command ever one for a site, whatever the words.
-  assert.deepEqual(keys(every(5), [adds(), everyMinutes(5, [site])]), [sectionFetch(5)]);
+  assert.deepEqual(keys(every(5), [adds(), everyMinutes(5, [site])]), [sectionFetch(5, false)]);
 });
 
 test("what a panel in no thread can't have turns it off, and says so", () => {

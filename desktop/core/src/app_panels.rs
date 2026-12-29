@@ -248,12 +248,13 @@ impl AppPanels {
                 continue;
             };
             let same_place = had.folder == new.folder;
+            let same_account = had.account == new.account;
             // Its port isn't known again yet (the runner's restarted): the
             // page that's up stays up till it is.
-            if new.url.is_none() && new.page && same_place && new.start.is_none() {
+            let same = same_place && same_account;
+            if new.url.is_none() && new.page && same && new.start.is_none() {
                 new.url.clone_from(&had.url);
             }
-            let same_account = had.account == new.account;
             if !same_place {
                 self.kept.remove(&new.key);
             } else if had.digest != new.digest
@@ -757,6 +758,13 @@ mod tests {
         assert_eq!(s.line(KEY, 0), None);
         s.set_on(list(page(json!({ "url": null }))));
         assert_eq!(s.shows(KEY), Shows::Page("http://localhost:6427/"));
+        // So it is once you've signed in as somebody else.
+        let mut other = with(page(json!({})));
+        other.set_on(list(page(json!({ "url": null, "account": 1 }))));
+        assert_eq!(
+            other.shows(KEY),
+            Shows::Reading("Looking for its page\u{2026}")
+        );
         // In another project it's another page.
         s.set_on(list(page(json!({ "url": null, "folder": "/dev/other" }))));
         assert_eq!(s.shows(KEY), Shows::Reading("Looking for its page\u{2026}"));

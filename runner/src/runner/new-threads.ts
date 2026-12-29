@@ -375,7 +375,7 @@ export const newThreadsPart = {
       throw e;
     }
     const spare = this.claimSpare(warm?.id);
-    const { rec, account, poolId, notes, loginNote } = draft;
+    const { rec, account, poolId, notes, loginNote, lost } = draft;
     try {
       this.store.create(rec);
     } catch (e) {
@@ -384,6 +384,7 @@ export const newThreadsPart = {
     }
     const st: ThreadState = { rec, rt: newRuntime(this.clock.now()) };
     this.threads.set(rec.id, st);
+    if (lost) lostSaid.add(lost);
     // What Mike picked last is what the next thread starts on, so a
     // schedule's own login or pool (a 9:00 standup's) doesn't move it.
     if (params.keepPick || params.origin === 'schedule') {
@@ -420,7 +421,7 @@ export const newThreadsPart = {
     detached?: boolean;
     id?: string;
     fromMac?: FromMac;
-  }, ids?: { id: string; sessionId: string }, probed?: ReadonlySet<string>): { rec: ThreadRecord; account: Account; poolId?: string; notes: string[]; loginNote?: string } {
+  }, ids?: { id: string; sessionId: string }, probed?: ReadonlySet<string>): { rec: ThreadRecord; account: Account; poolId?: string; notes: string[]; loginNote?: string; lost?: string } {
     if (params.id !== undefined && (!params.fromMac || this.threads.has(params.id))) throw new RpcError(ErrorCode.badParams, 'Only the main Mac names the id of a new thread.');
     // New threads belong on the new release.
     if (this.draining) throw new RpcError(ErrorCode.busy, 'This runner is handing over to a new one; start the thread there.');
@@ -529,13 +530,12 @@ export const newThreadsPart = {
     // Whether the first turn should look for a worktree.json. Reading and
     // checking it is async, so it happens there; a folder with none (most of
     // them) starts its CLI straight away as before.
+    let lost: string | undefined;
     if (params.worktree !== false && this.mayWantWorktree(cwd)) rec.worktreePending = true;
-    else if (params.worktree !== false) {
-      const lost = lostSetup(cwd);
-      // Once for each, while the runner's up: Plugins has them on its list too.
-      if (lost && !lostSaid.has(lost)) checked.notes.push(lost);
-      if (lost) lostSaid.add(lost);
-    }
+    else if (params.worktree !== false) lost = lostSetup(cwd);
+    // Once for each, while the runner's up: Plugins has them on its list too.
+    // It's been said once a thread has it (makeThread), not by one only made ready.
+    if (lost && !lostSaid.has(lost)) checked.notes.push(lost);
     if (params.origin === 'schedule' && params.scheduleId) rec.schedule = { id: params.scheduleId, title: params.title?.trim() || rec.title };
     const { scheduledBy, editedBy } = params.startedBy?.kind === 'schedule' ? params.startedBy : {};
     const startedBy = params.origin === 'schedule' && params.scheduleId ? { kind: 'schedule' as const, label: 'Schedule', ...(scheduledBy ? { scheduledBy } : {}), ...(editedBy?.length ? { editedBy } : {}) } : params.startedBy;
@@ -547,7 +547,7 @@ export const newThreadsPart = {
       // Only means something for a thread another thread started.
       if (params.detached && startedBy.kind === 'thread' && startedBy.threadId) rec.detached = true;
     }
-    return { rec, account, ...(poolId ? { poolId } : {}), notes: checked.notes, loginNote };
+    return { rec, account, ...(poolId ? { poolId } : {}), notes: checked.notes, loginNote, ...(lost ? { lost } : {}) };
   },
 
   // An account whose CLI this runner can't drive (a Codex login found

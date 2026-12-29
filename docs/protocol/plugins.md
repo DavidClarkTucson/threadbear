@@ -203,11 +203,12 @@ yours, not a thread's or a project's, and that's what sets it apart.
   plugin works. Yours go in `~/.threadbear/plugins`, or a repo of their own.
 - **It's asked for apart.** `reach` has `section` for each (by its id and title), `sectionRun` for
   each of its commands, by the section's id, how often and the words, and `sectionFetch` for each site
-  it can ask, by the section's id, how often, the host and which of your accounts it's asked as. The line
+  it can ask, by the section's id, how often, whether its commands print anything to send, the host and
+  which of your accounts it's asked as. The line
   says all of that beside the section's name, and what it's sent. So allowing a command or a site for a panel
   never covers it for a section, nor the other way round, and a changed command, another site, one asked
-  more often or as you where it wasn't, another title or a new section waits for you. Less often, or no longer
-  as you, doesn't.
+  more often or as you where it wasn't, another title or a new section waits for you. Less often, no longer
+  as you, or with nothing printed to send any more, doesn't.
 - **It stops when its plugin does.** Turning the plugin off, removing it or a new version going in
   ends a read there and then, with the command it's running and all that started. Asked for again
   while that read is still ending, as when the plugin is turned straight back on, it's read anew
@@ -268,10 +269,11 @@ stays as it is as you go from one to another. `"scope": "thread"` is what a pane
   read, `fetch()`, no `git()` and a `cacheMs` in whole minutes ("A section in the thread list"). It never
   has `reach.run`'s, and a row's `path` is dropped.
 - **A repo's own plugin can't add one**, as it can't a section: it's on in its repo alone (`only`).
-- **It's asked for by name.** `reach` has `appPanel` for each (by its id and title), and one in no
-  project `appRun` for each of its commands, by the panel's id, whether it's `live`, how often and
-  the words, and `appFetch` for each site, by the same and the host and which of your accounts it's
-  asked as. So a yes to a command or a site for a section or a thread's panel never covers it here, and one
+- **It's asked for by name.** `reach` has `appPanel` for each (by its id and title), and `appFetch` for
+  each site any of them can ask, for a project or not, as `sectionFetch` is but for whether the panel is
+  `live` too: one that only asks a site has no Start to wait for. One in no
+  project has `appRun` for each of its commands, by the panel's id, whether it's `live`, how often and
+  the words. So a yes to a command or a site for a section or a thread's panel never covers it here, and one
   run or asked more often, or by itself where it only was while the panel was open, waits for you.
 
 **When it runs anything.** One in no project is on when its plugin is. For one in a project, where
@@ -567,7 +569,8 @@ id, title and words), `turn` (each `afterTurn`, by its id,
 title, `edited`, `tell` and words, as the agent is told its title), `section`, `sectionRun` and
 `sectionFetch` ("A section in the thread list"), `appPanel`, `appRun` and `appFetch` ("A panel in no
 thread"), `git`, `thread` (each
-field), `links` (each host), `fetch` (each host, for what's in a thread or a project), `signIn` (each, by its name, title, hosts, header or
+field), `links` (each host), `fetch` (each host, for a thread's panels and
+buttons, and whether there's a command whose output it can be sent), `signIn` (each, by its name, title, hosts, header or
 addresses, and scopes), `page` (a web panel's page), and for a button, each with
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
 command). A version whose

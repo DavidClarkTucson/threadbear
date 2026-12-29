@@ -281,19 +281,18 @@ fn site(address: &str) -> Option<String> {
 }
 
 /// The plugins with one you've signed in to or out of since `before`, each
-/// once: what they've read is somebody else's now, or was for want of it. A
-/// plugin that's only now on the list (the app's just connected) has nothing
-/// to ask again.
+/// once: what they've read is somebody else's now, or was for want of it. One
+/// that's gone while you were in is too, as you may be another by the time it's
+/// back. A plugin that's only now on the list (the app's just connected) has
+/// nothing to ask again.
 pub fn accounts_changed(before: &[SignIn], now: &[SignIn]) -> Vec<String> {
-    let mut plugins: Vec<String> = now
+    let mut plugins: Vec<String> = before
         .iter()
-        .filter(|s| {
-            before
-                .iter()
-                .find(|b| b.id() == s.id())
-                .is_some_and(|b| b.is_in() != s.is_in() || (s.is_in() && b.since != s.since))
+        .filter(|b| match now.iter().find(|s| b.id() == s.id()) {
+            Some(s) => b.is_in() != s.is_in() || (s.is_in() && b.since != s.since),
+            None => b.is_in(),
         })
-        .map(|s| s.plugin.clone())
+        .map(|b| b.plugin.clone())
         .collect();
     plugins.dedup();
     plugins
@@ -480,6 +479,9 @@ mod tests {
         assert_eq!(accounts_changed(&out, &going), none);
         // The app's just connected, with everything still to ask for.
         assert_eq!(accounts_changed(&[], &now), none);
+        // Turned off or taken away: what it showed as you goes with it.
+        assert_eq!(accounts_changed(&now, &[]), ["issues", "films"]);
+        assert_eq!(accounts_changed(&out, &[]), none);
         // Another key over one that was working.
         let since = |at: i64| {
             one(&with(

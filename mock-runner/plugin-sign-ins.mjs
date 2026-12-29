@@ -37,7 +37,7 @@ export function signInFiles(reach, appPanels) {
   };
   if (appPanels) {
     files.issues.adds.push({ id: 'board', kind: 'panel', title: 'All issues', icon: 'checklist', detail: 'reads by itself, at most every 5 minutes, beside every thread' });
-    files.issues.reach.push(reach('appFetch', 'Talk to this site at most every 5 minutes, while “All issues” is open, signed in to your “Tracker” account, and send it whatever “All issues” reads:', 'api.tracker.example'));
+    files.issues.reach.push(reach('appFetch', "Talk to this site when you open “All issues”, and at most every 5 minutes while it's open, signed in to your “Tracker” account, and send it whatever “All issues” reads:", 'api.tracker.example'));
     files.issues.reach.push(reach('appPanel', 'Show “All issues” on the right of every thread, and with none open'));
   }
   return files;

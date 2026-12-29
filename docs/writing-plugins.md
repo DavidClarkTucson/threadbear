@@ -147,7 +147,7 @@ export async function read({ fetch }) {
 - A command that has its own sign-in (`gh`, `npx convex`) needs none of this: use `reach.run`. A
   web page panel has its own cookies, so people sign in on the page.
 - What the user says yes to names each site, and says the plugin talks to it by itself. For a section,
-  or a panel in no project, it says how often, for which one, and as which account. So asking more often, or a new site, waits for them.
+  or a panel in no thread, it says how often, for which one, and as which account. So asking more often, or a new site, waits for them.
 - One read is one account's: if they sign out part way, the read ends there.
 - List `reach.fetch` or `reach.signIn` in `needs`. A Threadbear from before 29 Dec 2026 turns the whole
   plugin off, and says it needs a newer one.

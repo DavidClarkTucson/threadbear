@@ -10,7 +10,7 @@ import { realpath, repoTop } from './module-scan.ts';
 import { badgeCount, isInside, panelItem, projectRoots, summaryText, type CommandOutcome, type PanelRender } from './patches.ts';
 import { isLocalPath } from './platform.ts';
 import { PluginReadError, type EngineAsk, type PluginEngine } from './plugin-engine.ts';
-import { siteAnswer, type SiteSend } from './plugin-fetch.ts';
+import { siteAnswer, type SiteKeys, type SiteSend } from './plugin-fetch.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import type { PluginServers, RunningServer, ServerOf } from './plugin-servers.ts';
 import { mainProject, projectHas, repoCheckouts, whereFinder } from './plugin-projects.ts';
@@ -64,7 +64,7 @@ export type PluginCheck = { id: string; title: string; patch: string; plugin: st
 // own, or one of its projects'. `waits` for Start there, or `never` can.
 type Given = { plugin: ActivePluginUi; c: PluginContribution; cwd: string; waits: boolean; never: boolean };
 // A read that's going, and whether anyone opened the panel meanwhile.
-type Reading = { answer: Promise<Answer>; opened: boolean; stop: AbortController };
+type Reading = { answer: Promise<Answer>; opened: boolean };
 type Output = { at: number; out: string };
 // A command that's going, stopped once nobody waits for it.
 type Running = { output: Promise<Output>; stop: AbortController; waiting: number; current: boolean };
@@ -121,6 +121,8 @@ export class PluginPanels {
   private readonly deps: PluginPanelsDeps;
   private answers = new Map<string, Answer>();
   private reading = new Map<string, Reading>();
+  // Every read that's going, by whose, one a press has since overtaken too.
+  private stops = new Map<AbortController, string>();
   private outputs = new Map<string, Output>();
   private running = new Map<string, Running>();
   private liveNow = 0;
@@ -544,15 +546,15 @@ export class PluginPanels {
   accountChanged(id: string): void {
     const cwds = new Set<string>();
     for (const kept of [this.answers, this.reading]) {
-      for (const [k, v] of kept) {
+      for (const k of kept.keys()) {
         const [of, cwd, , panel] = JSON.parse(k) as [string, string, string, string];
         if (of !== id) continue;
         cwds.add(cwd);
         kept.delete(k);
-        if ('stop' in v) v.stop.abort();
         this.deps.plugins.noteRead(id, undefined, panel);
       }
     }
+    for (const [stop, of] of this.stops) if (of === id) stop.abort();
     for (const cwd of cwds) this.deps.changed(cwd);
   }
 
@@ -584,7 +586,8 @@ export class PluginPanels {
       return going.answer;
     }
     const stop = new AbortController();
-    const reading = { opened: !itself, stop } as Reading;
+    this.stops.set(stop, p.id);
+    const reading = { opened: !itself } as Reading;
     const still = () => !stop.signal.aborted && this.deps.plugins.stillOn(p.id, p.digest, t.cwd) && !this.waits(p, c, t.cwd) && (reading.opened || itself!());
     reading.answer = this.readNow(p, c, t, still, stop.signal).then((a) => {
       if (this.reading.get(key) !== reading) return { ...a, at: OVERTAKEN };
@@ -599,7 +602,7 @@ export class PluginPanels {
       }
       this.deps.plugins.noteRead(p.id, a.error === undefined ? undefined : c.kind === 'button' ? `“${c.title}” isn't there, as what it goes by couldn't be read.` : `“${c.title}” couldn't be read. Open it to see why.`, c.id);
       return a;
-    });
+    }).finally(() => this.stops.delete(stop));
     this.reading.set(key, reading);
     return reading.answer;
   }
@@ -607,6 +610,8 @@ export class PluginPanels {
   private async readNow(p: ActivePluginUi, c: PluginContribution, t: InThread, still: () => boolean, stop: AbortSignal): Promise<Answer> {
     let oldest = Infinity;
     const wanted = new Set<string>();
+    // Once for the whole read, which is one account's all through.
+    const keys = this.deps.signIns?.keys(p, wanted);
     const signIn = () => (wanted.size ? { signIn: [...wanted] } : {});
     try {
       const script = p.scripts.get(c.read!.script);
@@ -621,7 +626,7 @@ export class PluginPanels {
         still,
         stop,
         host: async (kind, arg, signal) => {
-          const got = await this.answer(p, t.cwd, kind, arg, { signal, still, maxAge: c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)), wanted });
+          const got = await this.answer(p, t.cwd, kind, arg, { signal, still, maxAge: c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)), keys });
           // Turned off while that ran: what it found isn't the script's to have.
           if (!still()) throw new Error('it was turned off');
           return got;
@@ -644,14 +649,14 @@ export class PluginPanels {
    * allowed, here and now, never taken from what it says. A panel that's in no
    * thread asks here too (plugin-app-panels.ts), so what a command printed is shared.
    */
-  async answer(p: ActivePluginUi, cwd: string, kind: EngineAsk, arg: string, o: { signal: AbortSignal; still: () => boolean; maxAge: number; used: (at: number) => void; wanted: Set<string> }): Promise<unknown> {
+  async answer(p: ActivePluginUi, cwd: string, kind: EngineAsk, arg: string, o: { signal: AbortSignal; still: () => boolean; maxAge: number; used: (at: number) => void; keys?: SiteKeys }): Promise<unknown> {
     const { signal } = o;
     if (!o.still()) throw new Error('it was turned off');
     if (kind === 'git') {
       if (!p.ui.git) throw new Error("reading git isn't in its reach");
       return gitAnswer(arg, { cwd, signal });
     }
-    if (kind === 'fetch') return siteAnswer(p.ui, arg, { keys: this.deps.signIns?.keys(p, o.wanted), signal, still: o.still, send: this.deps.send });
+    if (kind === 'fetch') return siteAnswer(p.ui, arg, { keys: o.keys, signal, still: o.still, send: this.deps.send });
     const words = Object.hasOwn(p.ui.run, arg) ? p.ui.run[arg] : undefined;
     if (!words) throw new Error(`"${shownLine(arg, 40) ?? ''}" isn't a command in its reach`);
     const own = this.ownFile(p, words, cwd);

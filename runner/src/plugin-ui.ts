@@ -385,6 +385,7 @@ function readSignIns(v: unknown): Record<string, SignInAsk> {
   const out = Object.create(null) as Record<string, SignInAsk>;
   if (v === undefined) return out;
   if (!isObject(v)) throw new BadPluginUi('reach.signIn gives each sign-in a name');
+  const titles = new Set<string>();
   const entries = Object.entries(v);
   if (entries.length > MAX_SIGN_INS) throw new BadPluginUi(`reach.signIn has over ${MAX_SIGN_INS} sign-ins`);
   for (const [name, s] of entries) {
@@ -394,6 +395,9 @@ function readSignIns(v: unknown): Record<string, SignInAsk> {
     knownKeys(s, ['title', 'hosts', 'key', 'oauth'], what);
     const title = shownLine(s.title, 40);
     if (!title) throw new BadPluginUi(`${what} needs a title`);
+    // It's by its title that the list says which account goes where.
+    if (titles.has(sameLetters(title))) throw new BadPluginUi(`Two sign-ins in reach.signIn are called ${title}`);
+    titles.add(sameLetters(title));
     const hosts = readSites(s.hosts, `${what}'s hosts`, MAX_SIGN_IN_SITES);
     if (!hosts.length) throw new BadPluginUi(`${what} needs the hosts it's for`);
     if ((s.key === undefined) === (s.oauth === undefined)) throw new BadPluginUi(`${what} needs one of key or oauth`);
@@ -621,12 +625,14 @@ function reachOf(ui: PluginUi): PluginReach[] {
   const on = ui.contributions.filter((c) => !c.off);
   // Its sign-ins' too: a site you sign in to hears whatever else it reads, like any other.
   const sites = [...sitesOf(ui)];
-  // One in no project says it of itself, below. Left out here only when nothing
-  // else reads, so a panel in your projects that comes later is asked about.
-  const alone = on.filter((c) => c.read && inNoProject(c));
-  const prints = (runs: boolean) => (runs ? ', what its commands print too' : '');
-  if (!alone.length || on.some((c) => c.read && !inNoProject(c))) {
-    for (const h of sites) add('fetch', h, `Talk to this site by itself, and send it whatever the plugin reads${prints(Object.keys(ui.run).length > 0)}:`, h);
+  // One that's in no thread says it of itself, below. Left out here only when
+  // nothing else reads, so a thread's panel that comes later is asked about.
+  const alone = (c: PluginContribution) => c.kind === 'section' || c.app === true;
+  const runs = Object.keys(ui.run).length > 0;
+  // In the key too: one that comes to have a command has its output to send.
+  const printed = (prints: boolean) => (prints ? ', what its commands print too' : '');
+  if (!on.some((c) => c.read && alone(c)) || on.some((c) => c.read && !alone(c))) {
+    for (const h of sites) add('fetch', runs ? [h, true] : h, `Talk to this site by itself, and send it whatever the plugin reads${printed(runs)}:`, h);
   }
   for (const s of Object.values(ui.signIns)) {
     const asks = s.oauth && [...s.oauth.scopes, ...Object.entries(s.oauth.params ?? {}).map(([k, v]) => `${k}=${v}`)].map((x) => `“${x}”`).join(', ');
@@ -636,23 +642,26 @@ function reachOf(ui: PluginUi): PluginReach[] {
       : `, with a key${s.key?.getOneAt ? ` you make at ${s.key.getOneAt.slice('https://'.length).replace(/\/$/, '')}` : ' of yours'}. The key is sent only to`;
     out.set(s.reach, { key: s.reach, kind: 'signIn', text: `Read and change things in your “${quoted(s.title)}” account${how}`, code: sentTo(s).join(', ') });
   }
-  // What a section, or a panel in no project, does with nothing pressed: how
+  // What a section, or a panel in no thread, asks with nothing pressed: how
   // often, and with which of your accounts, as a yes to a site alone says neither.
   const talks = (c: PluginContribution, kind: 'sectionFetch' | 'appFetch', how: unknown[], when: string) => {
     for (const h of sites) {
       const yours = Object.values(ui.signIns).filter((s) => s.hosts.includes(h)).map((s) => s.title);
       const as = yours.length ? `, signed in to your ${yours.map((t) => `“${quoted(t)}”`).join(' or ')} account` : '';
-      add(kind, [c.id, ...how, h, ...yours], `Talk to this site ${when}${as}, and send it whatever “${quoted(c.title)}” reads${prints(c.commands !== undefined)}:`, h);
+      const prints = inNoProject(c) ? c.commands !== undefined : runs;
+      add(kind, [c.id, ...how, prints, h, ...yours], `Talk to this site ${when}${as}, and send it whatever “${quoted(c.title)}” reads${printed(prints)}:`, h);
     }
   };
   for (const c of on) {
     const name = quoted(c.title);
     if (c.app) {
       add('appPanel', [c.id, c.title], `Show “${name}” on the right of every thread, and with none open`);
-      if (c.read && inNoProject(c)) {
-        const how = [c.read.live, c.read.cacheMs];
-        const when = c.read.live ? `by itself every ${every(c.read.cacheMs)} while Threadbear is open` : `at most every ${every(c.read.cacheMs)}, while “${name}” is open`;
-        // As a section's are, below. Apart from those too: this one can be only while you have it open.
+      if (c.read) {
+        const ms = Math.max(LIVE_MIN_MS, c.read.cacheMs);
+        const how = [c.read.live, ms];
+        const when = c.read.live ? `by itself every ${every(ms)} while Threadbear is open` : `when you open “${name}”, and at most every ${every(ms)} while it's open`;
+        // As a section's are, below. Apart from those too: this one can be only
+        // while you have it open. One in a project has none of its own.
         for (const words of Object.values(c.commands ?? {})) add('appRun', [c.id, ...how, ...words], `Run ${when}, in no project,`, commandLine(words));
         talks(c, 'appFetch', how, when);
       }
@@ -694,29 +703,34 @@ export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[]
   return ui.reach.filter((r) => !has.has(r.key) && !lessOften(r.key, has));
 }
 
-// Whether what something in no project does was allowed as it is, but at least as
+// Whether what something in no thread does was allowed as it is, but at least as
 // often: a yes to every five minutes is one to every hour, and one to it running
 // by itself is one to it running while you have the panel open. For a site, one
-// with an account of yours is one to it without.
+// with an account of yours, or with what a command prints, is one to it without.
 function lessOften(key: string, allowed: Set<string>): boolean {
-  const asks = timed(key);
+  const asks = terms(key);
   return asks !== undefined && [...allowed].some((k) => {
-    const had = timed(k);
-    return had?.of === asks.of && had.ms <= asks.ms && (had.itself || !asks.itself) && asks.as.every((a) => had.as.includes(a));
+    const had = terms(k);
+    return had?.of === asks.of && had.ms <= asks.ms && (had.itself || !asks.itself) && (had.prints || !asks.prints) && asks.as.every((a) => had.as.includes(a));
   });
 }
 
-function timed(key: string): { of: string; ms: number; itself: boolean; as: unknown[] } | undefined {
+type Terms = { of: string; ms: number; itself: boolean; prints: boolean; as: unknown[] };
+function terms(key: string): Terms | undefined {
   const kind = key.slice(0, key.indexOf(':'));
   const app = kind === 'appRun' || kind === 'appFetch';
-  if (!app && kind !== 'sectionRun' && kind !== 'sectionFetch') return undefined;
+  if (!app && kind !== 'sectionRun' && kind !== 'sectionFetch' && kind !== 'fetch') return undefined;
   try {
-    const [id, ...said] = JSON.parse(key.slice(kind.length + 1)) as unknown[];
+    const said = [JSON.parse(key.slice(kind.length + 1)) as unknown].flat();
+    if (kind === 'fetch') return { of: JSON.stringify([kind, said[0]]), ms: 0, itself: true, prints: said[1] === true, as: [] };
+    const id = said.shift();
     const itself = !app || said.shift();
-    const [ms, ...rest] = said;
+    const ms = said.shift();
     // Every word of a command is what it runs. After a site come the accounts it's asked with.
-    const as = kind.endsWith('Fetch') ? rest.splice(1) : [];
-    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= MINUTE ? { of: JSON.stringify([kind, id, ...rest]), ms, itself, as } : undefined;
+    const site = kind.endsWith('Fetch');
+    const prints = site && said.shift() === true;
+    const as = site ? said.splice(1) : [];
+    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= LIVE_MIN_MS ? { of: JSON.stringify([kind, id, ...said]), ms, itself, prints, as } : undefined;
   } catch {
     return undefined;
   }
