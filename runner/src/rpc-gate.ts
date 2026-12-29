@@ -71,6 +71,7 @@ export type CallerGateDeps = {
     has(threadId: string): boolean;
     get(threadId: string): ThreadLike;
     accessOf(threadId: string): PermissionMode;
+    authoritySaved?(threadId: string): Authority;
   };
   // Threads a draining runner still has (rpc.ts's RemoteThreads).
   remote?: { owns(threadId: string): boolean; authorityMode?(threadId: string): PermissionMode; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): (ThreadLike & { id: string })[] };
@@ -104,7 +105,8 @@ export class CallerGate {
   // anything but a read is refused (check).
   private authority(threadId: string): Authority | undefined {
     const { runner, remote } = this.deps;
-    if (runner.has(threadId)) return { mode: runner.get(threadId).permissionMode ?? 'ask' };
+    // (One in its own Sprite has no key, and would be held to its reach.)
+    if (runner.has(threadId)) return { mode: runner.authoritySaved?.(threadId).mode ?? runner.get(threadId).permissionMode ?? 'ask' };
     const t = remote?.owns(threadId) ? remote.summaries([...ALL]).find((x) => x.id === threadId) : undefined;
     return t ? { mode: remote?.authorityMode?.(threadId) ?? 'ask' } : undefined;
   }

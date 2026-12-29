@@ -605,8 +605,8 @@ runner that's this one is the usual create.
   your report in your reply.]`, and the main Mac's runner keeps it in
   `far-reports.json` with its starter (a thread already there keeps its
   first starter) and a ceiling, `by`: the starter's saved mode as it asked
-  (read before the request goes), or the mode the thread was started with
-  if that's more. Taken on
+  (read before the request goes), or Ask if it was in a Sprite of its own.
+  Taken on
   this Mac, never from the backend or the other runner. A reply that
   arrives after Mike raised the starter above `by` isn't passed to its
   agent: the starter gets a `system.note` and goes to Needs you, with no

@@ -388,6 +388,8 @@ export const councilPart = {
     if (!this.councilOn()) return false;
     const rec = this.threads.get(threadId)?.rec;
     if (!rec) return threadId === this.startingSpareId;
+    // Its seats are other CLIs, which can't work in a Sprite.
+    if (this.sprites?.holds(rec.cwd)) return false;
     return !(rec.councilOf || rec.reviewOf || rec.sample || (rec.startedBy?.kind === 'thread' && rec.startedBy.label === COUNCIL_LABEL));
   },
 

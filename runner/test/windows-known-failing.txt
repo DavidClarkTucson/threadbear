@@ -17,7 +17,9 @@
 # acp-grok does), and nightly parity reports' (parity-report, 30 Nov: it
 # tests nightly.sh, which runs /usr/bin/python3 and only runs on a Mac, as
 # parity does), and Cloud's copies of repos' (cloud-folders, 29 Dec: they
-# are only ever made on its own machine, which is Linux).
+# are only ever made on its own machine, which is Linux), and what a thread
+# in a Sprite names (sprite-files and sprite-tools, 29 Dec: only Cloud's own
+# machine has Sprites, and their paths are Linux's).
 account-isolation.test.ts
 acp-adapter.test.ts
 acp-background.test.ts
@@ -97,6 +99,8 @@ shared-cargo.test.ts
 shell-allowlist.test.ts
 site-build-check.test.ts
 slash-commands.test.ts
+sprite-files.test.ts
+sprite-tools.test.ts
 stage-update-hosts.test.ts
 stuck-jobs.test.ts
 sync-main.test.ts

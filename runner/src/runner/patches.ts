@@ -259,7 +259,7 @@ export const patchesPart = {
 
   // The thread as a plugin may be told of it.
   pluginThreadNow(this: Runner, st: ThreadState): PluginThread {
-    return { ...this.pluginThread(st), live: this.bucket(st.rec) === 'inbox', full: () => this.modeOf(st.rec) === 'full' };
+    return { ...this.pluginThread(st), live: this.bucket(st.rec) === 'inbox', full: () => this.reach(st.rec) === 'full' };
   },
 
   pluginThread(this: Runner, { rec, rt }: ThreadState): Omit<PluginThread, 'live' | 'full'> {
@@ -800,7 +800,7 @@ export const patchesPart = {
       this.log.warn("could not read plugins' checks", { threadId: st.rec.id, error: String(e) });
     }
     if (!checks.length) return [];
-    const itself = this.modeOf(st.rec) === 'full' && !clicksOnly();
+    const itself = this.reach(st.rec) === 'full' && !clicksOnly();
     const waiting = new Map(st.rt.waitingChecks);
     const run = itself ? checks.filter((c) => this.pluginPanels!.checksItself(c)) : [];
     for (const c of checks) if (run.includes(c)) waiting.delete(c.id); else waiting.set(c.id, c);
@@ -824,7 +824,7 @@ export const patchesPart = {
       problem: () => {
         // Its turn may have been taken back meanwhile, too.
         if (st.rt.rewinds !== rewinds || !this.pluginPanels?.stands(this.pluginThread(st), check)) return '';
-        if (this.modeOf(st.rec) === 'full' && this.pluginPanels.checksItself(check)) return undefined;
+        if (this.reach(st.rec) === 'full' && this.pluginPanels.checksItself(check)) return undefined;
         // Taken off Full access, or turned off and on again, while the ones before it ran.
         this.setWaitingChecks(st, new Map(st.rt.waitingChecks).set(check.id, check));
         return '';

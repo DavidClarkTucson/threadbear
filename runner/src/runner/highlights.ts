@@ -10,6 +10,7 @@ import { cutOut } from '../store.ts';
 import { emptyHighlights, MAX_URL, observe as observeHighlights, pinItem, remove as removeHighlight, unpin as unpinHighlight, upsert as upsertHighlight, view as highlightsView, absolute, type ThreadHighlights } from '../highlights.ts';
 import { PANEL_ACK_WAIT_MS, PANEL_PLACES, resolvePanel } from '../panel-requests.ts';
 import { hasScriptMarks } from '../linear-text.ts';
+import { isReallyIn } from '../fsutil.ts';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import type { ThreadState } from '../runner.ts';
@@ -51,6 +52,7 @@ export const highlightsPart = {
     let file: string | undefined;
     if (target.path) {
       file = absolute(target.path, st.rec.cwd);
+      this.checkOwnFile(threadId, file);
       if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new RpcError(ErrorCode.badParams, `There's no file at ${file}.`);
     } else if (!/^[a-z][a-z0-9+.-]*:\/\/\S/i.test(target.url!)) {
       throw new RpcError(ErrorCode.badParams, 'A url needs a scheme, like https://.');
@@ -114,7 +116,7 @@ export const highlightsPart = {
   // Asked again as the request goes to the app, which may not show it for
   // hours: the thread may have been taken off Full access since.
   opensCommand(this: Runner, st: ThreadState, panelId: string): boolean {
-    return this.modeOf(st.rec) !== 'full' && (Boolean(this.pluginPanels?.has(panelId) && this.pluginPanels.runsCommands(this.pluginThread(st), panelId)) || Boolean(this.appPanels?.runsCommands(panelId)));
+    return this.reach(st.rec) !== 'full' && (Boolean(this.pluginPanels?.has(panelId) && this.pluginPanels.runsCommands(this.pluginThread(st), panelId)) || Boolean(this.appPanels?.runsCommands(panelId)));
   },
 
   // Puts the request on the thread, replacing an older one, and waits for
@@ -152,11 +154,13 @@ export const highlightsPart = {
     const state = (st.rec.highlights ??= emptyHighlights());
     const log = this.store.log(st.rec.id);
     if (state.seq >= log.lastSeq) return;
+    // One in a Sprite has only what it showed here.
+    const only = this.filesOnlyIn(st.rec.id);
     // A page at a time, so a long thread's first look doesn't hold
     // thousands of events at once.
     for (let from = state.seq + 1; from <= log.lastSeq; from += 500) {
       const to = Math.min(log.lastSeq, from + 499);
-      observeHighlights(state, log.read(from, to).filter((e) => !cutOut(st.rec, e.seq)), { cwd: st.rec.cwd });
+      observeHighlights(state, log.read(from, to).filter((e) => !cutOut(st.rec, e.seq)), { cwd: st.rec.cwd, ...(only ? { only: (p: string) => isReallyIn(p, only) } : {}) });
       state.seq = Math.max(state.seq, to);
     }
     this.markDirty(st);

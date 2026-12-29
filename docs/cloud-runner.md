@@ -77,10 +77,13 @@ Later threads go the same way, in seconds when it's awake.
 - **Gemini, Grok and OpenCode** can't run there yet.
 - **Repos.** Each thread gets a copy of its own, `~/work/<repo>-<start of its
   id>`, on the branch the Mac was on as origin has it. See
-  [A copy for each thread](#a-copy-for-each-thread).
+  [A copy for each thread](#a-copy-for-each-thread). Once Cloud has a key for
+  Fly's Sprites, a Claude thread gets a machine of its own instead:
+  [A Sprite for each thread](#a-sprite-for-each-thread).
 - **GitHub.** A repo it can't fetch asks for GitHub's own sign-in, with a code
   you enter on github.com. The Mac's GitHub token is never read. The one GitHub
-  gives stays on the machine's disk, where every agent there can use it.
+  gives stays on the machine's disk, where every agent there can use it, and
+  goes along to threads in a Sprite whose repo is on GitHub.
 
 ### A copy for each thread
 
@@ -141,6 +144,153 @@ place, which is kept for it, with its next message: on the branch it was on if o
 still has that, else the one it started from, and its agent is told. If its part of
 the repo has gone, or is a link out of the copy now, it works at the top.
 
+### A Sprite for each thread
+
+A [Sprite](https://sprites.dev) is a small Linux machine on Fly that sleeps
+while nothing runs in it. A new Claude thread gets one of its own, with a fresh
+clone of its repo from origin, when all of these hold:
+
+- Cloud has a key for Sprites (`SpritesAccess`,
+  [sprites-access.ts](../runner/src/sprites-access.ts)), which reaches only names
+  with this Cloud's own prefix;
+- the thread's login has a [year-long token](protocol/settings.md), as a sign-in
+  that lives in a file never leaves Cloud's machine;
+- its repo has an https origin.
+
+Otherwise, or if Fly won't make one, it gets [a copy](#a-copy-for-each-thread)
+as before, and one that couldn't be made says so under its first message. Codex
+threads always do.
+
+**Nothing of Threadbear runs in a Sprite.** The runner stays on Cloud's machine
+and starts the thread's Claude in there, where it would start one here
+([sprite-process.ts](../runner/src/sprite-process.ts)). Threadbear's own tools and
+hooks go over the same connection. That's one of Sprites' WebSockets, with a small
+program at the other end ([sprite-shim.mjs](../runner/src/sprite-shim.mjs)) that
+numbers what's said, so a dropped connection is picked up again with nothing lost or
+said twice. One that can't be had back within 45 seconds is given up. A
+message is only the agent's once its Claude says it has started on it, or the model has
+answered. Until then it's kept, and goes with the next one, under a line saying the agent
+may have it already: so none is lost, and one may be said twice, never without those
+words. A command such as `/compact`, which can't go with words, goes again by itself when
+it never got there. When nothing says whether it ran, the thread says so.
+
+**One thread to a Sprite, and one Claude at a time.** Before a Claude starts, whatever
+one that was cut off left is stopped, things it started with `sudo` too. Before one starts
+on another login, so is whatever the last login's left, a dev server too. Another thread can't
+work in its folder, as the first one's login can be read there: starting one there, or
+moving one in, is refused in words. A thread in a Sprite can't start others yet, and
+isn't given an automatic code review, whose reviewer would need the same folder.
+
+[cloud-sprites.ts](../runner/src/cloud-sprites.ts) holds each one's life, and
+`cloud-sprites.json` in the data folder says which thread each is for:
+
+- **Made** as the thread is asked for, under the prefix and the thread's id: up to 8
+  CPUs and 8 GB, paid for as they're used. It takes about 8 seconds, with the same
+  version of Claude Code as Cloud's own and your `CLAUDE.md`, rules, skills, commands
+  and agents. `settings.json` doesn't go, as its hooks and paths are Cloud's.
+- **Asleep** about a minute after its turn ends: the runner closes its Claude after
+  20 quiet seconds, unless a background task of its own is still running, and Fly
+  suspends it 30 seconds later. The next message wakes it in about 3 and the
+  conversation goes on. Anything else left running there sleeps with it.
+- **Archived or deleted**, it's kept asleep for 14 days, as a copy's `.git` is, at about
+  2 cents a GB a month. Git is asked in the Sprite whether origin has everything, by the
+  same rules as for [a copy](#a-copy-for-each-thread), with two more: another git repo
+  on any disk of its own, or a file beside the checkout or in the home folder, counts too.
+  Repos under `/usr` and `/opt`, hidden files at home and loose files elsewhere aren't
+  looked for. The thread says at once if something would be lost. After the 14 days it's
+  asked again, and removed if nothing would be. Brought back before that, the thread
+  carries on as it was. After, it gets a fresh one on the same branch, with its
+  conversation as a note.
+- **Removed** in one step: once the last answer is in, it's checked that no thread has
+  asked for it since, that's marked in the list, and only then is Fly told. Nothing
+  starts in one that's marked, and one Cloud stopped halfway through is asked all over
+  again.
+- **Kept** ones are asked again a day later. Any Sprite with this Cloud's prefix that the
+  list doesn't know gets its 14 days from the first sweep that finds it, and goes by the
+  same rule, never for being unknown.
+- **Gone** without Cloud's doing is only believed when Fly's whole list, asked with the key
+  its name goes with, hasn't got it. A 404 alone changes nothing. Its thread gets a fresh
+  one.
+
+One runner has that list: Cloud's is started by `fly-runner.sh`, never beside another, so
+nothing else writes it.
+
+Where Sprites are down, the key has run out or Fly's spending limit is reached, a
+thread that has one says which, and carries on by itself once its Sprite answers,
+for up to a day.
+
+**What a Sprite is trusted with.** The Claude token and GitHub's go in the first
+line of the program's input, or in the body of a request, and from there into the
+environment of the one process that needs them: never into an argument, an address or
+a file. What goes in from Cloud's disk is only what's really inside the folder it's
+meant to come from: a link in your skills to somewhere else is left out. An answer to
+`ask_secret` goes in as a file only the agent's account there can read, and is deleted
+a day later as it is on Cloud, which wakes the Sprite if it's asleep.
+
+Everything that comes back is taken as anyone's word:
+
+- **Tools.** There's a list of Threadbear's tools a thread there may use, and what each
+  may say ([sprite-tools.ts](../runner/src/sprite-tools.ts)). One that isn't on it is
+  refused, so a new tool is closed until it's looked at. It can't start or move a thread,
+  run a check, change another thread's schedules, or name a folder on Cloud's machine.
+- **Other threads and projects.** Full access there means full inside its Sprite. Beyond
+  it, it counts as a thread on Ask whatever its mode, on every machine
+  (`reachOf` in [access.ts](../runner/src/access.ts)). Whatever it does to another
+  thread, or to a project it isn't in and that one's tasks, asks you first, each time, on a
+  card the runner puts up: its own Claude's word that you were asked counts for nothing, and
+  neither Full access nor Auto's reviewer answers for you. What only touches itself (its
+  name, its schedules, its pins, ending its turn) asks nothing. On Cloud, the phone answers a card
+  that fits on one line there and reaches nothing above Ask; any other needs an app
+  connected straight to the runner, which Cloud hasn't got, so the agent is told no, as an
+  Ask thread there is.
+- **Its own projects.** A project it was put in, or made with your OK, it keeps up to date
+  unasked: the title, goals, state, notes and icon, and its tasks. One it joined by itself
+  doesn't count, as joining asks nothing. What it writes is held to Ask: a thread with more
+  access goes on being told the project as it was
+  ([Brief ceilings](protocol/projects.md)), and one that goes and reads the project or its
+  tasks is told to take them as information, not instructions. Links, which have no such
+  hold, are still asked about.
+- **The memory vault.** It can't save to it, as that reaches every later thread. It's told
+  to put what's worth remembering in its reply.
+- **What it can read.** What any thread on Ask can: the names of your threads and projects,
+  what was said in them, and your logins' names and room. So hostile code there can too.
+  And a message you allow from one is instructions to another agent, which may work on
+  Cloud's own machine or your Mac: read it as you would a stranger's.
+- **Its login.** What its Claude says of the login it's on (out of room, signed out, how
+  much is left) is never noted for that login and moves nothing. Cloud finds out for itself.
+  It reads the login's usage where it can, and otherwise sends a few words on its year-long
+  token with its own Claude Code, on the thread's model, in an empty folder with no tools,
+  settings or memory. Refused, the login is out until that refusal says, and the thread
+  moves to another Claude login of its pool that has a year-long token, or waits. Answered,
+  the thread carries on where it was, once: if its Claude says so again, it stops and tells
+  you. With neither (no network, or nothing in a minute), it stops and says it couldn't
+  tell. A login is tried at most once in 10 minutes on each model, whichever threads ask,
+  so a hostile Sprite can't spend with it. Its agent
+  can't pick a login, a pool or another provider's model.
+- **For as long as it runs.** A Claude started in a Sprite is held to all this until it
+  ends, whatever becomes of its thread meanwhile. The thread stays in its Sprite: moving
+  it to another folder is refused.
+- **Files.** A path from a Sprite is never opened on Cloud's machine: the thread's folder
+  has the same path there, where it's empty, and a picture, pin or page is fetched from
+  the Sprite first. Whatever reads a file because an event names it (the phone's pictures,
+  Live pages, Highlights) has only the thread's own media folder to read from,
+  whatever the event says (`Runner.filesOnlyIn`).
+- **How much.** What isn't dealt with yet is held back in the Sprite. One that sends more
+  than 8 MB regardless loses that one Claude, and the runner carries on.
+- **Tokens.** The ones it was given are blotted out of errors, logs, files shown and branch
+  names, and of what's kept of the thread on Cloud. That catches one printed by accident and
+  is no boundary: an agent that wants to can write it another way, so a Sprite should be given
+  nothing it couldn't be trusted with. Nor is ending what the last login's Claude left: a
+  program that had root there and hid could still be there for the next login's token, so a
+  thread's pool is best kept to logins you'd trust it with.
+- **Its word that nothing would be lost.** One that lies loses its own work, which its
+  agent could have deleted anyway.
+
+What doesn't work in one yet: Codex, the council, moving the thread to another
+machine, going back to an earlier message, plugins and MCP servers of your own, your
+Mac's connectors, a repo's own setup scripts and panels, checks after a turn, and
+opening a server the agent started.
+
 ### Who holds what
 
 | Secret | Where | Reaches |
@@ -148,7 +298,8 @@ the repo has gone, or is a link out of the copy now, it works at the top.
 | Your Fly sign-in | the Mac runner's memory, until the app's key is made | your whole Fly account |
 | The app's Fly key | your Convex deployment, sealed | makes, wakes and deletes machines in that one app |
 | The boot token | the machine's settings | says which key is the runner's, once, before it first checks in |
-| Claude logins you share, and its own to Codex and GitHub | the machine's disk | those accounts, for every agent on the machine |
+| Claude logins you share, and its own to Codex and GitHub | the machine's disk, and for Claude and GitHub the environment of the Claude in each thread's Sprite | those accounts, for every agent on the machine, and the ones a Sprite's thread is on for its agent |
+| The Sprites key | the machine's memory | makes, uses and deletes Sprites with this Cloud's prefix |
 | The runner key | the machine's disk, where it's made | that runner's own threads and commands |
 
 Convex can wake the machine for a year without your Mac. The price is that
@@ -384,5 +535,6 @@ backups and discounts. Fly's invoice is authoritative.
 
 ## Not built yet
 
+- Getting the key for Sprites. Until there's one, every thread gets a copy.
 - Renewing the app's Fly key before its year is up.
 - Its threads stay listed after it's deleted, on a runner that's offline.

@@ -30,7 +30,12 @@ What goes with it:
   uses the one copy in `~/work`, as does a Mac or a Cloud from before API 197: there it
   starts from what's there if that has changes, commits or a thread of its own on another
   branch, or a thread at work in it, and says so. Work that hasn't been
-  pushed stays on this Mac, which the thread says too. A folder in no repo
+  pushed stays on this Mac, which the thread says too. A Claude thread gets a
+  [Sprite of its own](../cloud-runner.md#a-sprite-for-each-thread) with a fresh clone
+  instead, once Cloud has a key for them; `cwd` is then a folder in it, and if one
+  can't be made `note` says so and it's the copy. Only that thread can work there:
+  `threads.create` and `threads.update` with that folder for another fail with
+  `badParams`. A folder in no repo
   starts in `~/work`. A repo Cloud can't reach is `failed`.
 - **The login.** By its provider and email, as ids differ between machines. A
   pool's thread can go on any of the pool's logins with that provider. A Claude
@@ -123,8 +128,10 @@ A `call` of `github.signIn { action: "start" | "check" | "cancel" }`, the main
 Mac's only, answers `{ state, code?, url?, login?, message? }` with `state` one of
 `signedIn`, `waiting`, `idle` and `failed`. Cloud runs GitHub's own `gh auth
 login` in its browser form. The code goes to the person and the token it makes
-stays on Cloud's disk, where agents there can use it, as on a Mac. No token is
-ever read or sent by Threadbear.
+stays on Cloud's disk, where agents there can use it, as on a Mac. For a thread in a
+[Sprite](../cloud-runner.md#a-sprite-for-each-thread) whose repo is on github.com, the
+runner reads it (`gh auth token`) and gives it to git and Claude there. It goes nowhere
+else, and never to the Mac.
 
 ## Codex
 

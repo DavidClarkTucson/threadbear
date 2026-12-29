@@ -2755,6 +2755,14 @@ anything that isn't committed and pushed: then it stays, and the thread says why
 Its git history is kept for 14 days more, and the thread says where.
 Bring an archived thread back and its copy is made again with your next
 message, without files git ignores, such as installed dependencies.
+A Claude thread there can have a small machine of its own instead, a Fly
+Sprite. It sleeps while the thread is quiet, and goes 14 days after you archive or delete
+the thread, by the same rule. Only that thread works in it. Full access there is full
+inside its Sprite: anything it does to your other threads, or to a project it isn't in, asks
+you first, even on Full access. Its own projects and their tasks it keeps up to date, but it
+can't save to the memory vault. If its Claude login runs out, Cloud checks that for itself
+and the thread moves to another. If the login turns out to be fine, the thread carries on,
+and stops with a note if it happens again.
 The first time it needs a private repo, a card on the thread's message box
 shows a code: Copy code and open GitHub takes you to the page to type it on.
 A Codex thread needs Cloud signed in to Codex, once for each ChatGPT account.

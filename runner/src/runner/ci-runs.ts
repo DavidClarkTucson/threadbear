@@ -81,8 +81,13 @@ export const ciRunsPart = {
     if (!state || st.rt.deleted || st.rec.archivedAt || this.stopping || this.draining) return;
     const run = this.ciShell ?? shell;
     const cwd = st.rec.cwd;
-    const gh: Gh = (args, dir) => run(dir ?? cwd, `gh ${shellQuote(args)}`);
+    // In a Sprite its folders are nothing here: GitHub is asked by the repo's name.
+    const away = this.sprites?.holds(cwd) === true;
+    const repo = away ? this.sprites?.gitHubRepo(cwd) : undefined;
+    if (repo) for (const w of state.watches) w.repo ??= repo;
+    const gh: Gh = (args, dir) => run(away ? cwd : (dir ?? cwd), `gh ${shellQuote(args)}`);
     const findCommit: FindCommit = async (sha, dir) => {
+      if (away) return undefined;
       if (!/^[0-9a-f]{4,40}$/.test(sha)) return undefined;
       const commit = shellQuote([`${sha}^{commit}`]);
       for (const at of dir && dir !== cwd ? [dir, cwd] : [cwd]) {

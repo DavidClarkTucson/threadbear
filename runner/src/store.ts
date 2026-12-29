@@ -35,6 +35,8 @@ export type ReviewVerdict = { findings: Pick<LedgerFinding, 'severity' | 'claim'
 // waited for it. `as`: the login the user said to use there, in place of
 // `login`, for as long as that's what the thread is on here.
 export type CloudStart = { newId: string; step: CloudStartStep; message?: string; repo?: string; at?: string; login?: string; other?: string; signIn?: { message: string; setting?: true }; as?: { login: string; email: string } };
+// A user message by its place in the log.
+export type UnheardMessage = { seq: number; ceiling?: PermissionMode; outside?: string };
 export type QueuedSend = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; reply?: MailReply; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true; notOwner?: true };
 
 // What thread.json holds: the public summary fields plus a few internal ones.
@@ -94,7 +96,7 @@ function cleanPresses(raw: unknown): PressNote[] | undefined {
 // summary and the start loop walk these for every thread: `presses: {}`,
 // then `queue: {}`, stopped the runner at every start (security review and
 // Muse's review of the fix, 11 Nov 2026, finding 96). True if it changed.
-const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'pendingReview', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries'];
+const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'pendingReview', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries', 'unheard'];
 const STRING_LISTS = ['fromMac', 'reviewDeliveries', 'allowRules', 'pendingApprovals', 'projectsLeft', 'projectsTold', 'vaultTold', 'vaultViews', 'ruleNews'];
 const NUMBER_LISTS = ['interruptedMessages', 'withheldSeqs'];
 const OBJECTS = ['cloudStart', 'wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'labReviewSource', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
@@ -611,6 +613,9 @@ export type ThreadRecord = {
   // another thread's words, merged into Mike's next message only while the
   // thread is still within them (withInterruptedMessages).
   interruptedCeilings?: Record<string, PermissionMode>;
+  // What its Claude may not have been given, as its Sprite couldn't be reached
+  // (runner/unheard.ts), for the next thing it's sent.
+  unheard?: UnheardMessage[];
   // Which ordinary message carried saved rows, so an edit can undo delivery.
   messageRecoveries?: { seq: number; messages: number[] }[];
   pendingApprovals: string[];

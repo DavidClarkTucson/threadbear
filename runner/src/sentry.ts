@@ -163,7 +163,7 @@ export const ERROR_CLASSES: ReadonlySet<string> = new Set([
   'AcpExitedError', 'AcpRpcError', 'AmbiguousPeer', 'AtLimit', 'BadPluginUi', 'Cancelled', 'CheckRefused', 'CodexExitedError', 'CodexRpcError',
   'ConvexAdminError', 'CronError', 'FlushFailed', 'ForeignPeer', 'GaveUp', 'HeldLocal', 'Incomplete', 'IndexStopped', 'KeysBusy', 'MissingLoginError', 'ModelListsPending', 'NoSwitches', 'NotSignedIn', 'OutOfTime', 'PluginReadError', 'PutForbidden', 'PutStopped', 'Refused', 'RewindRefusedError',
   'RpcClientError', 'RpcError', 'RunnerJsonError', 'RunnerNotProvedError', 'SessionNetworkError', 'SessionNotFoundError', 'SessionUsageLimitError',
-  'SetupError', 'SpawnRefused', 'SpecialFile', 'StaleProcess', 'ThreadFault', 'TooBig', 'Unknown', 'UnresolvedPeer', 'Waiting',
+  'SetupError', 'SpawnRefused', 'SpecialFile', 'SpriteLostError', 'SpritesError', 'StaleProcess', 'ThreadFault', 'TooBig', 'Unknown', 'UnresolvedPeer', 'Waiting',
   'ApprovalTooLargeError', 'ArgError', 'BlockedRequestError', 'GoogleApiError', 'GoogleTokenError', 'NeedsSetupError', 'NeedsSignInError', 'NotAllowed', 'SecretCheckError', 'SegmentError', 'SegmentTooBig', 'SharedFailure', 'Slow', 'TextFault', 'TooSlow', 'UploadError',
   'TooManyConfigs', 'CopyGitError',
 ]);

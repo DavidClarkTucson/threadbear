@@ -14,7 +14,6 @@ import type { ThreadState } from '../runner.ts';
 import { PANEL_ACK_WAIT_MS } from '../panel-requests.ts';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { heldMode } from './outside.ts';
 
 const MAX_BUTTON_TITLE = 60;
 const MAX_BUTTON_TEXT = 20_000;
@@ -77,7 +76,7 @@ export const buttonsPart = {
     // with more keeps that until it ends, after Mike lowers the thread
     // (Codex's review, 26 Nov 2026). Held below Full after an email
     // (runner/outside.ts).
-    const maker = heldMode(st.rec);
+    const maker = this.reach(st.rec);
     // Made while outside content holds it back: its press holds back what
     // it reaches, after that hold lifts too (runner/outside.ts).
     const button: ReplyButton = { id: this.newButtonId(st), title, createdAt: this.isoNow(), ...(st.rt.turn ? { turnId: st.rt.turn.turnId } : {}), ...(st.rec.outside ? { outside: st.rec.outside.source } : {}) };
@@ -144,7 +143,7 @@ export const buttonsPart = {
     // Access is checked again now, not only when it was made: the maker or
     // the target may have changed mode since (Codex's review, 7 Nov 2026).
     // A refusal here is saved as a failed press, like any other.
-    const maker = heldMode(st.rec);
+    const maker = this.reach(st.rec);
     const over = button.start && RANK[button.start.permissionMode] > RANK[maker]
       ? `This thread now has ${MODE_NAMES[maker]}, so its button can't start a thread with ${MODE_NAMES[button.start.permissionMode]}.`
       : button.send && this.threads.has(button.send.threadId) && RANK[this.accessOf(button.send.threadId)] > RANK[maker]

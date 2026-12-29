@@ -49,7 +49,9 @@ words are in its prompt (threads waiting on it or on a topic, the threads
 of open questions it's shown that aren't Mike's), never
 refused; its prompt leaves project links out, and
 the projects in that look's prompt are as a thread with that mode is told
-them; its shortening of notes keeps the ceiling the brief had as it began. Taking folders off, and nothing
+them; its shortening of notes keeps the ceiling the brief had as it began. A thread in a
+[Sprite](../cloud-runner.md#a-sprite-for-each-thread) lowers a project of its own to Ask the
+same way, with no card. Taking folders off, and nothing
 else, never lowers it. A project with none is Full: every
 one from before, and every one only Mike and Full threads change. A thread
 with more access than the ceiling (raised since, or put in the project
@@ -293,7 +295,7 @@ GitHub pull request with no title of its own is drawn with the pull request's
 
 **Agents** have tools for projects (see Tools for agents):
 `list_projects` (`query` finds by words in the title, folders, goals and
-state; over 12 results leave out where each is up to), `read_project`, `create_project`, `update_project`,
+state, and marks a state written by a thread with less access; over 12 results leave out where each is up to), `read_project`, `create_project`, `update_project`,
 `join_project` and `leave_project` (each for their own thread by default).
 `create_project` and `update_project` had a `coordinator` argument until
 project coordinators were removed (16 Dec 2026). A session resumed from
@@ -596,7 +598,8 @@ Agents get two tools: `list_tasks` (a project's tasks, open ones nested,
 done ones only with `all`, though a done parent of an open one shows, and a
 last line counts those left out; one line each, a `+` marking one with details,
 which `task` shows in full) and `update_tasks` (`add` and `edit` lists in one
-call). `read_project` lists the first 40 open ones, and a thread's brief says how
+call). Tasks keep no ceiling, so both, and
+`read_project`, say any thread may have written them. `read_project` lists the first 40 open ones, and a thread's brief says how
 many there are.
 
 Project tasks replaced Notion task boards (2 Dec 2026). A `notion` on a

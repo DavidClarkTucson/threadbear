@@ -1,4 +1,6 @@
+import type { SpritePlace } from './sprite-tools.ts';
 import type { CloudFolders } from './cloud-folders.ts';
+import { SPRITE_BRIEF, SPRITE_CLAUDE_ONLY, SPRITE_NO_LOGINS, SPRITE_NO_TOKEN, SPRITE_ONE_THREAD, SPRITE_STAYS, type CloudSprites } from './cloud-sprites.ts';
 import type { SpareWeek } from './spare-week.ts';
 import { startedFromOutside } from './from-outside.ts';
 import { sameOwnerSaid } from './owner-said.ts';
@@ -11,7 +13,7 @@ import type { ReinstallStatus } from './reinstall.ts';
 import { RELEASE, ownCheckout } from './release.ts';
 import { Exposure } from './patch-exposure.ts';
 import { mailPins } from './mail-pins.ts';
-import type { StartSessionOptions, UserInput } from './adapters/types.ts';
+import type { SpriteHost, StartSessionOptions, UserInput } from './adapters/types.ts';
 import { INSTRUCTIONS_CLEARED, INSTRUCTIONS_REWOUND } from './instructions.ts';
 import { reachable, type Reachable } from './net-probe.ts';
 import type { UpstreamStatus } from './upstream.ts';
@@ -97,7 +99,7 @@ import { RUNNER_VERSION, expandHome, paths, peekRunnerJson, type Config } from '
 import { UNKNOWN_WAIT_MS, limitWhy, nextLogin, pickInPool, poolAccounts, type SpendLimitWait } from './pools.ts';
 import { copyImageInto, copyVideoInto, imageRefFor, importImageInto, placeVideoPaths, type PhoneVideoInput } from './media.ts';
 import { ImportQuota } from './media-quota.ts';
-import { isDirectory } from './fsutil.ts';
+import { isDirectory, isReallyIn } from './fsutil.ts';
 import { commandFolders } from './tools.ts';
 import { copySessionTranscript, subagentTranscriptPath } from './transcripts.ts';
 import { readSubagentTranscript, SubagentTranscripts } from './adapters/claude/subagents.ts';
@@ -188,6 +190,8 @@ import type { SlashCommand } from './slash-commands.ts';
 import { hibernationPart, leastAuthority, type HibernationPart } from './runner/hibernation.ts';
 import { NEW_WATCH, type InboxWatch } from './inbox-empty.ts';
 import { newThreadsPart, type NewThreadsPart } from './runner/new-threads.ts';
+import { unheardPart, type UnheardPart } from './runner/unheard.ts';
+import { spriteLoginsPart, worksInSprite, type SpriteLoginsPart } from './runner/sprite-logins.ts';
 import { warmStartPart, type WarmStartPart, type Spare } from './runner/warm-start.ts';
 import { councilPart, type CouncilPart, type CouncilRun } from './runner/council.ts';
 import { COUNCIL_PATCH, councilProgress } from './council.ts';
@@ -493,6 +497,9 @@ export type Turn = {
   recoveredMessages?: number[];
   recoveryInput?: string;
   inputs?: Map<string, number>;
+  // The earlier messages its own brought along (runner/unheard.ts), until the
+  // agent is known to have it.
+  unheardBrought?: number[];
   // Each input's ceiling (runner/ceiling.ts), so one queued again after an
   // interrupted delivery keeps it.
   ceilings?: Map<string, PermissionMode>;
@@ -670,6 +677,9 @@ export type Runtime = {
   // after any move beforeTurn made: a change after that applies from the
   // next turn, so a limit that turn hits is this model's.
   ranWith?: { model?: string };
+  // In a Sprite: its Claude said the login was out, it wasn't, and the turn
+  // was carried on. Said again before one completes, the thread stops.
+  loginNotOut?: true;
   // The `agy` group a wait on this thread's own login was worked out
   // for (waitForOwnLogin): that group's hold ending shortens it, whatever
   // model the thread shows now.
@@ -790,6 +800,8 @@ export type Runtime = {
   // without his message, so it goes to him as a card.
   reviews?: Map<string, { main: boolean; fullAllows?: boolean; cancel: (a: ToolApprovalAnswer) => void; stale?: boolean; agentRaised?: boolean }>;
   idleTimer?: TimerHandle;
+  // Where the last CLI started runs, when that's a Sprite.
+  sprite?: SpriteHost;
   releaseWhenIdle: boolean;
   inProgress: Map<string, InProgressItem>;
   pendingDeltas: Map<string, { type: DeltaType; text: string }>;
@@ -1078,7 +1090,7 @@ const ACCOUNTS_THROTTLE_MS = 5_000;
 class MissingLoginError extends Error {}
 
 // Parts of the Runner that live in runner/ (see each file's top).
-export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, AppPanelsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart, CouncilPart {}
+export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, AppPanelsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart, CouncilPart, UnheardPart, SpriteLoginsPart {}
 export class Runner {
   // While main.ts is still starting up: waking a thread for its waits
   // (reconcileWaits) would start a CLI whose tools aren't ready, so they
@@ -1253,6 +1265,10 @@ export class Runner {
   // What a handoff note is masked with (runner/pools.ts, handoffNote).
   scrubber: Scrubber;
   ranDry = new Map<string, number>();
+  // When a login was last tried on each model for a Sprite that said it was out (tryLogin), and whether it answered.
+  loginTries = new Map<string, { at: number; works: Promise<boolean | undefined> }>();
+  // Threads in Sprites whose login is being looked at now: Cloud stays up for them.
+  loginLooks = 0;
   // Each login's last wait on a spend limit that named no reset, so the
   // next one in a row is longer (pools.ts nextSpendLimitWait).
   spendLimitWaits = new Map<string, SpendLimitWait>();
@@ -1875,6 +1891,9 @@ export class Runner {
   // On the owner's cloud runner only: the copies of their repos its threads
   // have to themselves (cloud-folders.ts).
   ownCopies?: Pick<CloudFolders, 'copyAt' | 'restore' | 'leave'>;
+  // And the Sprites of their own some work in (cloud-sprites.ts). A folder in
+  // one is empty here, and a thread in one never starts a CLI here.
+  sprites?: Pick<CloudSprites, 'holds' | 'host' | 'place' | 'looseEnds' | 'gitHubRepo' | 'reachable' | 'owner' | 'has'>;
   // Threads deleted there whose copy hasn't been looked at yet: whether the
   // CLI has let go, and where each went (delete's `movedTo`).
   deletedInCopy = new Map<ThreadState, { stopped: boolean; movedTo?: string }>();
@@ -3742,7 +3761,10 @@ export class Runner {
     if (!this.stopping) this.tellActivity({ kind: 'turn.start', threadId: rec.id });
     this.deliver(st, msg, live).catch((e: unknown) => {
       this.log.error('could not start turn', { threadId: rec.id, error: String(e) });
-      this.failTurn(st, e instanceof Error ? e : String(e));
+      // Its Sprite can't be reached, so nothing of the turn got there: it waits.
+      const away = e instanceof SessionNetworkError && this.sprites?.holds(rec.cwd);
+      if (away && !rt.turn?.dispatched) this.noteUnheard(st, [...(rt.turn?.inputs?.keys() ?? [])]);
+      this.failTurn(st, e instanceof Error ? e : String(e), away ? 'network' : undefined);
     });
   }
 
@@ -3755,7 +3777,7 @@ export class Runner {
   // inside a git checkout, where the agent could take someone else's repo
   // for its own.
   missingFolderMove(rec: ThreadRecord): string | undefined {
-    if (isDirectory(rec.cwd) || this.ownCopies?.copyAt(rec.cwd)?.gone) return undefined;
+    if (isDirectory(rec.cwd) || this.ownCopies?.copyAt(rec.cwd)?.gone || this.sprites?.holds(rec.cwd)) return undefined;
     const from = path.resolve(rec.cwd);
     if (rec.worktreePending || (rec.worktree && isInside(from, path.resolve(rec.worktree.path)))) return undefined;
     if (onMissingDisk(from)) return undefined;
@@ -4025,7 +4047,7 @@ export class Runner {
     // the account menu while it waited): outside content waits for Mike.
     if (this.outsideAtDispatch(st, msg)) return;
     const left = !leaving && !rt.session ? this.tellTornDown(st, msg.turnId) : undefined;
-    const input: UserInput = command ? { id: msg.turnId, text: msg.text, images: msg.images } : this.withInterruptedMessages(st, msg, this.forAgent(msg));
+    const input: UserInput = command ? { id: msg.turnId, text: msg.text, images: msg.images } : this.withUnheard(st, this.withInterruptedMessages(st, msg, this.forAgent(msg)));
     let text = left ? `${left}\n\n${input.text}` : input.text;
     let images = input.images;
     const { notice, told } = this.noticeFor(st, Boolean(command));
@@ -4144,6 +4166,8 @@ export class Runner {
     const fromAccount = sameLogin ? account : this.accounts.get(from.fromAccountId);
     if (fromAccount?.provider !== 'claude') return false;
     if (!rec.sessionUsed || !rec.nativeSessionId) return false;
+    // A Sprite's sessions are in it, whichever login they ran on.
+    if (this.sprites?.holds(from.fromCwd) || this.sprites?.holds(rec.cwd)) return from.fromCwd === rec.cwd;
     const ok = this.copyTranscript(fromAccount.configDir, account.configDir, from.fromCwd, rec.cwd, rec.nativeSessionId);
     if (!ok) this.log.info('could not carry the transcript across; using a handoff note', { threadId: rec.id, from: from.fromAccountId, to: rec.accountId });
     return ok;
@@ -4212,7 +4236,52 @@ export class Runner {
       runsAsCode: (file) => this.writeRunsAsCode(this.threads.get(id)?.rec ?? rec, file),
       ...(heldGrants ? { heldGrants: true } : {}),
     };
+    if (this.sprites?.holds(rec.cwd)) {
+      const sprite = this.spriteOptions(rec, opts);
+      return { opts: sprite, heldGrants: sprite.heldGrants === true };
+    }
     return { opts, claude, claudeSkipped, heldGrants };
+  }
+
+  // The same for a thread in a Sprite: nothing of this machine's folders, keys
+  // or environment, and its repo's Claude settings taken as untrusted, as
+  // nothing here has read them. On Full they load as the repo has them, as only
+  // its Sprite is theirs to change; below it, without them, or their rules
+  // would answer for the user.
+  spriteOptions(rec: ThreadRecord, opts: StartSessionOptions): StartSessionOptions {
+    if (rec.provider !== 'claude') throw new Error(SPRITE_CLAUDE_ONLY);
+    const { followCheckout: _f, runsAsCode: _r, untrustedProjectSettings: _u, heldGrants: _h, ...rest } = opts;
+    const sprite = this.sprites!.host(rec.cwd, rec.id, opts.account.id);
+    for (const view of rec.vaultViews ?? []) sprite.share(path.join(this.cfg.home, 'memory-vault-views', view));
+    return {
+      ...rest,
+      sprite,
+      env: { THREADBEAR_THREAD_ID: rec.id },
+      ...(opts.resume ? {} : { instructions: [SPRITE_BRIEF, opts.instructions].filter(Boolean).join('\n\n') }),
+      ...(opts.permissionMode === 'full' ? { heldGrants: true } : { untrustedProjectSettings: {} }),
+    };
+  }
+
+  // The only folder of this machine's a thread's agent may have files in, when
+  // it works in a Sprite: its own media folder, where what it shows is brought.
+  // Whatever reads a file here because an event or a call names it asks this,
+  // as what a Sprite says it did is only its word. Undefined for a thread here.
+  filesOnlyIn(threadId: string): string | undefined {
+    const rec = this.threads.get(threadId)?.rec;
+    return (rec ? this.inSprite(rec) : this.sprites?.has(threadId)) ? this.store.mediaDir(threadId) : undefined;
+  }
+
+  // Throws for a file that isn't one of those.
+  checkOwnFile(threadId: string, file: string): void {
+    const only = this.filesOnlyIn(threadId);
+    if (only && !isReallyIn(file, only)) throw new RpcError(ErrorCode.badParams, `There's no file at ${file}.`);
+  }
+
+  // Where a session being started in a Sprite works, for its tools
+  // (sprite-tools.ts): as it is now, wherever its thread is by the time one is called.
+  spriteSeat(threadId: string): () => SpritePlace | undefined {
+    const cwd = this.threads.get(threadId)?.rec.cwd;
+    return () => (cwd === undefined ? undefined : this.sprites?.place(cwd, this.store.mediaDir(threadId)));
   }
 
   // Tracks when any thread's CLI is active below Full access so RunnerUpdater
@@ -4284,7 +4353,8 @@ export class Runner {
     rt.claudeHeldGrants = heldGrants;
     // A CLI started ahead of this thread with these same options takes the
     // place of a new one (runner/warm-start.ts).
-    const session = this.takeSpare(st, opts, sink) ?? adapter.start(opts, sink);
+    rt.sprite = opts.sprite;
+    const session = (opts.sprite ? undefined : this.takeSpare(st, opts, sink)) ?? adapter.start(opts, sink);
     this.cli(st, { kind: 'spawned', session });
     // Every input to the CLI (a turn, a steer, a retry after the session
     // went) sends only the thread's own pictures (ownInput), whichever path
@@ -4309,6 +4379,7 @@ export class Runner {
     if (rt.turn?.dispatched && !rt.closing && !rt.turn.foreignOutput && ((o.kind === 'delta' && o.delta.text.length > 0) ||
       (o.kind === 'event' && ['assistant.text', 'reasoning', 'tool.call', 'tool.result', 'edit.diff', 'image'].includes(o.event.type)))) {
       rt.turn.modelOutput = true;
+      if (rt.turn.unheardBrought) this.heardUnheard(st);
       if (rt.turn.raisedFull) this.noteFullSeen(st);
     }
     switch (o.kind) {
@@ -4412,7 +4483,9 @@ export class Runner {
           // Whole paths, from where the CLI is: a thread moved to another
           // folder mid-turn hasn't changed the file of that name there.
           const edited = (file: string) => rt.turn!.edited.add(path.resolve(rec.moved?.fromCwd ?? rec.handoff?.fromCwd ?? rec.cwd, file));
-          if (ev.type === 'edit.diff') edited(ev.path);
+          if (rt.sprite) {
+            // Its paths are nothing here, and hooks and repos are this machine's.
+          } else if (ev.type === 'edit.diff') edited(ev.path);
           else if (ev.type === 'tool.call' && (ev.kind === 'edit' || ev.kind === 'write')) {
             const file = ev.input.file_path ?? ev.input.path ?? ev.input.notebook_path;
             if (typeof file === 'string') edited(file);
@@ -4426,7 +4499,7 @@ export class Runner {
         }
         // A Full access call that names the email watcher's scripts or
         // decisions is when a change there is its (mail-pins.ts).
-        if (ev.type === 'tool.call' && this.modeOf(rec) === 'full' && !rt.restrictedWindow) mailPins()?.fullCall(`${rec.id}:${ev.itemId}`, ev.input, ev.kind);
+        if (ev.type === 'tool.call' && this.modeOf(rec) === 'full' && !rt.restrictedWindow && !this.filesOnlyIn(rec.id)) mailPins()?.fullCall(`${rec.id}:${ev.itemId}`, ev.input, ev.kind);
         else if (ev.type === 'tool.result') mailPins()?.fullResult(`${rec.id}:${ev.itemId}`);
         const part = rt.turn?.part ? { part: rt.turn.part } : {};
         if (ev.type === 'assistant.text' && rt.turn?.part) ev = { ...ev, part: rt.turn.part };
@@ -4465,7 +4538,8 @@ export class Runner {
           rec.modelInUse = o.model;
           // A thread with no model of its own shows what the account's
           // default really is, which the settings alone can only guess.
-          if (!rec.model) this.learnAccount(rec.accountId, { defaultModel: o.model });
+          // Not on a Sprite's word (runner/sprite-logins.ts).
+          if (!rec.model && !rt.sprite) this.learnAccount(rec.accountId, { defaultModel: o.model });
         }
         this.markDirty(st);
         break;
@@ -4485,6 +4559,8 @@ export class Runner {
         this.markDirty(st);
         break;
       case 'limits': {
+        // Of a login, a Sprite's word isn't taken (runner/sprite-logins.ts).
+        if (rt.sprite) break;
         // The account's usage lives in D's UsageStore, which tells clients
         // through accounts.updated when it matters.
         const id = rt.sessionAccountId ?? rec.accountId;
@@ -5111,10 +5187,13 @@ export class Runner {
     // An org that turned Claude Code off, or a spent Codex refresh token, holds
     // the login out a day (sign-in-state.ts). Local slash commands (/model, etc.)
     // never talk to the CLI and must not clear an active sign-in refusal.
-    if (signedOut) this.signIn?.noteRefused(ranOn, refusalHoldMs(r.error));
-    else if (outcome === 'completed' && !turn.local) {
+    // Not on a Sprite's word (runner/sprite-logins.ts).
+    if (signedOut) {
+      if (!rt.sprite) this.signIn?.noteRefused(ranOn, refusalHoldMs(r.error));
+    } else if (outcome === 'completed' && !turn.local) {
       rt.authRefused?.clear();
-      this.signIn?.noteWorked(ranOn);
+      delete rt.loginNotOut;
+      if (!rt.sprite) this.signIn?.noteWorked(ranOn);
     }
     // Still in an outage: losing the line now, or a turn that never reached
     // the API with the wait still on. What finishes a thread's work (a
@@ -5575,14 +5654,14 @@ export class Runner {
     this.expireApprovals(st, 'The turn ended.');
     const interrupted = turn.interruptRequested;
     const missing = failure instanceof MissingLoginError;
-    const limit = !interrupted && !missing && (errorKind === 'usageLimit' || outOfUsage({ message }));
+    const limit = !interrupted && !missing && (errorKind === 'usageLimit' || (errorKind !== 'network' && outOfUsage({ message })));
     const auth = !interrupted && !missing && !limit && (errorKind === 'auth' || (rec.provider === 'codex' && isCodexAuthError(message)));
     const network = !interrupted && !limit && !auth && errorKind === 'network';
     if (!interrupted) {
       const loginNotice = missing ? message : auth ? this.findCodexSignInNotice(st) : undefined;
       this.emit(st, { type: 'error', message, ...(loginNotice ? { loginNotice } : {}) }, turn.turnId);
     }
-    if (auth) this.signIn?.noteRefused(rt.sessionAccountId ?? rec.accountId, refusalHoldMs(message));
+    if (auth && !rt.sprite) this.signIn?.noteRefused(rt.sessionAccountId ?? rec.accountId, refusalHoldMs(message));
     if (network) this.noteNetworkDisruption();
     // A CLI that died, or a turn someone stopped, during a wait for the
     // network: Stop, a limit or a refused login end the wait; a crash, or a
@@ -5791,7 +5870,9 @@ export class Runner {
 
   // The turn of a CLI that went by itself ends with why.
   failAtExit(st: ThreadState, err?: Error, unreceived?: string[]): void {
-    this.saveUnreadAtExit(st, unreceived);
+    // One whose Sprite went carries on by itself with what it wasn't given; not a stopped one.
+    if (err instanceof SessionNetworkError && err.unheard && !st.rt.turn?.interruptRequested) this.noteUnheard(st, err.unheard);
+    else this.saveUnreadAtExit(st, [...(unreceived ?? []), ...(err instanceof SessionNetworkError ? (err.unheard ?? []) : [])]);
     const exitKind = err instanceof SessionUsageLimitError ? 'usageLimit' : err instanceof SessionNetworkError ? 'network' : undefined;
     this.failTurn(st, err?.message || 'The CLI stopped unexpectedly.', exitKind);
   }
@@ -5851,7 +5932,7 @@ export class Runner {
           turn.precompact = undefined;
           turn.noSteer = false;
         }
-        const input = this.withInterruptedMessages(st, { turnId: turn.turnId, text: first.text, images: first.images, origin: first.origin, ...(first.notOwner ? { notOwner: true as const } : {}) }, this.forAgent(first));
+        const input = this.withUnheard(st, this.withInterruptedMessages(st, { turnId: turn.turnId, text: first.text, images: first.images, origin: first.origin, ...(first.notOwner ? { notOwner: true as const } : {}) }, this.forAgent(first)));
         if (turn.persistentOnce) this.applyPersistentOnce(st, input, turn.turnId);
         const command = this.commandPlan(st, first.text);
         let text = command ? first.text : input.text;
@@ -6078,6 +6159,11 @@ export class Runner {
       ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
       ...(params.poolId !== undefined ? { poolId: params.poolId } : {}),
     });
+    // Before anything changes, as each of these leaves everything as it was.
+    const sprite = this.inSprite(rec);
+    const bySprite = params.byAgent && params.agentThreadId !== undefined && this.threads.has(params.agentThreadId) && this.inSprite(this.threads.get(params.agentThreadId)!.rec);
+    if (bySprite && (params.accountId !== undefined || params.poolId !== undefined)) throw new RpcError(ErrorCode.notAllowed, SPRITE_NO_LOGINS);
+    if (sprite && params.cwd !== undefined && path.resolve(expandHome(params.cwd.trim())) !== rec.cwd && this.sprites?.owner(path.resolve(expandHome(params.cwd.trim()))) !== rec.id) throw new RpcError(ErrorCode.badParams, SPRITE_STAYS);
     let release = false;
     let stop = false;
     const pool = typeof params.poolId === 'string' && params.accountId === undefined ? this.poolById(params.poolId) : undefined;
@@ -6088,11 +6174,15 @@ export class Runner {
     // when moving pools or picking a model from another provider in the same pool.
     const activePool = pool ?? (params.accountId === undefined && params.poolId === undefined && rec.poolId ? this.poolById(kept?.id ?? rec.poolId) : undefined);
     let toAccountId = params.accountId;
-    const accounts = activePool ? this.usableAccounts() : [];
-    const modelMembers = activePool && params.model
-      ? modelAccounts(poolAccounts(activePool, accounts).filter((a) => !params.provider || a.provider === params.provider), params.model)
+    const usable = activePool ? this.usableAccounts() : [];
+    const accounts = this.loginsFor(rec, usable);
+    const offering = activePool && params.model
+      ? modelAccounts(poolAccounts(activePool, usable).filter((a) => !params.provider || a.provider === params.provider), params.model)
       : [];
-    const wanted = params.provider ?? modelMembers.find((a) => a.provider === rec.provider)?.provider ?? modelMembers[0]?.provider;
+    const modelMembers = this.loginsFor(rec, offering);
+    const wanted = params.provider ?? offering.find((a) => a.provider === rec.provider)?.provider ?? offering[0]?.provider;
+    if (sprite && wanted !== undefined && wanted !== 'claude') throw new RpcError(bySprite ? ErrorCode.notAllowed : ErrorCode.badParams, bySprite ? SPRITE_NO_LOGINS : SPRITE_CLAUDE_ONLY);
+    if (sprite && ((pool && !poolAccounts(pool, accounts).length) || (offering.length && !modelMembers.length))) throw new RpcError(ErrorCode.badParams, SPRITE_NO_TOKEN);
     const otherProvider = wanted !== undefined && wanted !== rec.provider && activePool?.accountIds.some((id) => this.accounts.get(id)?.provider === wanted);
     const needsModelLogin = modelMembers.length > 0 && !modelMembers.some((a) => a.id === rec.accountId);
     if (activePool && (otherProvider || needsModelLogin || (pool && !pool.accountIds.includes(rec.accountId)))) {
@@ -6106,6 +6196,9 @@ export class Runner {
       const members = poolAccounts(activePool, candidates);
       toAccountId = id ?? members.find((a) => a.provider === provider)?.id ?? members[0]?.id;
     }
+    if (bySprite && toAccountId !== undefined && toAccountId !== rec.accountId) throw new RpcError(ErrorCode.notAllowed, SPRITE_NO_LOGINS);
+    const chosen = sprite && toAccountId !== undefined && toAccountId !== rec.accountId ? this.accounts.get(toAccountId) : undefined;
+    if (chosen && !worksInSprite(chosen)) throw new RpcError(ErrorCode.badParams, chosen.provider === 'claude' ? SPRITE_NO_TOKEN : SPRITE_CLAUDE_ONLY);
     if (params.title !== undefined) {
       rec.title = cutSafely(params.title.trim(), 200) || rec.title;
       rec.titleSet = true;
@@ -6114,6 +6207,7 @@ export class Runner {
     if (params.cwd !== undefined && !params.cwd.trim()) throw new RpcError(ErrorCode.badParams, 'cwd must not be blank');
     const newCwd = params.cwd !== undefined ? path.resolve(expandHome(params.cwd.trim())) : undefined;
     if (newCwd !== undefined && !isDirectory(newCwd)) throw new RpcError(ErrorCode.badParams, `Folder not found: ${newCwd}`);
+    if (newCwd !== undefined && this.sprites?.holds(newCwd) && this.sprites.owner(newCwd) !== rec.id) throw new RpcError(ErrorCode.badParams, SPRITE_ONE_THREAD);
     const newAccount = toAccountId !== undefined ? this.accounts.get(toAccountId) : undefined;
     if (toAccountId !== undefined && !newAccount) {
       throw new RpcError(ErrorCode.accountNotFound, `No account called ${toAccountId}`);
@@ -6947,6 +7041,28 @@ export class Runner {
 
   // ----------------------------------------------------------------- snooze
 
+  // The notice in front of a message the CLI never read wasn't read
+  // either (Codex takes one while it starts and drops it unread on Stop),
+  // so it waits for the next message again, whatever becomes of that
+  // message (Codex's third and fourth reviews, 1 Dec 2026).
+  putBackNotice(st: ThreadState): void {
+    const { rec, rt: { turn } } = st;
+    if (turn?.notice === undefined) return;
+    if (!rec.agentNotice?.includes(turn.notice)) rec.agentNotice = rec.agentNotice ? `${turn.notice}\n\n${rec.agentNotice}` : turn.notice;
+    turn.notice = turn.noticeCarrier = undefined;
+    this.markDirty(st);
+  }
+
+  // The emails kept for it, the same (runner/mail.ts).
+  putBackMail(st: ThreadState): void {
+    const { rec, rt: { turn } } = st;
+    if (!turn?.mail?.length) return;
+    const kept = rec.heldMail ?? [];
+    rec.heldMail = [...turn.mail.filter((m) => !kept.some((k) => k.text === m.text && k.at === m.at)), ...kept].slice(-HELD_MAIL_MAX);
+    turn.mail = turn.mailCarrier = undefined;
+    this.markDirty(st);
+  }
+
   // A zero-token interrupted result is not a receipt. Keep the original
   // log rows so their pictures and origin survive without duplicate user rows.
   saveInterruptedMessages(st: ThreadState, result?: TurnResult, forHandover = false): void {
@@ -6954,26 +7070,8 @@ export class Runner {
     const turn = rt.turn;
     if (!turn || (!turn.interruptRequested && !forHandover) || turn.local || rt.editing) return;
     const unreceived = new Set([...(result?.unreceived ?? []), ...(turn.unreceived ?? [])]);
-    // The notice in front of a message the CLI never read wasn't read
-    // either (Codex takes one while it starts and drops it unread on Stop),
-    // so it waits for the next message again, whatever becomes of that
-    // message (Codex's third and fourth reviews, 1 Dec 2026).
-    const renotice = () => {
-      if (turn.notice === undefined) return;
-      if (!rec.agentNotice?.includes(turn.notice)) rec.agentNotice = rec.agentNotice ? `${turn.notice}\n\n${rec.agentNotice}` : turn.notice;
-      turn.notice = turn.noticeCarrier = undefined;
-      this.markDirty(st);
-    };
-    // The emails kept for it, the same (runner/mail.ts).
-    const remail = () => {
-      if (!turn.mail?.length) return;
-      const kept = rec.heldMail ?? [];
-      rec.heldMail = [...turn.mail.filter((m) => !kept.some((k) => k.text === m.text && k.at === m.at)), ...kept].slice(-HELD_MAIL_MAX);
-      turn.mail = turn.mailCarrier = undefined;
-      this.markDirty(st);
-    };
-    if (turn.noticeCarrier !== undefined && unreceived.has(turn.noticeCarrier)) renotice();
-    if (turn.mailCarrier !== undefined && unreceived.has(turn.mailCarrier)) remail();
+    if (turn.noticeCarrier !== undefined && unreceived.has(turn.noticeCarrier)) this.putBackNotice(st);
+    if (turn.mailCarrier !== undefined && unreceived.has(turn.mailCarrier)) this.putBackMail(st);
     const usage = result?.own ? undefined : result?.usage;
     const zero = usage?.inputTokens === 0 && usage.outputTokens === 0 &&
       !Object.values(usage).some(n => typeof n === 'number' && n > 0);
@@ -6986,8 +7084,8 @@ export class Runner {
       if (!unreceived.has(id) && (turn.startedMessages?.has(id) || (turn.deliveryKnown && !turn.cancelledMessages?.has(id) && (turn.modelOutput || (usage && !zero))))) continue;
       const e = this.store.log(rec.id).read(seq, seq)[0];
       if (e?.type !== 'user.message' || this.commandPlan(st, e.text) || cutOut(rec, seq)) continue;
-      if (id === turn.noticeCarrier) renotice();
-      if (id === turn.mailCarrier) remail();
+      if (id === turn.noticeCarrier) this.putBackNotice(st);
+      if (id === turn.mailCarrier) this.putBackMail(st);
       if (fromMike(e.text, e)) {
         ids.add(seq);
         this.noteInterruptedCeiling(st, seq, turn.ceilings?.get(id));
@@ -8125,7 +8223,7 @@ export class Runner {
     if (receiver.rec.share?.access === 'link') return undefined;
     const receiverAuth = this.authorityNow(receiverId);
     if (!this.mayTellOf(receiverAuth, senderId)) return undefined;
-    const senderHeld = heldMode(sender.rec);
+    const senderHeld = this.reach(sender.rec);
     const senderFloor = lowerMode(senderHeld, sender.rec.lowestMode ?? senderHeld);
     const receiverNow = receiverAuth.mode;
     if (raises(receiverNow, senderFloor)) return undefined;
@@ -8616,6 +8714,7 @@ export class Runner {
     const { rec } = st;
     const before = { told: rec.vaultTold, views: rec.vaultViews };
     const vault = this.vaultNews(rec);
+    if (vault) for (const view of rec.vaultViews ?? []) st.rt.sprite?.share(path.join(this.cfg.home, 'memory-vault-views', view));
     try {
       send(vault ? { ...message, text: `${vault}\n\n${message.text}` } : message);
     } catch (e) {
@@ -8800,7 +8899,7 @@ export class Runner {
 
 // The Runner's other methods live in parts under runner/, one area each;
 // they go onto its prototype here, as the class's own methods would be.
-for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, ceilingPart, mailPart, outsidePart, coldCompactPart, labReviewPart, newThreadsPart, hibernationPart, titlesPart, highlightsPart, appPanelsPart, ciRunsPart, prWatchPart, patchesPart, editingPart, clisPart, reviewsPart, buttonsPart, approvalsPart, projectsHostPart, stoppedWorkPart, handoversPart, poolsPart, networkPart, worktreesPart, commandsPart, contextUsagePart, movesPart, warmStartPart, councilPart]) {
+for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, ceilingPart, mailPart, outsidePart, coldCompactPart, labReviewPart, newThreadsPart, hibernationPart, titlesPart, highlightsPart, appPanelsPart, ciRunsPart, prWatchPart, patchesPart, editingPart, clisPart, reviewsPart, buttonsPart, approvalsPart, projectsHostPart, stoppedWorkPart, handoversPart, poolsPart, networkPart, worktreesPart, commandsPart, contextUsagePart, movesPart, warmStartPart, councilPart, unheardPart, spriteLoginsPart]) {
   for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(part))) {
     Object.defineProperty(Runner.prototype, key, { ...d, enumerable: false });
   }

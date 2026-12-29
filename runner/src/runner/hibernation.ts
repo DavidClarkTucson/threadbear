@@ -88,7 +88,7 @@ export const hibernationPart = {
     // Its agent's own words wake it later (wakeForTopic): kept to the access
     // it had as it wrote them (runner/ceiling.ts).
     if (by) {
-      st.rec.wakeCeiling = { said, ceiling: ceilingMode(leastAuthority(params.askedBy, this.authoritySaved(st.rec.id)).mode) };
+      st.rec.wakeCeiling = { said, ceiling: ceilingMode(leastAuthority(params.askedBy, st.rec.confined ? LEAST : { mode: heldMode(st.rec) }).mode) };
       this.markDirty(st);
     }
     const input = { said, now: this.clock.now(), timeZone, title: st.rec.title, first: gist.first, brief: st.rec.brief?.text, ...(by ? { by } : {}) };
@@ -737,14 +737,14 @@ export const hibernationPart = {
     return !above(me, them);
   },
 
-  // What a thread's agent is held to as a sender: its saved mode, as
+  // What a thread's agent is held to as a sender: how far it reaches, as
   // send_message goes by (threadbear-mcp.ts, restricted), not the more a
   // running turn may still have after it was lowered (Codex's review of
   // Daybreak finding 111). One not here counts as the least.
   authoritySaved(this: Runner, threadId: string): Authority {
     const st = this.threads.get(threadId);
     if (!st || st.rec.confined) return LEAST;
-    return { mode: heldMode(st.rec) };
+    return { mode: this.reach(st.rec) };
   },
 
   // Whether what a waited-on thread said may go to the waiting thread's

@@ -7,7 +7,7 @@ import type { RunnerPart } from './part.ts';
 import type { ThreadState } from '../runner.ts';
 import { runningSession } from '../cli-session.ts';
 import { CARRY_ON_NETWORK, NET_PROBE_FIRST_MS, NET_PROBE_MAX_MS } from './carry-on.ts';
-import { moveNetWaitRecord, NET_GAVE_UP_NOTE, NET_LOST_NOTE, type NetWaitEvent, type NetWaitMove } from '../net-wait.ts';
+import { moveNetWaitRecord, NET_GAVE_UP_NOTE, NET_LOST_NOTE, SPRITE_GAVE_UP_NOTE, SPRITE_LOST_NOTE, type NetWaitEvent, type NetWaitMove } from '../net-wait.ts';
 
 function probeModel(st: ThreadState): string | undefined {
   return st.rec.model ?? st.rec.modelInUse;
@@ -50,7 +50,7 @@ export const networkPart = {
     if (e.kind === 'turnStarted') st.rt.netStartedTurn = e.turnId;
     const move = moveNetWaitRecord(st.rec, e);
     for (const fx of move.effects) {
-      if (fx.kind === 'note') this.emit(st, { type: 'system.note', text: fx.note === 'lost' ? NET_LOST_NOTE : NET_GAVE_UP_NOTE });
+      if (fx.kind === 'note') this.emit(st, { type: 'system.note', text: this.sprites?.holds(st.rec.cwd) ? (fx.note === 'lost' ? SPRITE_LOST_NOTE : SPRITE_GAVE_UP_NOTE) : fx.note === 'lost' ? NET_LOST_NOTE : NET_GAVE_UP_NOTE });
     }
     if (move.changed) this.markDirty(st);
     // A new outage: the next probe comes in 5 s. One going on keeps the
@@ -122,7 +122,10 @@ export const networkPart = {
         up.set(key, await this.reachable(provider, model).catch(() => false));
       }
       if (this.stopping || this.draining) return;
-      for (const st of waiting) if (st.rec.waitingForNetwork && up.get(probeKey(st))) this.endNetWait(st);
+      // A thread in a Sprite waits for that too.
+      const there = await Promise.all(waiting.map((st) => up.get(probeKey(st)) && (!this.sprites?.holds(st.rec.cwd) || this.sprites.reachable(st.rec.cwd))));
+      if (this.stopping || this.draining) return;
+      for (const [i, st] of waiting.entries()) if (st.rec.waitingForNetwork && there[i]) this.endNetWait(st);
       this.netProbes++;
     } catch (e) {
       this.log.error('could not check the network', { error: String(e) });
@@ -150,7 +153,8 @@ export const networkPart = {
     const carry = move.effects.find((fx) => fx.kind === 'carryOn');
     if (!carry) return;
     try {
-      const turnId = this.sendTo(st, CARRY_ON_NETWORK, [], { origin: 'runner', queue: true, wakeReason: 'The connection came back', ...this.carryOnCeiling(st) });
+      const command = this.takeUnheardCommand(st);
+      const turnId = this.sendTo(st, command?.text ?? CARRY_ON_NETWORK, command?.images ?? [], { origin: 'runner', queue: true, wakeReason: 'The connection came back', ...this.carryOnCeiling(st) });
       // Held back instead (raised above its ceiling since, or outside
       // content holding the thread): no turn runs to end a wait carrying
       // it, so the wait just ends.

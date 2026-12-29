@@ -165,9 +165,13 @@ export const worktreesPart = {
     if (!left) return;
     const kept = 'kept' in left ? left.kept : undefined;
     this.log.info(kept ? "kept a thread's copy" : "removed a thread's copy", { threadId: rec.id, ...left });
-    if (!rt.deleted) this.emit(st, { type: 'system.note', text: 'kept' in left ? `This thread's copy of the repo at ${left.dir} stays: ${left.kept}.` : `Removed this thread's copy of the repo at ${left.dir}, as origin has everything committed in it. If you bring the thread back, it's made again with your next message. Its git history stays for ${SAVED_DAYS} days in ${left.saved}, in case something in it is missed.` });
+    if ('says' in left) {
+      if (!rt.deleted) this.emit(st, { type: 'system.note', text: left.says });
+      return;
+    }
+    if (!rt.deleted) this.emit(st, { type: 'system.note', text: 'kept' in left ? `${this.sprites?.holds(left.dir) ? "This thread's Sprite" : `This thread's copy of the repo at ${left.dir}`} stays: ${left.kept}.` : `Removed this thread's copy of the repo at ${left.dir}, as origin has everything committed in it. If you bring the thread back, it's made again with your next message. Its git history stays for ${SAVED_DAYS} days in ${left.saved}, in case something in it is missed.` });
     // A move says what it leaves behind before it goes (leftBehindByMove).
-    else if (kept && !movedTo) this.notice('info', `"${rec.title}" was deleted, but its copy of the repo at ${left.dir} stays: ${kept}.`);
+    else if (kept && !movedTo) this.notice('info', `"${rec.title}" was deleted, but its ${this.sprites?.holds(left.dir) ? 'Sprite' : `copy of the repo at ${left.dir}`} stays: ${kept}.`);
   },
 
   // Before a turn: one that went with an archive is made again where it was.
@@ -188,9 +192,10 @@ export const worktreesPart = {
       rec.cwdAt = rec.updatedAt = this.isoNow();
       this.tellActivity({ kind: 'moved', threadId: rec.id, from, to: rec.cwd });
     }
+    const lost = 'lost' in back ? "Your Sprite wasn't on Fly any more, so you've been given a new one. Whatever wasn't on origin is lost, and so is everything you installed" : undefined;
     const on = back.branch ? `, on ${back.branch} as origin has it now` : '';
-    this.emit(st, { type: 'system.note', text: `Made this thread's copy of the repo again at ${back.dir}${on}.` }, turnId);
-    rec.agentNotice = movedNotice(rec.agentNotice, `[Threadbear] Your copy of the repo was removed while this thread was archived, and has just been made again at ${back.dir}${on}. Everything committed was on origin first. Files git ignores (installed dependencies, builds, local settings) are gone, so set up again what you need. You're in ${rec.cwd}.`);
+    this.emit(st, { type: 'system.note', text: this.sprites?.holds(back.dir) ? `Made this thread a new Sprite${on}.` : `Made this thread's copy of the repo again at ${back.dir}${on}.` }, turnId);
+    rec.agentNotice = movedNotice(rec.agentNotice, lost ? `[Threadbear] ${lost}. You're in ${rec.cwd}${on}.` : `[Threadbear] Your ${this.sprites?.holds(back.dir) ? 'Sprite' : 'copy of the repo'} was removed while this thread was archived, and has just been made again at ${back.dir}${on}. Everything committed was on origin first. Files git ignores (installed dependencies, builds, local settings) are gone, so set up again what you need. You're in ${rec.cwd}.`);
     this.markDirty(st);
   },
 

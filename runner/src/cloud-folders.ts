@@ -15,6 +15,8 @@ import { realpath } from './worktrees.ts';
 import { ASKED, CopyList, defaultBranch, fetchFrom, folderId, inside, isCopy, isThere, makeCopy, programIn, whyKept, whyKeptHere, type Copy } from './cloud-copies.ts';
 import type { Account } from './protocol.ts';
 import type { Repo } from './clone-repo.ts';
+import type { CloudSprites } from './cloud-sprites.ts';
+import { readYearToken } from './year-token.ts';
 
 export type Prepared =
   | { state: 'ready'; cwd: string; accountId: string; note?: string }
@@ -53,6 +55,8 @@ export type CloudFoldersDeps = {
   defaultBranch?: typeof defaultBranch;
   // Where Linux lists what's running.
   proc?: string;
+  // A machine of the thread's own to work in, rather than a copy here (cloud-sprites.ts).
+  sprites?: Pick<CloudSprites, 'make' | 'holds' | 'copyAt' | 'restore' | 'leave' | 'sweep' | 'busy'>;
 };
 
 // An answer goes back well inside the main Mac's wait for one.
@@ -114,7 +118,7 @@ export class CloudFolders {
 
   /** Cloning, fetching or clearing up: the runner stays up for it. */
   busy(): boolean {
-    return this.waiting > 0;
+    return this.waiting > 0 || Boolean(this.deps.sprites?.busy());
   }
 
   // One at a time: they share the copy in `work`, and the folder clones are made in.
@@ -143,7 +147,9 @@ export class CloudFolders {
     this.done.delete(key);
     let job = this.jobs.get(key) ?? (kept && this.deps.now() - kept.at < KEPT_MS ? Promise.resolve(kept.folder) : undefined);
     if (!job) {
-      job = this.inTurn(() => (id ? this.copyFor(id, repo) : this.shared(repo))).then((f) => ('top' in f && this.promised.set(f.top, this.deps.now()), f)).catch((e: unknown) => ({ failed: e instanceof Error ? e.message : String(e) }));
+      const here = () => this.inTurn(() => (id ? this.copyFor(id, repo) : this.shared(repo)));
+      const account = usable.find((a) => a.id === accountId)!;
+      job = (id ? this.own(id, repo, account, here) : here()).then((f) => ('top' in f && this.promised.set(f.top, this.deps.now()), f)).catch((e: unknown) => ({ failed: e instanceof Error ? e.message : String(e) }));
       this.jobs.set(key, job);
       void job.then((folder) => {
         this.jobs.delete(key);
@@ -167,6 +173,18 @@ export class CloudFolders {
     const there = at !== undefined && fs.statSync(at, { throwIfNoEntry: false })?.isDirectory();
     const note = [done.note, there ? undefined : `${repo.subfolder} isn't in Cloud's copy, so this started at the top of the repo.`].filter(Boolean).join(' ');
     return { state: 'ready', cwd: there ? at : done.top, accountId, ...(note ? { note } : {}) };
+  }
+
+  // A Sprite of the thread's own, else a copy here. Claude's alone, on the kind
+  // of sign-in that can go along: a login's own file never leaves this machine.
+  private async own(id: string, repo: Repo, account: Account, here: () => Promise<Folder>): Promise<Folder> {
+    // (One already made a copy keeps it.)
+    if (!this.deps.sprites || account.provider !== 'claude' || this.copies.all()[id] || !readYearToken(account.configDir)) return here();
+    const made = await this.deps.sprites.make(id, repo);
+    if (made && 'top' in made) return made;
+    const folder = await here();
+    if (!made || !('top' in folder)) return folder;
+    return { ...folder, note: [made.no, folder.note].filter(Boolean).join(' ') };
   }
 
   // The thread's own copy, unless the repo gives it a worktree of its own.
@@ -200,12 +218,14 @@ export class CloudFolders {
 
   /** The copy a folder is in: where it was made from, and whether it has gone. */
   copyAt(dir: string): { dir: string; base: string; gone: boolean } | undefined {
+    if (this.deps.sprites?.holds(dir)) return this.deps.sprites.copyAt(dir);
     const found = this.copies.holding(dir);
     return found && { dir: found.copy.dir, base: found.copy.base, gone: !found.there };
   }
 
   /** A folder in a copy that has gone, made again as origin has it now: where, on which branch, and where in it its thread works (`dir`, unless that's not a folder in it any more). Throws when it can't be. */
-  async restore(dir: string): Promise<{ dir: string; cwd: string; branch?: string } | undefined> {
+  async restore(dir: string): Promise<{ dir: string; cwd: string; branch?: string; lost?: true } | undefined> {
+    if (this.deps.sprites?.holds(dir)) return this.deps.sprites.restore(dir);
     return this.inTurn(async () => {
       const found = this.copies.holding(dir);
       if (!found || found.there || this.putBack(found.threadId)) return undefined;
@@ -224,7 +244,8 @@ export class CloudFolders {
   }
 
   /** A thread that worked in `dir` was archived or deleted: its copy goes, unless something in it would be lost. What became of it, if it had one: why it stays, or where its `.git` is kept. */
-  async leave(threadId: string, dir: string): Promise<{ dir: string; kept: string } | { dir: string; saved: string } | undefined> {
+  async leave(threadId: string, dir: string): Promise<{ dir: string; kept: string } | { dir: string; saved: string } | { dir: string; says: string } | undefined> {
+    if (this.deps.sprites?.holds(dir)) return this.deps.sprites.leave(threadId, dir);
     const id = this.copies.holding(dir)?.threadId ?? threadId;
     // Most have none, and don't wait behind a clone to be told so.
     if (!this.copies.all()[id]) return undefined;
@@ -250,6 +271,7 @@ export class CloudFolders {
         else if (!this.deps.thread(id) && !copy.saved?.length && !this.deps.uses(copy.dir)) this.copies.set(id, undefined);
       }).catch((e: unknown) => wrong.push(`${id}: ${e instanceof Error ? e.message : String(e)}`));
     }
+    await this.deps.sprites?.sweep().catch((e: unknown) => wrong.push(e instanceof Error ? e.message : String(e)));
     if (wrong.length) throw new Error(wrong.join('; '));
   }
 

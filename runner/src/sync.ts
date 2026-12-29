@@ -75,7 +75,7 @@ import { siteOf } from './convex-admin.ts';
 import { markReply, withNetworkCause } from './network-cause.ts';
 import { credentialUrlProblem } from './secure-url.ts';
 import type { FailedRunner, RemoteFailure, UpdateFailure } from './fix-update.ts';
-import { atomicWriteFileSync } from './fsutil.ts';
+import { atomicWriteFileSync, isReallyIn } from './fsutil.ts';
 import { noteCard, type NoteCard } from './note-card.ts';
 import { findTaskViewsProblem, type TaskViewPref } from './task-view-limits.ts';
 // How soon what the backend left out of a closed thread id goes again.
@@ -1125,6 +1125,7 @@ type Host = {
   ids?: () => string[];
   listShared?: () => ThreadSummary[];
   peek?: (threadId: string) => ThreadSummary;
+  filesOnlyIn?: (threadId: string) => string | undefined;
   get(threadId: string): ThreadSummary;
   events(threadId: string, opts: { afterSeq?: number; beforeSeq?: number; limit?: number }): { events: PersistedEvent[] };
   // The seq ranges edits cut out of a thread (docs/protocol/threads.md, "Editing a
@@ -4488,7 +4489,7 @@ export class ConvexSync {
     // A thread that's just touched a file of secrets may quote what's in it.
     // Looked at once it's done: a write hasn't happened yet when it's asked for.
     // Any reason, as `printenv > .env` is an environment command first.
-    if (e.type === 'tool.call' && withholdReason(e)) {
+    if (e.type === 'tool.call' && withholdReason(e) && !this.deps.runner.filesOnlyIn?.(threadId)) {
       const file = typeof e.input.file_path === 'string' ? e.input.file_path : undefined;
       const dir = file && path.isAbsolute(file) ? path.dirname(file) : this.cwdOf(threadId);
       this.scrubber.known.lookSoon(dir);
@@ -5872,7 +5873,8 @@ export class ConvexSync {
       }
       const id = `${seq} ${this.scrubber.safeText(file)}`;
       if (!up.has(id)) {
-        const read = readFrom && within ? (media ? readShareMedia : readShareImage)(readFrom, within) : readReplyImage(file);
+        const only = this.deps.runner.filesOnlyIn?.(threadId);
+        const read = only && !isReallyIn(readFrom ?? file, only) ? { skip: "it isn't in the thread's own folder" } : readFrom && within ? (media ? readShareMedia : readShareImage)(readFrom, within) : readReplyImage(file);
         if ('skip' in read) {
           this.deps.log.debug('reply picture not sent', { threadId, path: file, why: read.skip });
         } else {

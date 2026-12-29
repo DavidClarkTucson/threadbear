@@ -475,6 +475,8 @@ export class ArchiveSearch implements ArchiveToolControl {
     // This runner's threads, and those a draining runner still keeps, that may be searched.
     threads: () => IndexedThread[];
     thread: (id: string) => IndexedThread | undefined;
+    // Runner.filesOnlyIn: a thread whose files aren't on this machine.
+    filesOnlyIn?: (id: string) => string | undefined;
     // Threads a draining runner keeps: indexed here, as it no longer writes.
     kept?: () => string[];
     // Those that couldn't be taken in from one and wait for a restart (Peers.stuckIds), for tb status.
@@ -1948,6 +1950,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   // folder is looked at again once the call's done (as sync.ts does).
   private lookForSecrets(threadId: string, e: PersistedEvent): void {
     const known = this.deps.known;
+    if (this.deps.filesOnlyIn?.(threadId)) return;
     if (e.type === 'edit.diff' && withholdPath(e.path)) {
       known.lookSoon(path.isAbsolute(e.path) ? path.dirname(e.path) : this.deps.thread(threadId)?.cwd);
     } else if (e.type === 'tool.call' && withholdReason(e)) {

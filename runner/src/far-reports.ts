@@ -24,8 +24,7 @@ type Rec = {
   runnerName: string;
   starter: string;
   // The most access the starter may have when a reply reaches its agent:
-  // what it had when it started the thread there (or the thread's own mode,
-  // if that was more), saved on this Mac, never read from the backend or
+  // what it had when it started the thread there, saved on this Mac, never read from the backend or
   // the other runner. Raised above it since, a reply is Mike's to read
   // instead (runner/ceiling.ts; Daybreak finding 163). A watch saved before
   // this (22 Nov 2026) counts as the least, Ask.

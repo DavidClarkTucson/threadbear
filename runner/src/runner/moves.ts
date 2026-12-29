@@ -929,6 +929,7 @@ export const movesPart = {
   checkKeptHere(this: Runner, rec: ThreadRecord): void {
     const kept = this.keptPool(rec);
     if (kept) throw new Error(`${keptRefusal(kept)} So it can't move to another machine.`);
+    if (this.sprites?.holds(rec.cwd)) throw new Error("This thread works in its own Sprite, so it can't move to another machine yet. Push its work, then start a new thread there.");
     // Cloud may have been asked for it (cloud-starts.ts): its words would run in both places.
     if (rec.cloudStart) throw new Error('This thread is waiting to start on Cloud. Run it here first.');
   },

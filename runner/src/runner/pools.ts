@@ -18,7 +18,7 @@ import { combineHandoff, HANDOFF_BUDGET, HANDOFF_IMAGE_LIMIT, historyItems, sele
 import { MAX_IMAGES_PER_SEND } from '../media-quota.ts';
 import type { ThreadState } from '../runner.ts';
 import type { ThreadRecord } from '../store.ts';
-import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_SIGNED_OUT, isCarryOn } from './carry-on.ts';
+import { CARRY_ON_BACK, CARRY_ON_MOVED, CARRY_ON_NOT_OUT, CARRY_ON_SIGNED_OUT, isCarryOn } from './carry-on.ts';
 import { antigravityBestGroupRoom, antigravityGroupWindows, antigravityModelGroup, antigravityRunsBothGroups, exhaustedModelWindow, explicitModelKind, isExhaustedModelWindow, modelAccounts, modelLoginOk, modelRow, modelTitle, ModelListsPending, nativeModelProvider, pickerModelRow, viewForModel, type AntigravityModelGroup } from './models.ts';
 import { fromMike } from './messages.ts';
 import { holdOfNote } from './outside.ts';
@@ -50,7 +50,7 @@ function claudeFiveHourLimit(account: Account, now: number, message: string): { 
 const CLAUDE_MODEL_LIMIT_FAMILY = /\bhit your (fable|opus|sonnet|haiku|mythos) limit\b/i;
 const CLAUDE_GENERAL_LIMIT_TEXT = /\b(?:weekly|5[- ]hour) limit\b/i;
 
-function claudeModelLimit(account: Account, model: string | undefined, now: number, message: string): { window: UsageWindow; room: number; synthetic: boolean } | undefined {
+export function claudeModelLimit(account: Account, model: string | undefined, now: number, message: string): { window: UsageWindow; room: number; synthetic: boolean } | undefined {
   if (account.provider !== 'claude' || !loginOk(account) || isClaudeSpendLimit(account, message) || isClaudeFiveHourMessage(account, message)) return undefined;
   const family = CLAUDE_MODEL_LIMIT_FAMILY.exec(message)?.[1]?.toLowerCase();
   if (family) {
@@ -745,7 +745,8 @@ export const poolsPart = {
   // This list drives retries, moves and wakeups. Even when model fallback is
   // disabled (strict schedule), logins whose chosen model window is exhausted
   // are excluded so retries never bounce between two exhausted logins.
-  poolTurnAccounts(this: Runner, rec: ThreadRecord, pool: Pool, accounts: Account[] = this.usableAccounts(), _deferred = false): Account[] {
+  poolTurnAccounts(this: Runner, rec: ThreadRecord, pool: Pool, all: Account[] = this.usableAccounts(), _deferred = false): Account[] {
+    const accounts = this.loginsFor(rec, all);
     const matches = this.poolModelMatches(rec, pool, accounts);
     const now = this.clock.now();
     const preferred = matches.filter(a => this.poolSelectedModelHasRoom(rec, a, now));
@@ -771,7 +772,8 @@ export const poolsPart = {
 
   // A pool wait can wait for a model reset even when the login still
   // has general room. Both quotas have to be ready on the same login.
-  poolRoomWait(this: Runner, rec: ThreadRecord, pool: Pool, accounts: Account[] = this.usableAccounts(), now: number = this.clock.now(), deferred = false): ReturnType<typeof roomWait> {
+  poolRoomWait(this: Runner, rec: ThreadRecord, pool: Pool, all: Account[] = this.usableAccounts(), now: number = this.clock.now(), deferred = false): ReturnType<typeof roomWait> {
+    const accounts = this.loginsFor(rec, all);
     const matches = this.poolModelMatches(rec, pool, accounts);
     const fallback = this.allowsModelFallback(rec);
     if (!fallback && !deferred) return roomWait(pool, this.modelViews(rec, matches, now), now, (id) => this.dryUntil(id));
@@ -813,6 +815,7 @@ export const poolsPart = {
   // it waits for its own login to reset and carries on then. Either wait
   // is skipped when Mike turned carrying on off (carryOnAtReset).
   onUsageLimit(this: Runner, st: ThreadState, turnId: string, limitMessage = ''): void {
+    if (st.rt.sprite) return this.onSpriteLogin(st, turnId);
     const { rec } = st;
     // So turning carrying on back on later knows this turn stopped at a limit.
     // The login the turn ran on. If Mike moved the thread off it mid-turn,
@@ -925,6 +928,7 @@ export const poolsPart = {
   // login. Signing back in (a new Claude loginExpiresAt or Codex auth.json
   // rewrite) takes the refusal back.
   onSignedOut(this: Runner, st: ThreadState): void {
+    if (st.rt.sprite) return this.onSpriteLogin(st);
     const { rec } = st;
     // If Mike moved the thread off it mid-turn, that old login was marked
     // refused by completeTurn/failTurn and the thread stays where he put it.
@@ -1414,7 +1418,7 @@ export const poolsPart = {
       return;
     }
     try {
-      const wakeReason = text === CARRY_ON_BACK ? 'The login had room again' : text === CARRY_ON_SIGNED_OUT ? 'Moved to another login after a sign-out' : 'Moved to another login';
+      const wakeReason = text === CARRY_ON_BACK ? 'The login had room again' : text === CARRY_ON_SIGNED_OUT ? 'Moved to another login after a sign-out' : text === CARRY_ON_NOT_OUT ? "Its login wasn't out after all" : 'Moved to another login';
       this.sendTo(st, text, [], { origin: 'runner', queue: true, wakeReason, ...this.carryOnCeiling(st) });
     } catch (e) {
       this.log.error('could not carry on after a move', { threadId: rec.id, error: String(e) });

@@ -1198,7 +1198,19 @@ thread to another login when the one it's on runs out of room.
   and any turn ends the wait. The thread's summary has
   `waitingForNetwork: { since }` while it waits, kept in `thread.json`
   so it survives a restart. Other failures never
-  retry by themselves.
+  retry by themselves. A thread in a
+  [Sprite](../cloud-runner.md#a-sprite-for-each-thread) waits the same way when that
+  can't be reached, with a note of its own, until both answer. The next Claude there is
+  given any message the last one is not known to have started on, ahead of what's sent now
+  (`unheard` in `thread.json`).
+- **In a Sprite** what the thread's Claude says of its login isn't believed: a limit
+  or a sign-in failure marks no login, and moves the thread only once the runner has found
+  it out for itself, to a Claude login with a year-long token
+  (`runner/src/runner/sprite-logins.ts`): by reading the login's usage, or by a few words
+  sent on its year-long token (`tryLogin`), at most once in 10 minutes for each login and
+  model. If those are answered the turn carries on on the same login, once; said again, or
+  with no telling, it stops with a note. `threads.update`
+  refuses a login, pool or model a Sprite can't use, and a `cwd` outside the Sprite.
 - **Moves in the transcript.** Each move and wait is a `system.note`:
   "Moved to mike@example.org: mike@example.net hit its 5-hour limit,
   back at 6:10 pm." or "Every login in Claude is out of room. Carrying on

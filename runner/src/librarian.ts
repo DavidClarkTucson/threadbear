@@ -95,6 +95,7 @@ export type ThreadGist = { first?: string; firstImages?: number; recent: { who: 
 // What the librarian needs from the runner.
 export type LibrarianHost = {
   threadRecords(): ThreadRecord[];
+  reach?(rec: ThreadRecord): PermissionMode;
   threadGist(threadId: string, opts?: { recent?: number; chars?: number }): ThreadGist;
   threadSince?(threadId: string, seq: number): { chars: number; links: boolean };
   resolveThread(idOrPrefix: string): string;
@@ -746,7 +747,7 @@ export class Librarian {
     // ceilings). The projects in the prompt are as a thread with that access
     // is told them, so nothing in it is from a thread with less.
     // One an email holds back reads at what its agent has now (runner/outside.ts).
-    const now = rec.permissionMode ? heldMode(rec) : 'ask';
+    const now = this.reach(rec);
     let readAt: PermissionMode = lowerMode(now, rec.lowestMode ?? now);
     let prompt = this.prompt(rec, job, readAt);
     // Other threads' words in it (titles and conditions of threads waiting on
@@ -1563,6 +1564,12 @@ export class Librarian {
     return !since.links && since.chars < CATCH_UP_MIN_CHARS;
   }
 
+  // How far a thread's words reach (runner/ceiling.ts, reach), and Ask for one that doesn't say.
+  private reach(rec: ThreadRecord): PermissionMode {
+    if (!rec.permissionMode) return 'ask';
+    return this.host.reach?.(rec) ?? heldMode(rec);
+  }
+
   // The least access of the other threads whose words a look's prompt has
   // (waitingFor's topics, waitedOnFor's conditions, the threads of the open
   // questions it was shown that aren't Mike's), and `at`.
@@ -1572,7 +1579,7 @@ export class Librarian {
     let floor = at;
     for (const id of ids) {
       const t = this.host.threadRecords().find((r) => r.id === id);
-      const its = t?.permissionMode ? heldMode(t) : 'ask';
+      const its = t ? this.reach(t) : 'ask';
       floor = lowerMode(floor, lowerMode(its, t?.lowestMode ?? its));
     }
     return floor;

@@ -72,7 +72,10 @@ commands), and the ones that only read or end the turn
 or archive the thread that's calling it; `tb` inside a thread refuses the
 same.
 
-Raising access. From a thread whose mode isn't `full`, a call that would let
+Raising access. From a thread whose mode isn't `full`, or one in a
+[Sprite](../cloud-runner.md#a-sprite-for-each-thread) whatever its mode (it counts as `ask`
+beyond itself, and asks before anything it does to more than itself and its own projects;
+[what it's trusted with](../cloud-runner.md#a-sprite-for-each-thread)), a call that would let
 something run with more access than the caller has puts up its own
 `approval.requested` (options `["allow", "deny"]`, the title saying what it
 would do) and waits for it, whatever the CLI's rules or Auto's classifier

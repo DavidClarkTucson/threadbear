@@ -10,7 +10,7 @@ import './win32-hide.ts';
 // here (trusted-fs.ts, Daybreak 220).
 import './trusted-fs.ts';
 import { patientConnects } from './network-cause.ts';
-import { onYearToken, useYearTokenHome } from './year-token.ts';
+import { onYearToken, rememberToken, useYearTokenHome } from './year-token.ts';
 import { YearTokenMaker } from './year-token-maker.ts';
 import { realCopy } from './real-copy.ts';
 import { execFile } from 'node:child_process';
@@ -32,7 +32,7 @@ import { startArchivedWorktreeSweep, startBorrowSweep } from './runner/worktrees
 import { win32Helper } from './win32-helper.ts';
 import { RELEASE, markConfigStop, markGoodLater, onStopRequest, onSupervisorGone, ownCheckout, readRelease, readState, requestHandover, supervised, takeRollbackNotice, tellLaunchListening } from './release.ts';
 import type { RunnerUpdates } from './runner.ts';
-import { dropScheduled, outsideElsewhere, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, runnerAlive, takeOver, processRegistryProof, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, taskRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
+import { dropScheduled, outsideElsewhere, reachElsewhere, scheduledSendMethods, sendScheduled, Peers, PrimaryLink, ThreadRouter, drainChildrenName, drainFile, listDrainInfos, peersElsewhere, phoneCommands, runnerAlive, takeOver, processRegistryProof, primaryElsewhere, primaryRemote, projectRouter, removeDrainInfo, scheduleRouter, taskRouter, writeDrainInfo, type CrossRunnerHooks, type Elsewhere } from './handover.ts';
 import { RunnerUpdater, releaseTreeAt, releaseTreeAtAsync } from './update.ts';
 import { forgetProven, noteProven, readProven } from './proven-runners.ts';
 import { RELEASE_NOTES_SYSTEM, SETTLE_MS, Upstream } from './upstream.ts';
@@ -122,6 +122,9 @@ import { Relay } from './relay.ts';
 import { applyShared, LoginSharer, mergedList, openShared, type SharedLogin } from './login-share.ts';
 import { CloudArrivals } from './cloud-arrivals.ts';
 import { CloudFolders, type Prepared } from './cloud-folders.ts';
+import { CloudSprites } from './cloud-sprites.ts';
+import { SpritesClient } from './sprites-api.ts';
+import type { SpritesAccess } from './sprites-access.ts';
 import { GitHubSignIn, type GitHubState } from './github-sign-in.ts';
 import { CodexSignIn, type CodexSignInState } from './codex-sign-in.ts';
 import { CloudCodex } from './cloud-codex.ts';
@@ -164,7 +167,7 @@ import { FAILED_SHOWN_MS, MovePreviews, Moves, moveInfoFrom, movingPacked, previ
 import type { RemoteThreads } from './thread-index.ts';
 import { elsewhereInInbox } from './inbox-empty.ts';
 import { FarReports, ROWS as FAR_ROWS, TICK_MS as FAR_TICK_MS, type FarRow } from './far-reports.ts';
-import { ceilingMode, higherMode, lowerMode } from './runner/ceiling.ts';
+import { ceilingMode, lowerMode } from './runner/ceiling.ts';
 import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type Account, type EffortLevel, type PermissionMode } from './protocol.ts';
 import { ArtifactWatches } from './artifact-watch.ts';
 import { ownFolder } from './secrets.ts';
@@ -589,8 +592,8 @@ async function main(): Promise<void> {
     claudePath: cfg.claudePath,
     registry,
     log,
-    mcpServersFor: (threadId) => ({
-      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, () => memoryTools, () => taskControl, archiveToolsFor(threadId), runner.councilToolFor(threadId)),
+    mcpServersFor: (threadId, inSprite) => ({
+      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, () => memoryTools, () => taskControl, archiveToolsFor(threadId), runner.councilToolFor(threadId), inSprite ? runner.spriteSeat(threadId) : undefined),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({threadId,provider:'claude'})).map(([name, server]) => [
           name,
@@ -988,7 +991,7 @@ async function main(): Promise<void> {
   runner.scheduleCeiling = (id) => (scheduler ? scheduler.ceilingById(id) : 'ask');
   // A thread a draining runner keeps, starting one here (create_thread from
   // its kept turn): its mode as that runner says it.
-  runner.modeElsewhere = (id) => peers.find(id)?.permissionMode;
+  runner.modeElsewhere = (id) => reachElsewhere(runner, peers.find(id));
   // Before start, which finishes cleaning up worktrees a plugin's server may still be running in.
   const pluginEngine = new PluginEngine({ log });
   pluginSignIns = new PluginSignIns({
@@ -1331,7 +1334,32 @@ async function main(): Promise<void> {
     },
     log,
   }) : undefined;
+  // One on disk only is still with the runner this one took over from.
+  const threadHere = (id: string) => (runner.has(id) ? (runner.get(id).archivedAt ? 'archived' : 'open') : runner.hasThreadOnDisk(id) ? 'open' : undefined);
+  // A Sprite for each new Claude thread, while this Cloud has a key for them.
+  const spritesAccess: () => Promise<SpritesAccess | undefined> = async () => undefined;
+  const cloudSprites = cloudMachineId ? new CloudSprites({
+    client: new SpritesClient({ access: spritesAccess }),
+    file: path.join(cfg.home, 'cloud-sprites.json'),
+    // Beside `work`, and nothing else's: a folder in it is never one here.
+    root: path.join(path.dirname(fs.realpathSync(process.cwd())), 'sprites'),
+    log,
+    now: () => Date.now(),
+    gitHubToken: async () => {
+      const token = await gitHub.token();
+      if (token) rememberToken(token);
+      return token;
+    },
+    gitUser: () => gitHub.author(),
+    claudeVersion: () => runner.cliList?.()?.find((c) => c.provider === 'claude')?.installedVersion,
+    claudeDir: cfg.claudeMainDir,
+    answers: () => runner.secrets.dirs(),
+    uses: (dir, except) => runner.folderUse(dir, except),
+    thread: threadHere,
+  }) : undefined;
+  runner.sprites = cloudSprites;
   const cloudFolders = cloudMachineId ? new CloudFolders({
+    sprites: cloudSprites,
     // Where its start script leaves it (scripts/fly-runner.sh).
     work: process.cwd(),
     accounts: () => runner.safeAccounts(),
@@ -1345,8 +1373,7 @@ async function main(): Promise<void> {
     file: path.join(cfg.home, 'cloud-copies.json'),
     saved: path.join(cfg.home, 'removed-copies'),
     uses: (dir, except) => runner.folderUse(dir, except),
-    // One on disk only is still with the runner this one took over from.
-    thread: (id) => runner.has(id) ? (runner.get(id).archivedAt ? 'archived' : 'open') : runner.hasThreadOnDisk(id) ? 'open' : undefined,
+    thread: threadHere,
   }) : undefined;
   runner.ownCopies = cloudFolders;
   const cloudArrivals = cloudMachineId ? new CloudArrivals({
@@ -1845,6 +1872,7 @@ async function main(): Promise<void> {
           scrub: scrubber.safeText,
           threads: () => [...[...runner.threads.values()].flatMap((st) => indexedThread(st) ?? []), ...keptIds().flatMap((id) => keptThread(id) ?? [])],
           thread: (id) => indexedThread(runner.threads.get(id)) ?? keptThread(id),
+          filesOnlyIn: (id) => runner.filesOnlyIn(id),
           kept: keptIds,
           stuck: () => peers.stuckIds(),
           // Nothing is put into Convex while this runner hands over (archive-put.ts).
@@ -2759,7 +2787,7 @@ async function main(): Promise<void> {
   setInterval(() => void farReports.tick(), FAR_TICK_MS).unref();
   const cross = new CrossRunner({
     self: () => ({ id: syncRunnerId, name: cfg.sync.name ?? defaultRunnerName() }),
-    savedMode: (id) => (runner.has(id) ? runner.authoritySaved(id).mode : peers.find(id)?.permissionMode),
+    savedMode: (id) => (runner.has(id) ? runner.authoritySaved(id).mode : reachElsewhere(runner, peers.find(id))),
     backend: () => sync,
     runners: async () => (await scheduler.runners()).map((r) => ({ id: r.id, name: r.name, self: r.self, online: r.online })),
     createHere: async (p) => {
@@ -2775,15 +2803,16 @@ async function main(): Promise<void> {
     // Held back as it asked (outsideOf), or since: either holds its replies back.
     startedThere: (p) => farReports.add({ ...p, ...(!p.outside && runner.has(p.starter) && runner.get(p.starter).outside ? { outside: runner.get(p.starter).outside!.source } : {}) }),
     outsideOf: (id) => (runner.has(id) ? runner.get(id).outside?.source : outsideElsewhere(peers, store, id)),
-    // Its replies' ceiling: what the starter has as it asks, or the mode the
-    // thread is started with if that's more (a card Mike allowed). Never
-    // anything the other runner or the backend says later.
+    // Its replies' ceiling: what the starter has as it asks. Never anything
+    // the other runner or the backend says later, nor more for the mode the
+    // thread is started with: that may be its mode in a Sprite of its own,
+    // which this Mac can't tell (access.ts, reachOf).
     // As the agent's own access is judged for what it may start (its saved
     // mode, not the more a running turn may still have after it was lowered).
     // Its mode as its card was shown, if less (raised while the card waited).
-    ceilingFor: (starter, mode, askerMode) => {
+    ceilingFor: (starter, askerMode) => {
       const saved = ceilingMode(runner.authoritySaved(starter).mode);
-      return higherMode(askerMode ? lowerMode(ceilingMode(askerMode), saved) : saved, isPermissionMode(mode) ? ceilingMode(mode) : 'ask');
+      return askerMode ? lowerMode(ceilingMode(askerMode), saved) : saved;
     },
     card: (threadId, c) => runner.requestCard(threadId, c),
     openCard: async (threadId) => {
@@ -3200,8 +3229,12 @@ async function main(): Promise<void> {
     ? ((stops) => () => stops.forEach((stop) => stop()))([startBorrowSweep(runner, log), startArchivedWorktreeSweep(runner, log), buildCacheCleaner.start()])
     : () => {};
   // Once what this one took over has settled, and well before Cloud sleeps.
-  const copySweep = cloudFolders && setTimeout(() => void cloudFolders.sweep().catch((e: unknown) => log.warn("could not clear up threads' copies", { error: String(e) })), 60_000);
+  const clearUp = () => void cloudFolders?.sweep().catch((e: unknown) => log.warn("could not clear up threads' copies", { error: String(e) }));
+  const copySweep = cloudFolders && setTimeout(clearUp, 60_000);
   copySweep?.unref();
+  // And while it stays up, as a Sprite's time to go can come then.
+  const laterSweeps = cloudFolders && setInterval(clearUp, 6 * 60 * 60_000);
+  laterSweeps?.unref();
   const cancelMarkGood = markGoodLater(cfg.home, RELEASE.release, log, process.env, () => {
     restarter.proven();
     updater.start();
@@ -3541,7 +3574,7 @@ async function main(): Promise<void> {
     const idle = new CloudIdle({
       ready: () => {
         const quiet = sync.cloudQuiet();
-        if (!quiet || runner.holdSnoozes || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || codexSignIn?.waiting() || cloudFolders?.busy()) return null;
+        if (!quiet || runner.holdSnoozes || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || codexSignIn?.waiting() || cloudFolders?.busy() || runner.loginLooks) return null;
         return quiet;
       },
       prepare: () => sync.prepareCloudSleep(),

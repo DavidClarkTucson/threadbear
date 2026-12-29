@@ -205,6 +205,12 @@ export function outsideElsewhere(peers: { find(threadId: string): ThreadSummary 
   return there ? there.outside?.source : store.load(threadId)?.outside?.source;
 }
 
+// How far a thread an old runner still has reaches beyond itself, by what that
+// runner says of it (Runner.reach).
+export function reachElsewhere(runner: Pick<Runner, 'reach'>, t: Pick<ThreadSummary, 'permissionMode' | 'cwd'> | undefined): PermissionMode | undefined {
+  return t?.permissionMode && runner.reach({ permissionMode: t.permissionMode, cwd: t.cwd });
+}
+
 export async function sendScheduled(runner: Pick<Runner, 'sendScheduled' | 'has'>, peers: Pick<Peers, 'call'>, threadId: string, text: string, scheduleId: string, run?: string, since?: number, preserve?: boolean, ceiling?: PermissionMode, outside?: string): Promise<{ turnId: string }> {
   try {
     return await peers.call(threadId, run ? 'drain.sendScheduledOnce' : 'drain.sendScheduled', { threadId, text, scheduleId, ...(run ? { run, since } : {}), ...(preserve !== undefined ? { preserve } : {}), ...(ceiling !== undefined ? { ceiling } : {}), ...(outside ? { outside } : {}) }) as { turnId: string };

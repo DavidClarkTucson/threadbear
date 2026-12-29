@@ -47,7 +47,9 @@ export const looseEndsPart = {
     const made = (hl?.items ?? []).filter((h) => h.kind === 'commit' && h.sha);
     const commits = made.filter((h) => !h.pushed).map((h) => h.sha!);
     const pushed = made.filter((h) => h.pushed).map((h) => h.sha!);
-    ends.push(...(await editedLooseEnds(hl?.edited ?? [], commits, own?.path, { pushed, dirs: [rec.cwd] })));
+    // In a Sprite, asked of it: its paths are nothing here.
+    if (this.sprites?.holds(rec.cwd)) ends.push(...(await this.sprites.looseEnds(rec.cwd).catch(() => [])));
+    else ends.push(...(await editedLooseEnds(hl?.edited ?? [], commits, own?.path, { pushed, dirs: [rec.cwd] })));
     ends.push(...runningLooseEnds(this.background(st)));
     ends.push(...this.childEnds(st));
     ends.push(...scheduleLooseEnds(rec.id, this.schedulesFor?.(rec.id) ?? []));

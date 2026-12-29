@@ -12,6 +12,7 @@ import { expandHome, peekRunnerJson } from '../config.ts';
 import { isDirectory } from '../fsutil.ts';
 import { ceilingMode, higherMode, LOWERED_SINCE, raises } from '../access.ts';
 import { poolLoginNote } from '../place-notes.ts';
+import { SPRITE_CLAUDE_ONLY, SPRITE_ONE_THREAD } from '../cloud-sprites.ts';
 import { poolAccounts, standInFor } from '../pools.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,7 +26,6 @@ import { providerInfo, providerName } from '../providers.ts';
 import { cutSafely } from '../safe-cut.ts';
 import { lostSetup } from '../old-patches.ts';
 import type { Spare } from './warm-start.ts';
-import { heldMode } from './outside.ts';
 import { keptElsewhere, keptFrom } from './pools.ts';
 
 // A message from the main Mac's queue for a thread on this cloud runner
@@ -105,8 +105,8 @@ async function startFollowUpOnce(r: Runner, params: { threadId: string; index: n
       ...(rec.poolId ? { poolId: rec.poolId, provider: rec.provider } : { accountId: rec.accountId }),
       ...(rec.model ? { model: rec.model } : {}),
       ...(rec.effort ? { effort: rec.effort } : {}),
-      permissionMode: heldMode(rec),
-      creatorMode: heldMode(rec),
+      permissionMode: r.reach(rec),
+      creatorMode: r.reach(rec),
       ...(projectIds.length ? { projectIds } : {}),
       ...(outside ? { outside } : {}),
       ...keptFrom(r, rec),
@@ -285,7 +285,7 @@ export const newThreadsPart = {
   checkCreator(this: Runner, threadId: string | undefined, creatorMode: PermissionMode | undefined): void {
     if (!threadId || creatorMode === undefined) return;
     const st = this.threads.get(threadId);
-    const now = st && !st.rt.deleted ? heldMode(st.rec) : (this.modeElsewhere?.(threadId) ?? 'ask');
+    const now = st && !st.rt.deleted ? this.reach(st.rec) : (this.modeElsewhere?.(threadId) ?? 'ask');
     if (raises(ceilingMode(creatorMode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
   },
 
@@ -296,7 +296,7 @@ export const newThreadsPart = {
   // one it doesn't know (deleted meanwhile) counts as Ask, as for a creator.
   checkSender(this: Runner, sender: { threadId: string; mode: PermissionMode }): void {
     const st = this.threads.get(sender.threadId);
-    const now = st && !st.rt.deleted ? heldMode(st.rec) : (this.modeElsewhere?.(sender.threadId) ?? (this.draining ? undefined : 'ask'));
+    const now = st && !st.rt.deleted ? this.reach(st.rec) : (this.modeElsewhere?.(sender.threadId) ?? (this.draining ? undefined : 'ask'));
     if (now !== undefined && raises(ceilingMode(sender.mode), ceilingMode(now))) throw new RpcError(ErrorCode.notAllowed, LOWERED_SINCE);
   },
 
@@ -479,11 +479,13 @@ export const newThreadsPart = {
     if (model && account.models === undefined && account.provider !== 'claude' && account.provider !== 'codex') throw new ModelListsPending([account]);
     // (A copy that went with an archived thread's is made again for its first turn.)
     if (!isDirectory(cwd) && !this.ownCopies?.copyAt(cwd)?.gone) throw new RpcError(ErrorCode.badParams, `Folder not found: ${cwd}`);
+    if (account.provider !== 'claude' && this.sprites?.holds(cwd)) throw new RpcError(ErrorCode.badParams, SPRITE_CLAUDE_ONLY);
     // A folder the old sandbox experiment shut threads in (config.ts).
     const retired = this.retiredSandbox(cwd);
     if (retired) throw new RpcError(ErrorCode.badParams, retired);
     const now = this.isoNow();
     const id = params.id ?? ids?.id ?? crypto.randomUUID();
+    if (this.sprites?.holds(cwd) && this.sprites.owner(cwd) !== id) throw new RpcError(ErrorCode.badParams, SPRITE_ONE_THREAD);
     const permissionMode = params.permissionMode ?? this.cfg.defaults.permissionMode ?? 'full';
     const rec: ThreadRecord = {
       id,

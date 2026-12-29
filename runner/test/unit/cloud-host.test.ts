@@ -861,6 +861,14 @@ test('only the owner says which release, only a whole commit, and a deletion win
   await s.offer();
 });
 
+// cloud-sprites.json is written with no lock: nothing here stands beside the
+// runner to start the next one (supervised(), release.ts) while it runs.
+test('one runner at a time has its disk', () => {
+  const script = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'scripts', 'fly-runner.sh'), 'utf8');
+  assert.match(script, /\nexec node "\$release\/runner\/src\/main\.ts"\n$/);
+  assert.equal(script.includes('THREADBEAR_SUPERVISED'), false);
+});
+
 test('its disk keeps the release it runs and the one to go back to', { skip: process.platform === 'win32' && 'its script only runs on Linux' }, (t) => {
   const script = fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'scripts', 'fly-runner.sh'), 'utf8');
   const step = /^release=[\s\S]*?^fi$/m.exec(script)![0];
