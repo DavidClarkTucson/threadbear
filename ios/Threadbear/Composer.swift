@@ -13,6 +13,7 @@ import ThreadbearKit
 /// replies too, 7 Nov), beside Send so a thumb finds both.
 struct Composer: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.keptDrafts) private var keptDrafts
     @Binding var text: String
     var placeholder: String
     /// The thread's patch link buttons, in a row over the box as the Mac
@@ -190,8 +191,19 @@ struct Composer: View {
                 }
             }
         }
-        .onAppear { Dictation.prepare() }
+        .onAppear {
+            Dictation.prepare()
+            // Typed here before another thread took this one's place.
+            if let threadId, text.isEmpty, photos.isEmpty, let kept = keptDrafts?.draft(for: threadId) {
+                text = kept.text
+                photos = kept.photos
+            } else {
+                keepDraft()
+            }
+        }
         .onDisappear { dictation.close() }
+        .onChange(of: text) { keepDraft() }
+        .onChange(of: photos.map(\.id)) { keepDraft() }
         #if DEBUG
         // For sim-shots.sh: stills of the dictating bar, as the simulator has no one talking.
         .task {
@@ -233,16 +245,26 @@ struct Composer: View {
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
+    private func keepDraft() {
+        guard let threadId, !sending else { return }
+        keptDrafts?.note(text, photos, for: threadId)
+    }
+
     private func send() {
         let message = words.message
         guard !message.isEmpty || !photos.isEmpty else { return }
         // Apple's dictation still listening would type into the emptied box.
         dictation.stop()
         sending = true
+        // On its way, so not there to be sent again on coming back to the thread.
+        if let threadId { keptDrafts?.forget(threadId) }
+        let unsent = (text: text, photos: photos)
         Task {
             if await onSend(message, photos) {
                 text = ""
                 photos = []
+            } else if let threadId, keptDrafts?.draft(for: threadId) == nil {
+                keptDrafts?.note(unsent.text, unsent.photos, for: threadId)
             }
             sending = false
         }

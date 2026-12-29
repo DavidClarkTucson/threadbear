@@ -4152,6 +4152,14 @@ The bar at the bottom of the iPhone Inbox opens **Tasks**
 on, **New** asks whether you want a new thread or a new task. It hides while you search.
 In the sample app, **Settings**, under your picture, is where you can **Leave the demo**.
 
+On an iPhone Duo that's unfolded, your threads stay in a list on the left with the open
+one on the right. Tap another in the list to switch to it: the open one's row is marked, and
+anything you'd typed is there when you come back to it, until you close the app. Tasks and the
+other pages open on the right too, over the thread, and Back returns to it. Archive or hibernate
+the open thread and the right side says **No thread open** until you pick another. Fold or unfold
+it whenever you like: the same thread stays open where you were reading, with what you were
+typing. Folded, and on every other iPhone, a thread opens over the list.
+
 The Inbox sorts threads the way the Mac's does, into Starred, Inbox,
 Running, Hibernating and Archived. A thread that finished saying it needs nothing from you is done
 there too: it doesn't rise to the top or count towards what needs you,

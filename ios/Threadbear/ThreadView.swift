@@ -97,6 +97,7 @@ struct ThreadView: View {
     @State private var designReviewShown: DesignReviewTarget?
     @State private var designReviewDrafts: [String: DesignReviewDraft] = [:]
     @Environment(\.pushThread) private var pushThread
+    @Environment(\.isFirstBesideList) private var isFirstBesideList
     @State private var projectShown: ProjectTarget?
     /// The message it was opened at, from a search: marked for as long as the
     /// thread's open, and how getting there is going (nil: it's over).
@@ -133,6 +134,7 @@ struct ThreadView: View {
         }
         .navigationTitle(detail.map { model.title(of: $0.thread) } ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isFirstBesideList)
         .toolbar {
             if let thread = detail?.thread {
                 // The Mac's header: the project's icon (or a folder) before the title.
@@ -620,9 +622,11 @@ struct ThreadView: View {
             // Only growth: if a turn folds below in the same moment and the
             // list comes out shorter, it stays where it is rather than going up.
             .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
-                rows.scroll = new
+                if rows.note(new) { keepPlaceResized() }
                 var moved = newest
-                let mover = moved.moved(from: NewestFollower.Place(old), to: NewestFollower.Place(new), byApp: rows.isAsked(), scrolling: scrolling)
+                // As a Duo's folded the list jumps about by itself.
+                let byApp = rows.isAsked() || (rows.isResizing && !scrolling)
+                let mover = moved.moved(from: NewestFollower.Place(old), to: NewestFollower.Place(new), byApp: byApp, scrolling: scrolling)
                 if mover == .him { acted() }
                 rows.sawChange(unsure: mover == .unsure, isAtEnd: moved.isAtEnd) {
                     guard newest.follows, !newest.isAtEnd, !scrolling else { return }
@@ -1169,6 +1173,32 @@ struct ThreadView: View {
                 guard rows.draws > draws || tick >= 5, let y = rows.target else { continue }
                 if abs(rows.from - y) >= 1 { still = 0; scroll(to: y) } else { still += 1 }
                 if still == 2 { return true }
+            }
+            return false
+        }
+    }
+
+    /// The Duo's been folded or unfolded, so every row's another height: the
+    /// one he's reading goes back to where it was on the screen, or the end
+    /// does. For as long as the keyboard and the screen take to settle.
+    private func keepPlaceResized() {
+        // On the way to a found message, that goes on to where it is now.
+        if arrival?.isFinding == true, rows.move != nil { return }
+        let isAtEnd = newest.follows
+        rows.start(resizing: true) {
+            var still = 0
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled else { return false }
+                if isAtEnd {
+                    if newest.isAtEnd { still += 1 } else { still = 0; scrollPosition.scrollTo(edge: .bottom) }
+                } else if let y = rows.target, abs(rows.from - y) >= 1 {
+                    still = 0
+                    scroll(to: y)
+                } else {
+                    still += 1
+                }
+                if still == 12 { return true }
             }
             return false
         }

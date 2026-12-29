@@ -35,7 +35,8 @@ final class AppModel {
     let commands = PendingCommands()
     /// Rows sliding off the inbox on their way out (`archive`): the animation only.
     private(set) var slidingOff: Set<String> = []
-    /// Whether a thread's page is over the inbox (InboxView says).
+    /// Whether a thread's page is over the inbox (InboxView says): not when
+    /// it's beside it, with the list in sight.
     @ObservationIgnored var threadOpen = false
     /// Hibernates asked for whose row hasn't started to sink yet (`hibernate`).
     @ObservationIgnored private var startingHibernate: Set<String> = []
@@ -1424,6 +1425,13 @@ final class AppModel {
         }
         // `-ThreadbearOpen <threadId>`: start on that thread, for screenshots.
         if let i = args.firstIndex(of: "-ThreadbearOpen"), i + 1 < args.count { openThreadId = args[i + 1] }
+        // `-ThreadbearOpenNext <threadId> <seconds>`: then that one, as a tap on a notification of it does.
+        if let i = args.firstIndex(of: "-ThreadbearOpenNext"), i + 2 < args.count, let seconds = Double(args[i + 2]) {
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                openThreadId = args[i + 1]
+            }
+        }
         if let i = args.firstIndex(of: "-ThreadbearCompose"), i + 1 < args.count { composeText = args[i + 1] }
         if let i = args.firstIndex(of: "-ThreadbearDraft"), i + 1 < args.count { draftText = args[i + 1] }
         if let i = args.firstIndex(of: "-ThreadbearSearch"), i + 1 < args.count { searchText = args[i + 1] }
@@ -1874,7 +1882,8 @@ final class AppModel {
             }
             if started { self.undoShelf.markCommandSent(noticeId: noticeId) }
         }
-        guard hasRow, leavingThread else {
+        // Beside the list, the row's in sight already.
+        guard hasRow, leavingThread, threadOpen else {
             if hasRow {
                 takeOffInbox { start() }
             } else {
@@ -1944,6 +1953,8 @@ final class AppModel {
         guard backend != nil, !commands[.archive(threadId)].holdsChange, !slidingOff.contains(threadId),
               !sinking.contains(threadId), !tucks.hidden.contains(threadId), !commands[.hibernate(threadId)].locked,
               !startingHibernate.contains(threadId), pendingHibernateTasks[threadId] == nil else { return }
+        // Beside the list, the row's in sight already.
+        let leavingThread = leavingThread && threadOpen
         // Taken at once: a second tap in the moment before the row starts to
         // sink would tuck it twice, and the heading's count would stay one up.
         startingHibernate.insert(threadId)
@@ -2085,7 +2096,8 @@ final class AppModel {
     /// Rows flying from one heading to another over the list (RowFlight.swift),
     /// each hiding its real row until it's there.
     private(set) var flights: [String: RowFlight] = [:]
-    @ObservationIgnored let rowFrames = RowFrames()
+    /// A new one for the list that takes over as a Duo's folded (InboxView).
+    @ObservationIgnored var rowFrames = RowFrames()
 
     /// The moving rows that can fly: those on show now, or under a folded
     /// heading that is. None under Reduce Motion, or with a thread open over the

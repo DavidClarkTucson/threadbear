@@ -4,11 +4,34 @@ import ThreadbearKit
 /// A page the Inbox's bar or your picture's menu opens.
 private enum InboxPage: Hashable { case settings, runnerOrder, tasks, livePages }
 
-/// A thread open over the Inbox, and the message it was opened at, from
-/// Inside threads.
+/// A thread open over the Inbox (or beside it), and the message it was opened
+/// at, from Inside threads.
 private struct OpenThread: Hashable {
     var id: String
     var message: FoundMessage?
+    /// Goes up as the same result is tapped again beside it, to go back there.
+    var again = 0
+    /// A page rather than a thread, over what's open beside the list: opened as
+    /// `InboxView.page`, SwiftUI drops the thread under it.
+    var page: InboxPage?
+
+    init(id: String, message: FoundMessage? = nil, again: Int = 0) {
+        self.id = id
+        self.message = message
+        self.again = again
+    }
+
+    init(page: InboxPage) {
+        id = "page:\(page)"
+        self.page = page
+    }
+}
+
+/// What's open: for a thread that's just been started to tell whether anything
+/// else has been opened since.
+private struct OpenPlace: Equatable {
+    var stack: [String]
+    var page: InboxPage?
 }
 
 struct InboxView: View {
@@ -47,40 +70,119 @@ struct InboxView: View {
     @State private var tasks = TasksStore(defaults: nil)
     @State private var taskSheets = InboxTaskSheets()
     @State private var allTasks = false
+    /// Whether the list is beside the open thread: only on an iPhone Duo
+    /// that's open, by the window's size (ThreadbearKit's InboxLayout).
+    @State private var layout = InboxLayout(window: InboxView.windowSize)
+    @State private var windowWidth = InboxView.windowSize.width
+    /// What the status bar takes off the top: nothing on a Duo held wide.
+    @State private var topInset: CGFloat = 0
+    /// What was typed to threads swapped for another beside the list.
+    @State private var keptDrafts = KeptDrafts()
+    /// What was open as the new thread sheet came up.
+    @State private var openAtCompose = OpenPlace(stack: [])
+    /// The list's top row and whether it was being searched, for the list that
+    /// takes its place as the Duo's folded or unfolded.
+    @State private var listPlace: ListPlace?
 
     /// What's searched for, however it was typed: nothing for only spaces.
     private var typed: SearchQuery { SearchQuery(query) }
     private var isSearching: Bool { !typed.text.isEmpty }
 
+    private var beside: Bool { layout == .beside }
+
+    /// The stack of open threads is the same one in both layouts, never made
+    /// again: the open thread is in it, with what's typed, where it's scrolled
+    /// to and any sheet over it, and folding a Duo mustn't lose those. Only the
+    /// list moves, from the stack's root to beside it.
     var body: some View {
-        NavigationStack(path: $path) {
-            inbox
-                .toolbar(.hidden, for: .navigationBar)
-                .modifier(InboxTasksHost(store: tasks, sheets: taskSheets))
-        }
-        .overlay(alignment: .bottom) { BottomToasts() }
-        // Reserve space for the last row and keep Undo above the bar.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if path.isEmpty && page == nil && !searchFocused && !isSearching {
-                InboxActionBar(
-                    tasks: { page = .tasks },
-                    projects: { projectsShown = true },
-                    livePages: { page = .livePages },
-                    newThread: { composing = true },
-                    newTask: { newTaskShown = true }
-                )
+        HStack(spacing: 0) {
+            if beside {
+                besideList.frame(width: InboxLayout.listWidth(in: windowWidth))
+                Rectangle().fill(Look.tile).frame(width: 1).ignoresSafeArea()
             }
+            NavigationStack(path: $path) {
+                root
+                    .toolbar(.hidden, for: .navigationBar)
+                    .modifier(InboxTasksHost(store: tasks, sheets: taskSheets, showsNote: !beside))
+            }
+            .overlay(alignment: .bottom) { if !beside { BottomToasts() } }
+            // Reserve space for the last row and keep Undo above the bar.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !beside && path.isEmpty && page == nil && !searchFocused && !isSearching { actionBar }
+            }
+        }
+        .background {
+            // All of it, the keyboard's part too: measured outside `ignoresSafeArea`
+            // it's only what's left over.
+            Color.clear
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { resized(to: $0) }
+                .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
+                .ignoresSafeArea()
         }
         .environment(\.pushThread) { open($0) }
         .environment(\.pageForward, forward.next.map { id in PageForward(threadId: id) { open(id) } })
+        .environment(\.keptDrafts, keptDrafts)
+        // Beside the list there's nothing under the first thread to go back to.
+        .environment(\.isFirstBesideList, beside && page == nil && path.first?.page == nil && threads(in: path).count == 1)
+    }
+
+    private var actionBar: some View {
+        InboxActionBar(
+            tasks: { show(.tasks) },
+            projects: { projectsShown = true },
+            livePages: { show(.livePages) },
+            newThread: { composing = true },
+            newTask: { newTaskShown = true }
+        )
+    }
+
+    /// The list and all that goes with it, on the left of the open thread.
+    private var besideList: some View {
+        inbox
+            // Level with the thread's title, where the status bar leaves the top free.
+            .padding(.top, max(0, 18 - topInset))
+            .overlay(alignment: .bottom) { TaskEditNote(store: tasks).padding(.bottom, 12) }
+            .overlay(alignment: .bottom) { BottomToasts() }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !searchFocused && !isSearching { actionBar }
+            }
+    }
+
+    /// Under the open threads: the inbox, or beside it what's there with none
+    /// open. A ZStack, so what's on it (the sheets above all) outlives the swap.
+    private var root: some View {
+        opening(ZStack {
+            if beside { NoThreadOpen() } else { inbox }
+        })
+    }
+
+    /// The window before it has been laid out, so an open Duo starts beside.
+    private static var windowSize: CGSize {
+        guard let scene = UIApplication.shared.connectedScenes.lazy.compactMap({ $0 as? UIWindowScene }).first else { return .zero }
+        if #available(iOS 26, *) { return scene.effectiveGeometry.coordinateSpace.bounds.size }
+        return scene.coordinateSpace.bounds.size
+    }
+
+    /// Folded, unfolded or turned round.
+    private func resized(to window: CGSize) {
+        windowWidth = window.width
+        let new = InboxLayout(window: window)
+        keptDrafts.keeps = new == .beside
+        guard new != layout else { return }
+        listPlace = ListPlace(row: pull.isScrolled ? model.rowFrames.topRow : nil, searching: searchFocused)
+        // The old list's rows go as the new one's come, and would take their
+        // frames with them.
+        model.rowFrames = RowFrames()
+        layout = new
+        model.threadOpen = !path.isEmpty && !beside
     }
 
     private var inbox: some View {
         VStack(spacing: 0) {
             InboxSearchField(query: $query, focused: $searchFocused) { chosen in
                 switch chosen {
-                case .settings: page = .settings
-                case .runnerOrder: page = .runnerOrder
+                case .settings: show(.settings)
+                case .runnerOrder: show(.runnerOrder)
                 }
             }
             ScrollViewReader { proxy in
@@ -174,92 +276,7 @@ struct InboxView: View {
                 .listSectionSpacing(0)
                 .scrollDismissesKeyboard(.interactively)
                 .modifier(AsksThreads(asker: asker, words: typed.text))
-                .navigationDestination(for: OpenThread.self) { ThreadView(threadId: $0.id, at: $0.message) }
-                // One destination for them all. With one `isPresented` each, a push
-                // while the app was busy could have SwiftUI rebuild the new page
-                // for ever, on a black screen (26 Dec 2026).
-                .navigationDestination(item: $page) { page in
-                    switch page {
-                    case .settings: if model.opensRunnerOrderAtLaunch { RunnerOrderView() } else { SettingsView() }
-                    case .runnerOrder: RunnerOrderView()
-                    case .tasks: TasksPage()
-                    case .livePages: LivePagesPage()
-                    }
-                }
-                .onAppear {
-                    if model.opensSettingsAtLaunch || model.opensRunnerOrderAtLaunch {
-                        model.opensSettingsAtLaunch = false
-                        page = .settings
-                    }
-                }
-                .sheet(isPresented: $newTaskShown) { NewTaskSheet() }
-                .sheet(isPresented: $projectsShown) {
-                    ProjectsList { open($0) }
-                }
-                // `-ThreadbearProject <projectId>`: start with its sheet open, for screenshots.
-                .sheet(item: $projectShown) { target in
-                    ProjectSheet(target: target) { open($0) }
-                }
-                .onAppear {
-                    let args = ProcessInfo.processInfo.arguments
-                    if projectShown == nil, let i = args.firstIndex(of: "-ThreadbearProject"), i + 1 < args.count {
-                        projectShown = ProjectTarget(runnerId: "", projectId: args[i + 1])
-                    }
-                    // `-ThreadbearTasks`: start on the Tasks page, for screenshots.
-                    if args.contains("-ThreadbearTasks") { page = .tasks }
-                    // `-ThreadbearLivePages`: on Live pages (`-ThreadbearLivePage` opens the first).
-                    if args.contains("-ThreadbearLivePages") { page = .livePages }
-                    #if DEBUG
-                    // `-ThreadbearAvatarMenu`: the menu under your picture open, for screenshots.
-                    if args.contains("-ThreadbearAvatarMenu") {
-                        Task {
-                            try? await Task.sleep(for: .seconds(1))
-                            MenuOpener.openAvatar()
-                        }
-                    }
-                    #endif
-                    // `-ThreadbearNewTask`: start with New task open (`-ThreadbearNewTaskText <text>` fills it).
-                    if args.contains("-ThreadbearNewTask") { newTaskShown = true }
-                }
-                .sheet(isPresented: $composing, onDismiss: {
-                    composeText = ""
-                    // Only once the sheet has gone: pushed while it was still
-                    // sliding away with the keyboard, the thread could open
-                    // blank on the phone until you went back and in again.
-                    composeDraft = nil
-                    closingFor = nil
-                    if let id = afterCompose, path.isEmpty { open(id) }
-                    afterCompose = nil
-                }) {
-                    if let composeDraft {
-                        NewThreadView(draft: composeDraft) { closingFor = $0 }
-                    } else {
-                        NewThreadView(text: composeText) { closingFor = $0 }
-                    }
-                }
-                // A thread that started soon after Start opens, as the sheet
-                // used to wait to do, unless you've gone into another or are
-                // writing the next one meanwhile.
-                .onChange(of: model.justStarted?.threadId) {
-                    guard let started = model.justStarted else { return }
-                    model.justStarted = nil
-                    if started.commandId == closingFor { afterCompose = started.threadId }
-                    else if !composing, path.isEmpty { open(started.threadId) }
-                }
-                .onChange(of: model.retryDraft != nil) {
-                    guard let draft = model.retryDraft else { return }
-                    model.retryDraft = nil
-                    composeDraft = draft
-                    composing = true
-                }
-                .onChange(of: model.composeText, initial: true) { _, text in
-                    guard let text else { return }
-                    composeText = text
-                    composing = true
-                    model.composeText = nil
-                }
-                .hibernateDialog(for: $hibernateTarget)
-                .renameDialog(for: $renameTarget)
+                .hibernateDialog(for: $hibernateTarget, picked: { putAway($0) })
                 // Its own pull to refresh rather than .refreshable, whose spinner
                 // holds back until the list's been pulled about 190 pt: the bear
                 // blinks at 80, as in the mockup Mike picked, and letting go there
@@ -284,40 +301,7 @@ struct InboxView: View {
                 .onChange(of: spoken) { _, words in
                     if let words { UIAccessibility.post(notification: .announcement, argument: words) }
                 }
-                #if DEBUG
-                // `-ThreadbearOpenFound`: opens the first of Inside threads, as a tap does.
-                .onChange(of: asker.ask.found != nil) { _, found in
-                    guard found, path.isEmpty, ProcessInfo.processInfo.arguments.contains("-ThreadbearOpenFound") else { return }
-                    if let first = search(typed).inside.first { open(first, typed) }
-                }
-                #endif
-                .onChange(of: isSearching, initial: true) { _, searching in model.setSearching(searching) }
-                .onChange(of: model.searchText, initial: true) { _, text in
-                    guard let text else { return }
-                    query = text
-                    model.searchText = nil
-                }
-                .onChange(of: path.isEmpty, initial: true) { _, empty in model.threadOpen = !empty }
-                .onChange(of: path) { old, new in
-                    forward.pathChanged(from: old.map(\.id), to: new.map(\.id))
-                    // `-ThreadbearForward <threadId>`: that thread forward from the
-                    // first one opened, for screenshots of the swipe card.
-                    let args = ProcessInfo.processInfo.arguments
-                    if old.isEmpty, forward.next == nil, let i = args.firstIndex(of: "-ThreadbearForward"), i + 1 < args.count {
-                        forward = ForwardStack(ids: [args[i + 1]])
-                    }
-                }
-                .onChange(of: model.openThreadId, initial: true) { _, id in
-                    guard let id else { return }
-                    if id.hasPrefix("artifact-access-") {
-                        // The question is at the top of the Inbox.
-                        page = nil
-                        path = []
-                    } else {
-                        path = [OpenThread(id: id)]
-                    }
-                    model.openThreadId = nil
-                }
+                .onAppear { takePlace(proxy) }
                 // `-ThreadbearScrollTo`: once the rows are there.
                 .onChange(of: model.loaded.contains(.inbox), initial: true) { _, loaded in
                     guard loaded, let id = model.scrollToThreadId else { return }
@@ -333,12 +317,210 @@ struct InboxView: View {
         }
     }
 
+    /// Everything that opens over the inbox or in the stack, on the stack's root
+    /// rather than the list, which moves as a Duo's folded: a sheet up then
+    /// stays up, with what's typed in it.
+    private func opening(_ root: some View) -> some View {
+        root
+        // Each its own page, though it takes another's place in the stack: kept
+        // for the next one, what's typed to one thread was in the other's box.
+        .navigationDestination(for: OpenThread.self) { open in
+            if let page = open.page { pageView(page) } else { ThreadView(threadId: open.id, at: open.message).id(open) }
+        }
+        // One destination for them all. With one `isPresented` each, a push
+        // while the app was busy could have SwiftUI rebuild the new page
+        // for ever, on a black screen (26 Dec 2026).
+        .navigationDestination(item: $page) { pageView($0) }
+        .onAppear {
+            if model.opensSettingsAtLaunch || model.opensRunnerOrderAtLaunch {
+                model.opensSettingsAtLaunch = false
+                page = .settings
+            }
+        }
+        .sheet(isPresented: $newTaskShown) { NewTaskSheet() }
+        .sheet(isPresented: $projectsShown) {
+            ProjectsList { choose($0) }
+        }
+        // `-ThreadbearProject <projectId>`: start with its sheet open, for screenshots.
+        .sheet(item: $projectShown) { target in
+            ProjectSheet(target: target) { choose($0) }
+        }
+        .onAppear {
+            let args = ProcessInfo.processInfo.arguments
+            if projectShown == nil, let i = args.firstIndex(of: "-ThreadbearProject"), i + 1 < args.count {
+                projectShown = ProjectTarget(runnerId: "", projectId: args[i + 1])
+            }
+            // `-ThreadbearTasks`: start on the Tasks page, for screenshots.
+            if args.contains("-ThreadbearTasks") { page = .tasks }
+            // `-ThreadbearLivePages`: on Live pages (`-ThreadbearLivePage` opens the first).
+            if args.contains("-ThreadbearLivePages") { page = .livePages }
+            #if DEBUG
+            // `-ThreadbearAvatarMenu`: the menu under your picture open, for screenshots.
+            if args.contains("-ThreadbearAvatarMenu") {
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    MenuOpener.openAvatar()
+                }
+            }
+            #endif
+            // `-ThreadbearNewTask`: start with New task open (`-ThreadbearNewTaskText <text>` fills it).
+            if args.contains("-ThreadbearNewTask") { newTaskShown = true }
+        }
+        .sheet(isPresented: $composing, onDismiss: {
+            composeText = ""
+            // Only once the sheet has gone: pushed while it was still
+            // sliding away with the keyboard, the thread could open
+            // blank on the phone until you went back and in again.
+            composeDraft = nil
+            closingFor = nil
+            if let id = afterCompose, opensStarted { choose(id) }
+            afterCompose = nil
+        }) {
+            if let composeDraft {
+                NewThreadView(draft: composeDraft) { closingFor = $0 }
+            } else {
+                NewThreadView(text: composeText) { closingFor = $0 }
+            }
+        }
+        // A thread that started soon after Start opens, as the sheet
+        // used to wait to do, unless you've gone into another or are
+        // writing the next one meanwhile.
+        .onChange(of: model.justStarted?.threadId) {
+            guard let started = model.justStarted else { return }
+            model.justStarted = nil
+            if started.commandId == closingFor { afterCompose = started.threadId }
+            else if !composing, opensStarted { choose(started.threadId) }
+        }
+        .onChange(of: composing) { if composing { openAtCompose = openPlace } }
+        .onChange(of: model.retryDraft != nil) {
+            guard let draft = model.retryDraft else { return }
+            model.retryDraft = nil
+            composeDraft = draft
+            composing = true
+        }
+        .onChange(of: model.composeText, initial: true) { _, text in
+            guard let text else { return }
+            composeText = text
+            composing = true
+            model.composeText = nil
+        }
+        .renameDialog(for: $renameTarget)
+        #if DEBUG
+        // `-ThreadbearOpenFound`: opens the first of Inside threads, as a tap does.
+        .onChange(of: asker.ask.found != nil) { _, found in
+            guard found, path.isEmpty, ProcessInfo.processInfo.arguments.contains("-ThreadbearOpenFound") else { return }
+            if let first = search(typed).inside.first { choose(first, typed) }
+        }
+        #endif
+        .onChange(of: isSearching, initial: true) { _, searching in model.setSearching(searching) }
+        .onChange(of: model.searchText, initial: true) { _, text in
+            guard let text else { return }
+            query = text
+            model.searchText = nil
+        }
+        .onChange(of: path.isEmpty, initial: true) { _, empty in model.threadOpen = !empty && !beside }
+        .onChange(of: path) { old, new in
+            forward.pathChanged(from: threads(in: old), to: threads(in: new))
+            // `-ThreadbearForward <threadId>`: that thread forward from the
+            // first one opened, for screenshots of the swipe card.
+            let args = ProcessInfo.processInfo.arguments
+            if old.isEmpty, forward.next == nil, let i = args.firstIndex(of: "-ThreadbearForward"), i + 1 < args.count {
+                forward = ForwardStack(ids: [args[i + 1]])
+            }
+        }
+        .onChange(of: model.openThreadId, initial: true) { _, id in
+            guard let id else { return }
+            if beside {
+                // The question's in sight already, at the top of the list.
+                if !id.hasPrefix("artifact-access-") { choose(id) }
+            } else if id.hasPrefix("artifact-access-") {
+                // The question is at the top of the Inbox.
+                page = nil
+                path = []
+            } else {
+                if let open = threads(in: path).last, open != id { keptDrafts.hold(open) }
+                path = [OpenThread(id: id)]
+            }
+            model.openThreadId = nil
+        }
+    }
+
+    @ViewBuilder private func pageView(_ page: InboxPage) -> some View {
+        switch page {
+        case .settings: if model.opensRunnerOrderAtLaunch { RunnerOrderView() } else { SettingsView() }
+        case .runnerOrder: RunnerOrderView()
+        case .tasks: TasksPage()
+        case .livePages: LivePagesPage()
+        }
+    }
+
+    private func threads(in path: [OpenThread]) -> [String] { path.filter { $0.page == nil }.map(\.id) }
+
+    /// Over what's open: from a link in a thread, or a page.
     private func open(_ threadId: String, at message: FoundMessage? = nil) {
         path.append(OpenThread(id: threadId, message: message))
     }
 
-    private func open(_ found: FoundThread, _ typed: SearchQuery) {
-        open(found.thread.threadId, at: found.hit.map { FoundMessage(seq: $0.seq, words: typed.words) })
+    /// From the list. Beside it, that's in place of what's open, with no slide:
+    /// the list is still there to say what changed.
+    private func choose(_ threadId: String, at message: FoundMessage? = nil) {
+        let next: [OpenThread]
+        switch layout.step(to: threadId, atMessage: message != nil, open: path.map(\.id)) {
+        case .push: return open(threadId, at: message)
+        case .swap: next = [OpenThread(id: threadId, message: message, again: (path.last?.again ?? 0) + (message == nil ? 0 : 1))]
+        case let .back(count): next = Array(path.prefix(count))
+        case .stay: return
+        }
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+            // One that was open as it was unfolded, and is under them all.
+            if next.first != path.first { page = nil }
+            path = next
+        }
+    }
+
+    private func choose(_ found: FoundThread, _ typed: SearchQuery) {
+        choose(found.thread.threadId, at: found.hit.map { FoundMessage(seq: $0.seq, words: typed.words) })
+    }
+
+    /// A page from the bar or your picture's menu. Beside the list it goes over
+    /// the open thread, which Back then comes back to, in place of any other page.
+    private func show(_ new: InboxPage) {
+        guard beside else { return page = new }
+        guard path.last?.page != new, !(path.isEmpty && page == new) else { return }
+        page = nil
+        path = path.prefix { $0.page == nil } + [OpenThread(page: new)]
+    }
+
+    /// The thread on show beside the list, for its row to be marked.
+    private var chosenId: String? {
+        guard beside, let open = path.last, open.page == nil else { return nil }
+        return open.id
+    }
+
+    /// Archived or hibernated from its row.
+    private func putAway(_ threadId: String) {
+        guard chosenId == threadId, layout.closes(threadId, open: path.map(\.id)) else { return }
+        path.removeLast()
+    }
+
+    private var openPlace: OpenPlace { OpenPlace(stack: path.map(\.id), page: page) }
+
+    private var opensStarted: Bool {
+        layout.opensStarted(nothingOpen: path.isEmpty, sameAsWhenAsked: openPlace == openAtCompose)
+    }
+
+    /// The list as it was before the Duo was folded or unfolded.
+    private func takePlace(_ proxy: ScrollViewProxy) {
+        guard let place = listPlace else { return }
+        listPlace = nil
+        Task {
+            // Once its rows are laid out.
+            try? await Task.sleep(for: .milliseconds(50))
+            if let row = place.row { proxy.scrollTo(row, anchor: .top) }
+            if place.searching { searchFocused = true }
+        }
     }
 
     /// Pull to refresh: the bear blinks with a light tap as the list's held open,
@@ -455,7 +637,7 @@ struct InboxView: View {
         InsideThreads(found: search.inside, ask: ask, words: typed.words) {
             asker.change { $0.reconnected(now: $1) }
         } open: { one in
-            open(one, typed)
+            choose(one, typed)
         }
     }
 
@@ -488,10 +670,11 @@ struct InboxView: View {
     }
 
     private func putAwayRow(_ thread: PhoneThread, from view: ThreadsView) -> some View {
-        Button { open(thread.threadId) } label: { ThreadRow(thread: thread) }
+        Button { choose(thread.threadId) } label: { ThreadRow(thread: thread) }
             .buttonStyle(.plain)
             .listRowInsets(ThreadRow.insets)
             .listRowSeparator(.hidden)
+            .chosenRow(chosenId == thread.threadId)
             .bringBackSwipe(thread, from: view)
     }
 
@@ -541,7 +724,7 @@ struct InboxView: View {
         // chevron, and the status sits where it would go.
         let under: PhoneSection = running ? .running : scheduled ? .hibernating : starred ? .starred : .inbox
         let task = under == .inbox ? tasks.inboxHeld[thread.threadId] : nil
-        Button { open(thread.threadId) } label: {
+        Button { choose(thread.threadId) } label: {
             ThreadRow(thread: thread, underRunning: running, wake: scheduled ? model.wakes[thread.threadId] : nil, asleep: asleep, held: task)
                 .reportsFrame(RowFrames.row(thread.threadId, under: under), to: model.rowFrames)
                 // Flying here from another heading: the picture stands in until it lands.
@@ -559,8 +742,9 @@ struct InboxView: View {
         .buttonStyle(.plain)
         .listRowInsets(ThreadRow.insets)
         .listRowSeparator(.hidden)
+        .chosenRow(chosenId == thread.threadId)
         .swipeActions(edge: .trailing) {
-            Button { model.archive(thread.threadId) } label: { Label("Archive", systemImage: "archivebox") }
+            Button { archive(thread) } label: { Label("Archive", systemImage: "archivebox") }
                 .tint(.brown)
         }
         .swipeActions(edge: .leading) {
@@ -580,7 +764,7 @@ struct InboxView: View {
             } else {
                 Button { hibernateTarget = thread } label: { Label("Hibernate…", systemImage: "moon.zzz") }
             }
-            Button { model.archive(thread.threadId) } label: { Label("Archive", systemImage: "archivebox") }
+            Button { archive(thread) } label: { Label("Archive", systemImage: "archivebox") }
             Button { renameTarget = thread } label: { Label("Rename…", systemImage: "pencil") }
             if let task = task?.task {
                 Button { taskSheets.open = .init(id: task.id) } label: { Label("Open Task #\(task.number)", systemImage: "checklist") }
@@ -597,6 +781,11 @@ struct InboxView: View {
         return Button { perform(thread, .star(!starred)) } label: {
             Label(starred ? "Remove Star" : "Star", systemImage: starred ? "star.slash" : "star")
         }
+    }
+
+    private func archive(_ thread: PhoneThread) {
+        model.archive(thread.threadId)
+        putAway(thread.threadId)
     }
 
     /// Shown at once (AppModel.shown), back with why if it's refused.
@@ -872,9 +1061,12 @@ final class PullState {
     var holding = false
     /// A finger's on the list.
     var touching = false
+    /// The list isn't at its top.
+    @ObservationIgnored private(set) var isScrolled = false
     @ObservationIgnored private let tap = UIImpactFeedbackGenerator(style: .light)
 
     func scrolled(offset: CGFloat, topInset: CGFloat) {
+        isScrolled = offset + topInset > 1
         var next = peek
         next.scrolled(offset: offset, topInset: topInset, refreshing: refreshing)
         if touching, !refreshing, next.pulling(gap: next.gap) {
@@ -1004,8 +1196,9 @@ extension View {
     /// The Hibernate presets as a dialog, for a swipe or a menu. `leaving` is
     /// for a thread's own page: picking one goes back to the inbox, as archive
     /// does, rather than leaving him on a thread he's just put to sleep.
-    func hibernateDialog(for target: Binding<PhoneThread?>, leaving: (() -> Void)? = nil) -> some View {
-        modifier(HibernateDialog(target: target, leaving: leaving))
+    /// `picked` hears which thread it was, for the list to close it beside it.
+    func hibernateDialog(for target: Binding<PhoneThread?>, leaving: (() -> Void)? = nil, picked: ((String) -> Void)? = nil) -> some View {
+        modifier(HibernateDialog(target: target, leaving: leaving, picked: picked))
     }
 }
 
@@ -1013,6 +1206,7 @@ private struct HibernateDialog: ViewModifier {
     @Environment(AppModel.self) private var model
     @Binding var target: PhoneThread?
     var leaving: (() -> Void)?
+    var picked: ((String) -> Void)?
 
     func body(content: Content) -> some View {
         content.confirmationDialog("Hibernate until", isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
@@ -1027,6 +1221,7 @@ private struct HibernateDialog: ViewModifier {
     private func change(_ thread: PhoneThread, _ change: ThreadChange, detail: String?) {
         model.hibernate(thread.threadId, change, detail: detail, leavingThread: leaving != nil)
         leaving?()
+        picked?(thread.threadId)
     }
 }
 

@@ -135,6 +135,23 @@ final class InsideThreadsTests: XCTestCase {
         XCTAssertTrue(text("New message 100").isHittable)
     }
 
+    /// Tapping a notification of another thread puts it in the open one's
+    /// place, and what was typed to that one is in its own box, not this one's.
+    @MainActor func testAThreadANotificationOpensHasItsOwnBox() {
+        open("-ThreadbearOpen", "a4", "-ThreadbearOpenNext", "a3", "20")
+        let box = app.textViews.firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 20))
+        box.tap()
+        box.typeText("Only for the flags")
+        XCTAssertEqual(box.value as? String, "Only for the flags")
+        XCTAssertTrue(app.navigationBars["Date picker on small screens"].waitForExistence(timeout: 30))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertNotEqual(box.value as? String, "Only for the flags")
+        button("Back").tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tidy up old feature flags,'")).firstMatch.tap()
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value == 'Only for the flags'")).firstMatch.waitForExistence(timeout: 10))
+    }
+
     @MainActor private func openAtWork() {
         open("-ThreadbearLong", "-ThreadbearLongAtWork", "-ThreadbearOpen", "long", "-ThreadbearPileUp", "30")
         XCTAssertTrue(line("Check 30:").waitForExistence(timeout: 20))
