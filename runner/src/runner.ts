@@ -822,6 +822,9 @@ export type Runtime = {
   // Turn-end hooks still running; a draining runner waits for them, since
   // one may tell the agent something and start a turn.
   hooksRunning?: number;
+  // The folders its CLI, hooks and actions started in or were moved from, by
+  // real path, while any still runs (worktrees.ts workIn).
+  workedIn?: Set<string>;
   // A show_panel call waiting to hear the app has shown its request
   // (threads.panelShown), for at most PANEL_ACK_WAIT_MS.
   panelWaiter?: { id: string; resolve: (shown: boolean) => void; timer: TimerHandle };
@@ -4224,6 +4227,7 @@ export class Runner {
     // A new generation, so whatever an older CLI still says goes nowhere,
     // and this CLI is the fresh one anything asked for: a release asked of
     // the last one doesn't carry over to it (thread 8a971407).
+    this.workIn(st, rec.cwd);
     this.cli(st, { kind: 'begin', resume });
     // As held: a thread an email holds back runs below Full whatever he
     // picked (Gemini's review of the email watcher's pins, 11 Dec 2026).
@@ -6104,6 +6108,8 @@ export class Runner {
     const oldAccount = params.byAgent ? this.accounts.get(previousLogin) : undefined;
     const previousModel = rec.model ?? oldAccount?.defaultModel;
     const fromCwd = rec.cwd;
+    // A turn that's running carries on there.
+    if (cwdChanged) this.workIn(st, fromCwd);
     // The repo it was a worktree of, even once the worktree's gone.
     const fromMain = rec.worktree?.mainCheckout;
     const accountChanged = toAccountId !== undefined && toAccountId !== rec.accountId;

@@ -77,6 +77,8 @@ async function ask<T>(s: { app: string }, token: string, method: string, path: s
 }
 
 const LIVE = (m: { state: string }) => m.state !== 'destroyed' && m.state !== 'destroying';
+// On its way to `stopped` (docs.fly.io/machines/machine-states).
+const CHANGING = ['stopping', 'replacing', 'updating'];
 const KEPT = (v: { state: string }) => !['destroyed', 'destroying', 'pending_destroy', 'scheduling_destroy'].includes(v.state);
 
 export async function provision(s: HostSpec, token: string, bootToken: string, request: typeof fetch = fetch): Promise<{ machineId: string }> {
@@ -152,12 +154,13 @@ export async function putOnRelease(g: CloudTarget, token: string, to: { commit: 
     // `version`'s old name (docs.fly.io/machines/api/machines-resource).
     const version = changed.instance_id ? `&version=${encodeURIComponent(changed.instance_id)}&instance_id=${encodeURIComponent(changed.instance_id)}` : '';
     // However that goes, the change is made: the next try finds it, and only has it to start.
-    await ask(g, token, 'GET', `${at}/wait?state=stopped&timeout=15${version}`, request).catch((e: unknown) => {
+    const waited = await ask(g, token, 'GET', `${at}/wait?state=stopped&timeout=15${version}`, request).catch((e: unknown) => {
       throw e instanceof FlyRefusal ? new FlyRefusal(e.message, { passing: true, key: e.key }) : e;
     });
+    if (!waited) throw refusal(404);
     asleep = true;
-  }
-  if (to.start && asleep) await ask(g, token, 'POST', at + '/start', request, {});
+  } else if (CHANGING.includes(m.state)) throw refusal(409); // an earlier try's change, not done yet
+  if (to.start && asleep && !(await ask(g, token, 'POST', at + '/start', request, {}))) throw refusal(404);
   return 'done';
 }
 

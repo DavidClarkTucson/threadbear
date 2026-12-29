@@ -948,6 +948,7 @@ export const patchesPart = {
     const hooks: AfterTurn[] = this.withoutPluginParts(st, this.patchSet(st)).hooks.filter((h) => h.on === 'turn.end' && hookApplies(h, turn.edited, st.rec.cwd)).map((h) => this.patchJob(st, h));
     hooks.push(...this.pluginChecks(st, turn).map((c) => this.pluginJob(st, c)));
     if (!hooks.length) return;
+    for (const h of hooks) this.workIn(st, h.cwd);
     st.rt.hooksRunning = (st.rt.hooksRunning ?? 0) + 1;
     try {
       await this.runHookList(st, hooks);
@@ -1208,6 +1209,7 @@ export const patchesPart = {
       const check = plugin && this.pluginPanels?.check(this.pluginThread(st), actionId) ? st.rt.waitingChecks?.get(actionId) : undefined;
       if (check) this.setWaitingChecks(st, new Map([...st.rt.waitingChecks!].filter(([id]) => id !== actionId)));
       const actionCwd = check?.cwd ?? (Object.hasOwn(action, 'folder') && typeof action.folder === 'string' ? action.folder : undefined) ?? st.rec.cwd;
+      this.workIn(st, actionCwd);
       // A plugin's isn't the thread's agent: no thread key, and nothing in the
       // project ahead of your own programs on PATH, as its panels' commands run.
       const env = plugin ? trustBoundEnv(() => ({}), { home: os.homedir(), top: repoTop(realpath(actionCwd)) }) : { ...process.env, ...threadEnv(threadId, this.cfg.home) };

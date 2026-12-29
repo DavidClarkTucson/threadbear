@@ -296,35 +296,39 @@ export const considerUpdate = machines.internalMutation({
   },
 });
 
-export const beginRelease = internalMutation({
-  args: { hostId: v.id('cloudHosts') },
+// `back`, `commit`: the state it was asked for in. One that starts late, once
+// that's over, does nothing.
+const releaseStep = { hostId: v.id('cloudHosts'), back: v.boolean(), commit: v.string() };
+export const beginRelease = machines.internalMutation({
+  args: releaseStep,
   returns: v.any(),
-  handler: async (ctx, { hostId }) => {
+  handler: async (ctx, { hostId, back, commit }) => {
     const row = await ctx.db.get('cloudHosts', hostId);
     const state = row?.hostState;
-    if (!row || (state?.kind !== 'updating' && state?.kind !== 'reverting') || row.busyUntil > Date.now() || row.url !== process.env.CONVEX_CLOUD_URL) return null;
+    if (!row || state?.kind !== (back ? 'reverting' : 'updating') || state.commit !== commit || row.busyUntil > Date.now() || row.url !== process.env.CONVEX_CLOUD_URL) return null;
     const lease = Date.now() + STEP_MS;
     await ctx.db.patch('cloudHosts', hostId, { busyUntil: lease });
+    // Saved before the first call to Fly, whose answer may be lost.
+    if (back) await host.send(ctx, hostId, { type: 'ASKING' });
     const target: CloudTarget = { app: row.app, runnerId: row.runnerId, url: row.url, disk: row.disk, keyId: row.keyId, machineId: state.machineId };
-    const back = state.kind === 'reverting';
-    return { lease, sealed: row.sealed, target, back, to: back ? { commit: row.commit, start: false } : { commit: state.commit, previous: row.commit, start: true } };
+    return { lease, sealed: row.sealed, target, to: back ? { commit: row.commit, start: false } : { commit: state.commit, previous: row.commit, start: true } };
   },
 });
 
 export const changeRelease = internalAction({
-  args: { hostId: v.id('cloudHosts') },
+  args: releaseStep,
   returns: v.null(),
-  handler: async (ctx, { hostId }) => {
-    const s = (await ctx.runMutation(internal.cloudHost.beginRelease, { hostId })) as { lease: number; sealed: string; target: CloudTarget; back: boolean; to: { commit: string; previous?: string; start: boolean } } | null;
+  handler: async (ctx, { hostId, back, commit }) => {
+    const s = (await ctx.runMutation(internal.cloudHost.beginRelease, { hostId, back, commit })) as { lease: number; sealed: string; target: CloudTarget; to: { commit: string; previous?: string; start: boolean } } | null;
     if (!s) return null;
-    const no = (error: string) => (s.back ? { type: 'STUCK' as const, error } : { type: 'FAILED' as const, error });
+    const no = (error: string) => (back ? { type: 'STUCK' as const, error } : { type: 'FAILED' as const, error });
     let event: ReturnType<typeof no> | { type: 'AWAKE' } | { type: 'STARTED' } | { type: 'REVERTED' } | undefined;
     const fly = await open(s.sealed, s.target.runnerId).then((x) => x.fly, () => undefined);
     if (!fly) event = no("Your backend can't open the key for Cloud's Fly app: its BOX_SEAL_KEY is missing or has changed.");
     else {
       try {
         const went = await putOnRelease(s.target, fly, s.to);
-        event = { type: s.back ? 'REVERTED' : went === 'awake' ? 'AWAKE' : 'STARTED' };
+        event = { type: back ? 'REVERTED' : went === 'awake' ? 'AWAKE' : 'STARTED' };
       } catch (e) {
         // Anything passing is tried again by the machine's timer.
         if (e instanceof FlyRefusal && !e.passing) event = no(e.message);

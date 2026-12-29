@@ -35,8 +35,9 @@ export const hostStateV = v.union(
   v.object({ kind: v.literal('updating'), machineId: v.string(), commit: v.string(), retryAt: v.number(), giveUpAt: v.number(), tries: v.number(), started: v.optional(v.boolean()) }),
   // That one (`commit`) isn't there: the row's own is being put back.
   // `blame`: it was started and never checked in, so it isn't tried again.
-  // `error`: why the old one couldn't be put back so far, for the owner.
-  v.object({ kind: v.literal('reverting'), machineId: v.string(), commit: v.string(), retryAt: v.number(), tries: v.number(), blame: v.boolean(), error: v.optional(v.string()) }),
+  // `asked`: Fly may have been asked for the old one, so nothing but its
+  // being back ends this. `error`: why it isn't so far, for the owner.
+  v.object({ kind: v.literal('reverting'), machineId: v.string(), commit: v.string(), retryAt: v.number(), tries: v.number(), blame: v.boolean(), asked: v.optional(v.boolean()), error: v.optional(v.string()) }),
   // Its machine, disk and app are being deleted, whether the owner asked or
   // it never came up (`error`). `settledAt`: when no earlier try can still
   // be making something. `refused`: Fly won't take the app's key any more,

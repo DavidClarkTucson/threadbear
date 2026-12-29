@@ -77,7 +77,10 @@ Later threads go the same way, in seconds when it's awake.
 own copy is a local clone of that ([cloud-copies.ts](../runner/src/cloud-copies.ts)):
 the history is hard-linked, so it takes no more disk, only the files do. It has
 origin's branches, and none that threads made in the first one. Its `origin` is the
-real one. `cloud-copies.json` in the data folder says which thread each is for.
+real one. If origin hasn't got the branch asked for, it starts on origin's
+default, looked up again with each fetch, and says so. If Cloud can't tell which
+that is, the start fails. `cloud-copies.json` in the data folder says which
+thread each is for.
 
 These work in `~/work/<repo>` itself, as every thread did before:
 
@@ -99,11 +102,14 @@ it has. It stays, and the thread says why, if there's any of:
   a branch squashed into it, whose own commits are in the `.git` that's kept;
 - a tag origin hasn't got, or has on something else, unless it's as origin had it
   when the copy was made;
-- a git worktree or submodule in it, files in the folder of a submodule nobody
-  checked out, or another git repo anywhere inside, folders git ignores included
-  (it gives up, and the copy stays, after a million files or a minute);
-- another thread still using it, one just archived too, or one about to start in it;
-- no answer from origin within a minute.
+- a git worktree or submodule in it, anything where the empty folder of a submodule
+  nobody checked out would be, or another git repo anywhere inside, a bare one too,
+  folders git ignores included (it gives up, and the copy stays, after a million
+  files or a minute);
+- another thread still using it, one just archived too, or one about to start in it.
+  One moved to another folder still is while a turn, hook or action it left there runs;
+- something else in the folder's place, such as a link;
+- no answer from origin within a minute, or anything that stopped it looking.
 
 It's looked over again after origin has answered, then moved out of `~/work` in
 one step and looked over once more there. Anything new puts it back, as does the
@@ -230,12 +236,14 @@ it reaches a machine whose own runner knows nothing of this.
 If that heartbeat hasn't come in ten minutes, the old commit is put back and
 the machine left asleep. A release Fly started that never checked in isn't tried again;
 the next one is, a day later. One Fly wouldn't start (its key, the money, Fly being
-down) isn't blamed for that. One that checks in late, before anything was put back,
-is kept.
+down) isn't blamed for that. One that checks in late is kept if Fly hasn't been
+asked for the old one yet. Once it may have been, the old one is put back whatever
+answer was lost and whoever checks in.
 
 If the old one can't be put back, Settings > Runners says why, messages for Cloud
 fail with that reason, and it's tried again, up to an hour apart, until it can be.
-A heartbeat from the old release, however it was started, ends that too. The disk keeps the release it runs and the one
+A heartbeat naming the old release, however it was started, ends that too. A release
+from before API 196 names none, so then it ends when Fly says that one is back. The disk keeps the release it runs and the one
 before ([fly-runner.sh](../runner/scripts/fly-runner.sh)). A release that comes up
 and breaks later isn't gone back from: the next one replaces it.
 

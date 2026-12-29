@@ -503,7 +503,7 @@ it downloads as it boots. Messages for
 it wait.
   end note
   state "reverting" as reverting
-  reverting : machineId, commit, retryAt, tries, blame, error?
+  reverting : machineId, commit, retryAt, tries, blame, asked?, error?
   note right of reverting
 The new release never came up: the last
 one that worked, still on its disk, is
@@ -551,7 +551,8 @@ that put it here.
   updating --> reverting : RETRY at retryAt [else] / revert
   updating --> removing : REMOVE (owner) / remove
   reverting --> ready : REVERTED (server) / reverted
-  reverting --> ready : READY (runner) [betweenSteps] / updated
+  reverting --> ready : READY (runner) [notAskedYet] / updated
+  reverting --> reverting : ASKING (server) / asking
   reverting --> ready : BACK (runner) / reverted
   reverting --> reverting : STUCK(error) (server) / stuck
   reverting --> reverting : RETRY at retryAt / revertAgain
@@ -605,8 +606,9 @@ From `reverting`:
 
 - The clock sends `RETRY` at retryAt. Fly hasn't said the old release is back.
 - `REVERTED (server)` → `ready`. Asleep on the release it had, and woken by the next message as before.
-- `READY (runner)` [betweenSteps] → `ready`. The new release came up late, before anything was put back, so it is kept.
-- `BACK (runner)` → `ready`. A heartbeat from a runner on the old release, however it was started: there is nothing to put back.
+- `READY (runner)` [notAskedYet] → `ready`. The new release came up late, before Fly was asked for the old one, so it is kept.
+- `ASKING (server)` stays put. Fly is about to be asked for the old release. From here this goes on until that one is back.
+- `BACK (runner)` → `ready`. A heartbeat from a runner that says it is on the old release, however it was started: there is nothing to put back.
 - `STUCK(error) (server)` stays put. Fly won't let it be put back. The owner is told why, messages fail with that, and it goes on being tried.
 - `RETRY at retryAt` stays put. Fly is asked again, up to an hour apart.
 - `REMOVE (owner)` → `removing`. The owner deletes it.

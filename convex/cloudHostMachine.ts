@@ -42,11 +42,11 @@ export const cloudHost = defineMachine(
     events: {
       owner: { CREATE: {}, REMOVE: {}, FORGET: {} },
       runner: { READY: {}, BACK: {} },
-      server: { CREATED: { machineId: v.string() }, FAILED: { error: v.string() }, GONE: {}, REFUSED: {}, UPDATE: { commit: v.string() }, AWAKE: {}, STARTED: {}, REVERTED: {}, STUCK: { error: v.string() } },
+      server: { CREATED: { machineId: v.string() }, FAILED: { error: v.string() }, GONE: {}, REFUSED: {}, UPDATE: { commit: v.string() }, AWAKE: {}, STARTED: {}, ASKING: {}, REVERTED: {}, STUCK: { error: v.string() } },
     },
     guards: {
       timeLeft: 'It has been tried for less than ten minutes.',
-      betweenSteps: 'Nothing is being asked of Fly just now, so the old release is not on its way back.',
+      notAskedYet: 'Fly has not been asked for the old release yet. From then on it can be on its way back whatever Fly answered.',
       settled: 'No earlier try at making it can still be under way.',
       outOfReach: "Fly doesn't take the app's key any more, or this is a copy of another deployment's data, so it can't be deleted from here.",
       neverCameUp: 'It is being deleted because it never came up, not because the owner asked.',
@@ -102,8 +102,9 @@ export const cloudHost = defineMachine(
         timers: { RETRY: { at: 'retryAt', description: "Fly hasn't said the old release is back." } },
         on: {
           REVERTED: { to: 'ready', effect: 'reverted', description: 'Asleep on the release it had, and woken by the next message as before.' },
-          READY: { to: 'ready', guard: 'betweenSteps', effect: 'updated', description: 'The new release came up late, before anything was put back, so it is kept.' },
-          BACK: { to: 'ready', effect: 'reverted', description: 'A heartbeat from a runner on the old release, however it was started: there is nothing to put back.' },
+          READY: { to: 'ready', guard: 'notAskedYet', effect: 'updated', description: 'The new release came up late, before Fly was asked for the old one, so it is kept.' },
+          ASKING: { effect: 'asking', description: 'Fly is about to be asked for the old release. From here this goes on until that one is back.' },
+          BACK: { to: 'ready', effect: 'reverted', description: 'A heartbeat from a runner that says it is on the old release, however it was started: there is nothing to put back.' },
           STUCK: { effect: 'stuck', description: "Fly won't let it be put back. The owner is told why, messages fail with that, and it goes on being tried." },
           RETRY: { effect: 'revertAgain', description: 'Fly is asked again, up to an hour apart.' },
           REMOVE: { to: 'removing', effect: 'remove', description: 'The owner deletes it.' },
@@ -133,7 +134,7 @@ export const cloudHost = defineMachine(
     callers: { owner: () => true, runner: () => true },
     guards: {
       timeLeft: (_ctx, { state }) => state.giveUpAt > Date.now(),
-      betweenSteps: (_ctx, { row }) => row.busyUntil <= Date.now(),
+      notAskedYet: (_ctx, { state }) => state.asked !== true,
       settled: (_ctx, { state }) => state.settledAt <= Date.now(),
       outOfReach: (_ctx, { row, state }) => state.refused === true || row.url !== process.env.CONVEX_CLOUD_URL,
       neverCameUp: (_ctx, { state }) => state.error !== undefined && state.settledAt <= Date.now(),
@@ -158,11 +159,11 @@ export const cloudHost = defineMachine(
       // `triedAt` before anything is asked of Fly, so one that goes wrong isn't begun again at once.
       update: async (ctx, { id, row, state, event }) => {
         await ctx.db.patch('cloudHosts', id, { release: { ...row.release, triedAt: Date.now() } });
-        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id, back: false, commit: event.commit });
         return { kind: 'updating' as const, machineId: state.machineId, commit: event.commit, retryAt: Date.now() + TRY_MS, giveUpAt: Date.now() + UPDATE_MS, tries: 0 };
       },
       updateAgain: async (ctx, { id, state }) => {
-        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id, back: false, commit: state.commit });
         return { ...state, tries: state.tries + 1, retryAt: Date.now() + TRY_MS };
       },
       updated: async (ctx, { id, row, state }) => {
@@ -176,17 +177,18 @@ export const cloudHost = defineMachine(
         return { kind: 'ready' as const, machineId: state.machineId, at: Date.now() };
       },
       revert: async (ctx, { id, state }) => {
-        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id, back: true, commit: state.commit });
         return { kind: 'reverting' as const, machineId: state.machineId, commit: state.commit, retryAt: Date.now() + TRY_MS, tries: 0, blame: state.started === true };
       },
       notItsFault: async (ctx, { id, state }) => {
-        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id, back: true, commit: state.commit });
         return { kind: 'reverting' as const, machineId: state.machineId, commit: state.commit, retryAt: Date.now() + TRY_MS, tries: 0, blame: false };
       },
       started: async (_ctx, { state }) => ({ ...state, started: true }),
+      asking: async (_ctx, { state }) => ({ ...state, asked: true }),
       stuck: async (_ctx, { state, event }) => ({ ...state, error: event.error }),
       revertAgain: async (ctx, { id, state }) => {
-        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id, back: true, commit: state.commit });
         // Fly not answering for minutes is as much a reason as its saying no.
         const error = state.error ?? (state.tries >= 2 ? "Fly isn't answering, so Cloud couldn't be put back on the release that worked. It goes on trying." : undefined);
         return { ...state, ...(error ? { error } : {}), tries: state.tries + 1, retryAt: Date.now() + backOff(state.tries) };

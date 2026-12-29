@@ -53,6 +53,12 @@ const LOOK_FILES = 1_000_000;
 // Only what the refspecs say is changed or pruned, whatever the repo's config adds.
 export const fetchFrom: Fetch = (dir, from, refspecs, timeoutMs) => untrustedGit(dir, ['fetch', '--quiet', '--prune', '--no-prune-tags', '--no-tags', '--refmap=', from, ...refspecs], { network: 'remote', timeoutMs });
 
+/** The branch origin says is its default, if it can be asked. */
+export async function defaultBranch(dir: string, from: string): Promise<string | undefined> {
+  const r = await untrustedGit(dir, ['ls-remote', '--symref', from, 'HEAD'], { network: 'remote', timeoutMs: ASK_MS });
+  return r.ok ? /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(r.stdout)?.[1] : undefined;
+}
+
 export const inside = (dir: string, top: string) => dir === top || dir.startsWith(top + path.sep);
 
 async function git(dir: string, ...args: string[]): Promise<string | undefined> {
@@ -70,9 +76,11 @@ export const isCopy = async (dir: string): Promise<boolean> => Boolean(await git
 /**
  * A clone of `base` at `dir`, as origin was when `base` last fetched it: only
  * origin's branches and tags, never ones only `base` has. It starts on the first of
- * `branches` that origin has, else its default. The branch it's on, if any.
+ * `branches` that origin has, else its default: `on`, unless origin has no
+ * commits at all. `wanted` is asked of it before it's put at `dir`, where other
+ * threads can find it, and undefined comes back when it isn't.
  */
-export async function makeCopy(p: { base: string; dir: string; scratch: string; origin: string; branches: string[] }): Promise<string | undefined> {
+export async function makeCopy(p: { base: string; dir: string; scratch: string; origin: string; branches: string[]; wanted?: (made: string) => Promise<boolean> }): Promise<{ on?: string } | undefined> {
   fs.rmSync(p.scratch, { recursive: true, force: true });
   fs.mkdirSync(p.scratch, { recursive: true });
   const tmp = path.join(p.scratch, crypto.randomBytes(4).toString('hex'));
@@ -93,10 +101,13 @@ export async function makeCopy(p: { base: string; dir: string; scratch: string; 
     if (on) {
       await must(tmp, ['checkout', '--quiet', '-B', on, '--track', `${origins}${on}`]);
       if (await has(said ?? on)) await must(tmp, ['symbolic-ref', `${origins}HEAD`, `${origins}${said ?? on}`]);
+    } else if (await git(tmp, 'for-each-ref', '--count=1', origins) !== '') {
+      throw new Error(`${p.branches[0]} isn't on origin, and Cloud couldn't tell which of origin's branches to start on instead. Push ${p.branches[0]}, then try again.`);
     }
     for (const ref of ((await git(tmp, 'for-each-ref', '--format=%(refname)', 'refs/heads')) ?? '').split('\n')) if (ref && ref !== `refs/heads/${on}`) await must(tmp, ['update-ref', '-d', ref]);
+    if (p.wanted && !(await p.wanted(realpath(tmp)))) return undefined;
     fs.renameSync(tmp, p.dir);
-    return on;
+    return on ? { on } : {};
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -135,7 +146,9 @@ async function unsaved(dir: string): Promise<string | undefined> {
   for (const l of staged.stdout.split('\0')) {
     if (!l.startsWith('160000 ')) continue;
     const at = path.join(dir, l.slice(l.indexOf('\t') + 1));
-    if (fs.existsSync(at) && fs.readdirSync(at).length) return 'it has files in the folder of a submodule';
+    // By itself, not what it links to: git says nothing of a file or a link there either.
+    const there = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (there && !(there.isDirectory() && !fs.readdirSync(at).length)) return 'it has files in the folder of a submodule';
   }
   return (await listCheckouts(dir))?.length === 1 ? undefined : 'it has a git worktree of its own';
 }
@@ -160,7 +173,8 @@ async function notOnOrigin(dir: string, base: string): Promise<string | undefine
 }
 
 // Another repo in it, whose work the one around it says nothing of: in a
-// folder git ignores, or one git made with `git init` in a tracked folder.
+// folder git ignores, or one git made with `git init` in a tracked folder. A
+// bare one has no `.git`, only what would be in it.
 async function repoInside(top: string): Promise<string | undefined> {
   const folders = [top];
   const until = Date.now() + LOOK_MS;
@@ -169,16 +183,26 @@ async function repoInside(top: string): Promise<string | undefined> {
     const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => undefined);
     if (!entries) return "Cloud couldn't look through it";
     if ((seen += entries.length) > LOOK_FILES || Date.now() > until) return 'it has too many files to look through';
+    const names = new Set(entries.map((e) => e.name));
+    if ((dir !== top && names.has('.git')) || ['HEAD', 'objects', 'refs'].every((n) => names.has(n))) return 'it has another git repo inside it';
     for (const e of entries) {
-      if (e.name === '.git') {
-        if (dir !== top) return 'it has another git repo inside it';
-      } else if (e.isDirectory()) folders.push(path.join(dir, e.name));
+      if (e.name !== '.git' && e.isDirectory()) folders.push(path.join(dir, e.name));
     }
   }
   return undefined;
 }
 
-/** What tells a folder from another put in its place. */
+/** Anything at all by that name, a link to nowhere too. */
+export function isThere(p: string): boolean {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What tells a folder from another put in its place. Undefined for anything but a real one, a link to one too. */
 export function folderId(dir: string): string | undefined {
   const s = fs.lstatSync(dir, { throwIfNoEntry: false });
   return s?.isDirectory() ? `${s.dev}:${s.ino}` : undefined;
@@ -207,8 +231,9 @@ export class CopyList {
 
   /** The copy a folder is in, there or gone. */
   holding(dir: string): { threadId: string; copy: Copy; there: boolean } | undefined {
-    const at = realpath(dir);
-    const found = Object.entries(this.all()).find(([, c]) => inside(at, c.dir));
-    return found && { threadId: found[0], copy: found[1], there: fs.existsSync(found[1].dir) };
+    // Or as it's written, for one that's a link now.
+    const at = [realpath(dir), path.resolve(dir)];
+    const found = Object.entries(this.all()).find(([, c]) => at.some((p) => inside(p, c.dir)));
+    return found && { threadId: found[0], copy: found[1], there: isThere(found[1].dir) };
   }
 }

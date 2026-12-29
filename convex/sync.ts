@@ -2107,8 +2107,9 @@ export const heartbeat = mutation({
     if (!caller.owner && booting && booting.keyId === caller.keyId) {
       const state = booting.hostState;
       if (state.kind === 'booting' || ((state.kind === 'updating' || state.kind === 'reverting') && runner.release === releaseName(state.commit))) await cloudHost.send(ctx, booting._id, { type: 'READY' });
-      // Any other is on the release that's being put back.
-      else if (state.kind === 'reverting') await cloudHost.send(ctx, booting._id, { type: 'BACK' });
+      // Only one that says it's on the release being put back. From before 196
+      // none says, and any other may be the one that's about to be stopped.
+      else if (state.kind === 'reverting' && runner.release === releaseName(booting.commit)) await cloudHost.send(ctx, booting._id, { type: 'BACK' });
     }
     const grant = await cloudPlace(ctx);
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);

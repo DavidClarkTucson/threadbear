@@ -129,16 +129,26 @@ export const worktreesPart = {
     void this.leaveCopy(st, its.movedTo);
   },
 
+  // Something of a thread's is starting in a folder, or was running as the
+  // thread moved out of it. Kept until nothing of the thread's runs.
+  workIn(this: Runner, st: ThreadState, dir: string): void {
+    if (!stillRunning(st)) delete st.rt.workedIn;
+    (st.rt.workedIn ??= new Set()).add(realpath(dir));
+  },
+
   // Whether anything here is using a folder (cloud-folders.ts `uses`). A
   // thread put away still is while its CLI, a hook, an action or a cleanup
-  // hasn't finished. `except` has, unless it's been brought back.
+  // hasn't finished, and so is one moved elsewhere that left one going in it.
+  // `except` has, unless it's been brought back.
   folderUse(this: Runner, dir: string, except?: string): 'working' | 'away' | undefined {
     let away = false;
     for (const st of [...this.threads.values(), ...this.deletedInCopy.keys()]) {
-      if (!isInside(realpath(st.rec.cwd), dir)) continue;
-      if (!st.rt.deleted && !st.rec.archivedAt) return 'working';
+      const running = st.rt.deleted || stillRunning(st);
+      const here = isInside(realpath(st.rec.cwd), dir);
+      if (!here && !(running && [...(st.rt.workedIn ?? [])].some((d) => isInside(d, dir)))) continue;
+      if (here && !st.rt.deleted && !st.rec.archivedAt) return 'working';
       if (st.rec.id === except) continue;
-      if (st.rt.deleted || stillRunning(st)) return 'working';
+      if (running) return 'working';
       away = true;
     }
     return away ? 'away' : undefined;
@@ -150,6 +160,7 @@ export const worktreesPart = {
     const { rec, rt } = st;
     const left = await this.ownCopies?.leave(rec.id, rec.cwd).catch((e: unknown) => {
       this.log.error("could not clear up a thread's copy", { threadId: rec.id, error: String(e) });
+      return { dir: rec.cwd, kept: `Cloud couldn't clear it up (${e instanceof Error ? e.message : String(e)})` };
     });
     if (!left) return;
     const kept = 'kept' in left ? left.kept : undefined;
