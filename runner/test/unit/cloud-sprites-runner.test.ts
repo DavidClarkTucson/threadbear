@@ -31,8 +31,9 @@ after(async () => {
   await closeSprites();
 });
 const until = async (is: () => boolean) => {
-  for (const by = Date.now() + 30_000; !is() && Date.now() < by; ) await new Promise((r) => setTimeout(r, 10));
-  assert.ok(is());
+  let ok = is();
+  for (const by = Date.now() + 30_000; !ok && Date.now() < by; ok = is()) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(ok);
 };
 process.env.RUNNER_ONLY_SECRET = 'not for a Sprite';
 
@@ -68,9 +69,10 @@ async function cloudRunner({ claudePath = '/nonexistent/claude' } = {}) {
   runner.sprites = s.own;
   runner.ownCopies = folders;
   const until = async (what: string, is: () => boolean) => {
-    const by = Date.now() + 30_000;
-    while (!is() && Date.now() < by) await new Promise((r) => setTimeout(r, 10));
-    assert.ok(is(), `${what}: ${JSON.stringify(events().slice(-3)).slice(0, 900)}`);
+    // Not asked again once it's so: a file being written over reads as empty for a moment.
+    let ok = is();
+    for (const by = Date.now() + 30_000; !ok && Date.now() < by; ok = is()) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok, `${what}: ${JSON.stringify(events().slice(-3)).slice(0, 900)}`);
   };
   const events = () => (runner.has(s.id) ? runner.events(s.id).events : []) as { type: string; text?: string }[];
   const replies = () => events().filter((e) => e.type === 'assistant.text').map((e) => e.text!);
