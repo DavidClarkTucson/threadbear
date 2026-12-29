@@ -75,8 +75,8 @@ export type CouncilRun = { timer?: TimerHandle; starting?: true; busy?: true; fr
 // by if that never fires.
 const PARK_SLACK_MS = 10 * 60_000;
 
-// The least a held council's timer waits before it looks again: it is there
-// to stop what still works here once the thread has gone (armCouncilTimer).
+// How often a held council is looked at: whether its thread has moved, and
+// what still works here has to stop (armCouncilTimer).
 const HELD_LOOK_MS = 60_000;
 // A copy this young is never swept at a start: the runner that made it may
 // still be handing over, with its council's thread not here yet.
@@ -849,15 +849,25 @@ export const councilPart = {
     run.timer = this.clock.setTimeout(() => {
       run.timer = undefined;
       const owner = this.threads.get(id);
-      // Gone to a new runner, which has its own timer: what is still
-      // working here stops at the same time.
-      if (!owner || owner.rt.deleted) {
-        this.councilRuns.delete(id);
-        for (const t of run.threads) this.stopCouncilThread(t);
-        return;
-      }
+      if (!owner || owner.rt.deleted) return this.stopCouncilLeftHere(id, c.id, run);
       this.reconcileCouncilSafely(id);
-    }, (c.held ? Math.max(HELD_LOOK_MS, Date.parse(c.deadline) - Date.parse(c.held.at)) : Math.max(0, Date.parse(c.deadline) - this.clock.now())) + 250);
+    }, c.held ? HELD_LOOK_MS : Math.max(0, Date.parse(c.deadline) - this.clock.now()) + 250);
+  },
+
+  // The asking thread has gone to a new runner, which can't stop a turn
+  // still running here. Its saved record says how long that turn has: a
+  // council held for the handover had its deadline moved on after the timer
+  // here was set. What it no longer waits for stops now.
+  stopCouncilLeftHere(this: Runner, id: string, councilId: string, run: CouncilRun): void {
+    this.councilRuns.delete(id);
+    const saved = this.store.load(id)?.council;
+    const c = saved?.id === councilId && councilRunning(saved) ? saved : undefined;
+    const left = c ? (c.held ? HELD_LOOK_MS : Date.parse(c.deadline) - this.clock.now()) : 0;
+    const wanted = new Set(c && left > 0 ? councilWorkers(c).map((w) => w.threadId) : []);
+    for (const t of run.threads) if (!wanted.has(t)) this.stopCouncilThread(t);
+    if (!run.threads.some((t) => wanted.has(t) && this.threads.get(t)?.rt.turn)) return;
+    this.councilRuns.set(id, run);
+    run.timer = this.clock.setTimeout(() => this.stopCouncilLeftHere(id, councilId, run), left + 250);
   },
 
   reconcileCouncilSafely(this: Runner, threadId: string): void {
@@ -1315,17 +1325,18 @@ export const councilPart = {
     const next = this.councilCandidates(asBegun(rec), poolBegunOn(this, c)).find((p) => !c.seats.some((s) => s.lab === p.lab) && !c.seats.some((s) => this.threads.get(s.threadId)?.rec.accountId === p.accountId));
     if (!next) return false;
     run.starting = true;
-    Object.assign(seat, { state: 'gone', why: `its login ran out of room, and ${next.lab} took its place` });
-    this.stopCouncilThread(seat.threadId);
-    this.deleteCouncilCopies({ ...c, seats: [seat], evidence: [] });
-    this.markDirty(st);
-    this.emit(st, { type: 'system.note', text: `${councilStatus(c)}: ${seat.who} ran out of room on its login, so ${next.who} takes its place with the ${Math.round(left / 60_000)} minutes left.` });
     const root = folderCopiesRoot(this.cfg.home);
     let made: FolderCopyResult | undefined;
     void (async () => {
       try {
         made = seat.copyId === undefined && !c.seats.some((s) => s.copyId) ? { kind: 'none', reason: 'not-a-repo', detail: '' } : await createFolderCopy({ root, source: councilFolder(rec), owner: rec.id });
-        if (st.rt.deleted || rec.council !== c || c.phase !== 'round1' || c.finished) return;
+        // Nothing is said or changed before this: a handover that began
+        // meanwhile leaves the swap to the next runner.
+        if (st.rt.deleted || this.councilRestarting(st) || rec.council !== c || c.phase !== 'round1' || c.finished) return;
+        Object.assign(seat, { state: 'gone', why: `its login ran out of room, and ${next.lab} took its place` });
+        this.stopCouncilThread(seat.threadId);
+        this.deleteCouncilCopies({ ...c, seats: [seat], evidence: [] });
+        this.emit(st, { type: 'system.note', text: `${councilStatus(c)}: ${seat.who} ran out of room on its login, so ${next.who} takes its place with the ${Math.round(left / 60_000)} minutes left.` });
         const parked = this.parkedOnCouncil(rec);
         const put = this.startCouncilSeat(st, next, seatLetter(c.seats.length), made, Math.max(1, Math.round((Date.parse(c.deadline) - this.clock.now()) / 60_000)));
         c.seats.push(put);
@@ -1334,7 +1345,7 @@ export const councilPart = {
         if (parked) this.parkOnCouncil(st);
       } catch (e) {
         this.log.warn("a council seat's replacement failed to start", { threadId: rec.id, account: next.accountId, error: e instanceof Error ? e.message : String(e) });
-        seat.why = 'its login ran out of room';
+        if (!st.rt.deleted && !this.councilRestarting(st)) Object.assign(seat, { state: 'gone', why: 'its login ran out of room' });
       } finally {
         delete run.starting;
         if (made?.kind === 'copy') void deleteFolderCopy(root, made.copy.id).catch(() => undefined);

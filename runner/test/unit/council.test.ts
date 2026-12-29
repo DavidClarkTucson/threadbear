@@ -10,7 +10,7 @@ import { FakeAccounts, FakeAdapter, makeHarness, testConfig, tick, tmpDir, withC
 import {
   COUNCIL_ANSWER_REASON, COUNCIL_WORK_REASON, COUNCIL_ATTACK_MS, COUNCIL_CAP_MS, COUNCIL_CHAIR_MS, COUNCIL_FACTS, COUNCIL_NO_LAND, COUNCIL_PICK_MS, COUNCIL_ROUND_MS, addCouncilFact, attackBrief, beginAttack,
   beginEvidence, chairBrief, clipOutput, councilAnswer, councilProgress, councilCard, councilDetails, councilNotice, councilRunning, councilStatus, councilThreads, councilWants, councilWorked, councilWorkers,
-  evidenceFiles, finishCouncilEarly, freshEyesPrompt, isCouncilNotice, COUNCIL_ASKED_REASON, COUNCIL_ASK_PROMPT, askedNotice, askedQuestion, askedStarted, councilAskAction, ownCouncilRefusal, userAskedForCouncil,
+  evidenceFiles, finishCouncilEarly, holdCouncil, resumeCouncil, freshEyesPrompt, isCouncilNotice, COUNCIL_ASKED_REASON, COUNCIL_ASK_PROMPT, askedNotice, askedQuestion, askedStarted, councilAskAction, ownCouncilRefusal, userAskedForCouncil,
   missingAttackHeadings, missingHeadings, moveCouncil, nextCouncilStep, parseCouncilCommand, pickBrief, pickSeats, readAttack, readPick, readScript, readSeatScript, scriptBrief, seatAfterReply, seatBrief,
   seatName, settleGone, settleReply, bestReply, measureBrief, COUNCIL_START_REASON, SCRIPT_CHARS, SCRIPT_INLINE_CHARS, type CouncilEvidence, type CouncilRecord, type CouncilSeat,
 } from '../../src/council.ts';
@@ -1834,7 +1834,7 @@ async function scripting(keepSeat = true) {
   assert.ok(h.runner.threads.get(id)!.rt.turn, 'its agent is at work');
   const seat = c.seats[1].threadId!;
   const handed: string[] = [];
-  const drain = () => h.runner.beginDrain(keepSeat ? [id, seat] : [id], { onHandedOver: (x) => handed.push(x) });
+  const drain = () => h.runner.beginDrain(keepSeat ? [id, seat] : [id], { onHandedOver: (x) => handed.push(x), agentMs: 60 * 60_000 });
   return { h, id, c, seat, handed, drain };
 }
 
@@ -1874,6 +1874,89 @@ test('council: a stage that ends on a runner handing over waits for the next one
   assert.equal(next.runner.get(id).waitState, 'onThreads');
   assert.ok(Date.parse(rec.snoozedUntil!) > Date.parse(rec.council!.deadline), 'it sleeps until past the new deadline');
   next.runner.stopCouncil(next.runner.threads.get(id)!, 'test');
+});
+
+test('council: a model still at work on the old runner keeps its time once the thread has moved', async () => {
+  const { h, id, c, seat, handed, drain } = await scripting();
+  h.clock.advance(4 * 60_000);
+  await drain();
+  // The thread moves five minutes later, with the script still being written.
+  h.clock.advance(5 * 60_000);
+  const next = nextRunner(h, [id, seat]);
+  reply(h, id, 'Built.');
+  await until('the handover', () => handed.includes(id));
+  next.runner.adopt(id);
+  next.runner.reconcileWaits();
+  next.runner.flush();
+  const now = next.runner.threads.get(id)!.rec.council!;
+  assert.equal(Date.parse(now.deadline) - Date.parse(c.deadline), 5 * 60_000);
+  // The old runner's own timer was for the old deadline.
+  h.clock.advance(Date.parse(c.deadline) - h.clock.now() + 1000);
+  await tick();
+  assert.equal(h.session(seat).interrupts, 0, 'not stopped early');
+  h.clock.advance(Date.parse(now.deadline) - h.clock.now() + 1000);
+  await tick();
+  assert.equal(h.session(seat).interrupts, 1, 'and stopped when its time is up');
+  next.runner.stopCouncil(next.runner.threads.get(id)!, 'test');
+});
+
+test('council: a thread asleep on a held council past its old deadline sleeps on as it moves', async () => {
+  const { h, id, seat, handed, drain } = await scripting();
+  reply(h, id, 'Building.');
+  h.session(id).out({ kind: 'tasks', tasks: [{ id: 'b1', type: 'local_agent', kind: 'agent', description: 'Build it' }] });
+  await tick();
+  await drain();
+  reply(h, seat, SCRIPT);
+  h.clock.advance(25 * 60_000);
+  await tick();
+  assert.equal(h.runner.has(id), true, 'its subagent holds it here');
+  const next = nextRunner(h, [id]);
+  h.session(id).out({ kind: 'tasks', tasks: [] });
+  h.clock.advance(5 * 60_000);
+  await until('the handover', () => handed.includes(id));
+  next.runner.adopt(id);
+  next.runner.reconcileWaits();
+  const st = next.runner.threads.get(id)!;
+  await until('the measurement to start', () => st.rec.council!.phase === 'measure');
+  await tick();
+  assert.ok(!next.said(id).some((n) => /^Woke up/.test(n)), next.said(id).join('\n'));
+  assert.equal(next.runner.get(id).waitState, 'onThreads');
+  next.runner.stopCouncil(st, 'test');
+});
+
+test("council: a handover that begins while a replacement seat's copy is made leaves the swap to the next runner", async () => {
+  const h = setup();
+  const id = await asker(h, repo());
+  const c = await council(h, id);
+  h.logins.base.push({ id: 'grok-main', provider: 'grok', title: 'grok@example.com', configDir: '/tmp/grok' });
+  const out = c.seats[0];
+  h.rec(out.threadId).limitHitTurn = 'turn-1';
+  h.session(out.threadId).result('failed');
+  await until('the copy to begin', () => Boolean(h.runner.councilRuns.get(id)?.starting));
+  const other = c.seats[1].threadId;
+  await h.runner.beginDrain([other], { onHandedOver: () => undefined });
+  const next = nextRunner(h, [other]);
+  next.runner.reconcileWaits();
+  const rec = next.runner.threads.get(id)!.rec;
+  await until('the replacement', () => rec.council!.seats.length === 3);
+  assert.deepEqual(rec.council!.seats.map((s) => s.state), ['gone', 'working', 'working']);
+  assert.equal(rec.council!.seats[0].why, 'its login ran out of room, and Grok took its place');
+  next.runner.stopCouncil(next.runner.threads.get(id)!, 'test');
+});
+
+test('council: the time held is given back once, and only to the stage that was held', () => {
+  const AT1 = '2026-10-26T12:10:00.000Z';
+  const c = answered({ phase: 'attack', deadline: '2026-10-26T12:05:00.000Z', capAt: '2026-10-26T13:00:00.000Z' });
+  assert.ok(holdCouncil(c, '2026-10-26T12:00:00.000Z'));
+  assert.ok(!holdCouncil(c, '2026-10-26T12:03:00.000Z'), 'the first counts');
+  assert.ok(resumeCouncil(c, AT1));
+  assert.deepEqual([c.deadline, c.capAt, c.held], ['2026-10-26T12:15:00.000Z', '2026-10-26T13:10:00.000Z', undefined]);
+  assert.ok(!resumeCouncil(c, AT1));
+  // An older release in between moved it on, knowing nothing of the hold.
+  holdCouncil(c, AT1);
+  Object.assign(c, { phase: 'chair', deadline: '2026-10-26T12:40:00.000Z' });
+  resumeCouncil(c, '2026-10-26T12:31:00.000Z');
+  assert.equal(c.deadline, '2026-10-26T12:40:00.000Z');
 });
 
 test("council: a handover that begins while a measurement's copy is made leaves the script for the next runner to run", async () => {
@@ -2275,7 +2358,7 @@ test('council: a replacement whose login has left the pool by the time its copy 
   const out = c.seats[0]!;
   h.rec(out.threadId).limitHitTurn = 'turn-1';
   h.session(out.threadId).result('failed');
-  await until('the replacement to begin', () => /Grok took its place/.test(out.why ?? ''));
+  await until('the replacement to begin', () => Boolean(h.runner.councilRuns.get(id)?.starting));
   leavePool(h, 'grok-work');
   await until('it to give up', () => out.why === 'its login ran out of room');
   assert.deepEqual(councilLogins(h), ['claude-3', 'codex-work']);

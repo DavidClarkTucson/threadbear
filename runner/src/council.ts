@@ -218,9 +218,9 @@ export type CouncilRecord = {
   deadline: string;
   capAt?: string;
   // Its clock is stopped, as of `at`: the runner that has its thread is
-  // handing over, and can start nothing (holdCouncil). `said`: the thread has
-  // been told what it waits for.
-  held?: { at: string; said?: true };
+  // handing over, and can start nothing (holdCouncil). `deadline` is the one
+  // it stopped at; `said`, that the thread has been told what it waits for.
+  held?: { at: string; deadline: string; said?: true };
   // The user finished it early (/council finish, the Finish now chip):
   // when, and the stage it was in. The seats stop where they are and the
   // chair decides on what there is.
@@ -1178,21 +1178,23 @@ export function finishCouncilEarly(c: CouncilRecord, now: string): boolean {
 // The runner that has its thread is handing over: the clock stops, once.
 export function holdCouncil(c: CouncilRecord, now: string): boolean {
   if (c.held) return false;
-  c.held = { at: now };
+  c.held = { at: now, deadline: c.deadline };
   return true;
 }
 
 // The next runner has it: what was left of the stage, and of everything
-// before the chair, is left still. Not for one finished early, whose time
-// is up. True when it had been held.
+// before the chair, is left still. Not when the deadline is another by now:
+// it was finished early, or an older release, which knows nothing of the
+// hold, moved it on. True when it had been held.
 export function resumeCouncil(c: CouncilRecord, now: string): boolean {
   if (!c.held) return false;
-  const by = Math.max(0, Date.parse(now) - Date.parse(c.held.at));
-  const later = (at: string) => new Date(Date.parse(at) + by).toISOString();
+  const { at, deadline } = c.held;
   delete c.held;
-  if (c.finished && BEFORE_CHAIR.includes(c.phase)) return true;
+  if (c.deadline !== deadline) return true;
+  const by = Math.max(0, Date.parse(now) - Date.parse(at));
+  const later = (t: string) => new Date(Date.parse(t) + by).toISOString();
   c.deadline = later(c.deadline);
-  if (c.capAt && !c.finished) c.capAt = later(c.capAt);
+  if (c.capAt) c.capAt = later(c.capAt);
   return true;
 }
 

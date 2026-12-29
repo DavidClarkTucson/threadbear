@@ -982,6 +982,9 @@ export const hibernationPart = {
       // schedules are in, as one booked keeps its wake quiet (wake). Looked
       // at again once it has started.
       else if (this.holdWaits && this.agentTimeSnooze(st)) next = Math.min(next, now + 60_000);
+      // Waiting on a council held for the handover that brought it here:
+      // its deadline is about to be moved on (reconcileCouncil).
+      else if (st.rec.council?.held && this.parkedOnCouncil(st.rec)) next = Math.min(next, now + 60_000);
       else {
         // One thread that can't be woken (its log can't be written) doesn't
         // stop the others' wakes or the timer: it's tried again in an hour.

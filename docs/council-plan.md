@@ -441,8 +441,9 @@ Known limits, left as they are:
   measurement in a block is taken at its first words.
 - "Don't do X yourself, ask the council" can be read as the user not asking
   for one, so it counts against the agent's own limit.
-- A handover that begins in the seconds a replacement seat's copy is being
-  made loses that seat: the council goes on with the others.
+- Once the asking thread has moved to a new runner, stopping the council
+  there doesn't stop a turn still running on the old one: that ends by
+  itself, or when its time is up.
 - A long script is read from its own file only, but the folder that file
   is in isn't checked for being a link to somewhere else.
 
