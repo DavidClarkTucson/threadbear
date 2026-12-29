@@ -20,8 +20,10 @@ public final class TextCursor {
         // One that was still being prepared as this box closed.
         didSet { if joined { join() } }
     }
-    /// Photos still being prepared.
-    public var adding = 0
+    /// Photos still being prepared, which it isn't sent without.
+    public var adding = 0 {
+        didSet { if joined { lower?.adding += adding - oldValue } }
+    }
     /// On its way. The words stay until it's gone, and nothing more goes in.
     public private(set) var sending = false
     @ObservationIgnored public let cursor = TextCursor()
@@ -36,9 +38,10 @@ public final class TextCursor {
 
     init(threadId: String) { self.threadId = threadId }
 
-    /// Empties it if `go` says it went, and otherwise leaves it as it was.
+    /// Empties it if `go` says it went, and otherwise leaves it as it was. Not
+    /// once it's closed, as the lower one has its words.
     public func send(_ go: @MainActor () async -> Bool) async {
-        guard !sending else { return }
+        guard !sending, lower == nil else { return }
         sending = true
         if await go() {
             text = ""
@@ -58,8 +61,15 @@ public final class TextCursor {
     public func refused(_ commandId: String, text: String) -> Bool {
         if let lower { return lower.refused(commandId, text: text) }
         guard refusals.insert(commandId).inserted else { return false }
-        if self.text.isEmpty { self.text = text }
+        putBack(text)
         return true
+    }
+
+    /// A message that isn't going after all: back in the box, unless there's
+    /// something newer in it.
+    public func putBack(_ text: String) {
+        if let lower { return lower.putBack(text) }
+        if self.text.isEmpty { self.text = text }
     }
 
     /// This box is closing: what's in it goes on the end of `lower`, and so does
@@ -77,6 +87,7 @@ public final class TextCursor {
         guard !lower.sending else { return lower.waiting.append(self) }
         // Its field can write its words back as it closes: they've gone already.
         let words = InlinePictures.normalized(joined ? "" : text, count: photos.count)
+        if !joined { lower.adding += adding }
         joined = true
         guard !words.isEmpty else { return }
         let over = photos

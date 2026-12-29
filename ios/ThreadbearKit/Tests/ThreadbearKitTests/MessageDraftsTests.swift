@@ -242,6 +242,35 @@ import Testing
         #expect(open[0].text == (goes ? "On top" : "Below\nOn top"))
     }
 
+    /// Still being prepared as its box closed: the one it goes to can't be sent
+    /// without it.
+    @Test(arguments: [true, false]) func aPhotoOnItsWayHoldsUpTheOneItGoesTo(isRead: Bool) {
+        var open = twoBoxes("Below", "On top")
+        let upper = open[2]
+        upper.adding = 2
+        swap("c", for: &open)
+        swap("a", for: &open)
+        #expect(open[0].text == "Below\nOn top" && open[0].adding == 2)
+        upper.adding -= 1
+        if isRead { upper.photos.append("late") }
+        #expect(open[0].adding == 1 && open[0].photos == (isRead ? ["late"] : []))
+        upper.adding -= 1
+        #expect(open[0].adding == 0)
+    }
+
+    /// Tapped as another's chosen, before the send had begun: its words are in
+    /// the lower box by then, so they don't go from here too.
+    @Test func aBoxThatsClosedSendsNothing() async {
+        var open = twoBoxes("Below", "On top")
+        let upper = open[2]
+        swap("c", for: &open)
+        await upper.send {
+            Issue.record("sent from a closed box")
+            return true
+        }
+        #expect(drafts.opens("a", over: open, in: .beside).text == "Below\nOn top")
+    }
+
     /// Still being prepared as another thread's chosen.
     @Test func aPhotoOnItsWayGoesToItsOwnThread() {
         var open: [Draft] = []
@@ -300,6 +329,12 @@ import Testing
         #expect(!open[0].refused("cmd", text: "Refused") && open[0].text.isEmpty)
         #expect(upper.refused("cmd2", text: "Another"))
         #expect(open[0].text == "Another")
+        // A message taken back, answered only now.
+        open[0].text = ""
+        upper.putBack("Taken back")
+        #expect(open[0].text == "Taken back")
+        upper.putBack("Not over newer ones")
+        #expect(open[0].text == "Taken back")
     }
 
     /// Over the list, the notification's thread takes the place of all that's open.

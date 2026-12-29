@@ -208,10 +208,11 @@ struct InboxView: View {
     /// nothing. Not if that takes long, or anything else has opened meanwhile.
     private func askAgain(_ thread: PhoneThread) {
         let place = openPlace
+        let folded = ContinuousClock.now
         Task {
-            for _ in 0..<20 {
+            while true {
                 try? await Task.sleep(for: .milliseconds(100))
-                guard openPlace == place, !asksElsewhere else { return }
+                guard folded.duration(to: .now) < .seconds(2), openPlace == place, !asksElsewhere else { return }
                 guard Self.scene?.keyWindow?.rootViewController?.presentedViewController != nil else { return stillHibernating = thread }
             }
         }
@@ -220,6 +221,7 @@ struct InboxView: View {
     /// One of the Inbox's own sheets or dialogs is up, or about to be.
     private var asksElsewhere: Bool {
         composing || newTaskShown || projectsShown || choosingPicture || projectShown != nil || renameTarget != nil || hibernateTarget != nil
+            || taskSheets.open != nil || taskSheets.due != nil
     }
 
     private var inbox: some View {

@@ -853,7 +853,7 @@ struct ThreadView: View {
                     // Taken back, so a card it answered is there again.
                     answeredAsks = nil
                     answeredDone = nil
-                    if draft.text.isEmpty { draft.text = send.text }
+                    draft.putBack(send.text)
                 } else {
                     model.report(TransportError.server("Too late to cancel: it's already gone to the Mac."))
                 }
