@@ -758,6 +758,65 @@ test('a file two folders share is checked again for the second: a value written 
   assert.ok(!known.mask(value).includes(value));
 });
 
+test('folders that share a file slow to answer do not wait for each other to read it', async (t) => {
+  const home = path.join(tmpDir(), 'home');
+  const repo = path.join(home, 'repo');
+  const value = rand();
+  const dirs = Array.from({ length: 8 }, (_, i) => path.join(repo, `d${i}`));
+  files(repo, { '.git/HEAD': 'x', '.env': `S_SECRET=${value}\n`, ...Object.fromEntries(dirs.map((_, i) => [`d${i}/x`, 'x'])) });
+  const known = new KnownValues({ env: {}, home, secretsDir: path.join(home, 'none'), folderMs: 1500 });
+  // It answers none of them until all have asked.
+  const stat = fs.promises.stat;
+  let asked = 0;
+  let all = () => {};
+  const everyone = new Promise<void>((r) => (all = r));
+  t.mock.method(fs.promises, 'stat', async (file: string) => {
+    if (file === path.join(repo, '.env')) {
+      if (++asked === dirs.length) all();
+      await everyone;
+    }
+    return stat(file);
+  });
+  for (const d of dirs) known.noteFolder(d, true);
+  assert.equal(await known.settled(), true);
+  assert.equal(known.unread, 0);
+  assert.ok(!known.mask(value).includes(value));
+});
+
+test('a read given up on that ends late does not put back what the file held before', async (t) => {
+  const home = path.join(tmpDir(), 'home');
+  const repo = path.join(home, 'repo');
+  const value = rand();
+  files(repo, { '.git/HEAD': 'x', '.env': `S_SECRET=${rand()}\n` });
+  const known = new KnownValues({ env: {}, home, folderMs: 200 });
+  const inner = known as unknown as { lookInFolder(dir: string): Promise<void> };
+  const real = inner.lookInFolder.bind(known);
+  const looks: Promise<void>[] = [];
+  inner.lookInFolder = (dir) => {
+    looks.push(real(dir));
+    return looks.at(-1)!;
+  };
+  let go = () => {};
+  const held = new Promise<void>((r) => (go = r));
+  const readFile = fs.promises.readFile;
+  let reads = 0;
+  t.mock.method(fs.promises, 'readFile', async (file: string, how: 'utf8') => {
+    const text = await readFile(file, how);
+    if (++reads === 1) await held;
+    return text;
+  });
+  known.noteFolder(repo);
+  await known.settled();
+  assert.equal(known.folderRead(repo), false, 'given up on');
+  rewrite(path.join(repo, '.env'), `S_SECRET=${value}\n`);
+  known.lookSoon(repo);
+  await known.settled();
+  assert.ok(!known.mask(value).includes(value));
+  go();
+  await looks[0];
+  assert.ok(!known.mask(value).includes(value), 'the late one is checked again first');
+});
+
 test('a folder that never answers is given up on in good time however often the event loop is held up', async () => {
   const home = path.join(tmpDir(), 'home');
   const known = new KnownValues({ env: {}, home, folderMs: 400 });

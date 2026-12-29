@@ -243,9 +243,8 @@ export class KnownValues {
   // Asked for during a look that may be past what changed (answerSoon): another follows it.
   private lookAgain = false;
   private lastRefresh = -Infinity;
-  // What the look in progress has found, and its last read of each file (inTurn).
+  // What the look in progress has found.
   private seen = new Set<string>();
-  private reads = new Map<string, Promise<void>>();
   private unreadFolders = new Set<string>();
   // Folders marked to be looked at (new, or lookSoon) whose look hasn't
   // answered yet: what's known of them isn't in.
@@ -439,7 +438,6 @@ export class KnownValues {
     this.lastRefresh = started;
     this.lookAgain = false;
     this.seen = new Set();
-    this.reads = new Map();
     const lookedIn = new Set<string>();
     // One it can't read isn't counted as looked through: what's known from it stays.
     let secretsRead = true;
@@ -549,7 +547,7 @@ export class KnownValues {
         names.add(e.name);
         if ((e.isFile() || e.isSymbolicLink()) && ENV_FILE.test(e.name) && !ENV_EXAMPLE.test(e.name)) {
           const file = path.join(d, e.name);
-          await this.inTurn(dir, file, (text) => parseEnvFile(text).flatMap((v) => valuesOfVariable(v.name, v.value)));
+          await this.readSource(dir, file, (text) => parseEnvFile(text).flatMap((v) => valuesOfVariable(v.name, v.value)), false);
         }
       }
       return { entries, names };
@@ -571,27 +569,27 @@ export class KnownValues {
     return not;
   }
 
-  // A thread folder's file. One that several of them lead to is checked for each,
-  // as it may have changed since, but one at a time: an older read never lands last.
-  private inTurn(owner: string, file: string, values: (text: string) => string[]): Promise<void> {
-    const read = (this.reads.get(file) ?? Promise.resolve()).then(() => this.readSource(owner, file, values, false));
-    this.reads.set(file, read);
-    return read;
-  }
-
+  // Two folders that lead to one file each read it, maybe at once, and a read
+  // whose folder was given up on can end long after: one that finds another has
+  // landed since it began checks the file again, so an older read never lands last.
   private async readSource(owner: string, file: string, values: (text: string) => string[], sticky: boolean): Promise<void> {
     try {
-      const st = await fsp.stat(file);
-      if (!st.isFile() || st.size > MAX_FILE_BYTES) return;
-      // A link that leads to an external drive, which is never looked through.
-      if ((await fsp.realpath(file)).startsWith('/Volumes/')) return;
-      this.seen.add(file);
-      const stamp = `${st.size}:${st.mtimeMs}`;
-      if (this.sources.get(file)?.stamp === stamp) return;
-      const found = values(await fsp.readFile(file, 'utf8'));
-      if (sticky) for (const v of found) this.sticky.add(v);
-      this.sources.set(file, { stamp, values: found, owner });
-      this.pattern = undefined;
+      for (;;) {
+        const was = this.sources.get(file);
+        const st = await fsp.stat(file);
+        if (!st.isFile() || st.size > MAX_FILE_BYTES) return;
+        // A link that leads to an external drive, which is never looked through.
+        if ((await fsp.realpath(file)).startsWith('/Volumes/')) return;
+        this.seen.add(file);
+        const stamp = `${st.size}:${st.mtimeMs}`;
+        if (was?.stamp === stamp) return;
+        const found = values(await fsp.readFile(file, 'utf8'));
+        if (sticky) for (const v of found) this.sticky.add(v);
+        if (this.sources.get(file) !== was) continue;
+        this.sources.set(file, { stamp, values: found, owner });
+        this.pattern = undefined;
+        return;
+      }
     } catch (e) {
       // Gone, or not ours to read. The code alone: nothing else to go on is
       // worth a chance of a value turning up in a log.
