@@ -4102,6 +4102,7 @@ async function dispatch(client, method, p) {
       return { ok: true };
     // The owner's cloud runner (docs/protocol/connection.md, cloudRunner.*).
     case 'cloudRunner.state':
+      if (cloud.hold?.stateOnly) await cloud.hold.promise;
       if (!cloud.on) throw rpcError(-32060, 'A cloud runner is set up from the main Mac, with its experiment on.');
       return cloud.state;
     case 'cloudRunner.connect':
@@ -4159,7 +4160,9 @@ async function dispatch(client, method, p) {
       else if (p.action === 'codex') codexCode();
       else setCloud({ github: { code: 'WDJB-MJHT', url: 'https://github.com/login/device' } });
       broadcastSummary(p.threadId);
-      return { thread: t.summary };
+      // Like CloudStarts.act, only "here" returns a thread. A snapshot
+      // with the code could overwrite an expiry sent while the app reads Cloud.
+      return p.action === 'here' ? { thread: t.summary } : {};
     }
     // `state` over how Cloud is now; `runner: { state }` makes one or moves it
     // on, null takes it away; `codex` is how signing in to Codex there is, and
@@ -4210,7 +4213,7 @@ async function dispatch(client, method, p) {
     case 'mock.holdCloud': {
       let release;
       const promise = new Promise((r) => { release = r; });
-      cloud.hold = { promise, release };
+      cloud.hold = { promise, release, stateOnly: p.stateOnly };
       return {};
     }
     case 'mock.releaseCloud':
@@ -5443,7 +5446,7 @@ async function cloudAsk(method, params) {
   if (!cloud.on && method !== 'cloudRunner.remove') throw rpcError(-32060, 'A cloud runner is set up from the main Mac, with its experiment on.');
   cloud.calls.push({ method, params });
   await sleep(150);
-  await cloud.hold?.promise;
+  if (!cloud.hold?.stateOnly) await cloud.hold?.promise;
   const { refuse } = cloud;
   cloud.refuse = undefined;
   if (refuse) throw rpcError(-32602, refuse);
