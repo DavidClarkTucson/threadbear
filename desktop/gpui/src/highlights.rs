@@ -2549,9 +2549,28 @@ impl SidePane {
         list.into_any_element()
     }
 
-    /// A PR with its status: its GitHub title (the link's own until the
-    /// status comes), "api#12" before it, how long since it changed, and a
-    /// line on what holds it up. Opens as a link highlight does.
+    /// A PR row's title and the line under it: GitHub's title (the link's own
+    /// until that's known), then "acme/app#12" and what holds it up.
+    fn pr_words(
+        &self,
+        item: &Highlight,
+        status: Option<&threadbear_core::pull_requests::PrStatus>,
+    ) -> (String, String) {
+        let url = item.url.as_deref().unwrap_or_default();
+        let title = status
+            .map(|s| s.title.clone())
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.pr_link_title(&item.title, url))
+            .unwrap_or_else(|| item.title.clone());
+        let name = threadbear_core::pull_requests::full_ref(url).filter(|n| *n != title);
+        let state = status.map_or_else(|| item.how.word().to_owned(), |s| s.line());
+        let line = name.into_iter().chain((!state.is_empty()).then_some(state));
+        let line = line.collect::<Vec<_>>().join(" · ");
+        (title, line)
+    }
+
+    /// A PR with its status (`pr_words`) and how long since it changed. Opens
+    /// as a link highlight does.
     fn pr_status_row(
         &mut self,
         item: &Highlight,
@@ -2562,22 +2581,12 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use threadbear_core::pull_requests::{short_ref, PrTone};
-        let short = item.url.as_deref().and_then(short_ref);
-        let title = status
-            .as_ref()
-            .map(|s| s.title.clone())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| item.title.clone());
+        let (title, detail) = self.pr_words(item, status.as_ref());
         let tint = status.as_ref().map(|s| match s.tone() {
             PrTone::Failed => Some(p.status_failed),
             PrTone::Blocked => Some(p.warning),
             PrTone::Ready => Some(style::added_text(cx)),
             PrTone::Plain => Some(crate::pr_view::state_colour(s.state, cx)),
-        });
-        let detail = status.as_ref().map(|s| s.line()).or_else(|| {
-            Some(item.how.word())
-                .filter(|w| !w.is_empty())
-                .map(str::to_owned)
         });
         let (open, thread2) = (item.clone(), thread.clone());
         let (menu_item, menu_thread) = (item.clone(), thread.clone());
@@ -2612,9 +2621,10 @@ impl SidePane {
             .switch(wand)
             .icon("arrow.triangle.pull")
             .tinted(tint.flatten())
-            .lead(short)
             .trailing(status.as_ref().and_then(|s| s.ago(now)))
-            .detail(detail)
+            .detail(Some(detail))
+            // A long repo's name mustn't push what holds it up out of sight.
+            .detail_lines(2)
             .on_click(move |this, _window, cx| this.open_highlight(&open, &thread2, cx))
             .on_menu(move |this, pos, window, cx| {
                 this.open_highlight_menu(&menu_item, &menu_thread, pos, window, cx)
@@ -3893,12 +3903,8 @@ impl SidePane {
                 })
                 .map(|h| {
                     let st = status_of(h);
-                    let title = st
-                        .as_ref()
-                        .map(|s| s.title.clone())
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| h.title.clone());
-                    json!({ "title": title, "lead": h.url.as_deref().and_then(threadbear_core::pull_requests::short_ref), "trailing": st.as_ref().and_then(|s| s.ago(now)), "detail": st.as_ref().map(|s| s.line()), "tone": st.as_ref().map(|s| format!("{:?}", s.tone()).to_lowercase()), "watched": h.watched, "symbol": "arrow.triangle.pull" })
+                    let (title, detail) = self.pr_words(h, st.as_ref());
+                    json!({ "title": title, "trailing": st.as_ref().and_then(|s| s.ago(now)), "detail": detail, "tone": st.as_ref().map(|s| format!("{:?}", s.tone()).to_lowercase()), "watched": h.watched, "symbol": "arrow.triangle.pull" })
                 })
                 .collect();
             if !landed.is_empty() {

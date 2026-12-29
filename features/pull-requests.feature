@@ -307,6 +307,10 @@ Feature: Pull requests open beside the thread
   # Mike's pick, 29 Dec 2026 (Seth's PR #174): a PR called only by its
   # number shows what GitHub calls it. Only drawn, so the link keeps the
   # name it was given for agents, and no web page is ever read for a title.
+  @pane.prs @pr-row
+  Scenario: A pull request in Highlights has its title, with its number and what holds it up under it
+    Then the "Pull requests" highlight "Fewer approvals when a fork brings in a release" sits in "acme/app#72 · CI failed"
+
   @pane.prs
   Scenario: A pull request pinned by its link alone shows its own title
     When the agent pins the link "https://github.com/acme/app/pull/84"
