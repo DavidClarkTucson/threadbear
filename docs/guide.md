@@ -4892,7 +4892,8 @@ with its own switch in its Settings, and marks its lines as its own.
 
 While any thread is working, and for three minutes after, your Mac won't
 go to sleep on its own, so a long turn, or one you started from your
-phone, isn't cut off halfway. The screen still dims and locks as usual.
+phone, isn't cut off halfway. The same goes while Threadbear builds an
+update for itself. The screen still dims and locks as usual.
 It stops below 15% battery when you're not plugged in, and closing the
 lid on battery still puts the Mac to sleep. It's on unless you turn off
 Keep the Mac awake while threads work in Settings (⌘,) > General > Sleep.

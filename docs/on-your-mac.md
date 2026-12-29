@@ -1054,8 +1054,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   reads and removes as the check ends.
 - **Keeping the Mac awake** (`runner/src/keep-awake.ts`, on unless
   Settings > General > Sleep or `"keepAwake": false` in `runner.json`
-  turns it off): while a thread is working and for 3
-  minutes after, the runner runs macOS's `/usr/bin/caffeinate -i -w
+  turns it off): while a thread is working, or the runner is building an
+  update of itself, and for 3 minutes after, the runner runs macOS's `/usr/bin/caffeinate -i -w
   <runner pid>`, which stops idle sleep only (the display still sleeps
   and the screen still locks). While it does, it reads `pmset -g batt`
   every 2 minutes and lets go on battery below 15%.

@@ -1113,7 +1113,9 @@ async function main(): Promise<void> {
   const runawayMemory = new RunawayMemory({ on: () => experimentOn(cfg.home, 'runawayMemory'), host: runner, clis: () => registry.authorizationEntries(), clock: realClock, log });
   // Keeps the Mac out of idle sleep while threads work, unless Settings
   // turns it off (read each sweep, so the switch needs no restart).
-  const keepAwake = new KeepAwake({ busy: () => runner.workingThreads(), on: () => cfg.keepAwake, clock: realClock, log });
+  // A build of main, or its backend's deploy, counts as work: left alone overnight, a Mac slept through
+  // its checks three times and gave up on that commit (27 Dec).
+  const keepAwake = new KeepAwake({ busy: () => runner.workingThreads() + (updaterReady && updater.building() ? 1 : 0), on: () => cfg.keepAwake, clock: realClock, log });
   // A dialog waiting on this Mac's screen says so, from the installed runner
   // only: a dev runner's Mac is the one you're sat at, and a throwaway data
   // dir shouldn't get a thread about it. THREADBEAR_MAC_SCREEN=on to try it

@@ -732,6 +732,7 @@ export class RunnerUpdater {
   // machine would (MACHINE_WAIT_MS), as a host can be away for a while.
   private slept?: { tree: string; tries: number; hostsSince?: number };
   private busy = false;
+  private deployingBackend = false;
   private stopped = false;
   private unwatch?: () => void;
   private soonTimer?: TimerHandle;
@@ -795,6 +796,13 @@ export class RunnerUpdater {
       this.timer?.cancel();
       this.tick();
     }, SOON_MS);
+  }
+
+  // A build or a backend deploy is running now, which the Mac is kept awake
+  // for (main.ts). A build in line on a busy check host counts, for up to
+  // check-remote.sh's MAX_SECS; one waiting for a host to come back doesn't.
+  building(): boolean {
+    return this.busy && !this.stopped && (this.state === 'building' || this.deployingBackend);
   }
 
   status(): UpdateStatus {
@@ -956,7 +964,10 @@ export class RunnerUpdater {
       if (origin) this.deps.onChange?.();
       if (main.commit !== this.backendTried) {
         this.backendTried = main.commit;
-        const b = await (this.deps.deployBackend ?? runBackendDeploy)(dir, path.join(dir, release.prefix), home, main.commit, backendLogPath(home));
+        this.deployingBackend = true;
+        const b = await (this.deps.deployBackend ?? runBackendDeploy)(dir, path.join(dir, release.prefix), home, main.commit, backendLogPath(home)).finally(() => {
+          this.deployingBackend = false;
+        });
         if (this.stopped) return undefined;
         const tries = b.retryable ? (this.backfillReads?.commit === main.commit ? this.backfillReads.tries : 0) + 1 : 0;
         this.backfillReads = tries ? { commit: main.commit, tries } : undefined;
