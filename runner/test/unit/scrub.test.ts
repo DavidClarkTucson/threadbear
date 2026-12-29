@@ -734,6 +734,49 @@ test('folders looked at together keep their own values: a file gone from one tak
   assert.ok(!known.mask(others).includes(others));
 });
 
+test('a file two folders share is checked again for the second: a value written to it in between is masked', async () => {
+  const home = path.join(tmpDir(), 'home');
+  const repo = path.join(home, 'repo');
+  const [a, b] = [path.join(repo, 'a'), path.join(repo, 'b')];
+  const value = rand();
+  files(repo, { '.git/HEAD': 'x', '.env': `S_SECRET=${rand()}\n`, 'a/x': 'x', 'b/x': 'x' });
+  const known = new KnownValues({ env: {}, home, secretsDir: path.join(home, 'none'), folderMs: 60_000 });
+  const inner = known as unknown as { lookInFolder(dir: string): Promise<void> };
+  const real = inner.lookInFolder.bind(known);
+  let wrote = () => {};
+  const written = new Promise<void>((r) => (wrote = r));
+  inner.lookInFolder = async (dir) => {
+    if (dir === b) await written;
+    await real(dir);
+    if (dir !== a) return;
+    rewrite(path.join(repo, '.env'), `S_SECRET=${value}\n`);
+    wrote();
+  };
+  for (const d of [a, b]) known.noteFolder(d, true);
+  assert.equal(await known.settled(), true);
+  assert.equal(known.folderRead(b), true);
+  assert.ok(!known.mask(value).includes(value));
+});
+
+test('a folder that never answers is given up on in good time however often the event loop is held up', async () => {
+  const home = path.join(tmpDir(), 'home');
+  const known = new KnownValues({ env: {}, home, folderMs: 400 });
+  (known as unknown as { lookInFolder(dir: string): Promise<void> }).lookInFolder = () => new Promise(() => undefined);
+  let stalls = 0;
+  let stop = false;
+  const stall = () => {
+    for (const end = performance.now() + 400; performance.now() < end; );
+    stalls++;
+    if (!stop) setImmediate(stall);
+  };
+  known.noteFolder(path.join(home, 'stuck'), true);
+  stall();
+  assert.equal(await known.settled(), true);
+  stop = true;
+  assert.equal(known.unread, 1);
+  assert.ok(stalls <= 6, `given up on after ${stalls} stalls as long as its whole time`);
+});
+
 test('more folders than any limit are all looked at', async () => {
   const root = tmpDir();
   const home = path.join(root, 'home');

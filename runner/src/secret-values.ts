@@ -42,6 +42,9 @@ const FOLDER_MS = 5000;
 // Counted in this many parts: a part that ends late as the event loop was held
 // up counts as one, so that time is the runner's and not the folder's.
 const FOLDER_PARTS = 10;
+// But never more than this many times as long in all, held up or not, past the
+// second part (the loop has gone round since the first, so an answer that was in is seen).
+const FOLDER_MOST = 3;
 // Folders looked through at a time, and folders in each. One read at a time
 // takes a turn of the event loop each: some 3,500 for Mike's 300 folders, over
 // a minute at a start that kept it busy (THREADBEAR-4D).
@@ -240,7 +243,7 @@ export class KnownValues {
   // Asked for during a look that may be past what changed (answerSoon): another follows it.
   private lookAgain = false;
   private lastRefresh = -Infinity;
-  // What the look in progress has found, and its reads: a file two folders share is read once.
+  // What the look in progress has found, and its last read of each file (inTurn).
   private seen = new Set<string>();
   private reads = new Map<string, Promise<void>>();
   private unreadFolders = new Set<string>();
@@ -479,13 +482,18 @@ export class KnownValues {
     }
   }
 
-  // A folder's look, or 'unread' once it's had folderMs (FOLDER_PARTS).
+  // A folder's look, or 'unread' once it's had folderMs (FOLDER_PARTS, FOLDER_MOST).
   private async inTime<T>(look: Promise<T>): Promise<T | 'unread'> {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<'unread'>((r) => {
+      const most = performance.now() + this.folderMs * FOLDER_MOST;
       let parts = 0;
       const next = () => {
-        timer = setTimeout(() => (++parts < FOLDER_PARTS ? next() : r('unread')), this.folderMs / FOLDER_PARTS);
+        timer = setTimeout(() => {
+          parts++;
+          if (parts >= FOLDER_PARTS || (parts > 1 && performance.now() >= most)) r('unread');
+          else next();
+        }, this.folderMs / FOLDER_PARTS);
       };
       next();
     });
@@ -541,7 +549,7 @@ export class KnownValues {
         names.add(e.name);
         if ((e.isFile() || e.isSymbolicLink()) && ENV_FILE.test(e.name) && !ENV_EXAMPLE.test(e.name)) {
           const file = path.join(d, e.name);
-          await this.readOnce(dir, file, (text) => parseEnvFile(text).flatMap((v) => valuesOfVariable(v.name, v.value)));
+          await this.inTurn(dir, file, (text) => parseEnvFile(text).flatMap((v) => valuesOfVariable(v.name, v.value)));
         }
       }
       return { entries, names };
@@ -563,10 +571,11 @@ export class KnownValues {
     return not;
   }
 
-  // A thread folder's file, once a look however many of its folders lead to it.
-  private readOnce(owner: string, file: string, values: (text: string) => string[]): Promise<void> {
-    let read = this.reads.get(file);
-    if (!read) this.reads.set(file, (read = this.readSource(owner, file, values, false)));
+  // A thread folder's file. One that several of them lead to is checked for each,
+  // as it may have changed since, but one at a time: an older read never lands last.
+  private inTurn(owner: string, file: string, values: (text: string) => string[]): Promise<void> {
+    const read = (this.reads.get(file) ?? Promise.resolve()).then(() => this.readSource(owner, file, values, false));
+    this.reads.set(file, read);
     return read;
   }
 
