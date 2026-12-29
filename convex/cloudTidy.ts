@@ -417,7 +417,7 @@ export const wakeWaiting = internalMutation({
   handler: async (ctx, { runnerId, cursor }) => {
     const page = await ctx.db.query('threads').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).paginate({ numItems: PAGE, cursor: cursor ?? null, maximumBytesRead: 4 * 1024 * 1024 });
     const t = page.page.find((x) => dueOf(x).since);
-    if (t) await lookAgain(ctx, { threadId: t.threadId, until: new Date().toISOString(), since: dueOf(t).since!, once: true, attempt: 0 }, 0);
+    if (t) await lookAgain(ctx, { threadId: t.threadId, until: new Date(Date.now()).toISOString(), since: dueOf(t).since!, once: true, attempt: 0 }, 0);
     else if (!page.isDone) await ctx.scheduler.runAfter(0, internal.cloudTidy.wakeWaiting, { runnerId, cursor: page.continueCursor });
     return null;
   },
