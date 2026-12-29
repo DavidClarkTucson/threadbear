@@ -137,7 +137,9 @@ test('the reads, and only these, are open to every thread as they are asked: any
   const { gate } = world({ threads: { 'caller-bare-0008': { title: 'No mode saved' } } });
   for (const caller of [...Object.values(ME), LOWERED, HELD, GONE, 'caller-bare-0008']) {
     for (const method of READS) {
-      assert.deepEqual(gate.check(caller, method, { threadId: THEM.full, path: '/tmp/x.png' }), { threadId: THEM.full, path: '/tmp/x.png' }, `${caller} ${method}`);
+      // Whose ask it is goes with this one: some of the list is the app's alone.
+      const by = method === 'plugins.list' ? { byThread: caller } : {};
+      assert.deepEqual(gate.check(caller, method, { threadId: THEM.full, path: '/tmp/x.png' }), { threadId: THEM.full, path: '/tmp/x.png', ...by }, `${caller} ${method}`);
     }
   }
 });
@@ -246,7 +248,6 @@ test('a thread on Full access is not limited: the rest goes through as it was as
     ['settings.update', { theme: 'dark' }],
     ['runner.restart', {}],
     ['memoryVault.status', {}],
-    ['plugins.list', {}],
     ['something.addedLater', { cwd: '/tmp', accountId: 'a', poolId: 'p', snoozedUntil: '2099-01-01T00:00:00Z', permissionMode: 'ask', warmId: 'w1', serviceId: 's1', ceiling: 'ask', keepCeiling: true, by: 'x', createdBy: 'y', creatorMode: 'ask', fromThread: 'z', startedBy: { kind: 'schedule' }, origin: 'runner', notOwner: false, images: [{ path: '/tmp/a.png' }], unconfine: true }],
     ['threads.interrupt', { threadId: THEM.full }],
     ['threads.setProjects', { threadId: THEM.full, projectIds: ['p1'] }],

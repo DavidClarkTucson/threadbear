@@ -177,6 +177,7 @@ import { clisPart, type ClisPart } from './runner/clis.ts';
 import { editingPart, type EditingPart } from './runner/editing.ts';
 import { patchesPart, type PatchesPart } from './runner/patches.ts';
 import { isInside, withThreadId } from './patches.ts';
+import { appPanelsPart, type AppPanelsPart } from './runner/app-panels.ts';
 import { highlightsPart, type HighlightsPart } from './runner/highlights.ts';
 import { ciRunsPart, type CiRunsPart, type CiShell } from './runner/ci-runs.ts';
 import { prWatchPart, type PrWatchPart } from './runner/pr-watch.ts';
@@ -242,6 +243,7 @@ export type Notification =
   | { method: 'recipes.updated'; params: Record<string, never> }
   | { method: 'memoryVault.updated'; params: Record<string, never> }
   | { method: 'plugins.updated'; params: import('./agent-plugins.ts').PluginsListResponse }
+  | { method: 'plugins.panelsUpdated'; params: { panels: import('./plugin-app-panels.ts').AppPanel[] } }
   // Only from a draining runner, to the primary (handover.ts).
   | { method: 'drain.handedOver'; params: { threadId: string } }
   | { method: 'drain.usage'; params: { accountId: string; reading: UsageReading } };
@@ -1078,7 +1080,7 @@ const ACCOUNTS_THROTTLE_MS = 5_000;
 class MissingLoginError extends Error {}
 
 // Parts of the Runner that live in runner/ (see each file's top).
-export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart, CouncilPart {}
+export interface Runner extends LooseEndsPart, QuietInboxPart, InboxGuessPart, NestedPart, CeilingPart, MailPart, OutsidePart, ColdCompactPart, LabReviewPart, NewThreadsPart, HibernationPart, TitlesPart, HighlightsPart, AppPanelsPart, CiRunsPart, PrWatchPart, PatchesPart, EditingPart, ClisPart, ReviewsPart, ButtonsPart, ApprovalsPart, ProjectsHostPart, StoppedWorkPart, HandoversPart, PoolsPart, NetworkPart, WorktreesPart, CommandsPart, ContextUsagePart, MovesPart, WarmStartPart, CouncilPart {}
 export class Runner {
   // While main.ts is still starting up: waking a thread for its waits
   // (reconcileWaits) would start a CLI whose tools aren't ready, so they
@@ -1096,6 +1098,8 @@ export class Runner {
   // The buttons and panels plugins add (plugin-panels.ts; main.ts sets it, and a
   // test its own). Without it, none.
   pluginPanels?: import('./plugin-panels.ts').PluginPanels;
+  // Those that are in no thread, likewise (plugin-app-panels.ts).
+  appPanels?: import('./plugin-app-panels.ts').PluginAppPanels;
   // The release this runner runs (none from a source checkout), for
   // threads hibernating until a new one (snoozedUntil "release"). Tests set it.
   release: string | undefined = RELEASE.release;
@@ -8765,7 +8769,7 @@ export class Runner {
 
 // The Runner's other methods live in parts under runner/, one area each;
 // they go onto its prototype here, as the class's own methods would be.
-for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, ceilingPart, mailPart, outsidePart, coldCompactPart, labReviewPart, newThreadsPart, hibernationPart, titlesPart, highlightsPart, ciRunsPart, prWatchPart, patchesPart, editingPart, clisPart, reviewsPart, buttonsPart, approvalsPart, projectsHostPart, stoppedWorkPart, handoversPart, poolsPart, networkPart, worktreesPart, commandsPart, contextUsagePart, movesPart, warmStartPart, councilPart]) {
+for (const part of [looseEndsPart, quietInboxPart, inboxGuessPart, nestedPart, ceilingPart, mailPart, outsidePart, coldCompactPart, labReviewPart, newThreadsPart, hibernationPart, titlesPart, highlightsPart, appPanelsPart, ciRunsPart, prWatchPart, patchesPart, editingPart, clisPart, reviewsPart, buttonsPart, approvalsPart, projectsHostPart, stoppedWorkPart, handoversPart, poolsPart, networkPart, worktreesPart, commandsPart, contextUsagePart, movesPart, warmStartPart, councilPart]) {
   for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(part))) {
     Object.defineProperty(Runner.prototype, key, { ...d, enumerable: false });
   }

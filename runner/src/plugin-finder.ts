@@ -30,7 +30,7 @@ export type PluginHit = Ref & { sure: boolean };
 type Candidate = { ref: Ref; title: string; does: string };
 
 export const FIND_SYSTEM = [
-  'You match what someone would like their app to do with the plugins there are for it. The app runs coding agents in threads. A plugin adds buttons above the message box, panels beside a thread, a check that runs after an agent\'s turn, or a section of its own in the list of threads.',
+  'You match what someone would like their app to do with the plugins there are for it. The app runs coding agents in threads. A plugin adds buttons above the message box, panels beside a thread or beside every one, a check that runs after an agent\'s turn, or a section of its own in the list of threads.',
   'The message gives what they would like, then the plugins, one per line: number | name | what it does.',
   'Pick the plugins that would do it, best first, at most 4. Match on what the plugin does, not on shared words. One that is only about the same subject does not count.',
   'Answer with JSON only, nothing before or after it: {"hits":[{"n":3,"sure":true}]}',

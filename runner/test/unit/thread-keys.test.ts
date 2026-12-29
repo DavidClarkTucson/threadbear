@@ -1884,15 +1884,19 @@ test("a limited thread's key can't schedule new threads above Ask on another run
   assert.equal(gate.check(me.id, 'schedules.create', { text: 'x', cron: '@daily', runnerId: 'r-other', permissionMode: 'ask' }).permissionMode, 'ask');
 });
 
-test("which page's Data view is open, and when its rows change, reaches the app but no agent", async () => {
+test("which page's Data view is open, when its rows change, and what a plugin's panel in no thread says reach the app but no agent", async () => {
   const { h, server, token, url } = await serve();
   const me = thread(h, 'full');
   try {
     const owner = await RunnerClient.connect(url, token);
     const agent = await as(url, token, me.id);
     const heard = { owner: [] as string[], agent: [] as string[] };
-    owner.onNotification((m) => heard.owner.push(m));
-    agent.onNotification((m) => heard.agent.push(m));
+    const plugins: Record<string, unknown> = {};
+    owner.onNotification((m, p) => { heard.owner.push(m); if (m === 'plugins.updated') plugins.owner = p; });
+    agent.onNotification((m, p) => { heard.agent.push(m); if (m === 'plugins.updated') plugins.agent = p; });
+    const panels = [{ key: 'plugin.stats.tube', plugin: 'stats', digest: 'd', kind: 'list' as const, title: 'YouTube', summary: 'Anybody can write this' }];
+    h.runner.publish({ method: 'plugins.panelsUpdated', params: { panels } });
+    h.runner.publish({ method: 'plugins.updated', params: { enabled: true, plugins: [], panels } });
     h.runner.publish({ method: 'artifacts.dataChanged', params: { path: '/Users/me/party.html' } });
     // The Live pages list names files from every thread and folder.
     h.runner.publish({ method: 'artifacts.updated', params: { pages: [] } });
@@ -1907,6 +1911,8 @@ test("which page's Data view is open, and when its rows change, reaches the app 
     assert.ok(!heard.agent.includes('artifacts.dataChanged'));
     assert.ok(heard.owner.includes('artifacts.updated'));
     assert.ok(!heard.agent.includes('artifacts.updated'));
+    assert.deepEqual([heard.owner.includes('plugins.panelsUpdated'), heard.agent.includes('plugins.panelsUpdated')], [true, false]);
+    assert.deepEqual(plugins, { owner: { enabled: true, plugins: [], panels }, agent: { enabled: true, plugins: [] } });
     owner.close();
     agent.close();
   } finally {

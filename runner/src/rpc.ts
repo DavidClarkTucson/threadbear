@@ -18,6 +18,7 @@ import { MAX_BYLINE } from './needs.ts';
 import { isMoved, mergeSummaries, type Bucket } from './handover.ts';
 import { AUTH_VERSION, authProof, isNonce, isThreadId, newNonce, proofMatches, threadKey, type AuthChannel } from './rpc-auth.ts';
 import type { CallerGate } from './rpc-gate.ts';
+import { withoutPanels } from './agent-plugins.ts';
 import { ForeignPeer, HANDING_OVER, LeavingPeer, type PeerCaller, type PeerSocket } from './peer.ts';
 import { cutSafely } from './safe-cut.ts';
 import { wellFormedJson } from './well-formed-json.ts';
@@ -590,6 +591,8 @@ export class RpcServer {
 
   private broadcast(n: Notification): void {
     const msg = JSON.stringify({ jsonrpc: '2.0', method: n.method, params: n.params });
+    // What a panel that's in no thread says can be anybody's words, so it's not an agent's either.
+    const forAgents = n.method === 'plugins.updated' && n.params.panels ? JSON.stringify({ jsonrpc: '2.0', method: n.method, params: withoutPanels(n.params) }) : msg;
     const transient = n.method === 'thread.event' && n.params.event.type.endsWith('.delta');
     for (const c of [...this.conns]) {
       // Not while the process lookup runs, nor after it refused (Gemini's
@@ -599,10 +602,10 @@ export class RpcServer {
       // Which page's Data view is open, its rows, visitor access requests, the
       // Live pages list (files from every thread) and Cloud's setup (its Fly
       // sign-in page): the app's and tb's business, not an agent's.
-      if ((n.method === 'cloudRunner.changed' || n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged' || n.method === 'artifacts.updated') && c.owner !== true) continue;
+      if ((n.method === 'cloudRunner.changed' || n.method === 'plugins.panelsUpdated' || n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged' || n.method === 'artifacts.updated') && c.owner !== true) continue;
       // It can have a sign-in's code in it, and a thread can write the runner's own jobs (cloud-methods.ts).
       if (n.method === 'cloudRunner.changed' && c.ownJob) continue;
-      this.write(c, msg, transient);
+      this.write(c, c.owner === true ? msg : forAgents, transient);
     }
   }
 

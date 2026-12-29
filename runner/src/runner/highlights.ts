@@ -94,7 +94,8 @@ export const highlightsPart = {
     const set = this.patchSet(st);
     let panel: { id: string; title: string };
     try {
-      panel = resolvePanel(ask.panel, { panels: set.panels, hasPatches: set.patches.length > 0 || Boolean(this.worktreeAction(st.rec)) });
+      const everywhere = (this.appPanels?.list() ?? []).map(({ key, title }) => ({ id: key, title }));
+      panel = resolvePanel(ask.panel, { panels: [...set.panels, ...everywhere], hasPatches: set.patches.length > 0 || Boolean(this.worktreeAction(st.rec)) });
     } catch (e) {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
@@ -113,7 +114,7 @@ export const highlightsPart = {
   // Asked again as the request goes to the app, which may not show it for
   // hours: the thread may have been taken off Full access since.
   opensCommand(this: Runner, st: ThreadState, panelId: string): boolean {
-    return this.modeOf(st.rec) !== 'full' && Boolean(this.pluginPanels?.has(panelId)) && this.pluginPanels!.runsCommands(this.pluginThread(st), panelId);
+    return this.modeOf(st.rec) !== 'full' && Boolean(this.pluginPanels?.has(panelId)) && (this.pluginPanels!.runsCommands(this.pluginThread(st), panelId) || Boolean(this.appPanels?.runsCommands(panelId)));
   },
 
   // Puts the request on the thread, replacing an older one, and waits for

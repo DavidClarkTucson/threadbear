@@ -1252,6 +1252,7 @@ export const patchesPart = {
       // threads isn't started again beside itself.
       if (plugin && !this.pluginPanels?.starts(actionId)) {
         this.pluginPanels?.pressed(action.patch, actionCwd);
+        this.appPanels?.pressed(action.patch, actionCwd);
         this.rereadPluginPanels(actionCwd);
       }
       if (st.rt.patches) {

@@ -14,12 +14,12 @@ import { engineProblem, PluginReadError, type EngineAsk, type PluginEngine } fro
 import { siteAnswer, type SiteSend } from './plugin-fetch.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import type { PluginServers, RunningServer, ServerOf } from './plugin-servers.ts';
-import { mainProject, projectHas, repoCheckouts } from './plugin-projects.ts';
+import { mainProject, projectHas, repoCheckouts, whereFinder } from './plugin-projects.ts';
 import type { PluginSignIns } from './plugin-sign-ins.ts';
-import { checkWaits, commandLine, LIVE_MIN_MS, namesOwnFile, PLUGIN_FEATURES, portIsRead, readsWait, serverLine, shownLine, type PluginContribution } from './plugin-ui.ts';
+import { checkWaits, commandLine, LIVE_MIN_MS, namesOwnFile, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, serverLine, shownLine, type PluginContribution } from './plugin-ui.ts';
 import type { Action, Hook, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
-import { globMatch, pathMatch } from './plugin-words.ts';
+import { pathMatch } from './plugin-words.ts';
 import { folderHolding } from './worktree-json.ts';
 
 const ITEMS_KEPT = 200;
@@ -73,7 +73,8 @@ type Running = { output: Promise<Output>; stop: AbortController; waiting: number
 
 // `at` for what was read before a press that may have changed it: old whatever the time.
 const OVERTAKEN = -Infinity;
-type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; port?: number; show: boolean; error?: string; signIn?: string[] };
+export type PanelAnswer = { items: PanelItem[]; badge?: number; summary?: string; port?: number; show: boolean };
+type Answer = PanelAnswer & { at: number; error?: string; signIn?: string[] };
 
 export type PluginPanelsDeps = {
   plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string): boolean; startedIn(id: string, cwd: string): boolean; canStartIn(cwd: string): boolean; startIn(id: string, digest: string, cwd: string): boolean; noteRead(id: string, problem: string | undefined): void };
@@ -112,14 +113,6 @@ function once<T>(had: Map<string, T>, key: string, get: () => T): T {
   if (!had.has(key)) had.set(key, get());
   return had.get(key)!;
 }
-// A real one, not a link to one.
-function isFolder(at: string): boolean {
-  try {
-    return fs.lstatSync(at).isDirectory();
-  } catch {
-    return false;
-  }
-}
 const same = (a: PluginCheck | undefined, b: PluginCheck | undefined) => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
 
 export class PluginPanels {
@@ -156,28 +149,7 @@ export class PluginPanels {
   private here(t: Pick<InThread, 'cwd' | 'folders'>): Given[] {
     const active = this.deps.plugins.activeUi();
     if (!active.length) return [];
-    // Each looked for once: this is asked of every thread, again and again.
-    const names = new Map<string, string[]>();
-    const inFolder = (folder: string) => once(names, folder, () => {
-      try {
-        return fs.readdirSync(folder);
-      } catch {
-        return [];
-      }
-    });
-    const tops = new Map<string, string>();
-    const hasFile = (cwd: string, file: string) => {
-      const parts = file.split('/');
-      const name = parts.pop()!;
-      let folder = once(tops, cwd, () => repoTop(realpath(cwd)));
-      for (const part of parts) {
-        // By its own name, so in the same capitals on every computer, and not through a link to somewhere else.
-        if (!inFolder(folder).includes(part)) return false;
-        folder = path.join(folder, part);
-        if (!isFolder(folder)) return false;
-      }
-      return inFolder(folder).some((n) => globMatch(name, n));
-    };
+    const hasFiles = whereFinder();
     const can = new Map<string, boolean>();
     const has = new Map<string, boolean>();
     const places = this.places(t);
@@ -186,10 +158,10 @@ export class PluginPanels {
       const on = places.filter((cwd) => !plugin.only || projectHas([plugin.only], cwd));
       if (!on.length) continue;
       for (const c of plugin.ui.contributions) {
-        // A section is in the thread list, not a thread (plugin-sections.ts).
-        if (c.off || c.kind === 'section' || (c.platform && !c.platform.includes(this.platform))) continue;
+        // Those are in the thread list, or beside every thread (plugin-sections.ts, plugin-app-panels.ts).
+        if (c.off || c.kind === 'section' || c.app || (c.platform && !c.platform.includes(this.platform))) continue;
         // A turn's changes are to the thread's own checkout.
-        const works = (at: string) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || c.files.some((f) => hasFile(at, f)));
+        const works = (at: string) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || hasFiles(at, c.files));
         const needs = this.needsStart(plugin, c);
         // A check runs at the top of its checkout, whichever folder of it the thread is in.
         const runsAt = (at: string) => (c.kind === 'afterTurn' ? repoTop(realpath(at)) : at);
@@ -286,7 +258,7 @@ export class PluginPanels {
 
   // What a plugin's Start lets it run by itself, whole: what it reads with, and those checks.
   private byItselfLine(p: ActivePluginUi): string {
-    return [...Object.values(p.ui.run), ...p.ui.contributions.filter((c) => checkWaits(c, this.platform)).map((c) => c.run!)].map(commandLine).join(' ; ') || 'git, only to read';
+    return runsByItself(p.ui, this.platform).join(' ; ') || 'git, only to read';
   }
 
   // Whether something runs with no press of yours, so waits for Start (plugin-ui.ts waitsForStart).
@@ -627,9 +599,12 @@ export class PluginPanels {
     }
   }
 
-  // The gate: what a script asks for is looked up in the list you allowed,
-  // here and now, never taken from what it says.
-  private async answer(p: ActivePluginUi, cwd: string, kind: EngineAsk, arg: string, o: { signal: AbortSignal; still: () => boolean; maxAge: number; used: (at: number) => void; wanted: Set<string> }): Promise<unknown> {
+  /**
+   * The gate: what a script asks for in a project is looked up in the list you
+   * allowed, here and now, never taken from what it says. A panel that's in no
+   * thread asks here too (plugin-app-panels.ts), so what a command printed is shared.
+   */
+  async answer(p: ActivePluginUi, cwd: string, kind: EngineAsk, arg: string, o: { signal: AbortSignal; still: () => boolean; maxAge: number; used: (at: number) => void; wanted: Set<string> }): Promise<unknown> {
     const { signal } = o;
     if (!o.still()) throw new Error('it was turned off');
     if (kind === 'git') {
@@ -746,7 +721,7 @@ function trueName(file: string): string | undefined {
 }
 
 // A row kept from before: a folder on the way to its file could be a link out by now.
-function stillThere(item: PanelItem): PanelItem {
+export function stillThere(item: PanelItem): PanelItem {
   if (item.path === undefined || trueName(item.path) === item.path) return item;
   const { path: _gone, ...rest } = item;
   return rest;
@@ -778,8 +753,8 @@ export function rowOf(raw: unknown, links: string[]): { item: PanelItem; file?: 
   return { item, ...(file ? { file } : {}) };
 }
 
-/** A script's answer, held to what a panel can have: every part of it is a stranger's. */
-export async function readAnswer(value: unknown, links: string[], cwd: string): Promise<Omit<Answer, 'at'>> {
+/** A script's answer, held to what a panel can have: every part of it is a stranger's. `cwd`: the project's folder. With none a row has no file. */
+export async function readAnswer(value: unknown, links: string[], cwd: string | undefined): Promise<PanelAnswer> {
   const v = answerOf(value);
   let folders: string[] | undefined;
   const items: PanelItem[] = [];
@@ -788,9 +763,9 @@ export async function readAnswer(value: unknown, links: string[], cwd: string): 
     if (!row) continue;
     const { item, file } = row;
     // One that isn't whole is from the folder its commands run in, as they print them.
-    const at = file ? path.resolve(cwd, file) : undefined;
+    const at = file && cwd !== undefined ? path.resolve(cwd, file) : undefined;
     // On Windows only looking at a network path sends that computer your login.
-    if (at && isLocalPath(at)) {
+    if (at && cwd !== undefined && isLocalPath(at)) {
       if (!folders) {
         const listed = await untrustedGit(cwd, ['worktree', 'list', '--porcelain'], { timeoutMs: 10_000 });
         folders = [repoTop(realpath(cwd)), ...repoCheckouts(cwd, listed.stdout).map((c) => c.path)].flatMap((f) => trueName(f) ?? []);

@@ -15,6 +15,9 @@ import { gitAnswer, runWords } from '../../src/plugin-host.ts';
 import { pluginRepo } from '../../src/plugin-repo.ts';
 import { panelItem, summaryText } from '../../src/patches.ts';
 import { emptyFolder, PluginSections, pluginSectionMethods, readSectionRows } from '../../src/plugin-sections.ts';
+import { PluginAppPanels, pluginAppPanelMethods, type AppPanel } from '../../src/plugin-app-panels.ts';
+import { NotSignedIn } from '../../src/plugin-fetch.ts';
+import type { PluginSignIns } from '../../src/plugin-sign-ins.ts';
 import { PluginServers } from '../../src/plugin-servers.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
 import { Projects } from '../../src/projects.ts';
@@ -1405,7 +1408,7 @@ test('with the experiment off none of it is there, and a plugin with only this s
 
 test('no thread, at any access, can add, allow or go back', async () => {
   const gate = new CallerGate({ runner: { has: () => true, get: () => ({ permissionMode: 'full', title: 'x' }), accessOf: () => 'full' } } as never);
-  for (const method of ['plugins.addSuggested', 'plugins.setProjects', 'plugins.goBack', 'plugins.later', 'plugins.trust', 'plugins.add', 'plugins.setEnabled', 'plugins.remove', 'plugins.reload', 'plugins.readSection']) {
+  for (const method of ['plugins.addSuggested', 'plugins.setProjects', 'plugins.goBack', 'plugins.later', 'plugins.trust', 'plugins.add', 'plugins.setEnabled', 'plugins.remove', 'plugins.reload', 'plugins.readSection', 'plugins.readPanel', 'plugins.startPanel']) {
     await assert.rejects(async () => gate.check('t', method, {}), /user's to do/, method);
   }
 });
@@ -3101,6 +3104,427 @@ test("a section can't run a file from a copy kept of an older version of its plu
   fs.symlinkSync(helper, link);
   const sections = new PluginSections({ plugins: t.s, engine, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
   assert.match((await sections.read('plugin.stats.reviews')).error ?? '', /own files/);
+});
+
+// ---- A panel that's in no thread ("A panel in no thread") ----
+
+// For a project, where a file of its is, and one for none.
+const appPanel = (over: Record<string, unknown> = {}) => ({ id: 'tube', kind: 'panel', scope: 'app', title: 'YouTube comments', read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true, cacheMs: 60_000 }, where: { files: ['tube.mjs'] }, needs: ['panel.app'], ...over });
+const alone = (over: Record<string, unknown> = {}) => appPanel({ where: undefined, run: { waiting: ['gh', 'status'] }, ...over });
+const TUBE = 'plugin.stats.tube';
+
+// What's added and on, in a store that lists its panels too, with a program each read runs and says it did.
+function everywhere(name: string, contributions: unknown[], opts: { reach?: object; script?: string; handedOver?: () => boolean; read?: PluginEngine['read']; more?: Partial<ConstructorParameters<typeof PluginAppPanels>[0]> } = {}) {
+  const t = setup(name, { handedOver: opts.handedOver });
+  const program = programOf(t.root, 'comments', 'echo 3');
+  const said: AppPanel[][] = [];
+  const asking = { in: [] as string[] };
+  plugin(t.dir, { reach: { run: { comments: [program.at] }, ...opts.reach }, contributions }, { scripts: { 'read.js': opts.script ?? 'export async function read({ run }) { const n = Number(await run("comments")); return { badge: n, summary: `${n} new`, items: [{ title: `${n} new` }] }; }' } });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  const threads = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  const p = new PluginAppPanels({ plugins: t.s, panels: threads, engine: opts.read ? { read: opts.read } : engine, home: path.join(t.root, 'data'), log: quiet(), folders: () => t.folders, asksIn: (at) => asking.in.includes(at), publish: (panels) => said.push(panels), now: () => t.clock.now, ...opts.more });
+  t.hear.push(() => p.changed());
+  const rpc = pluginAppPanelMethods(p) as Record<string, (q: object) => Promise<Record<string, unknown>>>;
+  // Looks as the runner does every few seconds, and lets what that began end.
+  const look = async () => {
+    p.look();
+    await until(() => (p as unknown as { reading: Map<string, unknown> }).reading.size === 0);
+  };
+  const project = (at: string, file = 'tube.mjs') => {
+    const top = repo(path.join(t.root, at));
+    write(path.join(top, file), '');
+    return top;
+  };
+  const start = (shown = p.list()[0]!) => rpc['plugins.startPanel']!({ key: shown.key, digest: shown.digest, folder: shown.folder, commands: shown.start?.commands });
+  return { ...t, p, said, asking, program, threads, rpc, look, project, start, ask: (more: object = {}) => rpc['plugins.readPanel']!({ key: TUBE, ...more }) };
+}
+const COMMANDS = { skip: process.platform === 'win32' || engineProblem() };
+
+test("a panel in no thread is asked for by name, and one in no project by what it runs and how often", () => {
+  const t = setup('app-reach');
+  const load = (...contributions: unknown[]) => {
+    plugin(t.dir, { reach: { run: { waiting: ['gh', 'status'] } }, contributions });
+    return loadAgentPlugin(t.dir, t.root).ui!;
+  };
+  const named = (title = 'YouTube comments') => `appPanel:${JSON.stringify(['tube', title])}`;
+  const run = (live: boolean, n: number, words = ['gh', 'status']) => `appRun:${JSON.stringify(['tube', live, n * 60_000, ...words])}`;
+  const read = (live: boolean, cacheMs = 300_000) => ({ script: `${PLUGIN_NAMESPACE}/read.js`, live, cacheMs });
+  const its = (u: ReturnType<typeof load>) => u.reach.filter((r) => r.kind.startsWith('app')).map((r) => [r.key, r.text, r.code]);
+  assert.deepEqual(its(load(appPanel())), [[named(), 'Show “YouTube comments” on the right of every thread, and with none open', undefined]]);
+  assert.deepEqual(its(load(alone({ read: read(true) }))).at(-1), [run(true, 5), 'Run by itself every 5 minutes while Threadbear is open, in no project,', 'gh status']);
+  assert.deepEqual(its(load(alone({ read: read(false) }))).at(-1), [run(false, 5), 'Run at most every 5 minutes, while “YouTube comments” is open, in no project,', 'gh status']);
+  // The same words said yes to for a thread's panel or a section aren't a yes to these, nor these to those.
+  const keys = (u: ReturnType<typeof load>, allowed: string[]) => newReach(u, allowed).map((r) => r.key);
+  const others = [...load(panel(), section({ id: 'tube', run: { waiting: ['gh', 'status'] } })).reach.map((r) => r.key)];
+  assert.deepEqual(keys(load(alone({ read: read(true) })), others), [named(), run(true, 5)]);
+  assert.deepEqual(keys(load(panel()), [named(), run(true, 1)]), ['run:["gh","status"]']);
+  // A thread's panel that comes to be in every thread waits for you, as does another name for it.
+  assert.deepEqual(keys(load(appPanel()), load(panel({ id: 'tube' })).reach.map((r) => r.key)), [named()]);
+  assert.deepEqual(keys(load(appPanel({ title: 'Your bank' })), load(appPanel()).reach.map((r) => r.key)), [named('Your bank')]);
+  // Less often, or only while it's open, is within what it had. More often, or by itself, isn't.
+  const had = (live: boolean, n: number) => ['run:["gh","status"]', named(), run(live, n)];
+  for (const [from, to, asks] of [[[true, 5], [true, 60], false], [[true, 5], [false, 5], false], [[true, 5], [true, 4], true], [[false, 5], [true, 60], true], [[false, 5], [false, 6], false], [[false, 5], [false, 1], true]] as const) {
+    assert.deepEqual(keys(load(alone({ read: read(to[0], to[1] * 60_000) })), had(from[0], from[1])), asks ? [run(to[0], to[1])] : [], JSON.stringify([from, to]));
+  }
+  // What it said of itself in the list is what it does: whole minutes, like a section.
+  assert.equal(load(alone({ read: read(true, 61_000) })).contributions[0]!.read!.cacheMs, 120_000);
+  assert.equal(load(appPanel({ read: read(true, 30_000) })).contributions[0]!.read!.cacheMs, 30_000);
+});
+
+test("what a panel in no thread can't have turns it off, and says so", () => {
+  const t = setup('app-off');
+  const off = (c: unknown, repoOwn = false) => {
+    plugin(t.dir, { reach: { run: { a: ['npm', 'test'] } }, contributions: [c] });
+    return loadAgentPlugin(t.dir, t.root, { repoOwn }).ui!.contributions[0]!.off;
+  };
+  assert.deepEqual([off(appPanel()), off(alone()), off(alone({ run: undefined })), off({ ...panel(), scope: 'thread' }), off(appPanel({ read: undefined, url: 'https://a.com/' }))], [undefined, undefined, undefined, undefined, undefined]);
+  assert.match(off(appPanel({ url: 'http://localhost:1/{threadId}' }))!, /can't have \{threadId\}/);
+  assert.match(off(appPanel({ read: undefined, url: 'http://localhost:{port}', server: { run: ['a', '{port}'] } }))!, /can't have server yet/);
+  assert.match(off(appPanel({ replaces: 'a.b' }))!, /can't have replaces/);
+  // It might be anything, so it's never taken for a thread's.
+  for (const c of [{ ...panel(), scope: 'project' }, { ...panel(), scope: 7 }]) assert.match(off(c)!, /^Needs a newer Threadbear/);
+  assert.match(off({ id: 'b', kind: 'button', title: 'B', prompt: 'x', scope: 'app' })!, /^Needs a newer Threadbear/);
+  // One for a project has the project's commands, and one for none has a section's.
+  assert.match(off(appPanel({ run: { a: ['gh'] } }))!, /goes in reach\.run/);
+  assert.match(off(alone({ run: { a: ['npx', 'x'] } }))!, /starts with npx.*A panel's command names the program that does the work/);
+  assert.match(off(alone({ run: { a: ['./x'] } }))!, /a panel has no project/);
+  assert.match(off(alone({ read: undefined, url: 'https://a.com/' }))!, /no read to run them/);
+  for (const c of [appPanel(), alone(), appPanel({ read: undefined, url: 'https://a.com/' })]) assert.match(off(c, true)!, /^A repo's own plugin is on only in that repo.*~\/\.threadbear\/plugins instead\.$/);
+  assert.equal(off(panel(), true), undefined);
+});
+
+test("a panel in no thread runs nothing in a project until you press Start, for exactly what it showed", COMMANDS, async () => {
+  let over = false;
+  const t = everywhere('app-start', [appPanel(), { ...CHECK, edited: undefined }], { handedOver: () => over });
+  const [mine, other] = [t.project('northwind'), t.project('other')];
+  t.folders.push(mine, other);
+  await t.look();
+  const [shown] = t.p.list();
+  assert.deepEqual([shown!.key, shown!.kind, shown!.folder, shown!.folderName, shown!.badge], [TUBE, 'list', mine, 'northwind', undefined]);
+  // All it would run by itself there, as Start in a thread says it.
+  const thread = { id: 't1', cwd: mine, title: 'T', projects: [], live: true, full: () => true };
+  assert.deepEqual(shown!.start, { commands: [t.program.at, 'npx tsc -p runner'] });
+  assert.equal(t.threads.forThread(thread).actions.find((a) => a.id === 'plugin.stats:begin')!.command, shown!.start!.commands.join(' ; '));
+  for (const how of [{}, { opened: true }, { fresh: true }]) assert.deepEqual(Object.keys(await t.ask(how)), ['items', 'nextMs']);
+  assert.deepEqual(t.program.ran(), []);
+  // Anything else than what's there now starts nothing.
+  for (const wrong of [{ folder: other }, { digest: 'x' }, { start: { commands: [t.program.at] } }, { start: { commands: [] } }]) await assert.rejects(async () => t.start({ ...shown!, ...wrong }), /has changed since it was shown/, JSON.stringify(wrong));
+  await assert.rejects(async () => t.rpc['plugins.startPanel']!({ key: TUBE, digest: shown!.digest, folder: mine }), /commands is what was shown/);
+  over = true;
+  await assert.rejects(async () => t.start(), /updating/);
+  over = false;
+  assert.deepEqual([t.s.startedIn('stats', mine), t.s.startedIn('stats', other), t.program.ran()], [false, false, []]);
+  // The very yes a thread there has, for that project and no other.
+  await t.start();
+  await t.look();
+  assert.deepEqual([t.s.startedIn('stats', mine), t.s.startedIn('stats', other)], [true, false]);
+  assert.equal(t.threads.forThread(thread).actions.some((a) => a.id === 'plugin.stats:begin'), false);
+  assert.deepEqual([t.p.list()[0]!.start, t.p.list()[0]!.badge, t.p.list()[0]!.summary], [undefined, 3, '3 new']);
+  assert.equal(t.program.ran().length, 1);
+  assert.deepEqual(await t.ask(), { items: [{ title: '3 new' }], badge: 3, summary: '3 new', ageMs: 0, nextMs: 60_000 });
+  // Off forgets it.
+  t.s.setEnabled('stats', false);
+  assert.deepEqual(t.said.at(-1), []);
+  await assert.rejects(t.ask({ fresh: true }), /isn't on/);
+  t.s.setEnabled('stats', true);
+  await t.look();
+  assert.ok(t.p.list()[0]!.start);
+  assert.equal(t.p.list()[0]!.badge, undefined, 'nor what it said before');
+  assert.equal(t.program.ran().length, 1);
+});
+
+test("one's read by itself only while every agent in that checkout has Full access", COMMANDS, async () => {
+  const t = everywhere('app-asks', [appPanel()]);
+  const mine = t.project('northwind');
+  t.folders.push(mine);
+  await t.start();
+  await t.look();
+  assert.equal(t.program.ran().length, 1);
+  // One that asks first may have written what its command runs.
+  t.asking.in.push(mine);
+  t.clock.now += 3_600_000;
+  await t.look();
+  assert.deepEqual([(await t.ask()).held, (await t.ask()).badge], [true, 3]);
+  assert.equal(t.program.ran().length, 1);
+  // You opening it, or pressing Refresh, reads it: once each, and it's fresh for as long as ever.
+  assert.equal((await t.ask({ opened: true })).held, undefined);
+  assert.equal(t.program.ran().length, 2);
+  await t.ask({ opened: true });
+  assert.equal(t.program.ran().length, 2);
+  assert.equal((await t.ask({ fresh: true })).ageMs, 0);
+  assert.equal(t.program.ran().length, 3);
+  t.clock.now += 60_000;
+  assert.equal((await t.ask()).held, true);
+  t.asking.in.length = 0;
+  assert.equal((await t.ask()).held, undefined);
+  assert.equal(t.program.ran().length, 4);
+  // One that runs no command isn't held: there's nothing of the project's to have been changed.
+  plugin(t.dir, { reach: { git: true }, contributions: [appPanel({ id: 'log' })] }, { version: '2.0.0', scripts: { 'read.js': 'export async function read({ git }) { return { badge: (await git("log")).length }; }' } });
+  t.s.trust('stats', true, t.digest());
+  t.asking.in.push(mine);
+  await t.look();
+  assert.equal(t.p.list()[0]!.badge, 1);
+});
+
+test('an agent that asks first turns up while one is being read by itself, and no more of it runs', COMMANDS, async () => {
+  const t = everywhere('app-asks-late', [appPanel()], { script: 'export async function read({ run }) { await run("comments"); await run("again"); return { badge: 9 }; }' });
+  const again = programOf(t.root, 'again');
+  const slow = programOf(t.root, 'comments', `while [ ! -f '${path.join(t.root, 'go')}' ]; do sleep 0.05; done; echo 3`);
+  plugin(t.dir, { reach: { run: { comments: [slow.at], again: [again.at] } }, contributions: [appPanel()] }, { version: '2.0.0', scripts: { 'read.js': 'export async function read({ run }) { await run("comments"); await run("again"); return { badge: 9 }; }' } });
+  t.s.trust('stats', true, t.digest());
+  const mine = t.project('northwind');
+  t.folders.push(mine);
+  await t.start();
+  await until(() => slow.ran().length === 1);
+  t.asking.in.push(mine);
+  write(path.join(t.root, 'go'), '');
+  await until(() => (t.p as unknown as { reading: Map<string, unknown> }).reading.size === 0);
+  assert.deepEqual([again.ran(), t.p.list()[0]!.badge], [[], undefined]);
+  // Your opening it goes on whatever turns up.
+  assert.equal((await t.ask({ opened: true })).badge, 9);
+  assert.equal(again.ran().length, 1);
+});
+
+test('which project one is for: started first, then your projects, then your oldest threads, and it stays there', COMMANDS, async () => {
+  const t = everywhere('app-where', [appPanel()]);
+  const [a, b, c] = ['a', 'b', 'c'].map((n) => t.project(n));
+  const without = repo(path.join(t.root, 'without'));
+  const side = path.join(t.root, 'side');
+  execFileSync('git', ['-C', b!, 'add', '-A'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', b!, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'tube'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', b!, 'worktree', 'add', '-q', side], { stdio: 'pipe' });
+  const where = () => t.p.list()[0]?.folder;
+  assert.equal(where(), undefined, 'nowhere, so not there');
+  await assert.rejects(t.ask({ opened: true }), /isn't on/);
+  const only = (...folders: string[]) => t.folders.splice(0, 99, ...folders);
+  only(without, side);
+  assert.equal(where(), b, "a worktree is its repo's main checkout");
+  // Others coming before it, a folder further down in it and it being last don't move it.
+  only(a!, c!, path.join(b!, 'src'));
+  assert.equal(where(), b);
+  only(a!, c!);
+  assert.equal(where(), a);
+  // One you've started it in is where it is, and another you start later isn't.
+  begin(t, c!);
+  assert.deepEqual([where(), t.p.list()[0]!.start], [c, undefined]);
+  begin(t, a!);
+  assert.equal(where(), c);
+  fs.rmSync(path.join(c!, 'tube.mjs'));
+  assert.equal(where(), a);
+  // Your home folder has every project in it, so there's no Start for it there.
+  const home = path.join(t.root, 'home');
+  repo(home);
+  write(path.join(home, 'tube.mjs'), '');
+  only(home);
+  assert.equal(where(), undefined);
+});
+
+test("one in no project gets its own commands, in the empty folder, and nothing of its plugin's", COMMANDS, async () => {
+  const script = `export async function read({ run, git, thread, panel }) {
+    const tried = [];
+    for (const f of [() => run('waiting'), () => run('comments'), () => git('branch')]) { try { tried.push((await f()).trim()); } catch (e) { tried.push(e.message); } }
+    return { badge: 1, items: [...tried, Object.keys(thread).length, panel].map((x) => ({ title: String(x), path: '/etc/hosts' })) };
+  }`;
+  const t = everywhere('app-alone', [alone({ run: { waiting: ['pwd'] } }), appPanel({ id: 'there' })], { reach: { git: true, thread: ['title'] }, script });
+  // With no Start, whatever asks first wherever, and by itself.
+  t.asking.in.push(t.root);
+  await t.look();
+  const [one] = t.p.list();
+  assert.deepEqual([t.p.list().length, one!.badge, one!.start, one!.folder], [1, 1, undefined, undefined]);
+  const titles = async (key: string) => ((await t.rpc['plugins.readPanel']!({ key })).items as { title: string; path?: string }[]).map((i) => [i.title, i.path]);
+  assert.deepEqual(await titles(TUBE), [path.join(t.root, 'data', 'plugin-empty'), `"comments" isn't one of this panel's commands`, "a panel is in no project, so there's no git to ask", '0', 'tube'].map((x) => [x, undefined]));
+  assert.deepEqual(t.program.ran(), []);
+  await assert.rejects(async () => t.rpc['plugins.startPanel']!({ key: TUBE, digest: one!.digest, folder: '', commands: [] }), /folder is required/);
+  await assert.rejects(async () => t.rpc['plugins.startPanel']!({ key: TUBE, digest: one!.digest, folder: t.root, commands: [] }), /has changed/);
+  // Nor the other way round, and in a project the thread is still none.
+  t.asking.in.length = 0;
+  const mine = t.project('northwind');
+  t.folders.push(mine);
+  begin(t, mine);
+  assert.deepEqual((await titles('plugin.stats.there')).map(([x]) => x).slice(0, 1).concat((await titles('plugin.stats.there')).map(([x]) => x).slice(3)), [`"waiting" isn't a command in its reach`, '0', 'there']);
+  assert.equal(t.program.ran().length, 1);
+});
+
+test("one in no project keeps to how often it said, and stops when its plugin does", COMMANDS, async () => {
+  const t = everywhere('app-often', [alone({ id: 'other', read: { script: `${PLUGIN_NAMESPACE}/read.js` } })]);
+  const [quick, slow] = [programOf(t.root, 'quick', 'echo 1'), programOf(t.root, 'slow', 'sleep 60')];
+  const version = (n: number, words: string[]) => {
+    plugin(t.dir, { contributions: [alone({ run: { waiting: words }, read: { script: `${PLUGIN_NAMESPACE}/read.js`, live: true, cacheMs: 300_000 } })] }, { version: `${n}.0.0`, scripts: { 'read.js': `export async function read({ run }) { await run('waiting'); return { badge: ${n} }; }` } });
+  };
+  version(2, [quick.at]);
+  t.s.trust('stats', true, t.digest());
+  await t.look();
+  assert.deepEqual([quick.ran().length, t.p.list()[0]!.badge], [1, 2]);
+  // Whatever goes in by itself, or going off and on, waits its turn.
+  version(3, [quick.at]);
+  t.settle();
+  t.s.setEnabled('stats', false);
+  t.s.setEnabled('stats', true);
+  await t.look();
+  assert.deepEqual([t.view().running!.version, quick.ran().length, t.p.list()[0]!.badge], ['3.0.0', 1, 2]);
+  // But you opening it has the new one read.
+  assert.equal((await t.ask({ opened: true })).badge, 3);
+  version(4, [slow.at]);
+  t.s.trust('stats', true, t.digest());
+  const going = assert.rejects(t.ask({ fresh: true }), /isn't on/);
+  await until(() => slow.ran().length === 1);
+  const pid = Number.parseInt(slow.ran()[0]!, 10);
+  t.s.setEnabled('stats', false);
+  await going;
+  await until(() => !groupAlive(pid));
+});
+
+test('the app hears of a count on its own, and one that says not to show, or has no port yet, is not there', async () => {
+  let next: () => unknown = () => ({ badge: 1 });
+  const t = everywhere('app-list', [appPanel({ url: 'http://localhost:{port}/x', icon: 'play', picture: `${PLUGIN_NAMESPACE}/p.png`, note: 'About it' })], { reach: { run: undefined }, read: async () => ({ value: next(), logs: [] }) });
+  fs.writeFileSync(path.join(t.dir, PLUGIN_NAMESPACE, 'p.png'), PNG);
+  t.s.trust('stats', true, t.digest());
+  const mine = t.project('northwind');
+  t.folders.push(mine);
+  // Not read yet, so it's there to open, with no page.
+  const [first] = t.p.list();
+  assert.deepEqual({ ...first, digest: '', picture: path.basename(first!.picture!) }, { key: TUBE, plugin: 'stats', digest: '', kind: 'url', title: 'YouTube comments', icon: 'play', picture: 'p.png', note: 'About it', everyMs: 60_000, folder: mine, folderName: 'northwind' });
+  const lists = t.events.length;
+  await t.look();
+  assert.deepEqual(t.said.at(-1), [], 'read, and it said no port');
+  const later = async (said: () => unknown) => {
+    next = said;
+    t.clock.now += 60_000;
+    await t.look();
+    return t.said.at(-1)!.map((x) => [x.url, x.badge]);
+  };
+  assert.deepEqual(await later(() => ({ port: 6427, badge: 2 })), [['http://localhost:6427/x', 2]]);
+  assert.deepEqual(await later(() => ({ port: 6427, badge: 3 })), [['http://localhost:6427/x', 3]]);
+  const heard = t.said.length;
+  await later(() => ({ port: 6427, badge: 3 }));
+  assert.equal(t.said.length, heard, 'nothing new, so nothing said');
+  assert.equal(t.events.length, lists, 'and never every plugin again');
+  assert.deepEqual(await later(() => ({ port: 6427, show: false })), []);
+  assert.deepEqual(await later(() => ({ port: 6428 })), [['http://localhost:6428/x', undefined]]);
+  // One that fails keeps what it last said, and says why as it's opened.
+  assert.deepEqual(await later(() => { throw new Error('no'); }), [['http://localhost:6428/x', undefined]]);
+  assert.equal((await t.ask()).error, 'no');
+  assert.match(t.view().readProblem!, /^“YouTube comments” couldn't be read\. Open it/);
+});
+
+test('one asks a site and signs in like any other, and a press or a sign-in has it read again', COMMANDS, async () => {
+  let held: string | undefined;
+  const signIns = {
+    keys: (_: unknown, wanted: Set<string>) => async (name: string) => {
+      if (held) return { header: 'Authorization', value: `Bearer ${held}`, secrets: [held], said: () => {} };
+      wanted.add(name);
+      throw new NotSignedIn('not signed in');
+    },
+    of: () => [{ plugin: 'stats', name: 'tracker', title: 'Tracker', hosts: ['api.tracker.example'], how: 'key', key: 'k', state: held ? 'in' : 'out' }],
+  } as unknown as PluginSignIns;
+  const asked: string[] = [];
+  const send = async (url: URL, init: RequestInit) => {
+    asked.push(`${url.href} ${new Headers(init.headers).get('authorization')}`);
+    return new Response(JSON.stringify(asked.length));
+  };
+  const slow = { script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs: 3_600_000 };
+  const t = everywhere('app-sites', [alone({ run: undefined, read: slow }), appPanel({ id: 'there', read: slow })], {
+    reach: { signIn: { tracker: { title: 'Tracker', hosts: ['api.tracker.example'], key: {} } } },
+    script: 'export async function read({ fetch }) { return { badge: await (await fetch("https://api.tracker.example/n", { signIn: "tracker" })).json() }; }',
+    more: { signIns, send },
+  });
+  const mine = t.project('northwind');
+  t.folders.push(mine);
+  begin(t, mine);
+  const signInOf = (a: Record<string, unknown>) => (a.signIn as { name: string }[] | undefined)?.map((s) => s.name);
+  const out = await t.ask({ opened: true });
+  assert.deepEqual([signInOf(out), out.error, asked], [['tracker'], 'Sign in to fill this.', []]);
+  held = 'secret-key-1';
+  t.p.accountChanged('stats');
+  // It isn't read by itself, so the app is told to ask again if it's open.
+  assert.deepEqual(t.said.at(-1)!.map((p) => [p.key, p.again]), [[TUBE, true], ['plugin.stats.there', undefined]]);
+  const now = await t.ask();
+  assert.deepEqual([now.badge, signInOf(now), now.error, asked], [1, undefined, undefined, ['https://api.tracker.example/n Bearer secret-key-1']]);
+  assert.equal(t.p.list()[0]!.again, undefined);
+  // In a project its sites are asked by what asks for a thread's panels.
+  t.threads['deps'].signIns = signIns;
+  t.threads['deps'].send = send;
+  assert.equal((await t.rpc['plugins.readPanel']!({ key: 'plugin.stats.there', opened: true })).badge, 2);
+  t.p.pressed('plugin:stats', path.join(mine, 'src'));
+  assert.deepEqual(t.p.list().map((p) => p.again), [undefined, true]);
+  t.p.pressed('plugin:other', mine);
+  t.p.pressed('plugin:stats', t.root);
+  assert.equal((await t.rpc['plugins.readPanel']!({ key: 'plugin.stats.there' })).badge, 3);
+  assert.equal((await t.ask({ opened: true })).badge, 1, 'nothing pressed in a project is about one in none');
+  // Signed out, what it said as you isn't on show, not even from a read that was on its way.
+  t.p.accountChanged('stats');
+  assert.deepEqual(t.p.list().map((p) => p.badge), [undefined, undefined]);
+  const reading = t.ask();
+  t.p.accountChanged('stats');
+  assert.equal((await reading).badge, undefined);
+  held = undefined;
+  assert.equal((await t.ask()).error, 'Sign in to fill this.');
+});
+
+test("an agent's list has none of them", async () => {
+  const t = everywhere('app-agents', [alone()]);
+  const s = new AgentPluginsStore({ dataDir: path.join(t.root, 'data'), homeDir: path.join(t.root, 'home'), log: quiet(), skillRoots: () => [], uiOn: () => true, appPanels: () => t.p.list() });
+  const list = agentPluginMethods(s)['plugins.list']!;
+  const gate = new CallerGate({ runner: { has: () => true, get: () => ({ permissionMode: 'full', title: 'x' }), accessOf: () => 'full' } } as never);
+  assert.deepEqual((list({}) as PluginsListResponse).panels!.map((p) => p.key), [TUBE]);
+  assert.equal('panels' in (list(await gate.check('t', 'plugins.list', {}) as Record<string, unknown>) as PluginsListResponse), false);
+});
+
+test('an agent can show one from any thread, but below Full access none that runs a command', COMMANDS, async () => {
+  const t = everywhere('app-show', [appPanel(), appPanel({ id: 'page', title: 'Page', url: 'http://localhost:6427/', needs: ['panel.app', 'panel.url.read'] })]);
+  const [mine, elsewhere] = [t.project('northwind'), repo(path.join(t.root, 'elsewhere'))];
+  const h = makeHarness();
+  h.runner.pluginPanels = t.threads;
+  h.runner.appPanels = t.p;
+  const make = async (cwd: string, permissionMode: 'ask' | 'full') => {
+    const { thread } = h.runner.create({ text: 'hi', accountId: 'claude-3', cwd, permissionMode });
+    await tick();
+    await h.runner.patchesIdle();
+    return thread.id;
+  };
+  const [full, asks] = [await make(elsewhere, 'full'), await make(elsewhere, 'ask')];
+  const open = async (id: string, panel: string) => {
+    h.runner.showPanel(id, { panel }, 0).catch(() => {});
+    await tick();
+    return h.runner.get(id).panelRequest?.panel;
+  };
+  await assert.rejects(h.runner.showPanel(full, { panel: TUBE }, 0), /No panel called/);
+  // For the project a thread is in, wherever the one that shows it is.
+  const there = await make(mine, 'full');
+  t.folders.push(...h.runner.appPanelFolders());
+  assert.deepEqual(t.p.list().map((p) => [p.key, p.folder]), [[TUBE, mine], ['plugin.stats.page', mine]]);
+  assert.equal(h.runner.get(full).panels?.some((p) => p.id === TUBE) ?? false, false, "it's never in a thread's own");
+  assert.deepEqual([await open(full, TUBE), await open(full, 'youtube comments')], [TUBE, TUBE]);
+  await assert.rejects(h.runner.showPanel(asks, { panel: TUBE }, 0), /asks before running commands/);
+  assert.equal(await open(asks, 'plugin.stats.page'), 'plugin.stats.page');
+  // A button for one, from whichever folder it was made with.
+  const button = async (id: string, name: string) => {
+    const found = await h.runner.folderPanel(elsewhere, name);
+    const { button: b } = h.runner.createButton(id, { title: 'See them', panel: found });
+    h.runner.pressButton(id, b.id);
+    await tick();
+    return h.runner.listButtons(id).buttons.at(-1)!;
+  };
+  h.runner.panelShown(full, h.runner.get(full).panelRequest!.id);
+  assert.equal((await button(full, 'YouTube comments')).failed, undefined);
+  assert.equal(h.runner.get(full).panelRequest?.panel, TUBE);
+  assert.match((await button(asks, TUBE)).failed!.error, /asks before running commands/);
+  // Whose agents count: not archived, below Full, in that checkout or a folder that holds it, never a worktree of it.
+  assert.equal(h.runner.asksIn(mine), false);
+  const side = path.join(t.root, 'side');
+  execFileSync('git', ['-C', mine, 'worktree', 'add', '-q', side], { stdio: 'pipe' });
+  await make(side, 'ask');
+  assert.equal(h.runner.asksIn(mine), false);
+  for (const at of [path.join(mine, 'src'), t.root]) {
+    fs.mkdirSync(at, { recursive: true });
+    const id = await make(at, 'ask');
+    assert.equal(h.runner.asksIn(mine), true, at);
+    h.runner.update({ threadId: id, archived: true });
+    assert.equal(h.runner.asksIn(mine), false);
+  }
+  h.runner.update({ threadId: there, permissionMode: 'ask' });
+  assert.equal(h.runner.asksIn(mine), true);
 });
 
 test('text cut to a length never keeps part of an emoji', () => {

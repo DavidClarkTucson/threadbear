@@ -38,7 +38,7 @@ const MINUTE = 60_000;
 /** What a contribution's `needs` and `uses` can name, and a script's `features`. */
 export const PLUGIN_FEATURES: readonly string[] = [
   'button', 'button.prompt', 'button.url', 'button.run', 'button.read',
-  'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'panel.server', 'where.path', 'picture', 'badge', 'summary', 'show', 'sections',
+  'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'panel.server', 'panel.app', 'where.path', 'picture', 'badge', 'summary', 'show', 'sections',
   'afterTurn', 'threadSection', 'replaces',
   'reach.run', 'reach.git', 'reach.thread', 'reach.links', 'reach.fetch', 'reach.signIn',
 ];
@@ -83,7 +83,7 @@ const GAP = /[^\S\n]{20}|(?:\t *){8}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
 // The thread list's own sections, which one from a plugin can't pass for.
 const OWN_SECTIONS = new Set(['starred', 'inbox', 'running', 'hibernating', 'archived']);
 
-type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'fetch' | 'signIn' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn' | 'section' | 'sectionRun';
+type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'fetch' | 'signIn' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn' | 'section' | 'sectionRun' | 'appPanel' | 'appRun';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
 
 type PluginRead = { script: string; cacheMs: number; live: boolean };
@@ -100,7 +100,9 @@ export type PluginContribution = {
   run?: string[];
   /** panel: `run` is the server its page comes from, which the runner starts and ends (plugin-servers.ts). */
   server?: boolean;
-  /** section: what its script can run, by name. Its own, never `reach.run`'s: they run by themselves, in no project. */
+  /** panel: it's in no thread (`"scope": "app"`), so there whichever is open (plugin-app-panels.ts). */
+  app?: true;
+  /** What its script can run, by name, where it's in no project (inNoProject). Its own, never `reach.run`'s: they run by themselves. */
   commands?: Record<string, string[]>;
   read?: PluginRead;
   /** afterTurn: only after a turn that changed a file one of these matches. */
@@ -346,7 +348,8 @@ function parse(section: unknown, readFile: ReadFile, repoOwn: boolean): PluginUi
       const read = readContribution(c, kind, title, readFile);
       // Nobody but you decides what's in your thread list and runs by itself in
       // no project: a repo you've cloned has its say only about its own threads.
-      if (kind === 'section' && repoOwn) throw new BadPluginUi("A repo's own plugin is on only in that repo, and a section in the thread list isn't in any. Keep the plugin in ~/.threadbear/plugins instead");
+      const everywhere = kind === 'section' ? "a section in the thread list isn't in any" : read.app ? "a panel that's in no thread would be there in every other" : undefined;
+      if (everywhere && repoOwn) throw new BadPluginUi(`A repo's own plugin is on only in that repo, and ${everywhere}. Keep the plugin in ~/.threadbear/plugins instead`);
       return { ...base, ...read };
     } catch (e) {
       if (!(e instanceof BadPluginUi)) throw e;
@@ -472,7 +475,13 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     if (platform.some((p) => !PLATFORMS.has(p))) throw new BadPluginUi(`${what}'s where.platform is darwin, win32 or linux`);
     if (platform.length) out.platform = platform;
   }
+  const scope = c.scope ?? 'thread';
+  if (scope !== 'thread' && (scope !== 'app' || kind !== 'panel')) throw new BadPluginUi(`Needs a newer Threadbear: this one doesn't know a ${kind === 'afterTurn' ? 'check' : kind} with the scope ${shownLine(scope, 40) ?? 'it names'}`);
   if (kind === 'section') return { ...out, ...readSection(c, title, out.files !== undefined, readFile) };
+  if (scope === 'app') out.app = true;
+  // What it could have in a thread would be left undone, so it's refused.
+  const odd = out.app && (['replaces', 'server'] as const).find((k) => c[k] !== undefined);
+  if (odd) throw new BadPluginUi(`${what} is in no thread, and a panel like that can't have ${odd}${odd === 'server' ? ' yet' : ''}`);
   // Asks for nothing: whoever can change the plugin can change that patch.
   const replaces = readStrings(typeof c.replaces === 'string' ? [c.replaces] : c.replaces, `${what}'s replaces`, 20);
   if (replaces.some((r) => !PATCH_ITEM_RE.test(r))) throw new BadPluginUi(`${what}'s replaces is what it takes over from a patch, like "checks.worktrees": the patch file's name, then the title in small letters with hyphens`);
@@ -511,8 +520,15 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   }
   if (c.url === undefined && c.read === undefined) throw new BadPluginUi(`${what} needs a url or a read`);
   if (c.url !== undefined) out.url = readPage(c.url, what, false);
+  if (out.app && out.url?.includes('{threadId}')) throw new BadPluginUi(`${what} is in no thread, so its page can't have {threadId}`);
   // A page isn't read by being opened, so its badge and the rest are by itself.
   if (c.read !== undefined) out.read = { ...readRead(c.read, what, readFile), ...(out.url === undefined ? {} : { live: true }) };
+  if (out.app && c.run !== undefined) {
+    if (out.files) throw new BadPluginUi(`${what} works in a project, so what it runs goes in reach.run`);
+    if (!out.read) throw new BadPluginUi(`${what} has commands and no read to run them`);
+    Object.assign(out, readOwnCommands(c.run, what, 'panel'));
+  }
+  if (out.read && inNoProject({ kind, ...out })) out.read = inMinutes(out.read);
   if (c.server !== undefined) {
     if (!isObject(c.server)) throw new BadPluginUi(`${what}'s server is an object with a run`);
     // Anything it asks for that we'd leave undone would be shown as nothing.
@@ -535,17 +551,27 @@ function readSection(c: Record<string, unknown>, title: string, files: boolean, 
   const odd = files ? 'where.files' : ['replaces', 'picture', 'url', 'prompt', 'server', 'edited', 'tell'].find((k) => c[k] !== undefined);
   if (odd) throw new BadPluginUi(`${what} is a section in the thread list, which can't have ${odd}`);
   if (OWN_SECTIONS.has(sameLetters(title))) throw new BadPluginUi(`${what} is one of Threadbear's own sections, so this one needs another title`);
-  const commands = readCommands(c.run, `${what}'s run`, (name) => `${what}'s command "${name}"`);
+  const read = readRead(c.read, what, readFile);
+  return { ...readOwnCommands(c.run, what, 'section'), read: inMinutes(read) };
+}
+
+/** Whether it's in no project: its commands are its own, and run in a folder with nothing in it (plugin-sections.ts). */
+export const inNoProject = (c: Pick<PluginContribution, 'kind' | 'app' | 'files'>) => c.kind === 'section' || (c.app === true && !c.files);
+
+// In whole minutes, so how often it says it runs is how often it does.
+const inMinutes = (read: PluginRead): PluginRead => ({ ...read, cacheMs: Math.max(1, Math.ceil(read.cacheMs / MINUTE)) * MINUTE });
+
+// The commands of something in no project.
+function readOwnCommands(v: unknown, what: string, kind: string): Pick<PluginContribution, 'commands'> {
+  const commands = readCommands(v, `${what}'s run`, (name) => `${what}'s command "${name}"`);
   for (const [name, words] of Object.entries(commands)) {
     const its = `${what}'s command "${name}"`;
     // What does the work comes after one of these, so it could change with
     // nothing here for anyone to say yes to: a script, or a package's last version.
-    if (runsAnother(words[0]!)) throw new BadPluginUi(`${its} starts with ${words[0]}, which can run another program it's given, and that one can change without you being asked. A section's command names the program that does the work`);
-    if (/[\\/]/.test(words[0]!) && !path.isAbsolute(words[0]!)) throw new BadPluginUi(`${its} runs ${words[0]}, and a section has no project for that to be in. Use a program's name or its whole path`);
+    if (runsAnother(words[0]!)) throw new BadPluginUi(`${its} starts with ${words[0]}, which can run another program it's given, and that one can change without you being asked. A ${kind}'s command names the program that does the work`);
+    if (/[\\/]/.test(words[0]!) && !path.isAbsolute(words[0]!)) throw new BadPluginUi(`${its} runs ${words[0]}, and a ${kind} has no project for that to be in. Use a program's name or its whole path`);
   }
-  const read = readRead(c.read, what, readFile);
-  // In whole minutes, so how often it says it runs is how often it does.
-  return { ...(Object.keys(commands).length ? { commands } : {}), read: { ...read, cacheMs: Math.max(1, Math.ceil(read.cacheMs / MINUTE)) * MINUTE } };
+  return Object.keys(commands).length ? { commands } : {};
 }
 
 function readRead(v: unknown, what: string, readFile: ReadFile): PluginRead {
@@ -613,6 +639,12 @@ function reachOf(ui: PluginUi): PluginReach[] {
   for (const c of ui.contributions) {
     if (c.off) continue;
     const name = quoted(c.title);
+    if (c.app) {
+      add('appPanel', [c.id, c.title], `Show “${name}” on the right of every thread, and with none open`);
+      const often = c.commands && every(c.read!.cacheMs);
+      // As a section's are, below. Apart from those too: this one can be only while you have it open.
+      for (const words of Object.values(c.commands ?? {})) add('appRun', [c.id, c.read!.live, c.read!.cacheMs, ...words], `Run ${c.read!.live ? `by itself every ${often} while Threadbear is open` : `at most every ${often}, while “${name}” is open`}, in no project,`, commandLine(words));
+    }
     // By which button it is and what it says too, or "Deploy" could become
     // "Refresh", or two of them swap under a press already on its way.
     if (c.kind === 'section') {
@@ -645,24 +677,28 @@ function reachOf(ui: PluginUi): PluginReach[] {
 /** What `ui` can reach that `allowed` (keys) doesn't have. */
 export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[] {
   const has = new Set(allowed);
-  return ui.reach.filter((r) => !has.has(r.key) && !(r.kind === 'sectionRun' && lessOften(r.key, has)));
+  return ui.reach.filter((r) => !has.has(r.key) && !lessOften(r.key, has));
 }
 
-// Whether a section's command was allowed as it is, but at least as often: a
-// yes to every five minutes is one to every hour.
+// Whether a command in no project was allowed as it is, but at least as often: a
+// yes to every five minutes is one to every hour, and one to it running by
+// itself is one to it running while you have the panel open.
 function lessOften(key: string, allowed: Set<string>): boolean {
-  const { of, ms } = sectionRun(key)!;
-  return [...allowed].some((k) => {
-    const had = sectionRun(k);
-    return had?.of === of && had.ms <= ms;
+  const asks = timedRun(key);
+  return asks !== undefined && [...allowed].some((k) => {
+    const had = timedRun(k);
+    return had?.of === asks.of && had.ms <= asks.ms && (had.itself || !asks.itself);
   });
 }
 
-function sectionRun(key: string): { of: string; ms: number } | undefined {
-  if (!key.startsWith('sectionRun:')) return undefined;
+function timedRun(key: string): { of: string; ms: number; itself: boolean } | undefined {
+  const kind = key.slice(0, key.indexOf(':'));
+  if (kind !== 'sectionRun' && kind !== 'appRun') return undefined;
   try {
-    const [id, ms, ...words] = JSON.parse(key.slice('sectionRun:'.length)) as unknown[];
-    return typeof ms === 'number' && ms >= MINUTE ? { of: JSON.stringify([id, ...words]), ms } : undefined;
+    const [id, ...said] = JSON.parse(key.slice(kind.length + 1)) as unknown[];
+    const itself = kind === 'sectionRun' || said.shift();
+    const [ms, ...words] = said;
+    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= MINUTE ? { of: JSON.stringify([kind, id, ...words]), ms, itself } : undefined;
   } catch {
     return undefined;
   }
@@ -692,6 +728,11 @@ export function readsWait(ui: PluginUi, platform: NodeJS.Platform): boolean {
 /** Whether this is a check that waits: one for no file to change, where any runs by itself (platform.ts). */
 export function checkWaits(c: PluginContribution, platform: NodeJS.Platform): boolean {
   return !c.off && c.kind === 'afterTurn' && !c.edited && !clicksOnly(undefined, platform);
+}
+
+/** What a yes to its Start lets it run by itself in a project, each as it's shown: what it reads with, and those checks. */
+export function runsByItself(ui: PluginUi, platform: NodeJS.Platform): string[] {
+  return [...Object.values(ui.run), ...ui.contributions.filter((c) => checkWaits(c, platform)).map((c) => c.run!)].map(commandLine);
 }
 
 /** Every command it holds, for checkOwnFiles. */

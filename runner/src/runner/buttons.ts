@@ -215,6 +215,8 @@ export const buttonsPart = {
   // on the pill.
   async showPanelButton(this: Runner, st: ThreadState, button: ReplyButton): Promise<void> {
     const p = button.panel!;
+    // One that's in no thread is there already, whichever folder it's for.
+    if (this.isAppPanel(p.panelId)) return this.showAppPanelButton(st, button);
     const cwd = st.rec.cwd;
     const own = p.cwd === cwd;
     const id = own ? p.panelId : borrowedPanelId(p.cwd, p.panelId);
@@ -257,15 +259,30 @@ export const buttonsPart = {
     void this.requestPanel(st, request, PANEL_ACK_WAIT_MS);
   },
 
+  // The same for a plugin's that's in no thread. Not for an agent below Full
+  // access where opening it would run something: the button's words are its own.
+  showAppPanelButton(this: Runner, st: ThreadState, button: ReplyButton): void {
+    lastPress.set(st, (lastPress.get(st) ?? 0) + 1);
+    const { panelId, title } = button.panel!;
+    const there = this.appPanel(panelId);
+    const error = !there ? `${title} isn't there just now.` : this.opensCommand(st, panelId) ? `${title} runs a command when it opens, and this thread's agent asks before running commands. Open it from the right of the window.` : undefined;
+    if (error) return this.persistButton(st, { ...(st.rec.buttons?.find((b) => b.id === button.id) ?? button), failed: { at: this.isoNow(), error } });
+    void this.requestPanel(st, { id: crypto.randomUUID(), panel: panelId, title: there!.title, at: this.isoNow() }, PANEL_ACK_WAIT_MS);
+  },
+
   // A folder's web panel by its id or title (any case), for add_button's
-  // panel: the folder's patches read as a thread there would have them.
+  // panel: the folder's patches read as a thread there would have them. Or a
+  // plugin's that's in no thread, which any folder has.
   async folderPanel(this: Runner, cwd: string, name: string): Promise<{ cwd: string; panelId: string; title: string }> {
     if (!isDirectory(cwd)) throw new RpcError(ErrorCode.badParams, `Folder not found: ${cwd}`);
+    const everywhere = this.appPanel(name);
+    if (everywhere && everywhere.id.toLowerCase() === name.trim().toLowerCase()) return { cwd, panelId: everywhere.id, title: everywhere.title };
     const set = await this.loadSharedPatchSet(cwd, [], this.projects?.allFolders() ?? []);
     const wanted = name.trim().toLowerCase();
     const hit = set.panels.find((x) => x.id.toLowerCase() === wanted) ?? set.panels.find((x) => x.title.toLowerCase() === wanted);
     const web = set.panels.filter((x) => x.kind === 'url');
     const names = web.map((x) => `${x.id} (${x.title})`).join(', ');
+    if (!hit && everywhere) return { cwd, panelId: everywhere.id, title: everywhere.title };
     if (!hit) throw new RpcError(ErrorCode.badParams, `No panel called ${name.trim()} in ${cwd}. ${names ? `Its web panels: ${names}.` : 'It has no web panels.'}`);
     if (hit.kind !== 'url') throw new RpcError(ErrorCode.badParams, `${hit.title} is a list panel; a button can only open a web panel from another folder.${names ? ` Its web panels: ${names}.` : ''}`);
     return { cwd, panelId: hit.id, title: hit.title };
@@ -276,7 +293,7 @@ export const buttonsPart = {
     const seen = new Set<string>();
     const out: { cwd: string; panelId: string }[] = [];
     for (const b of [...(st.rec.buttons ?? [])].reverse()) {
-      if (!b.panel || !b.pressed || b.panel.cwd === st.rec.cwd) continue;
+      if (!b.panel || !b.pressed || b.panel.cwd === st.rec.cwd || this.isAppPanel(b.panel.panelId)) continue;
       const key = `${b.panel.cwd}\u0000${b.panel.panelId}`;
       if (seen.has(key)) continue;
       seen.add(key);

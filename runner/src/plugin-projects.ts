@@ -8,6 +8,7 @@ import { realpath, repoTop } from './module-scan.ts';
 import { worktreeOf } from './patch-trust.ts';
 import { isInside } from './patches.ts';
 import { isLocalPath } from './platform.ts';
+import { globMatch } from './plugin-words.ts';
 import { trueName } from './plugin-suggestions.ts';
 import { parseCheckouts, type Checkout } from './worktrees.ts';
 
@@ -82,6 +83,60 @@ export function startsIn(cwd: string, home: string): string | undefined {
   const holdsHome = (folder: string) => isInside(realpath(home), folder);
   if (!holdsHome(top)) return top;
   return holdsHome(at) ? undefined : at;
+}
+
+/** The checkout a folder counts as for a panel that's in no thread: its repo's main one, at the top, or the folder itself outside a repo. */
+export function mainCheckout(folder: string): string {
+  return inMain(folder).top;
+}
+
+/** Whether an agent in `cwd` works on the files of the checkout `top`: it's in there, or in a folder that holds it. */
+export function worksIn(cwd: string, top: string): boolean {
+  const real = realpath(path.resolve(cwd));
+  return repoTop(real) === top || isInside(top, real);
+}
+
+// A real one, not a link to one.
+function isFolder(at: string): boolean {
+  try {
+    return fs.lstatSync(at).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the project a folder is in has one of a plugin's `where.files`. Each
+ * folder is read once for all that's asked of it: every thread and every
+ * plugin asks, again and again.
+ */
+export function whereFinder(): (cwd: string, files: string[]) => boolean {
+  const names = new Map<string, string[]>();
+  const tops = new Map<string, string>();
+  const once = <T>(had: Map<string, T>, key: string, get: () => T): T => {
+    if (!had.has(key)) had.set(key, get());
+    return had.get(key)!;
+  };
+  const inFolder = (folder: string) => once(names, folder, () => {
+    try {
+      return fs.readdirSync(folder);
+    } catch {
+      return [];
+    }
+  });
+  const hasFile = (cwd: string, file: string) => {
+    const parts = file.split('/');
+    const name = parts.pop()!;
+    let folder = once(tops, cwd, () => repoTop(realpath(cwd)));
+    for (const part of parts) {
+      // By its own name, so in the same capitals on every computer, and not through a link to somewhere else.
+      if (!inFolder(folder).includes(part)) return false;
+      folder = path.join(folder, part);
+      if (!isFolder(folder)) return false;
+    }
+    return inFolder(folder).some((n) => globMatch(name, n));
+  };
+  return (cwd, files) => files.some((f) => hasFile(cwd, f));
 }
 
 /**

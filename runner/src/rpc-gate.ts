@@ -230,6 +230,8 @@ export class CallerGate {
     // (shared-connectors.ts saveClient): the runner says it's a thread's
     // call, so no thread can swap the app behind a signed-in service.
     if (method === 'connectors.saveClient') p = { ...p, byThread: threadId };
+    // A panel that's in no thread says things from outside (agent-plugins.ts withoutPanels).
+    if (method === 'plugins.list') p = { ...p, byThread: threadId };
     // Adding, trusting, enabling, reloading or removing Agent Plugins runs
     // MCP servers and links skills across harnesses: strictly the user's click
     // in Settings > Plugins, Full access or not.

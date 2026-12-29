@@ -145,6 +145,28 @@ test("a button's script is previewed too, and check says what an older Threadbea
   assert.match((await run(['preview', dir], { in: root, panel: 'build' })).out, /^Build it \(2\): hidden just now/);
 });
 
+test('a panel in no thread is checked, and previewed as it will be read', { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const root = fs.realpathSync(tmpDir());
+  const dir = path.join(root, 'p');
+  await run(['new', dir]);
+  fs.writeFileSync(path.join(path.dirname(ui(dir)), 'page.json'), '{}');
+  fs.writeFileSync(path.join(path.dirname(ui(dir)), 'read.js'), 'export async function read({ run, thread }) { return { items: [{ title: `${(await run("where")).trim()} ${JSON.stringify(thread)}` }] }; }');
+  const put = (more: object, reach: object = {}) => fs.writeFileSync(ui(dir), JSON.stringify({ reach: { thread: ['title'], ...reach }, contributions: [{ id: 'tube', kind: 'panel', scope: 'app', title: 'YouTube', read: { script: 'app.mikecann.threadbear/read.js' }, ...more }] }));
+  put({ run: { where: ['pwd'] } });
+  const told = await run(['check', dir]);
+  assert.deepEqual([told.code, /YouTube: list "panel\.app" in its needs.*would make it a thread's/.test(told.out)], [1, true]);
+  put({ run: { where: ['pwd'] }, needs: ['panel.app'] });
+  const checked = await run(['check', dir]);
+  assert.equal(checked.code, 0, checked.out);
+  assert.match(checked.out, /on the right whichever thread is open\. It is in no project/);
+  assert.doesNotMatch(checked.out, /waits until you press Start/);
+  assert.match((await run(['preview', dir], { in: root })).out, /\/plugin-empty \{\}/);
+  put({ where: { files: ['tube.mjs'] }, needs: ['panel.app'] }, { run: { where: ['pwd'] } });
+  assert.match((await run(['check', dir])).out, /for the project with tube\.mjs in it.*waits until you press Start/s);
+  const shown = await run(['preview', dir], { in: root });
+  assert.ok(shown.out.includes(`${root} {}`), shown.out + shown.err);
+});
+
 test('a preview page has nothing in it that runs', () => {
   const page = previewPage('<script>x</script>', { items: [{ title: '<img src=x onerror=1>', section: '"\'&' }] as never });
   assert.doesNotMatch(page, /<script|<img/);

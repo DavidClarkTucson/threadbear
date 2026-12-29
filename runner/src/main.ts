@@ -62,8 +62,10 @@ import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
 import { PluginDirectory, directoryBase, listedPlugin, pluginDirectoryMethods } from './plugin-directory.ts';
 import { PluginFinder, pluginFinderMethods } from './plugin-finder.ts';
+import { PluginAppPanels, pluginAppPanelMethods } from './plugin-app-panels.ts';
 import { PluginPanels } from './plugin-panels.ts';
 import { PluginSections, pluginSectionMethods } from './plugin-sections.ts';
+import { worksIn } from './plugin-projects.ts';
 import { PluginSignIns, pluginSignInMethods } from './plugin-sign-ins.ts';
 import { PluginServers } from './plugin-servers.ts';
 import { prDraftMethods, saidIn } from './pr-draft.ts';
@@ -493,6 +495,7 @@ async function main(): Promise<void> {
   let pluginServers: PluginServers | undefined;
   let pluginSections: PluginSections | undefined;
   let pluginSignIns: PluginSignIns | undefined;
+  let pluginAppPanels: PluginAppPanels | undefined;
   // Ends a plugin's server once its plugin is off or its last open thread is
   // archived. While another runner is finishing its threads' turns they aren't
   // here to say they have the panel open, so then only its plugin counts.
@@ -514,9 +517,11 @@ async function main(): Promise<void> {
       sweepServers();
       pluginSections?.changed();
       pluginSignIns?.changed();
+      pluginAppPanels?.changed();
     },
     signIns: (plugin) => pluginSignIns?.of(plugin) ?? [],
     account: (id) => pluginSections?.account(id) ?? 0,
+    appPanels: () => pluginAppPanels?.list() ?? [],
     handedOver: () => draining,
     // Made just below; asked for only once there's a list to say anything.
     directory: {
@@ -995,6 +1000,7 @@ async function main(): Promise<void> {
     changed: (id) => {
       runner.pluginPanels?.accountChanged(id);
       pluginSections?.accountChanged(id);
+      pluginAppPanels?.accountChanged(id);
       agentPlugins.tell();
     },
     said: () => agentPlugins.tell(),
@@ -1004,6 +1010,19 @@ async function main(): Promise<void> {
   pluginSections = new PluginSections({ plugins: agentPlugins, engine: pluginEngine, signIns: pluginSignIns, home: cfg.home, log });
   pluginServers = new PluginServers({ home: cfg.home, log, changed: (top) => runner.rereadPluginServer(top) });
   runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, servers: pluginServers, signIns: pluginSignIns, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
+  // Threads an older runner is still finishing count too: their folders, and an agent of theirs that asks first.
+  const elsewhereNow = () => peers.summaries(['inbox', 'snoozed']);
+  pluginAppPanels = runner.appPanels = new PluginAppPanels({
+    plugins: agentPlugins,
+    panels: runner.pluginPanels,
+    engine: pluginEngine,
+    signIns: pluginSignIns,
+    home: cfg.home,
+    log,
+    folders: () => [...runner.appPanelFolders(), ...elsewhereNow().map((t) => t.cwd)],
+    asksIn: (checkout) => runner.asksIn(checkout) || elsewhereNow().some((t) => t.permissionMode !== 'full' && worksIn(t.cwd, checkout)),
+    publish: (panels) => runner.publish({ method: 'plugins.panelsUpdated', params: { panels } }),
+  });
   // Load shared project memory before recovery can dispatch a turn.
   projects.start(runner);
   runner.start({ skip: kept, deferBackground: true });
@@ -1098,6 +1117,14 @@ async function main(): Promise<void> {
   runner.scheduleChecks = () => scheduler.localChecks();
   runner.pluginFolders = () => agentPlugins.sourceDirs();
   setInterval(sweepServers, 60_000).unref();
+  // Only while there's an app to see them: what one runs by itself was said to be while Threadbear is open.
+  setInterval(() => {
+    try {
+      if (!draining && rpcServer?.appConnected()) pluginAppPanels?.look();
+    } catch (e) {
+      log.warn('could not look at the panels that are in no thread', { error: String(e) });
+    }
+  }, 5_000).unref();
   const ensureVaultImported = () => {
     memoryVault.importLegacyOnce({
       home: os.homedir(),
@@ -2130,6 +2157,7 @@ async function main(): Promise<void> {
     ...agentPluginMethods(agentPlugins),
     ...pluginSectionMethods(pluginSections),
     ...pluginSignInMethods(pluginSignIns),
+    ...pluginAppPanelMethods(pluginAppPanels),
     ...pluginFinderMethods(pluginFinder),
     ...pluginDirectoryMethods(pluginDirectory),
     ...recipeMethods(recipes),

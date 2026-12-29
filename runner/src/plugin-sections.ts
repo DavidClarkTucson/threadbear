@@ -25,7 +25,7 @@ const ROWS_KEPT = 50;
 // After a read that failed, this at most (or `cacheMs`, if that's longer).
 const FAILED_MAX_MS = 30 * 60_000;
 // Its process isn't wanted again for a minute at least.
-const IDLE_MS = 5_000;
+export const IDLE_MS = 5_000;
 
 /** `url` or `thread`, never both: a page to open, or a thread of yours. */
 export type SectionRow = Pick<PanelItem, 'title' | 'detail' | 'trailing' | 'icon' | 'tone' | 'url'> & { thread?: string };
@@ -130,11 +130,8 @@ export class PluginSections {
 
   // How long until it may be read again.
   private wait({ plugin, c }: ActiveSection, had: Kept): number {
-    const every = c.read!.cacheMs;
     if (had.again) return 0;
-    // A new version may be what puts it right, so it only waits its turn.
-    const wait = had.fails && had.digest === plugin.digest ? Math.min(Math.max(every, FAILED_MAX_MS), every * 2 ** Math.min(had.fails - 1, 10)) : every;
-    return wait - (this.now() - had.triedAt);
+    return untilNext(c.read!.cacheMs, had, plugin.digest) - (this.now() - had.triedAt);
   }
 
   private start(key: string, s: ActiveSection): Going {
@@ -202,13 +199,19 @@ export class PluginSections {
   }
 }
 
+/** How long after its last try something is read by itself again: `every`, or longer each time it fails. A new version may be what puts it right, so it only waits its turn. */
+export function untilNext(every: number, had: { digest: string; fails: number }, digest: string): number {
+  return had.fails && had.digest === digest ? Math.min(Math.max(every, FAILED_MAX_MS), every * 2 ** Math.min(had.fails - 1, 10)) : every;
+}
+
 function notOn(): never {
   throw new RpcError(ErrorCode.badParams, "That section isn't on now.");
 }
 
 /**
- * What a section's script gets when it asks, in one read: what one of that
- * section's own commands printed, by its name, and nothing else. Each runs
+ * What a script that's in no project gets when it asks, in one read: a
+ * section's, or a panel's that's in no thread (plugin-app-panels.ts). What one of its
+ * own commands printed, by its name, and nothing else. Each runs
  * once, however often it's asked for and by however many names: the user was
  * told how often it runs. `own`: the plugin's folders. `folder`: where it
  * runs, asked for just before anything does.
@@ -216,9 +219,10 @@ function notOn(): never {
 export function sectionHost(c: PluginContribution, own: string[], folder: () => string): (...ask: Parameters<EngineHost>) => Promise<string> {
   const ran = new Map<string, Promise<string>>();
   return async (kind, arg, signal) => {
-    if (kind !== 'run') throw new Error("a section is in no project, so there's no git to ask");
+    const its = c.kind === 'section' ? 'section' : 'panel';
+    if (kind !== 'run') throw new Error(`a ${its} is in no project, so there's no git to ask`);
     const words = c.commands && Object.hasOwn(c.commands, arg) ? c.commands[arg] : undefined;
-    if (!words) throw new Error(`"${shownLine(arg, 40) ?? ''}" isn't one of this section's commands`);
+    if (!words) throw new Error(`"${shownLine(arg, 40) ?? ''}" isn't one of this ${its}'s commands`);
     const which = JSON.stringify(words);
     const had = ran.get(which);
     if (had) return had;

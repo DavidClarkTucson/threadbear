@@ -16,6 +16,7 @@ import type { Logger } from './log.ts';
 import { realpath } from './module-scan.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { LIVE_MIN_MS, PLUGIN_NAMESPACE, PLUGIN_SCHEMA_V1, SCRIPT_RE, afterWhat, commandsOf, every, namesOwnFile, newReach, parsePluginUi, plainNames, portIsRead, shownLine, waitsForStart, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
+import type { AppPanel } from './plugin-app-panels.ts';
 import { listingUrl, type Listing } from './plugin-listing.ts';
 import { readPluginPage, type PluginPage } from './plugin-page.ts';
 import { isInside } from './patches.ts';
@@ -216,6 +217,8 @@ export type PluginsListResponse = {
    * (plugin-sections.ts). There while the experiment is on, even with none.
    */
   sections?: PluginSection[];
+  /** The panels they add that are in no thread (plugin-app-panels.ts), likewise. */
+  panels?: AppPanel[];
   /** It can look for a plugin by what you'd like (plugin-finder.ts). */
   find?: true;
   suggested?: SuggestedPlugin[];
@@ -1239,6 +1242,8 @@ export type AgentPluginsDeps = {
   suggestingFolders?: () => string[];
   /** What may show, or where, changed: threads read theirs again. */
   uiChanged?: () => void;
+  /** The panels that are in no thread there are now (plugin-app-panels.ts). */
+  appPanels?: () => AppPanel[];
   /** A newer runner has taken over: what's saved is that one's to change, so no version goes in by itself here. */
   handedOver?: () => boolean;
   /** What the directory says of plugins that came from it (plugin-directory.ts). */
@@ -1578,7 +1583,7 @@ export class AgentPluginsStore {
       // Always true since the experiment became standard (5 Dec 2026); kept for tolerance.
       enabled: true,
       plugins: this.stored.map((e) => this.viewOf(e)),
-      ...(this.uiOn() ? { ui: true as const, find: true as const, suggested: this.suggested(), sections: this.sections() } : {}),
+      ...(this.uiOn() ? { ui: true as const, find: true as const, suggested: this.suggested(), sections: this.sections(), ...(this.deps.appPanels ? { panels: this.deps.appPanels() } : {}) } : {}),
     };
   }
 
@@ -1821,14 +1826,23 @@ export class AgentPluginsStore {
     this.deps.publish?.(this.list());
   }
 
-  // What's in the thread list: on when its plugin is, as a section is no
-  // project's. A repo's own plugin is on only there, so it has none (its
-  // `off` says so too: loadAgentPlugin's `repoOwn`).
-  private onSections(): { key: string; plugin: ActivePluginUi; c: PluginContribution }[] {
+  // What's in the thread list, or beside every thread: on when its plugin is,
+  // as it's no thread's. A repo's own plugin is on only there, so it has none
+  // (its `off` says so too: loadAgentPlugin's `repoOwn`).
+  private onEverywhere(is: (c: PluginContribution) => boolean): { key: string; plugin: ActivePluginUi; c: PluginContribution }[] {
     const platform = this.deps.platform ?? process.platform;
     return this.onNow().filter((plugin) => !plugin.only).flatMap((plugin) =>
-      plugin.ui.contributions.filter((c) => c.kind === 'section' && !c.off && (!c.platform || c.platform.includes(platform))).map((c) => ({ key: `plugin.${plugin.id}.${c.id}`, plugin, c })),
+      plugin.ui.contributions.filter((c) => is(c) && !c.off && (!c.platform || c.platform.includes(platform))).map((c) => ({ key: `plugin.${plugin.id}.${c.id}`, plugin, c })),
     );
+  }
+
+  private onSections(): { key: string; plugin: ActivePluginUi; c: PluginContribution }[] {
+    return this.onEverywhere((c) => c.kind === 'section');
+  }
+
+  /** The panels in no thread that are on now, wherever each works (plugin-app-panels.ts). Asked again before each thing of one runs. */
+  appPanels(): { key: string; plugin: ActivePluginUi; c: PluginContribution }[] {
+    return this.onEverywhere((c) => c.app === true);
   }
 
   private sections(): PluginSection[] {
@@ -2519,7 +2533,7 @@ function detailOf(c: PluginContribution): string {
   const patches = [...new Set((c.replaces ?? []).map((r) => r.slice(0, r.indexOf('.'))))];
   const does = whatItDoes(c);
   const names = plainNames(c.files ?? []);
-  const where = names ? `, in projects with ${names}` : '';
+  const where = c.app ? `, beside every thread${names ? `, for the project with ${names}` : ''}` : names ? `, in projects with ${names}` : '';
   return does && `${does}${patches.length ? `, in place of the ${patches.join(' and ')} patch's` : ''}${where}`;
 }
 
@@ -2591,6 +2605,11 @@ function readStoredUi(v: unknown): StoredUi {
   return { allowed: strings(v.allowed), projects: strings(v.projects), versions, ...held, ...(v.full === true ? { full: true } : {}) };
 }
 
+/** The list as an agent may have it. */
+export function withoutPanels({ panels: _, ...list }: PluginsListResponse): PluginsListResponse {
+  return list;
+}
+
 export function agentPluginMethods(store: AgentPluginsStore): Record<string, (p: Record<string, unknown>) => unknown> {
   const needStr = (p: Record<string, unknown>, key: string): string => {
     const v = p[key];
@@ -2599,7 +2618,8 @@ export function agentPluginMethods(store: AgentPluginsStore): Record<string, (p:
   };
   const seenIn = (p: Record<string, unknown>) => (Array.isArray(p.reach) ? p.reach.filter((k): k is string => typeof k === 'string') : []);
   return {
-    'plugins.list': () => store.list(),
+    // `byThread`: a thread's agent asked (rpc-gate.ts). What a panel says of itself can be anybody's words, so that's not for it.
+    'plugins.list': (p) => (typeof p.byThread === 'string' ? withoutPanels(store.list()) : store.list()),
     'plugins.add': (p) => store.add(needStr(p, 'dir')),
     'plugins.remove': (p) => store.remove(needStr(p, 'id')),
     'plugins.setEnabled': (p) => {

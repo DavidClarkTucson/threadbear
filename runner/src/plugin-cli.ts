@@ -14,7 +14,7 @@ import { readAnswer } from './plugin-panels.ts';
 import { repoOfPlugin } from './plugin-projects.ts';
 import { emptyFolder, readSectionRows, sectionHost, type SectionRow } from './plugin-sections.ts';
 import { isSecret } from './plugin-sign-ins.ts';
-import { commandsOf, namesOwnFile, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE, waitsForStart, whereAdded, type PluginUi } from './plugin-ui.ts';
+import { commandsOf, inNoProject, namesOwnFile, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE, waitsForStart, whereAdded, type PluginUi } from './plugin-ui.ts';
 import type { PanelItem } from './protocol.ts';
 
 type Flags = Record<string, unknown>;
@@ -177,6 +177,7 @@ function problemsOf(p: LoadedPlugin, dir: string): string[] {
   // One from before these would show the button all the time, or not the panel, and say nothing of why.
   for (const c of p.ui?.contributions ?? []) {
     const needs = c.off || !c.read ? undefined : c.kind === 'section' ? 'threadSection' : c.kind === 'button' ? 'button.read' : c.url !== undefined ? 'panel.url.read' : undefined;
+    if (c.app && !c.off && !c.needs?.includes('panel.app')) out.push(`${c.title}: list "panel.app" in its needs, for a Threadbear from before that, which would make it a thread's.`);
     if (c.server && !c.needs?.includes('panel.server')) out.push(`${c.title}: list "panel.server" in its needs, for a Threadbear from before that.`);
     if (needs && !c.needs?.includes(needs)) out.push(`${c.title}: list "${needs}" in its needs, for a Threadbear from before that.`);
   }
@@ -214,6 +215,7 @@ function checkPlugin(dir: string, json: boolean): number {
       console.log(`\nAdds:\n${p.ui.contributions.filter((c) => !c.off).map((c) => `  ${c.kind} "${c.title}" (${c.id})`).join('\n') || '  nothing'}`);
       console.log(`\nCan reach:\n${p.ui.reach.map((r) => `  ${r.text}${r.code === undefined ? '' : ` ${r.code}`}`).join('\n') || '  nothing'}`);
       if (p.ui.contributions.some((c) => c.kind === 'section' && !c.off)) console.log('\nA section is in your thread list, not in a project: it is read by itself while the plugin is on, with no Start to press.');
+      for (const c of p.ui.contributions) if (c.app && !c.off) console.log(`\n“${c.title}” is on the right whichever thread is open. ${inNoProject(c) ? 'It is in no project, so there is no Start to press.' : `It is for the project with ${c.files!.join(' or ')} in it.`}`);
       if (waitsForStart(p.ui, process.platform)) console.log('\nIt runs commands by itself, so in each project it waits until you press Start there, once.');
       if (!p.uiOnly) console.log('\nIt has skills or MCP servers too, so it needs Full access: every change to it waits for a click.');
     }
@@ -237,8 +239,8 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
     return 1;
   }
   const section = panel.kind === 'section';
-  // As it'll be: a section's commands have an empty folder to run in, and no project.
-  const alone = section ? fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-preview-')) : undefined;
+  // As it'll be: one in no project has an empty folder for its commands to run in.
+  const alone = inNoProject(panel) ? fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-preview-')) : undefined;
   const cwd = alone ? emptyFolder(alone) : path.resolve(typeof flags.in === 'string' ? flags.in : '.');
   const ui = p.ui;
   const script = readPluginFile(p.rootReal, panel.read.script);
@@ -248,16 +250,16 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
   }
   const engine = new PluginEngine();
   const keys = keysFromEnv(ui);
-  const ofSection = section ? sectionHost(panel, [dir], () => cwd) : undefined;
+  const ownHost = alone ? sectionHost(panel, [dir], () => cwd) : undefined;
   const started = Date.now();
   try {
     const { value, logs } = await engine.read({
       owner: dir,
       script: script.bytes.toString('utf8'),
-      ctx: { panel: panel.id, features: PLUGIN_FEATURES, thread: section ? {} : { ...(ui.thread.includes('title') ? { title: 'A thread' } : {}), ...(ui.thread.includes('projects') ? { projects: ['A project'] } : {}) } },
+      ctx: { panel: panel.id, features: PLUGIN_FEATURES, thread: section || panel.app ? {} : { ...(ui.thread.includes('title') ? { title: 'A thread' } : {}), ...(ui.thread.includes('projects') ? { projects: ['A project'] } : {}) } },
       host: async (kind, arg, signal) => {
         if (kind === 'fetch') return siteAnswer(ui, arg, { keys, signal });
-        if (ofSection) return ofSection(kind, arg, signal);
+        if (ownHost) return ownHost(kind, arg, signal);
         if (kind === 'git') {
           if (!ui.git) throw new Error('"git" isn\'t in its reach');
           return gitAnswer(arg, { cwd, signal });
@@ -270,7 +272,7 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
       },
     });
     for (const l of logs) console.error(`log: ${l}`);
-    const answer: Previewed = section ? { items: readSectionRows(value, ui.links), show: true } : await readAnswer(value, ui.links, cwd);
+    const answer: Previewed = section ? { items: readSectionRows(value, ui.links), show: true } : await readAnswer(value, ui.links, alone ? undefined : cwd);
     if (flags.json) {
       console.log(JSON.stringify(answer, null, 2));
       return 0;
