@@ -4103,12 +4103,12 @@ An open thread keeps up with new messages while you're at the bottom. Scroll
 up to read back and it stays where you are, whatever comes in, until you
 scroll back down or send something. The website does the same.
 
-Your picture at the top left of the iPhone Inbox opens a menu with **Settings**,
+Your picture at the top left of the Inbox, on the iPhone and on Android, opens a menu with **Settings**,
 **Notify me**, which of your computers are online (**Runners**), and **Change picture**. The
 first picture is the one on the GitHub account your main Mac's `gh` command line tool is
 signed in to. Without one you get the first letter of your name. A picture you choose
-shows on every iPhone you've paired, and **Remove picture** goes back to the letter.
-In version 1.0.11 there's no picture, and **Settings** is in the bar at the bottom.
+shows on every phone you've paired, and **Remove picture** goes back to the letter.
+In version 1.0.11 of the iPhone app there's no picture, and **Settings** is in the bar at the bottom.
 
 The bar at the bottom of the iPhone Inbox opens **Tasks**
 (when enabled), **Projects** and **Live pages**, with a round **New** beside it. With Tasks

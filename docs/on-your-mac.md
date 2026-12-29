@@ -1710,7 +1710,7 @@ output cannot renew image work. Rejected oversized output imports no images.
   agents know what to call you (`runner/src/user-name.ts`). It stays in
   the instructions your own threads get.
 - Your full name, the same way, and your GitHub picture, for the top of the
-  iPhone app's Inbox (`runner/src/profile-find.ts`). Only on your main Mac, when it's
+  phone apps' Inbox (`runner/src/profile-find.ts`). Only on your main Mac, when it's
   connected to your Convex deployment, and only until each has been set: as it starts, the
   runner asks GitHub through your `gh` for the name and picture address of the account it's
   signed in as, downloads that picture from `avatars.githubusercontent.com` (no cookies or
