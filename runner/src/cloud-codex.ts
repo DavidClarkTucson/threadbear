@@ -46,7 +46,7 @@ const AGAIN_MS = 3000;
 const PATIENCE_MS = 4 * 60_000;
 
 /** Where a code is entered: codex-rs/login/src/device_code_auth.rs, on its default issuer. */
-export const OPENAI_PAGE = 'https://auth.openai.com/codex/device';
+const OPENAI_PAGE = 'https://auth.openai.com/codex/device';
 
 const EXPIRED = 'That code ran out before it was approved. If ChatGPT said device code sign-in is off, turn it on in its security settings first, then get a new code.';
 const OFF = "OpenAI wouldn't give Cloud a code. Check that device code sign-in is on in ChatGPT's security settings, then try again.";
