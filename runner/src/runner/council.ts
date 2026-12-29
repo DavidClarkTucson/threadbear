@@ -812,6 +812,8 @@ export const councilPart = {
     const c = st.rec.council!;
     const cap = c.phase !== 'chair' && c.capAt ? Date.parse(c.capAt) : Infinity;
     c.deadline = new Date(Math.min(this.clock.now() + ms, cap)).toISOString();
+    // A start still under way as the runner began handing over: held from here.
+    if (c.held) c.held = { ...c.held, at: this.isoNow(), phase: c.phase, deadline: c.deadline };
     this.markDirty(st);
     this.armCouncilTimer(st);
   },
@@ -825,8 +827,9 @@ export const councilPart = {
     const c = rec.council;
     if (!c || !councilRunning(c) || rt.deleted || rec.archivedAt || rt.turn || rec.queue.length) return;
     let on: { threadId: string; who: string }[] = councilWorkers(c);
-    // None while a measurement's copy is made: whoever answered stands in.
-    if (!on.length && this.councilRuns.get(rec.id)?.starting) on = c.seats.filter((s) => s.state === 'answered');
+    // None while a measurement's copy is made, or only fresh eyes is out:
+    // whoever answered stands in.
+    if (!on.length && (this.councilRuns.get(rec.id)?.starting || c.freshEyes?.state === 'working')) on = c.seats.filter((s) => s.state === 'answered');
     if (!on.length) return;
     const waits = on.map((x) => ({ threadId: x.threadId, title: this.threads.get(x.threadId)?.rec.title ?? x.who, council: true as const }));
     const until = new Date(Math.max(this.clock.now(), Date.parse(c.deadline)) + PARK_SLACK_MS).toISOString();
@@ -860,9 +863,20 @@ export const councilPart = {
   // here was set. What it no longer waits for stops now.
   stopCouncilLeftHere(this: Runner, id: string, councilId: string, run: CouncilRun): void {
     this.councilRuns.delete(id);
-    const saved = this.store.load(id)?.council;
+    let saved: CouncilRecord | undefined;
+    let unread = false;
+    try {
+      saved = this.store.loadSure(id)?.council;
+    } catch {
+      unread = true; // Not now (too many files open, say): looked at again.
+    }
     const c = saved?.id === councilId && councilRunning(saved) ? saved : undefined;
     const left = c ? (c.held ? HELD_LOOK_MS : Date.parse(c.deadline) - this.clock.now()) : 0;
+    if (unread) {
+      this.councilRuns.set(id, run);
+      run.timer = this.clock.setTimeout(() => this.stopCouncilLeftHere(id, councilId, run), HELD_LOOK_MS);
+      return;
+    }
     const wanted = new Set(c && left > 0 ? councilWorkers(c).map((w) => w.threadId) : []);
     for (const t of run.threads) if (!wanted.has(t)) this.stopCouncilThread(t);
     if (!run.threads.some((t) => wanted.has(t) && this.threads.get(t)?.rt.turn)) return;

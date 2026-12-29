@@ -1890,7 +1890,14 @@ test('council: a model still at work on the old runner keeps its time once the t
   next.runner.flush();
   const now = next.runner.threads.get(id)!.rec.council!;
   assert.equal(Date.parse(now.deadline) - Date.parse(c.deadline), 5 * 60_000);
-  // The old runner's own timer was for the old deadline.
+  // The old runner's own timer was for the old deadline. The record can't be
+  // read the first time it looks.
+  const real = h.runner.store.loadSure.bind(h.runner.store);
+  let fails = 1;
+  h.runner.store.loadSure = (x) => {
+    if (x === id && fails-- > 0) throw new Error('EMFILE: too many open files');
+    return real(x);
+  };
   h.clock.advance(Date.parse(c.deadline) - h.clock.now() + 1000);
   await tick();
   assert.equal(h.session(seat).interrupts, 0, 'not stopped early');
@@ -1944,6 +1951,25 @@ test("council: a handover that begins while a replacement seat's copy is made le
   next.runner.stopCouncil(next.runner.threads.get(id)!, 'test');
 });
 
+test('council: a thread asleep while only fresh eyes is out sleeps on past the move, and a held start keeps its time', async () => {
+  const h = setup();
+  const id = await asker(h);
+  const c = await council(h, id);
+  const st = h.runner.threads.get(id)!;
+  for (const s of c.seats) s.state = 'answered';
+  c.freshEyes = { state: 'working' };
+  const before = Date.parse(h.rec(id).snoozedUntil!);
+  h.clock.advance(60_000);
+  holdCouncil(c, new Date(h.clock.now()).toISOString());
+  h.clock.advance(60_000);
+  // Its seats all in, a start that was under way sets the deadline again.
+  h.runner.setCouncilDeadline(st, COUNCIL_ROUND_MS);
+  assert.deepEqual([c.held!.deadline, Date.parse(c.held!.at)], [c.deadline, h.clock.now()]);
+  h.runner.parkOnCouncil(st);
+  assert.ok(Date.parse(h.rec(id).snoozedUntil!) > before, 'with nobody working but fresh eyes');
+  h.runner.stopCouncil(st, 'test');
+});
+
 test('council: the time held is given back once, and only to the stage that was held', () => {
   const AT1 = '2026-10-26T12:10:00.000Z';
   const c = answered({ phase: 'attack', deadline: '2026-10-26T12:05:00.000Z', capAt: '2026-10-26T13:00:00.000Z' });
@@ -1957,6 +1983,22 @@ test('council: the time held is given back once, and only to the stage that was 
   Object.assign(c, { phase: 'chair', deadline: '2026-10-26T12:40:00.000Z' });
   resumeCouncil(c, '2026-10-26T12:31:00.000Z');
   assert.equal(c.deadline, '2026-10-26T12:40:00.000Z');
+  // Two stages both cut to the time for everything before the chair.
+  const cap = '2026-10-26T13:00:00.000Z';
+  const d = answered({ phase: 'script', deadline: cap, capAt: cap });
+  holdCouncil(d, '2026-10-26T12:54:00.000Z');
+  d.phase = 'measure';
+  resumeCouncil(d, '2026-10-26T12:58:00.000Z');
+  assert.deepEqual([d.deadline, d.capAt], [cap, cap]);
+  // A second left as it was held: long enough for its thread to arrive.
+  const e = answered({ phase: 'chair', deadline: '2026-10-26T12:00:01.000Z' });
+  holdCouncil(e, '2026-10-26T12:00:00.000Z');
+  resumeCouncil(e, '2026-10-26T12:30:00.000Z');
+  assert.equal(e.deadline, '2026-10-26T12:32:00.000Z');
+  // Over while held: nothing holds it any more.
+  holdCouncil(e, '2026-10-26T12:30:00.000Z');
+  moveCouncil(e, 'stopped', '2026-10-26T12:31:00.000Z', 'you stopped it');
+  assert.equal(e.held, undefined);
 });
 
 test("council: a handover that begins while a measurement's copy is made leaves the script for the next runner to run", async () => {
