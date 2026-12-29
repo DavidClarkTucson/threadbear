@@ -666,15 +666,17 @@ impl Threadbear {
     /// (`openMainTab`). It closes when the main panel moves on, unless it's
     /// dragged out of the main panel's group first.
     pub(crate) fn open_main_tab(&mut self, panel: &str, cx: &mut Context<Self>) {
-        let Some(main) = self.dock.read(cx).layout().group_containing(MAIN) else {
-            self.dock.update(cx, |m, cx| {
-                m.open(panel, DockDrop::window(DockEdge::Right), cx)
-            });
-            return;
-        };
-        self.thread_panels.main_tabs.insert(panel.to_owned());
-        self.dock
-            .update(cx, |m, cx| m.open(panel, DockDrop::tab(main.id), cx));
+        if self.dock.read(cx).layout().contains(MAIN) {
+            self.thread_panels.main_tabs.insert(panel.to_owned());
+        }
+        self.open_beside_main(panel, cx);
+    }
+
+    /// The same, to stay there whatever the main panel moves on to.
+    pub(crate) fn open_beside_main(&mut self, panel: &str, cx: &mut Context<Self>) {
+        let main = self.dock.read(cx).layout().group_containing(MAIN);
+        let place = main.map_or(DockDrop::window(DockEdge::Right), |g| DockDrop::tab(g.id));
+        self.dock.update(cx, |m, cx| m.open(panel, place, cx));
     }
 
     pub(crate) fn current_main_context(&self) -> MainContext {

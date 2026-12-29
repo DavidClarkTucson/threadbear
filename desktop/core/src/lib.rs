@@ -5,6 +5,7 @@
 pub mod accent;
 pub mod activity;
 pub mod agent_plugins;
+pub mod app_panels;
 pub mod app_update;
 pub mod archive_flight;
 pub mod archive_search;

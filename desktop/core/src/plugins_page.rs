@@ -186,6 +186,8 @@ impl Access {
 pub enum ReachKind {
     /// A command for a section in the thread list: by itself, in no project.
     SectionRun,
+    /// One for a panel that's in no thread and no project.
+    AppRun,
     Run,
     /// A command after a turn.
     Turn,
@@ -197,6 +199,8 @@ pub enum ReachKind {
     Page,
     Press,
     Section,
+    /// A panel whichever thread is open (app_panels.rs).
+    AppPanel,
     /// One a newer runner knows: its words are shown, and nothing is
     /// promised about what it leaves out.
     Other,
@@ -225,6 +229,8 @@ impl Reach {
             "press" => ReachKind::Press,
             "section" => ReachKind::Section,
             "sectionRun" => ReachKind::SectionRun,
+            "appPanel" => ReachKind::AppPanel,
+            "appRun" => ReachKind::AppRun,
             _ => ReachKind::Other,
         };
         let code = string(v, "code").map(|c| match kind {
@@ -259,10 +265,13 @@ impl Reach {
         Line {
             new,
             icon: Some(match self.kind {
-                ReachKind::SectionRun | ReachKind::Run | ReachKind::Turn | ReachKind::Press => {
-                    "terminal"
-                }
+                ReachKind::SectionRun
+                | ReachKind::AppRun
+                | ReachKind::Run
+                | ReachKind::Turn
+                | ReachKind::Press => "terminal",
                 ReachKind::Section => "list.bullet",
+                ReachKind::AppPanel => "sidebar.right",
                 ReachKind::Git => "arrow.triangle.branch",
                 ReachKind::Thread => "bubble.left",
                 ReachKind::Links => "link",
@@ -1441,7 +1450,7 @@ fn by_risk<'a>(reach: impl IntoIterator<Item = &'a Reach>, new: bool) -> Vec<Lin
     let mut of: Vec<&Reach> = reach.into_iter().collect();
     of.sort_by_key(|r| match r.kind {
         ReachKind::Other => 0,
-        ReachKind::SectionRun => 1,
+        ReachKind::SectionRun | ReachKind::AppRun => 1,
         ReachKind::Run => 2,
         ReachKind::Turn => 3,
         ReachKind::Press => 4,
@@ -1451,7 +1460,7 @@ fn by_risk<'a>(reach: impl IntoIterator<Item = &'a Reach>, new: bool) -> Vec<Lin
         ReachKind::Links => 8,
         ReachKind::Git => 9,
         ReachKind::Thread => 10,
-        ReachKind::Section => 11,
+        ReachKind::Section | ReachKind::AppPanel => 11,
     });
     of.into_iter().map(|r| r.shown(new)).collect()
 }
@@ -1482,8 +1491,9 @@ fn able_to(lines: Vec<Line>) -> Section {
 }
 
 /// The ways it runs a command.
-const COMMANDS: [ReachKind; 4] = [
+const COMMANDS: [ReachKind; 5] = [
     ReachKind::SectionRun,
+    ReachKind::AppRun,
     ReachKind::Run,
     ReachKind::Turn,
     ReachKind::Press,
@@ -1504,6 +1514,9 @@ fn limits(reach: &[Reach]) -> ((&'static str, &'static str), Vec<&'static str>) 
     let mut notes = Vec::new();
     if has(&[ReachKind::SectionRun]) {
         notes.push("A section in your thread list has no Start to press: its commands run by themselves from the moment it's on.");
+    }
+    if has(&[ReachKind::AppRun]) {
+        notes.push("A panel that's in no project has no Start to press: once it's on, its commands run when the list says.");
     }
     if has(&[ReachKind::Run]) {
         notes.push("A command that keeps a plugin up to date waits, in each project, until you press Start there once.");
@@ -2838,6 +2851,28 @@ mod tests {
             sheet.sections[0].lines[0].code.as_deref(),
             Some("gh status")
         );
+    }
+
+    #[test]
+    fn a_panel_in_no_project_says_theres_no_start() {
+        let base = json!({
+            "adds": [{ "id": "tube", "kind": "panel", "title": "YouTube comments", "detail": "runs a command by itself every 5 minutes, beside every thread" }],
+            "reach": [
+                reach("appPanel", "Show “YouTube comments” on the right of every thread, and with none open", None),
+                reach("appRun", "Run by itself every 5 minutes while Threadbear is open, in no project,", Some("yt comments")),
+            ],
+        });
+        let sheet = detail(&plugin(with(fresh(), base))).sheet.unwrap();
+        assert_eq!(
+            sheet.sections[0].lines[0].code.as_deref(),
+            Some("yt comments")
+        );
+        assert!(sheet
+            .cannot
+            .unwrap()
+            .starts_with("It can't run anything else"));
+        assert!(sheet.notes[0].contains("no Start to press"));
+        assert!(!sheet.notes.iter().any(|n| n.contains("until you press")));
     }
 
     #[test]

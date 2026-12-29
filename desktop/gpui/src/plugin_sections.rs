@@ -26,7 +26,7 @@ use threadbear_core::section_drag::{section_key_by_name, DEFAULT_SECTION_ORDER};
 const TEXT_GAP: f32 = 14.;
 
 /// The icon, or the plugins' own where this build has none of that name.
-fn known(symbol: &str) -> &str {
+pub(crate) fn known(symbol: &str) -> &str {
     if icons::try_symbol(symbol).is_some() {
         symbol
     } else {

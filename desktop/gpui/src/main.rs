@@ -29,6 +29,7 @@ mod agent_browser;
 mod alert;
 mod app;
 mod app_log;
+mod app_panels;
 mod app_update;
 mod archive_flight;
 mod archive_search;

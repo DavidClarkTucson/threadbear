@@ -235,6 +235,9 @@ pub struct Threadbear {
     pub(crate) agent_plugins_rev: u64,
     /// The sections plugins add to the Threads list, and their rows (plugin_sections.rs).
     pub(crate) plugin_sections: threadbear_core::plugin_sections::PluginSections,
+    /// The panels plugins add that are in no thread, and their rows (app_panels.rs).
+    pub(crate) app_panels: threadbear_core::app_panels::AppPanels,
+    pub(crate) app_panel_views: HashMap<String, Entity<crate::app_panels::AppPanelView>>,
     /// What the Librarian page's picture says when it's poked.
     pub(crate) librarian_pokes: crate::home_page::Pokes,
     /// What the Tasks page's picture says when it's poked.
@@ -768,6 +771,8 @@ impl Threadbear {
             memory_vault: crate::memory_vault::MemoryVaultState::new(),
             agent_plugins_rev: 0,
             plugin_sections: Default::default(),
+            app_panels: Default::default(),
+            app_panel_views: HashMap::new(),
             librarian_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Librarian),
             tasks_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Tasks),
             usage,
@@ -1057,11 +1062,19 @@ impl Threadbear {
         // One the thread hasn't got yet is handed back, to show once a
         // summary brings it. Never coming, the runner clears it with Mike's
         // next message.
-        let Some(panel) = self.panel_gate.panel_or_release(&request, &thread) else {
+        let wide = |id: &str| self.app_panels.get(id).is_some();
+        let Some(panel) = self.panel_gate.panel_or_release(&request, &thread, wide) else {
             return;
         };
         if request.reload == Some(true) {
-            crate::web_panels::reload_requested(&thread, &request.panel, cx);
+            match self.app_panels.shows(&request.panel) {
+                threadbear_core::app_panels::Shows::Page(url)
+                    if matches!(panel, RequestedPanel::AppWide(_)) =>
+                {
+                    crate::web_panels::reload_app_page(&request.panel, url, cx)
+                }
+                _ => crate::web_panels::reload_requested(&thread, &request.panel, cx),
+            }
             // A file opened over the panel from its page would still cover
             // what the agent changed.
             let (thread_id, from) = (thread.id.clone(), request.panel.clone());
@@ -1098,6 +1111,8 @@ impl Threadbear {
                     .update(cx, |side, cx| side.choose_section(&thread_id, &section, cx));
                 section
             }
+            // No thread's, so none has it as its choice.
+            RequestedPanel::AppWide(key) => key.clone(),
             RequestedPanel::Usage => shell::USAGE.to_owned(),
             RequestedPanel::Updates => shell::UPDATES.to_owned(),
             // A section of Settings since 11 Dec 2026, not a panel.
@@ -1113,9 +1128,13 @@ impl Threadbear {
         }
         match place {
             RequestedPlace::Usual => match panel {
-                RequestedPanel::Section(_) => self.show_pane(&id, cx),
+                RequestedPanel::Section(_) | RequestedPanel::AppWide(_) => self.show_pane(&id, cx),
                 _ => self.toggle_under_threads(&id, cx),
             },
+            // It stays when the main panel moves on: it was never for that.
+            RequestedPlace::Tab if matches!(panel, RequestedPanel::AppWide(_)) => {
+                self.open_beside_main(&id, cx);
+            }
             // Beside the main panel, for what it shows: it goes when the main
             // panel moves on, unless it's dragged away (thread_panels.rs).
             RequestedPlace::Tab => self.open_main_tab(&id, cx),
@@ -1402,6 +1421,9 @@ impl Threadbear {
                 "plugins.updated" => {
                     self.agent_plugins_rev = self.agent_plugins_rev.wrapping_add(1);
                     self.load_plugins_page(cx);
+                }
+                "plugins.panelsUpdated" => {
+                    self.set_app_panels(threadbear_core::app_panels::AppPanel::decode(&params), cx);
                 }
                 "settings.updated" => {
                     self.runner_settings_state
@@ -2867,6 +2889,8 @@ impl Threadbear {
         dump["leftBarShowing"] = json!(self.left_bar_showing());
         // Whether the archived note is a hibernate's, outside the macro too.
         dump["archivedNoteHibernated"] = json!(self.archived_note.as_ref().map(|n| n.hibernated));
+        // The plugins' panels that are in no thread (app_panels.rs).
+        dump["appPanels"] = self.app_panels_dump(cx);
         // An archived session in the thread's place (archive_search.rs),
         // outside the macro, which is at its recursion limit.
         dump["archivePage"] = self.archive_page_dump(cx);

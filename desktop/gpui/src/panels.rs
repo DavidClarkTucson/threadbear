@@ -435,7 +435,7 @@ impl SidePane {
             .into_any_element()
     }
 
-    fn render_list_panel(
+    pub(crate) fn render_list_panel(
         &mut self,
         thread: &ThreadSummary,
         id: &str,

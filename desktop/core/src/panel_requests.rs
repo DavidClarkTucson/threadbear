@@ -14,7 +14,8 @@ pub struct PanelRequest {
     #[serde(default, deserialize_with = "crate::wire::id")]
     pub id: String,
     /// "highlights", "browser", "patches" (Setup and hooks), "usage",
-    /// "updates", "connectors", or one of the thread's panels' ids.
+    /// "updates", "connectors", one of the thread's panels' ids, or a
+    /// plugin's that's in no thread.
     #[serde(default, deserialize_with = "crate::wire::field")]
     pub panel: String,
     #[serde(default, deserialize_with = "crate::wire::field")]
@@ -38,6 +39,8 @@ pub enum RequestedPanel {
     /// One of the thread's pane sections, by the dock's id: Highlights,
     /// Setup and hooks or one of its own panels.
     Section(String),
+    /// A plugin's that's in no thread, by its key (app_panels.rs).
+    AppWide(String),
     Usage,
     Updates,
     Connectors,
@@ -127,8 +130,11 @@ impl Gate {
         &mut self,
         request: &PanelRequest,
         thread: &ThreadSummary,
+        app_wide: impl Fn(&str) -> bool,
     ) -> Option<RequestedPanel> {
-        let found = panel(request, thread);
+        let found = panel(request, thread).or_else(|| {
+            app_wide(&request.panel).then(|| RequestedPanel::AppWide(request.panel.clone()))
+        });
         if found.is_none() {
             self.release(&request.id);
         }
@@ -242,7 +248,7 @@ mod tests {
         let early = thread(json!({ "panelRequest": request }));
         let mut gate = Gate::default();
         let taken = gate.take(Some(&early), true).expect("taken");
-        assert_eq!(gate.panel_or_release(&taken, &early), None);
+        assert_eq!(gate.panel_or_release(&taken, &early, |_| false), None);
         let later = thread(json!({
             "panelRequest": request,
             "panels": [{ "id": "youtube.youtube@d1fa0393", "title": "YouTube", "from": "/yt" }],
@@ -251,9 +257,22 @@ mod tests {
             .take(Some(&later), true)
             .expect("handed back, so the next summary shows it");
         assert_eq!(
-            gate.panel_or_release(&taken, &later),
+            gate.panel_or_release(&taken, &later, |_| false),
             Some(RequestedPanel::Section("youtube.youtube@d1fa0393".into()))
         );
         assert!(gate.take(Some(&later), true).is_none(), "shown once");
+    }
+
+    #[test]
+    fn a_plugins_panel_in_no_thread_is_shown_from_any() {
+        let request = json!({ "id": "r3", "panel": "plugin.stats.tube", "title": "YouTube comments", "at": "2026-12-29T07:23:00Z" });
+        let t = thread(json!({ "panelRequest": request }));
+        let mut gate = Gate::default();
+        let taken = gate.take(Some(&t), true).expect("taken");
+        let wide = |id: &str| id == "plugin.stats.tube";
+        assert_eq!(
+            gate.panel_or_release(&taken, &t, wide),
+            Some(RequestedPanel::AppWide("plugin.stats.tube".into()))
+        );
     }
 }

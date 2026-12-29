@@ -67,6 +67,37 @@ fn names_fit(height: f32, views: usize, foot: usize, zoomed: impl Fn(f32) -> f32
             + zoomed(FOOT_PAD)
 }
 
+/// The rail on the right: its buttons, and one at the foot.
+fn right_rail(column: Vec<AnyElement>, foot: Option<AnyElement>, cx: &App) -> AnyElement {
+    let hairline = cx.theme().border;
+    div()
+        .relative()
+        .flex_none()
+        .w(px(RIGHT_RAIL_WIDTH))
+        .h_full()
+        .child(
+            div()
+                .absolute()
+                .top(px(4.))
+                .bottom(px(4.))
+                .left_0()
+                .w(gpui_kit::px(1.))
+                .bg(hairline.opacity(0.7)),
+        )
+        .child(
+            v_flex()
+                .size_full()
+                .items_center()
+                .pt(px(4.))
+                .pb(px(10.))
+                .gap(px(4.))
+                .children(column)
+                .child(div().flex_1().min_h(px(8.)))
+                .children(foot),
+        )
+        .into_any_element()
+}
+
 /// What one button says and does, built fresh each frame.
 pub(crate) struct RailButton {
     pub(crate) id: SharedString,
@@ -1260,15 +1291,16 @@ impl Threadbear {
     }
 
     /// The column down the right (`PanelRail`): Highlights at the top, a
-    /// button per panel, Files, and Setup and hooks at the foot when there's
-    /// any. Only while a thread is open.
+    /// button per panel, Files, the panels that are in no thread, and Setup and
+    /// hooks at the foot when there's any. With no thread open, only those.
     pub(crate) fn render_right_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         // On a project's page, the panels it borrows (`pane_thread`), with no
         // Highlights or Files: they're a thread's.
         let project_page = self.projects.open.is_some();
         let thread = self.pane_thread();
+        let app_wide = self.app_panel_rail(cx);
         let Some(thread) = thread else {
-            return div().into_any_element();
+            return right_rail(app_wide, None, cx);
         };
         let dock = self.dock.read(cx);
         let showing = |panel: &str| dock.is_showing(panel);
@@ -1385,17 +1417,21 @@ impl Threadbear {
                 cx,
             ));
         }
+        // Then the panels that are in no thread, under a line.
+        if !column.is_empty() && !app_wide.is_empty() {
+            column.push(
+                div()
+                    .flex_none()
+                    .w(px(18.))
+                    .h(gpui_kit::px(1.))
+                    .my(px(3.))
+                    .bg(cx.theme().border)
+                    .into_any_element(),
+            );
+        }
+        column.extend(app_wide);
         let setup_hooks = thread.setup_and_hooks();
-        let hairline = cx.theme().border;
-        let mut rail = v_flex()
-            .size_full()
-            .items_center()
-            .pt(px(4.))
-            .pb(px(10.))
-            .gap(px(4.))
-            .children(column)
-            .child(div().flex_1().min_h(px(8.)));
-        if !setup_hooks.is_empty() {
+        let foot = (!setup_hooks.is_empty()).then(|| {
             let mut b = RailButton::new(
                 "rail-setup-hooks",
                 "lock.shield",
@@ -1404,28 +1440,31 @@ impl Threadbear {
             );
             // Something waits to be trusted.
             b.dot = setup_hooks.iter().any(|p| p.can_trust());
-            rail = rail.child(rail_button(
-                b,
-                |this, _, cx| this.click_rail(shell::SETUP_HOOKS, cx),
-                cx,
-            ));
-        }
-        div()
-            .relative()
-            .flex_none()
-            .w(px(RIGHT_RAIL_WIDTH))
-            .h_full()
-            .child(
-                div()
-                    .absolute()
-                    .top(px(4.))
-                    .bottom(px(4.))
-                    .left_0()
-                    .w(gpui_kit::px(1.))
-                    .bg(hairline.opacity(0.7)),
-            )
-            .child(rail)
-            .into_any_element()
+            rail_button(b, |this, _, cx| this.click_rail(shell::SETUP_HOOKS, cx), cx)
+        });
+        right_rail(column, foot, cx)
+    }
+
+    /// A button for each panel that's in no thread (app_panels.rs).
+    fn app_panel_rail(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let buttons: Vec<(String, RailButton)> = (self.app_panels.on().iter())
+            .map(|p| {
+                let mut b = RailButton::new(
+                    SharedString::from(format!("rail-panel-{}", p.key)),
+                    "square.dashed",
+                    p.tip(),
+                    self.dock.read(cx).is_showing(&p.key),
+                );
+                b.face = self.app_panel_icon(&p.key, 15., None);
+                b.aria = Some(p.name());
+                b.badge = p.badge.and_then(|n| usize::try_from(n).ok());
+                (p.key.clone(), b)
+            })
+            .collect();
+        buttons
+            .into_iter()
+            .map(|(key, b)| rail_button(b, move |this, _, cx| this.click_app_panel(&key, cx), cx))
+            .collect()
     }
 
     /// The rails as `dump` reports them, with the fields the Swift app's has.
@@ -1531,6 +1570,20 @@ impl Threadbear {
                 right.push(json!({ "title": threadbear_core::highlights::setup_hooks::TITLE, "dot": setup_hooks.iter().any(|p| p.can_trust()), "active": showing(shell::SETUP_HOOKS) }));
             }
         }
+        // As it's drawn: over Patches, which is at the foot. `tip` is what it's
+        // called, `says` all its tooltip has.
+        let foot = right.pop_if(|b| b["title"] == "Patches");
+        for p in self.app_panels.on() {
+            right.push(json!({
+                "title": p.title,
+                "tip": p.name(),
+                "says": p.tip(),
+                "badge": p.badge,
+                "active": self.dock.read(cx).is_showing(&p.key),
+                "appWide": true,
+            }));
+        }
+        right.extend(foot);
         json!({ "activity": activity, "right": right, "names": NAMES.with(std::cell::Cell::get) })
     }
 }

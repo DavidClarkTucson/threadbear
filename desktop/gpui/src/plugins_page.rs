@@ -39,6 +39,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use threadbear_core::app_panels::AppPanel;
 use threadbear_core::panel_requests::{RequestedPanel, RequestedPlace};
 use threadbear_core::plugin_sections::PluginSection;
 use threadbear_core::plugins_page::{
@@ -280,6 +281,7 @@ impl Threadbear {
     /// on the page, and the sections in the Threads list with it.
     fn set_plugins(&mut self, list: &Value, cx: &mut Context<Self>) {
         self.set_plugin_sections(PluginSection::decode(list));
+        self.set_app_panels(AppPanel::decode(list), cx);
         let list = Snapshot::decode(list);
         let state = &mut self.plugins_page;
         state.on = list.ui;
@@ -1074,6 +1076,8 @@ impl Threadbear {
         let has_thread = thread.is_some();
         if let Some(thread) = thread {
             buttons = buttons.child(self.render_plugin_thread_button(pick, thread, cx));
+        } else if let Some(panel) = self.plugin_app_panel(pick) {
+            buttons = buttons.child(self.render_plugin_app_button(panel, cx));
         }
         if let (Some(on), Pick::Installed(id)) = (d.on, pick) {
             let (busy, _) = self.plugins_page.busy(pick, "enabled");
@@ -1212,6 +1216,23 @@ impl Threadbear {
             .filter(|t| !t.is_remote() && !t.is_archived() && p.in_thread(t))
             .max_by_key(|t| t.activity_ms())
             .map(|t| t.id.clone())
+    }
+
+    /// Its panel that's in no thread, to open from here.
+    fn plugin_app_panel(&self, pick: &Pick) -> Option<&AppPanel> {
+        match pick {
+            Pick::Installed(id) => self.app_panels.of_plugin(id),
+            Pick::Suggested(_) | Pick::Listed(_) => None,
+        }
+    }
+
+    fn render_plugin_app_button(&self, panel: &AppPanel, cx: &mut Context<Self>) -> AnyElement {
+        let key = panel.key.clone();
+        let tip = format!("Open {} on the right", panel.title);
+        PushButton::new("plugin-app-panel", "Open its panel", tip).render(
+            cx,
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.open_app_panel(&key, cx)),
+        )
     }
 
     fn render_plugin_thread_button(

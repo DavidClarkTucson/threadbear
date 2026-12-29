@@ -300,6 +300,9 @@ impl DockContent for Panels {
             if let Some(review_icon) = t.review_panel_icon(panel, cx) {
                 return Some(review_icon);
             }
+            if let Some(app_icon) = t.app_panel_icon(panel, 13., Some(color)) {
+                return Some(app_icon);
+            }
         }
         if let Some(symbol) = panel_symbol(panel) {
             return Some(
@@ -390,6 +393,10 @@ impl DockContent for Panels {
         if crate::review_window::review_panel_thread(panel).is_some() {
             return app.update(cx, |t, cx| t.review_panel_buttons(panel, cx));
         }
+        // A panel in no thread: a page's buttons, or Refresh (app_panels.rs).
+        if app.read(cx).app_panels.get(panel).is_some() {
+            return app.update(cx, |t, cx| t.app_panel_buttons(panel, cx));
+        }
         // The Usage panel: its settings in a menu (usage.rs).
         if panel == USAGE {
             return app.update(cx, |t, cx| t.usage_panel_buttons(cx));
@@ -448,6 +455,7 @@ impl DockContent for Panels {
             .or_else(|| t.pr_panel_tip(panel, cx))
             .or_else(|| t.file_panel_tip(panel, cx))
             .or_else(|| t.folder_panel_tip(panel, cx))
+            .or_else(|| t.app_panel_tip(panel))
             .map(SharedString::from)
     }
 }
@@ -798,6 +806,7 @@ impl Threadbear {
             .or_else(|| self.file_panel_title(panel, cx))
             .or_else(|| self.folder_panel_title(panel, cx))
             .or_else(|| self.review_panel_title(panel, cx))
+            .or_else(|| self.app_panels.get(panel).map(|p| p.title.clone()))
         {
             return title;
         }
@@ -905,6 +914,10 @@ impl Threadbear {
         if panel == TASK_DETAIL {
             return self.active_task_detail().is_some();
         }
+        // One in no thread, whichever is open (app_panels.rs).
+        if self.app_panels.get(panel).is_some() {
+            return true;
+        }
         // GitHub PR, file and folder panels are always available while open in the dock.
         if threadbear_core::pull_requests::panel_url(panel).is_some()
             || threadbear_core::highlights::is_preview_panel(panel)
@@ -917,7 +930,10 @@ impl Threadbear {
         // A project page has only its folders' panels.
         let project_page = self.projects.open.is_some();
         let Some(thread) = self.pane_thread() else {
-            return !project_page;
+            // A plugin's that no thread has was in none, and its plugin is off:
+            // it isn't a thread that's missing.
+            let of_plugin = threadbear_core::plugin_sections::is_plugin_key(panel);
+            return !project_page && (!of_plugin || self.some_thread_has(panel));
         };
         match panel {
             HIGHLIGHTS | FILES => !project_page,
@@ -932,6 +948,13 @@ impl Threadbear {
                 .flatten()
                 .any(|p| p["id"].as_str() == Some(other)),
         }
+    }
+
+    fn some_thread_has(&self, panel: &str) -> bool {
+        self.threads
+            .values()
+            .flat_map(|t| t.panels.iter().flatten())
+            .any(|p| p["id"].as_str() == Some(panel))
     }
 
     fn is_panel_showing(&self, panel: &str, cx: &App) -> bool {
@@ -2803,7 +2826,8 @@ impl Threadbear {
         // On a project's page, the panels it borrows from one of its threads.
         // What the tour and the intros watch for (tour.rs).
         self.tour_watch(window, cx);
-        let has_rail = self.pane_thread().is_some();
+        // With no thread there's still a rail for the panels that are in none.
+        let has_rail = self.pane_thread().is_some() || !self.app_panels.on().is_empty();
         let rail = has_rail.then(|| self.render_right_rail(cx));
         let root = div()
             .id("threadbear-shell")
@@ -2994,6 +3018,10 @@ impl Threadbear {
             // A design review beside its thread (review_window/pane.rs).
             _ if crate::review_window::review_panel_thread(panel).is_some() => {
                 self.review_panel_view(panel, ghost, cx)
+            }
+            // A plugin's panel that's in no thread (app_panels.rs).
+            _ if self.app_panels.get(panel).is_some() => {
+                self.app_panel_view(panel, ghost, window, cx)
             }
             // Highlights, Files, Setup and hooks and a thread's own panels are
             // sections of the one pane beside the thread (highlights.rs), each its own panel
