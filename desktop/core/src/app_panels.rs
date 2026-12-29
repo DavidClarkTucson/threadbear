@@ -378,13 +378,11 @@ impl AppPanels {
         };
         k.fails = 0;
         k.held = answer["held"].as_bool() == Some(true);
-        let text = |v: &Value| {
-            v.as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        k.error = text(&answer["error"]);
+        k.error = answer["error"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         k.sign_in = SignIn::decode_list(answer, "signIn");
         let read_at = answer["ageMs"].as_i64().map(|ms| now - ms.max(0));
         // The runner's started again since, and it's failed there from the
