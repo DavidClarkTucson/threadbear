@@ -602,6 +602,9 @@ export const appSchema = defineSchema({
     // machines at once (cloudHost.ts tidy).
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- kept across states, and rows from before API 200 have none
     left: v.optional(v.array(v.object({ disk: v.string(), region: v.string(), until: v.number() }))),
+    // Disks of ours in its app that nothing uses, by Fly's id, and when each was first seen (cloudFly.ts tidyOnFly).
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- as above, and none when there are none
+    spare: v.optional(v.array(v.object({ id: v.string(), at: v.number() }))),
     // The app's Fly key, the Sprites key and the machine's boot token, under BOX_SEAL_KEY
     // (cloudHost.ts). Empty once there's nothing on Fly to reach.
     sealed: v.string(),

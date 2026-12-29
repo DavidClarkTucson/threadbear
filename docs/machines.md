@@ -545,7 +545,7 @@ disk again where that is, on the machine
 it had or one made the same.
   end note
   state "removing" as removing
-  removing : settledAt, retryAt, tries, error?, refused?, appGone?
+  removing : settledAt, retryAt, tries, error?, refused?, appGone?, goneAt?
   note right of removing
 Its key is dead, and its machine, disk
 and app are being deleted. This goes on
@@ -609,6 +609,7 @@ that put it here.
   movingBack --> removing : REMOVE (owner) / removeMoving
   removing --> failed : GONE (server) [1. neverCameUp] / gone
   removing --> removed : GONE (server) [2. settled] / removed
+  removing --> removing : GONE (server) [3. mayMakeSprites] / goneOnce
   removing --> removing : SPRITES_REFUSED (server) / spritesRefused
   removing --> removing : REFUSED (server) / refused
   removing --> removing : RETRY at retryAt / removeAgain
@@ -696,6 +697,7 @@ From `removing`:
 - The clock sends `RETRY` at retryAt. Fly hasn't said it's all gone.
 - `GONE (server)` [1. neverCameUp] → `failed`. Nothing is left on Fly. What went wrong is kept for the owner.
 - `GONE (server)` [2. settled] → `removed`. Nothing is left on Fly, and the row goes in this step.
+- `GONE (server)` [3. mayMakeSprites] stays put. Nothing is left, but a Sprite that was being made as its machine went may not be listed yet: they are looked for again a few minutes later.
 - `SPRITES_REFUSED (server)` stays put. Its machine, disk and app have gone, but its Sprites can't be deleted with the key for them: the owner is asked to delete those on fly.io. It goes on being tried.
 - `REFUSED (server)` stays put. Fly turned the app's key down: the owner is asked to delete the app on fly.io. Its Sprites are deleted all the same. It goes on being tried.
 - `RETRY at retryAt` stays put. Fly is asked again.

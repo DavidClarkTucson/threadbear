@@ -16,7 +16,7 @@ import { internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx } from './_generated/server';
 import { sha256 } from './lib';
-import { BACK_MAX_MS, CREATE_MS, HOST_BOOT_MS, MOVE_MS, OLD_DISK_MS, REMOVE_MAX_MS, TRY_MS, UPDATE_MS } from './cloudHostStates';
+import { BACK_MAX_MS, CREATE_MS, HOST_BOOT_MS, MOVE_MS, OLD_DISK_MS, REMOVE_MAX_MS, SPRITES_LATE_MS, TRY_MS, UPDATE_MS } from './cloudHostStates';
 
 // Its key stops working at once. A try at making it that's still out there
 // (or was late to start) is over by `settledAt`. The first look at Fly is now, and it's
@@ -74,7 +74,8 @@ export const cloudHost = defineMachine(
       itIsMade: 'The new machine is made, so the old one has gone, and nothing else can be what is checking in.',
       stuckOnItsDisk: "Fly has said it can't be put back, and which disk it has is known.",
       isKept: 'A move left that disk, and it is not due to be deleted yet.',
-      settled: 'No earlier try at making it can still be under way.',
+      settled: 'No earlier try at making it can still be under way, nor one at making a Sprite, if it had any: nothing was left a few minutes ago either.',
+      mayMakeSprites: 'It had a key for Sprites, and this is the first look that finds nothing left.',
       outOfReach: "Fly doesn't take the key for all that's left (the app when it has no Sprites, or its Sprites once the app has gone), or this is a copy of another deployment's data, so it can't be deleted from here.",
       appOutOfReach: "Fly doesn't take the app's key any more, but its Sprites may still be there.",
       neverCameUp: 'It is being deleted because it never came up, not because the owner asked.',
@@ -179,6 +180,7 @@ export const cloudHost = defineMachine(
           GONE: [
             { to: 'failed', guard: 'neverCameUp', effect: 'gone', description: 'Nothing is left on Fly. What went wrong is kept for the owner.' },
             { to: 'removed', guard: 'settled', effect: 'removed', description: 'Nothing is left on Fly, and the row goes in this step.' },
+            { guard: 'mayMakeSprites', effect: 'goneOnce', description: 'Nothing is left, but a Sprite that was being made as its machine went may not be listed yet: they are looked for again a few minutes later.' },
           ],
           SPRITES_REFUSED: { effect: 'spritesRefused', description: "Its machine, disk and app have gone, but its Sprites can't be deleted with the key for them: the owner is asked to delete those on fly.io. It goes on being tried." },
           REFUSED: { effect: 'refused', description: "Fly turned the app's key down: the owner is asked to delete the app on fly.io. Its Sprites are deleted all the same. It goes on being tried." },
@@ -205,7 +207,8 @@ export const cloudHost = defineMachine(
       itIsMade: (_ctx, { state }) => state.made !== undefined,
       stuckOnItsDisk: (_ctx, { state }) => state.error !== undefined && state.volume !== undefined,
       isKept: (_ctx, { row, event }) => (row.left ?? []).some((l) => l.disk === event.disk && l.until > Date.now()),
-      settled: (_ctx, { state }) => state.settledAt <= Date.now(),
+      settled: (_ctx, { row, state }) => state.settledAt <= Date.now() && (!row.sprites || (state.goneAt !== undefined && state.goneAt + SPRITES_LATE_MS <= Date.now())),
+      mayMakeSprites: (_ctx, { row, state }) => row.sprites !== undefined && state.error === undefined && state.goneAt === undefined,
       outOfReach: (_ctx, { row, state }) => state.refused === 'sprites' || (state.refused === true && (!row.sprites || state.error !== undefined)) || row.url !== process.env.CONVEX_CLOUD_URL,
       appOutOfReach: (_ctx, { state }) => state.refused === true,
       neverCameUp: (_ctx, { state }) => state.error !== undefined && state.settledAt <= Date.now(),
@@ -308,6 +311,8 @@ export const cloudHost = defineMachine(
         await ctx.scheduler.runAfter(0, internal.cloudHost.destroy, { hostId: id });
         return { ...state, refused: false, appGone: true, tries: 0, retryAt: Date.now() + TRY_MS };
       },
+      // (Its app isn't asked for again: its key can stop working once it has gone.)
+      goneOnce: async (_ctx, { state }) => ({ ...state, goneAt: Date.now(), ...(state.settledAt <= Date.now() ? { appGone: true } : {}), tries: 0, retryAt: Date.now() + SPRITES_LATE_MS }),
       removeAgain: async (ctx, { id, state }) => {
         await ctx.scheduler.runAfter(0, internal.cloudHost.destroy, { hostId: id });
         return { ...state, tries: state.tries + 1, retryAt: Date.now() + backOff(state.tries) };

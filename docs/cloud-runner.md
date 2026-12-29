@@ -372,7 +372,8 @@ picked: the organization is the one Cloud's app is in, whichever Mac made it. Re
 from then on, as a key ended on fly.io looks the same to Settings as one that works.
 
 **Deleting Cloud** deletes its Sprites too, once its machine has gone, or if Fly won't take
-the app's key any more. Saying you've deleted the app yourself lets go of Cloud only
+the app's key any more. They're listed again five minutes after that, before the key is
+forgotten, for one that was still being made. Until then Cloud shows as being deleted. Saying you've deleted the app yourself lets go of Cloud only
 once Fly lists none of its Sprites. If the Sprites key doesn't work either, the app says which to
 delete on fly.io, and takes your word for that. The key can't
 end itself, and no key Cloud has can end it: that takes a Fly sign-in. So every copy
@@ -619,7 +620,8 @@ the app's key alone, as every step is in the one app.
 4. Only then is a name chosen for the disk's copy, so a copy with that name can't have
    been begun while the disk could still change. The disk is copied to the new region
    ([`source_volume_id`](https://fly.io/docs/machines/api/volumes-resource/), by the id
-   saved in step 2), and a machine made on the copy, not started.
+   saved in step 2), and a machine made on the copy, not started, as soon as
+   [Fly can mount it](https://docs.fly.io/volumes/volume-states).
 5. Which machine that is is saved, and it's started. The first heartbeat on
    Cloud's own key is the switch: there's no other machine it could be from.
    The old disk is kept 14 days.
@@ -643,7 +645,10 @@ fly.io isn't kept, whichever way it goes.
 
 One that failed isn't tried again until it's asked for, and Settings says why it
 failed. What it made is deleted, now and in an hourly look (`cloudHost:tidy`) that also
-removes the old disk when its 14 days are up. A lost answer or a crash at any step is picked up
+removes the old disk when its 14 days are up. That look also deletes any other disk with
+one of our names in the app, by Fly's id for it, that no machine has and that isn't an old
+one being kept, once it has seen it spare twice an hour apart: a disk whose making was
+asked for twice can be listed long after. A lost answer or a crash at any step is picked up
 by the state's timer, which looks at what's on Fly first.
 
 **Its threads' Sprites stay where they are.** They aren't on Cloud's machine, and the list

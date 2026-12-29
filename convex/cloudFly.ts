@@ -84,6 +84,8 @@ const LIVE = (m: { state: string }) => m.state !== 'destroyed' && m.state !== 'd
 const CHANGING = ['stopping', 'replacing', 'updating'];
 // Off, and staying off until it's started: one made with skip_launch may not have got to `stopped`.
 const OFF = ['stopped', 'created'];
+// What a copy can be mounted as: still filling is fine (docs.fly.io/volumes/volume-states).
+const MOUNTS = ['hydrating', 'created'];
 const KEPT = (v: { state: string }) => !['destroyed', 'destroying', 'pending_destroy', 'scheduling_destroy'].includes(v.state);
 
 // All a machine of its is, whenever it's made and wherever. The boot token is
@@ -266,6 +268,8 @@ async function makeThere(s: HostSpec, token: string, to: { region: string; disk:
       ?? await ask<Volume>(s, token, 'POST', '/volumes', request, { name: to.disk, region: to.region, source_volume_id: from.id, require_unique_zone: false, auto_backup_enabled: false, compute: GUESTS[s.size ?? 'small'] });
     if (!disk?.id) throw refusal(404);
     if (!disk.encrypted) throw new FlyRefusal("Fly's copy of its disk isn't encrypted.");
+    // Not until it can be mounted, or Fly turns the machine down as if for good: looked at again next time.
+    if (!MOUNTS.includes(disk.state)) throw refusal(409);
     made = await ask<Machine>(s, token, 'POST', '/machines', request, { name: anotherName(there), region: to.region, skip_launch: true, config: machineConfig(there, disk.id) }) ?? undefined;
     if (!made?.id) throw refusal(404);
     await dropSpares(there, token, disk.id, request);
@@ -303,12 +307,20 @@ async function dropMachines(s: { app: string }, token: string, disk: string, kee
   return there.length;
 }
 
+// What every disk of a Cloud's is called (cloudHost.ts add, cloudHostMachine.ts `cleared`).
+const OURS = /^tb_[0-9a-f]{20}$/;
+// Two hourly looks, give or take when each starts.
+const SPARE_MS = 55 * 60_000;
+export type Spare = { id: string; at: number };
+
 /**
  * Deletes what moves left behind: every machine on those disks, and each disk
  * that's due. Which of the disks have nothing left. The machine in use and
- * its disk are never touched.
+ * its disk are never touched. And any other disk of ours, by Fly's id: one
+ * asked for twice, whose first answer was lost, can have any of its names and be
+ * listed any time later, and it's billed. `spare`: those the looks before saw.
  */
-export async function tidyOnFly(g: CloudTarget, token: string, left: { disk: string; until: number }[], now: number, request: typeof fetch = fetch): Promise<string[]> {
+export async function tidyOnFly(g: CloudTarget, token: string, left: { disk: string; until: number }[], spare: Spare[], now: number, request: typeof fetch = fetch): Promise<{ gone: string[]; spare: Spare[] }> {
   const gone: string[] = [];
   for (const { disk, until } of left) {
     if (disk === g.disk) continue;
@@ -320,7 +332,15 @@ export async function tidyOnFly(g: CloudTarget, token: string, left: { disk: str
     // One whose making got lost may not be listed for a while.
     if (!there.length && until + 10 * 60_000 < now) gone.push(disk);
   }
-  return gone;
+  const machines = await ask<Machine[]>(g, token, 'GET', '/machines', request);
+  const volumes = await ask<Volume[]>(g, token, 'GET', '/volumes', request);
+  const mounted = (machines ?? []).filter((m) => m.state !== 'destroyed').flatMap((m) => (m.config?.mounts ?? []).map((x) => ({ machine: m.id, volume: x.volume })));
+  // Which one is in use is the machine's to say.
+  if (!volumes || !mounted.some((x) => x.machine === g.machineId)) return { gone, spare };
+  const unused = volumes.filter((v) => KEPT(v) && OURS.test(v.name) && !mounted.some((x) => x.volume === v.id) && !left.some((l) => l.disk === v.name && l.disk !== g.disk));
+  const seen = unused.map(({ id }) => spare.find((s) => s.id === id) ?? { id, at: now });
+  for (const { id, at } of seen) if (now - at >= SPARE_MS) await ask(g, token, 'DELETE', `/volumes/${encodeURIComponent(id)}`, request);
+  return { gone, spare: seen };
 }
 
 /**

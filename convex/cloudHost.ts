@@ -14,7 +14,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from './_generated/server';
 import { cloudPlace, isChanging, movable, requestsCompute, type CloudGrant, type CloudTarget } from './cloudControl';
 import { hostSizeV, UPDATE_EVERY_MS } from './cloudHostStates';
-import { backOnFly, destroy as destroyOnFly, DiskGone, diskOf, FlyRefusal, moveOnFly, provision as provisionOnFly, putOnRelease, tidyOnFly, type HostSpec, type Move, type Moved } from './cloudFly';
+import { backOnFly, destroy as destroyOnFly, DiskGone, diskOf, FlyRefusal, moveOnFly, provision as provisionOnFly, putOnRelease, tidyOnFly, type HostSpec, type Move, type Moved, type Spare } from './cloudFly';
 import { checkSpritesKey, dropSprites, spriteNames } from './cloudSprites';
 import { actionAuth, checkRunnerId, runnerAuth, sha256 } from './lib';
 import { cloudHost as host, machines } from './machines';
@@ -538,33 +538,33 @@ export const beginTidy = internalMutation({
   returns: v.any(),
   handler: async (ctx) => {
     const row = await ctx.db.query('cloudHosts').first();
-    if (!row?.left?.length || row.hostState.kind !== 'ready' || row.busyUntil > Date.now() || row.url !== process.env.CONVEX_CLOUD_URL) return null;
+    if (row?.hostState.kind !== 'ready' || row.busyUntil > Date.now() || row.url !== process.env.CONVEX_CLOUD_URL) return null;
     const lease = Date.now() + STEP_MS;
     await ctx.db.patch('cloudHosts', row._id, { busyUntil: lease });
-    return { hostId: row._id, lease, sealed: row.sealed, target: targetOf(row, row.hostState.machineId), left: row.left };
+    return { hostId: row._id, lease, sealed: row.sealed, target: targetOf(row, row.hostState.machineId), left: row.left ?? [], spare: row.spare ?? [] };
   },
 });
 
-/** Deletes what moves left on Fly: a machine no longer used at once, its disk when it's due. Asked as a move ends, and hourly. */
+/** Deletes what's left on Fly: a machine a move no longer uses at once, its disk when it's due, and any other disk of ours nothing uses. Asked as a move ends, and hourly. */
 export const tidy = internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    const s = (await ctx.runMutation(internal.cloudHost.beginTidy, {})) as { hostId: Id<'cloudHosts'>; lease: number; sealed: string; target: CloudTarget; left: { disk: string; until: number }[] } | null;
+    const s = (await ctx.runMutation(internal.cloudHost.beginTidy, {})) as { hostId: Id<'cloudHosts'>; lease: number; sealed: string; target: CloudTarget; left: { disk: string; until: number }[]; spare: Spare[] } | null;
     if (!s) return null;
     // Whatever goes wrong, it's looked at again within the hour.
-    const gone = await open(s.sealed, s.target.runnerId).then(({ fly }) => tidyOnFly(s.target, fly, s.left, Date.now())).catch(() => []);
-    await ctx.runMutation(internal.cloudHost.tidied, { hostId: s.hostId, lease: s.lease, gone });
+    const { gone, spare } = await open(s.sealed, s.target.runnerId).then(({ fly }) => tidyOnFly(s.target, fly, s.left, s.spare, Date.now())).catch(() => ({ gone: [], spare: s.spare }));
+    await ctx.runMutation(internal.cloudHost.tidied, { hostId: s.hostId, lease: s.lease, gone, spare });
     return null;
   },
 });
 
 export const tidied = internalMutation({
-  args: { hostId: v.id('cloudHosts'), lease: v.number(), gone: v.array(v.string()) },
+  args: { hostId: v.id('cloudHosts'), lease: v.number(), gone: v.array(v.string()), spare: v.array(v.object({ id: v.string(), at: v.number() })) },
   returns: v.null(),
-  handler: async (ctx, { hostId, lease, gone }) => {
+  handler: async (ctx, { hostId, lease, gone, spare }) => {
     const row = await ctx.db.get('cloudHosts', hostId);
-    if (row?.busyUntil === lease) await ctx.db.patch('cloudHosts', hostId, { busyUntil: 0, left: (row.left ?? []).filter((l) => !gone.includes(l.disk)) });
+    if (row?.busyUntil === lease) await ctx.db.patch('cloudHosts', hostId, { busyUntil: 0, left: (row.left ?? []).filter((l) => !gone.includes(l.disk)), spare: spare.length ? spare : undefined });
     return null;
   },
 });

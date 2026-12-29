@@ -48,6 +48,8 @@ function pretendFly() {
     lingers: 0,
     // What a machine made with skip_launch says it is.
     unlaunched: 'stopped',
+    // What a disk's copy says it is at first.
+    copied: 'created',
     disk: (m: Thing) => s.volumes.find((v) => v.id === m.config.mounts[0].volume),
     app: true, machines: [] as Thing[], volumes: [] as Thing[], seen: [] as string[], bodies: [] as Thing[], broken: undefined as string | undefined,
     answer: (_line: string): How => undefined,
@@ -100,12 +102,13 @@ function pretendFly() {
       if (body!.source_volume_id && (!from || 'size_gb' in body!)) return new Response('', { status: 422 });
       if (from && s.machines.some((m) => m.config.mounts[0].volume === from.id)) s.broken ??= `${from.id} was copied with a machine still on it`;
       // What's on it, so a test can say which disk is whose.
-      const v = { id: `vol_${++ids}`, name: body!.name, region: body!.region, state: 'created', encrypted: from?.encrypted ?? body!.encrypted, data: from ? [...from.data] : [] };
+      const v = { id: `vol_${++ids}`, name: body!.name, region: body!.region, state: from ? s.copied : 'created', encrypted: from?.encrypted ?? body!.encrypted, data: from ? [...from.data] : [] };
       s.volumes.push(v);
       return Response.json(v);
     }
     if (s.machines.some((m) => m.name === body!.name)) return new Response('', { status: 409 });
     const disk = s.volumes.find((v) => v.id === body!.config.mounts[0].volume);
+    if (['creating', 'enabling_remote_export'].includes(disk?.state)) return new Response('', { status: 422 });
     if (disk?.region !== body!.region || s.machines.some((m) => m.config.mounts[0].volume === disk!.id)) return new Response('', { status: 422 });
     const m: Thing = { ...body, id: `abcdef012345${++ids}`, instance_id: 'v0', state: body!.skip_launch ? s.unlaunched : 'stopped' };
     s.machines.push(m);
@@ -211,6 +214,49 @@ test('moved while asleep: its disk copied, one machine on at a time, and the old
   await tidy(15 * DAY);
   await tidy(15 * DAY + 60 * MIN);
   assert.deepEqual([s.fly.volumes.map((v) => v.region), s.row().left, (await s.seen()).kept], [['iad'], [], undefined]);
+});
+
+test("a disk of ours nothing uses goes once it's been seen twice an hour apart, whatever its name", async (t) => {
+  const s = await setup(t);
+  const tidy = (at: number) => later(at * MIN, async () => { await call(s.a, cloudHost.tidy, {}); });
+  const names = () => s.fly.volumes.map((v) => v.id);
+  const add = (id: string, name: string) => s.fly.volumes.push({ ...s.fly.volumes[0]!, id, name });
+  // Its first making was asked for twice, and one took its time to be listed.
+  add('vol_first', s.row().disk);
+  for (const at of [0, 61]) await tidy(at);
+  assert.deepEqual(names(), ['vol_1'], 'with no move at all');
+  await s.move('iad');
+  await s.sleep();
+  await s.beat(s.other()!);
+  const used = s.fly.disk(s.other()!)!.id;
+  // Another copy of the move's, one of a move long forgotten, and what isn't ours.
+  add('vol_late', s.row().disk);
+  add('vol_lost', 'tb_' + 'c'.repeat(20));
+  add('vol_theirs', 'their_data');
+  const all = names();
+  for (const at of [120, 150]) await tidy(at);
+  assert.deepEqual(names(), all, 'not at first sight, as it may be on its way to being used');
+  await tidy(181);
+  assert.deepEqual(names(), ['vol_1', used, 'vol_theirs'], 'the old one is kept, and the one in use');
+  // Not told which is in use, none goes.
+  add('vol_again', s.row().disk);
+  const { config } = s.other()!;
+  s.other()!.config = { ...config, mounts: [] };
+  for (const at of [242, 303]) await tidy(at);
+  assert.equal(names().includes('vol_again'), true);
+});
+
+test('a copy still being begun is waited for, not mounted', async (t) => {
+  const s = await setup(t);
+  s.fly.copied = 'enabling_remote_export';
+  await s.move('iad');
+  await s.sleep();
+  await s.pass(2 * MIN);
+  assert.deepEqual([s.state(), s.fly.machines.length, s.fly.volumes.length], ['moving', 0, 2]);
+  s.fly.volumes[1]!.state = 'hydrating';
+  await s.pass(4 * MIN);
+  await s.beat(s.other()!);
+  assert.deepEqual([s.state(), s.row().region, s.fly.volumes.length], ['ready', 'iad', 2]);
 });
 
 test('it can be moved back the same way, with what it has done since', async (t) => {
@@ -811,6 +857,21 @@ test('deleting Cloud lists its Sprites first, then deletes them after its machin
   for (const at of [6, 14]) await s.pass(at * MIN);
   assert.deepEqual([...s.sprites.sprites], ['not-ours']);
   assert.deepEqual(s.rows('cloudHosts'), []);
+});
+
+test('a Sprite that was still being made as Cloud was deleted goes too', async (t) => {
+  for (const refused of [false, true]) {
+    const s = await setup(t, { sprites: true });
+    if (refused) s.fly.answer = () => 403;
+    const remove = async (gone?: true) => { await call(s.ctx, cloudHost.removeCloud, { key: OWNER, runnerId: RUNNER, ...(gone ? { gone } : {}) }); await s.run(); };
+    await remove();
+    if (refused) await remove(true);
+    for (const at of [2, 3.6]) await s.pass(at * MIN);
+    assert.deepEqual([s.fly.app, s.state()], [refused, 'removing'], 'its key is kept a while longer');
+    s.sprites.sprites.add(PREFIX + 'late');
+    for (const at of [9, 12]) await s.pass(at * MIN);
+    assert.deepEqual([[...s.sprites.sprites], s.rows('cloudHosts')], [[], []]);
+  }
 });
 
 test("an app key Fly won't take doesn't keep Cloud's Sprites, and saying the app has gone lets go of it only once they have", async (t) => {

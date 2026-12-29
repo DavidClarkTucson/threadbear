@@ -15,6 +15,9 @@ export const HOST_BOOT_MS = 15 * 60_000;
 // Deleting never gives up, as what's left is billed: from a try's length
 // up to an hour apart.
 export const REMOVE_MAX_MS = 60 * 60_000;
+// A Sprite asked for as Cloud's machine went can be listed after it has: they're
+// looked for again this long after, before the key for them is let go of.
+export const SPRITES_LATE_MS = 5 * 60_000;
 // Coming back from a move never gives up either, and Cloud can't be used until it has.
 export const BACK_MAX_MS = 10 * 60_000;
 // From an update being asked for to its runner's first heartbeat on the new
@@ -66,8 +69,9 @@ export const hostStateV = v.union(
   // it never came up (`error`). `settledAt`: when no earlier try can still
   // be making something. `refused`: Fly won't take the app's key any more
   // (or, with the app gone, the key for its Sprites), so only the owner can
-  // say it's gone. `appGone`: they've said the app is, which leaves its Sprites.
-  v.object({ kind: v.literal('removing'), settledAt: v.number(), retryAt: v.number(), tries: v.number(), error: v.optional(v.string()), refused: v.optional(v.union(v.boolean(), v.literal('sprites'))), appGone: v.optional(v.boolean()) }),
+  // say it's gone. `appGone`: they've said the app is, or Fly has, which leaves
+  // its Sprites. `goneAt`: when nothing was first left of either.
+  v.object({ kind: v.literal('removing'), settledAt: v.number(), retryAt: v.number(), tries: v.number(), error: v.optional(v.string()), refused: v.optional(v.union(v.boolean(), v.literal('sprites'))), appGone: v.optional(v.boolean()), goneAt: v.optional(v.number()) }),
   // It never came up, and nothing of it is left on Fly.
   v.object({ kind: v.literal('failed'), error: v.string(), at: v.number() }),
   v.object({ kind: v.literal('removed'), at: v.number() }),
