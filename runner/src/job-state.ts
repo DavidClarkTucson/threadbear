@@ -179,6 +179,19 @@ function judgeJob(memory: Memory, look: Look): BackgroundState | undefined {
   const wroteAt = task.kind === 'agent' ? file.lastOutputAt : newest && !findQueueEnd(newest.text) ? newest.writtenAt : undefined;
   if (wroteAt !== undefined) memory.activeAt = Math.max(memory.activeAt ?? 0, wroteAt);
   const processes = shell?.processes ?? [];
+  // Waiting on Mike is neither work nor a hang, though it began by writing
+  // what it waits for: on 29 Dec 2026 a page left for him to sign in to said
+  // "Working 30m". Counted afresh from when he's done.
+  const waitsUntil = waitDeadline(processes);
+  if (waitsUntil !== undefined && now < waitsUntil) {
+    // The first wait on Mike sets it, as in stuck-jobs.ts.
+    memory.handoffUntil ??= waitsUntil;
+    memory.workSince = now;
+    memory.activeAt = undefined;
+    memory.cpu = undefined;
+    memory.idle = false;
+    return undefined;
+  }
   const elsewhere = processes.some((p) => worksElsewhere(p.command));
   if (elsewhere) {
     memory.elsewhereAt = now;
@@ -194,8 +207,6 @@ function judgeJob(memory: Memory, look: Look): BackgroundState | undefined {
   if (now - since < QUIET_MS) return undefined;
   if (task.kind === 'agent') return say('quiet', since);
   if (!shell || !memory.idle || landingStarted(processes) !== undefined || processes.some((p) => p.piped)) return undefined;
-  // The first wait on Mike sets it, as in stuck-jobs.ts.
-  memory.handoffUntil ??= waitDeadline(processes);
   if (memory.handoffUntil !== undefined && now < memory.handoffUntil) return undefined;
   return say('quiet', since);
 }
