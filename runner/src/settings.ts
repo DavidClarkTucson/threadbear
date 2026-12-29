@@ -10,7 +10,7 @@ import type { Notification } from './runner.ts';
 import type { Models } from './models/index.ts';
 import type { BringInSetting } from './bring-in.ts';
 import { DEFAULT_BRING_IN_DAYS, parseBringIn } from './bring-in.ts';
-import { ARCHIVE_SHARE_EXPERIMENT, SHARE_REFUSED, withShareSaid, type AskedBy } from './archive-share.ts';
+import { turnedOn, type AskedBy } from './archive-share.ts';
 import { EXPERIMENTS, REMOVED_EXPERIMENTS, experimentOn, type Experiment } from './experiments.ts';
 
 // One experiment as Settings > General lists it, with its switch.
@@ -141,16 +141,13 @@ export class SettingsService {
         privateFolders: [...this.cfg.models.privateFolders],
         providers: this.cfg.models.providers ? [...this.cfg.models.providers] : null,
       },
-      experiments: this.experimentList.map((x) => ({ id: x.id, name: x.name, does: x.does, on: x.id === ARCHIVE_SHARE_EXPERIMENT ? withShareSaid(peekRunnerJson(this.cfg.home).experiments)[x.id] === true : experimentOn(this.cfg.home, x.id, this.experimentList) })),
+      experiments: this.experimentList.map((x) => ({ id: x.id, name: x.name, does: x.does, on: experimentOn(this.cfg.home, x.id, this.experimentList) })),
     };
   }
 
   // Checks everything before saving anything, so a bad field changes nothing.
-  // `by`: who asks. Sharing this computer's threads is only ever the user's
-  // to switch, on or off, whichever way it's asked for (a recipe's experiment
-  // is switched in here too, for whoever added it): refused unless it's said they do.
+  // `by`: who asks. Not the user, for a recipe's experiment, switched in here too.
   update(u: SettingsUpdate, by?: AskedBy): Settings {
-    if (u.experiments && Object.hasOwn(u.experiments, ARCHIVE_SHARE_EXPERIMENT) && by?.user !== true) throw new RpcError(ErrorCode.notAllowed, SHARE_REFUSED);
     let cwd: string | undefined;
     if (u.defaultCwd !== undefined) {
       cwd = u.defaultCwd.trim();
@@ -243,8 +240,11 @@ export class SettingsService {
       }
     }
     // Read at each use (experimentOn), so this takes effect at once.
-    // Sharing threads for search is always said, as it was before this: search turned on never turns it on too (archive-share.ts).
-    if (Object.keys(experiments).length) json.experiments = { ...withShareSaid(json.experiments), ...experiments };
+    if (Object.keys(experiments).length) {
+      const next = { ...json.experiments, ...experiments };
+      // Thread search turned on by the user ends an older no to sending its threads (archive-share.ts).
+      json.experiments = by?.user === true ? turnedOn(json.experiments, next) : next;
+    }
     writeRunnerJson(this.cfg.home, json);
     return this.changed();
   }

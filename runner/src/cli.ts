@@ -236,18 +236,15 @@ const HELP = `tb: talk to the Threadbear runner
   tb runner memory [<runnerId> on|off]
                                   on the main Mac: which other runners get this Mac's rules and
                                   memory notes (off: it gets none and removes its copy)
-  tb runner archive               on the main Mac: which other computers share their threads for
-                                  search, how much each has sent and what may be missing
-  tb runner archive <runnerId> share on|off [--yes]
-                                  every thread there outside its private folders goes to your
-                                  Convex, secrets masked (on says so first, and needs --yes);
-                                  off hides what it sent at once
+  tb runner archive               on the main Mac: which other computers send their threads for
+                                  search (each does, with Thread search on there), how much each
+                                  has sent and what may be missing
   tb runner archive <runnerId> search on|off [--yes]
-                                  whether agents there may search and read every other computer
-                                  that shares, this Mac too (on says so first, and needs --yes)
+                                  whether agents there may search and read every other computer's
+                                  threads, this Mac's too (on says so first, and needs --yes)
   tb runner archive <runnerId> clear [--yes]
-                                  takes what it sent out of Convex, and nothing else: says what
-                                  first, and needs --yes
+                                  takes what it sent out of Convex, and nothing else, once Thread
+                                  search is off there: says what first, and needs --yes
   tb runner check [--ssh <host>]  whether a Mac with a runner key also has a deploy key or
                                   Convex login (either can do anything to the deployment)
   tb runner rotate-owner [--finish] [--lock-out <runnerId,...>]

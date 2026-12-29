@@ -56,7 +56,7 @@ import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
 import { ElsewhereSearch } from './archive-elsewhere.ts';
-import { carryShare, type AskedBy } from './archive-share.ts';
+import { keptHere, type AskedBy } from './archive-share.ts';
 import { ARCHIVE_SEARCH_EXPERIMENT, ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
@@ -68,7 +68,7 @@ import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
-import { clearArchiveOf, listArchiveAccess, setArchiveAccess, setArchiveSearch, usersOnly } from './archive-access.ts';
+import { clearArchiveOf, listArchiveAccess, setArchiveSearch, usersOnly } from './archive-access.ts';
 import { MemoryVault, mainCheckoutPath, memoryToolControl, memoryVaultMethods, runnerVaultHooks } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { ruleProposalHost } from './rule-cards.ts';
@@ -283,9 +283,9 @@ async function main(): Promise<void> {
 
   useYearTokenHome(cfg, !copyOfReal && !errorEnv.devRunner);
 
-  // Thread search here, and whether its threads go to Convex for the user's other computers (archive-share.ts).
+  // Thread search here, and whether it sends its threads to Convex for the user's other computers (archive-share.ts).
   const searchOn = () => experimentOn(cfg.home, ARCHIVE_SEARCH_EXPERIMENT);
-  const shareOn = copyOfReal ? () => false : carryShare(cfg.home, (e) => log.warn('the switch for sharing threads for search could not be written down', { error: e instanceof Error ? e.message : String(e) }));
+  const shareOn = () => !copyOfReal && !keptHere(cfg.home);
   if (!fs.existsSync(cfg.claudePath)) log.warn('claude CLI not found', { path: cfg.claudePath });
   // A sync or gateway URL that would send keys in the clear (secure-url.ts):
   // left unused, and said here as well as in tb status and Settings > Connectors.
@@ -2516,32 +2516,26 @@ async function main(): Promise<void> {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
   };
-  // Which computers share their threads for search, and one's archive taken
-  // out again (archive-access.ts), for `tb runner archive`.
+  // What each other computer sends for search, and one's archive taken out
+  // again (archive-access.ts), for `tb runner archive`.
   methods['runners.archiveAccess'] = () => listArchiveAccess(memoryAccessDeps);
-  const archiveOf = async <T>(p: unknown, does: (runnerId: string, on: unknown) => Promise<T>): Promise<T> => {
+  const archiveOf = async <T>(p: unknown, by: AskedBy | undefined, does: (runnerId: string, on: unknown) => Promise<T>): Promise<T> => {
+    usersOnly(by);
     const { runnerId, on } = (p ?? {}) as { runnerId?: unknown; on?: unknown };
     if (typeof runnerId !== 'string' || !runnerId) throw new RpcError(ErrorCode.badParams, 'runnerId, please');
     try {
-      return await does(runnerId, on);
+      return await does(runnerId, on).finally(() => farThreads.forget());
     } catch (e) {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
   };
-  const archiveSwitch = (set: typeof setArchiveAccess) => (p: unknown, by?: AskedBy) => {
-    usersOnly(by);
-    return archiveOf(p, (runnerId, on) => {
-      if (typeof on !== 'boolean') throw new Error('runnerId and on, please');
-      return set(memoryAccessDeps, runnerId, on).finally(() => farThreads.forget());
-    });
-  };
-  methods['runners.setArchiveAccess'] = archiveSwitch(setArchiveAccess);
   // Whether that computer's agents may search the others' (API 182).
-  methods['runners.setArchiveSearch'] = archiveSwitch(setArchiveSearch);
-  methods['runners.clearArchive'] = (p, by) => {
-    usersOnly(by);
-    return archiveOf(p, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId).finally(() => farThreads.forget()));
-  };
+  methods['runners.setArchiveSearch'] = (p, by) =>
+    archiveOf(p, by, async (runnerId, on) => {
+      if (typeof on !== 'boolean') throw new Error('runnerId and on, please');
+      return setArchiveSearch(memoryAccessDeps, runnerId, on);
+    });
+  methods['runners.clearArchive'] = (p, by) => archiveOf(p, by, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId));
   // The owner's cloud runner on Fly (cloud-runner.ts, docs/cloud-runner.md).
   const cloudRunner = new CloudRunner({
     on: () => experimentOn(cfg.home, 'cloudRunner') && sync.cloudHostReady(),

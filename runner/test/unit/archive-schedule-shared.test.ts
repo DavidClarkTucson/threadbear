@@ -1,5 +1,5 @@
-// What the other computers are told of this one's index, and the switch for
-// sharing it (archive-share.ts).
+// What the other computers are told of this one's index, and when its threads
+// are sent for them and when not (archive-share.ts).
 // How they run it: archive-schedule-rig.ts. In several files as they take minutes
 // between them, and a file has 20 at most, however busy the machine.
 import { test } from 'node:test';
@@ -263,14 +263,14 @@ const asks = (c: Runner) => [...c.cs.calls, ...c.be.calls, ...c.reports, ...c.ca
 const noteFile = (c: Runner) => path.join(c.home, 'archive-search', 'shared');
 const noteThere = (c: Runner) => fs.existsSync(noteFile(c)) && !fs.readFileSync(noteFile(c), 'utf8').startsWith('off');
 // The runner has looked at its switches many times over, on the clock's own ticks.
-async function ticked(c: Runner): Promise<void> {
+async function ticked(c: Runner, on = true): Promise<void> {
   let n = 0;
-  Object.defineProperty(c.sw, 'on', { configurable: true, enumerable: true, get: () => (n++, true) });
+  Object.defineProperty(c.sw, 'on', { configurable: true, enumerable: true, get: () => (n++, on) });
   await until(() => n > 30, 'looked at');
-  Object.defineProperty(c.sw, 'on', { configurable: true, enumerable: true, writable: true, value: true });
+  Object.defineProperty(c.sw, 'on', { configurable: true, enumerable: true, writable: true, value: on });
 }
 
-test('not shared, ever: search here works, and nothing of the archive is asked of Convex, sent or said, over a restart too', () =>
+test('switched off while it had a switch of its own (archive-share.ts keptHere): search here works, and nothing of the archive is asked of Convex, sent or said, over a restart too', () =>
   using({ tickMs: 20, share: false }, async (c) => {
     c.threads[A]!.add(NOW, user('zebrafish'), turnEnd);
     const look = async () => {
@@ -281,7 +281,7 @@ test('not shared, ever: search here works, and nothing of the archive is asked o
       await c.s.scheduleNow();
       await ticked(c);
       assert.equal(await c.s.sendThread(A, 1000, 5), false);
-      await assert.rejects(c.s.build({ upload: true }), /"Share this computer's threads for search" is off here/);
+      await assert.rejects(c.s.build({ upload: true }), /nothing is put: this computer's threads aren't sent there \(tb status says why\)/);
     };
     await look();
     await c.restart();
@@ -290,7 +290,25 @@ test('not shared, ever: search here works, and nothing of the archive is asked o
     assert.equal(noteThere(c), false);
     const s = c.s.status()!;
     assert.deepEqual([s.unshared, s.upload, s.index], ['off', undefined, undefined]);
-    assert.match(formatArchiveSearch(s), /sent for search from your other computers: no \("Share this computer's threads for search" is off in Settings > Advanced > Experiments\)$/);
+    assert.match(formatArchiveSearch(s), /sent for search from your other computers: no \(sending them was switched off here while it had a switch of its own, .*turn Thread search off and on again .* to your own Convex\)$/);
+  }));
+
+test('with no Convex to send to: nothing is noted and tb status has nothing to say of it; connected, its threads go by themselves', () =>
+  using({ tickMs: 20, sync: false }, async (c) => {
+    c.threads[A]!.add(NOW, user('zebrafish'), turnEnd);
+    await c.s.range(A, { fromSeq: 1 });
+    await ticked(c);
+    const s = c.s.status()!;
+    assert.deepEqual([fs.existsSync(noteFile(c)), s.unshared], [false, undefined]);
+    assert.doesNotMatch(formatArchiveSearch(s), /sent for search/);
+    // Turned off and on again before there is one: still nothing to tell of.
+    await ticked(c, false);
+    c.sw.on = true;
+    assert.equal(fs.existsSync(noteFile(c)), false);
+    c.sw.sync = true;
+    await c.uploaded(A);
+    await until(() => c.reports.some((r) => r.report), 'said');
+    assert.equal(noteThere(c), true);
   }));
 
 test("sharing switched off: Convex is told till it answers, over a restart, so nothing of it is found; what's there stays; on again, what was missed goes", () =>
@@ -814,7 +832,7 @@ test('sharing off with the index held by another runner, or search off: Convex i
       c.sw.reports = true;
       await until(() => c.cs.row()!.off === true, 'told');
       await until(() => !noteThere(c), 'and known');
-      if (search) assert.match(formatArchiveSearch(c.s.status()!), /waiting for the runner.*\n {2}sent for search from your other computers: no \("[^"]+" is off in Settings > Advanced > Experiments\)$/);
+      if (search) assert.match(formatArchiveSearch(c.s.status()!), /waiting for the runner.*\n {2}sent for search from your other computers: no \(sending them was switched off here while it had a switch of its own, .*\)$/);
       else assert.equal(c.s.status(), undefined);
     }
     fs.rmSync(path.join(c.home, 'archive-search', 'writer.lock'));
@@ -1093,7 +1111,7 @@ test("a report Convex won't take isn't sent again till it says something else", 
     assert.equal(tries, 4, 'another, and any other failure is tried again');
   }));
 
-test("a computer the main Mac hasn't let share says nothing of its index, and says it as soon as it's let", () =>
+test("a computer Convex takes nothing from says nothing of its index, and says it as soon as it does", () =>
   using({}, async (c) => {
     await c.say(A, 'morning');
     await c.pass(20 * MIN);
@@ -1113,7 +1131,7 @@ test("a computer the main Mac hasn't let share says nothing of its index, and sa
     uploader.stat.usage = { ...usage, allowance: 0 };
     await looks();
     assert.equal(tries, 0);
-    // That its search is off is said all the same: it wouldn't hear of being let share.
+    // That its search is off is said all the same: it wouldn't hear that it's taken again.
     c.sw.on = false;
     taken = true;
     await search.report();

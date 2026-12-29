@@ -195,8 +195,6 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['accounts.yearToken', { accountId: 'claude-3' }, /year-long token is the user's/],
   ['runners.shareLogins', { runnerId: 'bruce', on: true }, /logins with another runner is the user's/],
   ['runners.setMemoryAccess', { runnerId: 'bruce', on: true }, /computers get this Mac's memory is the user's/],
-  ['runners.setArchiveAccess', { runnerId: 'bruce', on: true }, /share their threads for search is the user's/],
-  ['runners.setArchiveAccess', { runnerId: 'bruce', on: false }, /share their threads for search is the user's/],
   ['runners.setArchiveSearch', { runnerId: 'bruce', on: true }, /agents may search the others' threads is the user's/],
   ['runners.setArchiveSearch', { runnerId: 'bruce', on: false }, /agents may search the others' threads is the user's/],
   ['runners.clearArchive', { runnerId: 'bruce' }, /sent for search is the user's/],

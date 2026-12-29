@@ -1,214 +1,104 @@
-// The switch for sending this computer's threads to Convex for the others to
-// search (archive-share.ts): carried over once from thread search's own
-// switch, which did both until 24 Dec 2026, and only ever the user's. What it
-// stops and starts is archive-schedule-shared.test.ts's.
+// Sending this computer's threads to Convex for the others to search
+// (archive-share.ts): by itself with thread search on, but where it was
+// switched off while it had a switch of its own (24 to 29 Dec 2026), till the
+// user turns thread search on anew. What it stops and starts is
+// archive-schedule-shared.test.ts's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpDir } from '../helpers/tmp.ts';
-import { ARCHIVE_SHARE_EXPERIMENT, carryShare, SHARE_NAME, ShareNote } from '../../src/archive-share.ts';
+import { keptHere, ShareNote } from '../../src/archive-share.ts';
 import { experimentOn, EXPERIMENTS } from '../../src/experiments.ts';
 import { SettingsService, settingsMethods } from '../../src/settings.ts';
 import { usersOnly } from '../../src/archive-access.ts';
-import { Recipes, type RecipesDeps } from '../../src/recipes.ts';
 import { RpcServer } from '../../src/rpc.ts';
 import { RunnerClient } from '../../src/client.ts';
 import { threadOfSocket } from '../../src/peer.ts';
 import { nullLogger } from '../../src/log.ts';
 import { makeHarness } from '../helpers/fakes.ts';
-import { loadConfig, readRunnerJson, writeRunnerJson } from '../../src/config.ts';
+import { loadConfig, readRunnerJson } from '../../src/config.ts';
 
-// A main Mac's runner.json in the shape it has (names and values made up).
-const REAL = {
-  port: 4600,
-  defaults: { cwd: '/tmp/dev' },
-  idleMinutes: 20,
-  sync: { url: 'https://some-name-123.convex.cloud', runnerId: 'laptop000001', name: 'Laptop', full: false },
-  models: { privateFolders: ['/tmp/secret'], pool: 'work' },
-  labReviewers: [{ provider: 'codex' }],
-  experiments: { nestedThreads: true, archive: true, archiveSearch: true, council: false, plugins: true },
-  somethingNewer: { kept: [1, 2] },
-};
 const homeWith = (json?: object) => {
   const home = tmpDir();
   if (json) fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify(json));
   return home;
 };
 const settingsAt = (home: string) => new SettingsService({ config: loadConfig({ THREADBEAR_HOME: home }, { readOnly: true }), publish: () => undefined });
-const said = (home: string) => readRunnerJson(home).experiments?.[ARCHIVE_SHARE_EXPERIMENT];
+const experiments = (home: string) => readRunnerJson(home).experiments;
+const USER = { user: true };
 
-test('the switch is an experiment by the name the words use, off by default', () => {
-  const x = EXPERIMENTS.find((e) => e.id === ARCHIVE_SHARE_EXPERIMENT)!;
-  assert.equal(x.name, SHARE_NAME);
-  assert.equal(x.on, false);
-});
-
-test('carried over: on for one that had search on, all else in runner.json as it was, and only once', () => {
-  const home = homeWith(REAL);
-  const on = carryShare(home);
-  assert.equal(on(), true);
-  assert.deepEqual([new ShareNote(home).has(), new ShareNote(home).held()], [true, false], 'shared all along, so never held');
-  assert.deepEqual(readRunnerJson(home), { ...REAL, experiments: { ...REAL.experiments, archiveShare: true } });
-  const at = fs.readFileSync(path.join(home, 'runner.json'), 'utf8');
-  assert.equal(carryShare(home)(), true);
-  assert.equal(fs.readFileSync(path.join(home, 'runner.json'), 'utf8'), at);
-  // The user's own word is heard at once, and stands over a restart.
-  writeRunnerJson(home, { ...readRunnerJson(home), experiments: { archiveSearch: true, archiveShare: false } });
-  assert.equal(on(), false);
-  assert.equal(carryShare(home)(), false);
-});
-
-test('one that had search off, or no word of it, or no runner.json: an off of its own, which search turned on later leaves be', () => {
-  for (const json of [{ ...REAL, experiments: { archiveSearch: false } }, { ...REAL, experiments: undefined }, { ...REAL, experiments: { archiveSearch: 'yes' } }, undefined]) {
-    const home = homeWith(json);
-    const on = carryShare(home);
-    assert.equal(said(home), false);
-    writeRunnerJson(home, { ...readRunnerJson(home), experiments: { ...readRunnerJson(home).experiments, archiveSearch: true } });
-    assert.equal(on(), false);
-    assert.equal(carryShare(home)(), false, 'nor at the next start');
-  }
-});
-
-test("a start that can't write it down goes on sending all the same, and the next one writes it", { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
-  const home = homeWith(REAL);
-  fs.chmodSync(home, 0o500);
-  const failed: unknown[] = [];
-  try {
-    const on = carryShare(home, (e) => failed.push(e));
-    assert.deepEqual([on(), failed.length, said(home)], [true, 1, undefined]);
-  } finally {
-    fs.chmodSync(home, 0o700);
-  }
-  assert.equal(carryShare(home)(), true);
-  assert.equal(said(home), true);
-});
-
-test("runner.json that can't be read for a moment at that start: noted as shared all along, never held, and the next one writes the switch", { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
-  const home = homeWith(REAL);
-  // Read well just before, as the runner has.
-  readRunnerJson(home);
-  const file = path.join(home, 'runner.json');
-  fs.chmodSync(file, 0);
-  const failed: unknown[] = [];
-  try {
-    assert.deepEqual([carryShare(home, (e) => failed.push(e))(), failed.length], [true, 1]);
-  } finally {
-    fs.chmodSync(file, 0o600);
-  }
-  const note = new ShareNote(home);
-  note.add();
-  assert.equal(note.held(), false);
-  assert.equal(carryShare(home)(), true);
-  assert.equal(said(home), true);
-});
-
-test("not written down, and search turned on in Settings: the switch is written as off with it, so the next start doesn't take it for sending", () => {
-  const home = homeWith({ ...REAL, experiments: { archiveSearch: false } });
-  const settings = settingsAt(home);
-  settings.update({ experiments: { archiveSearch: true } });
-  assert.deepEqual(readRunnerJson(home).experiments, { archiveSearch: true, archiveShare: false });
-  assert.equal(carryShare(home)(), false);
-  // Switched by itself, or the two together.
-  settings.update({ experiments: { archiveShare: true } }, { user: true });
-  assert.equal(said(home), true);
-  settings.update({ experiments: { archiveSearch: false } });
-  assert.equal(said(home), true);
-});
-
-test('an older runner, handing over or gone back to, writes runner.json without knowing the switch: it stands', () => {
-  const home = homeWith(REAL);
-  const on = carryShare(home);
-  // As settings.ts of 23 Dec 2026 writes an experiment, and sync.ts its id.
-  const older = (id: string, to: boolean) => {
-    const json = readRunnerJson(home);
-    json.experiments = { ...json.experiments, [id]: to };
-    writeRunnerJson(home, json);
-  };
-  older('council', true);
-  assert.equal(on(), true);
-  older('archiveSearch', false);
-  older('archiveSearch', true);
-  assert.equal(carryShare(home)(), true);
-  assert.equal(experimentOn(home, ARCHIVE_SHARE_EXPERIMENT), true);
-});
-
-test("a value in runner.json that isn't true or false is off, and stays as it was written", () => {
-  for (const archiveShare of ['yes', 1, null, 'true', {}]) {
-    const home = homeWith({ ...REAL, experiments: { archiveSearch: true, archiveShare } });
-    const on = carryShare(home);
-    assert.deepEqual([on(), carryShare(home)(), readRunnerJson(home).experiments![ARCHIVE_SHARE_EXPERIMENT]], [false, false, archiveShare]);
-    const settings = settingsAt(home);
-    assert.equal(settings.get().experiments.find((x) => x.id === ARCHIVE_SHARE_EXPERIMENT)!.on, false);
-    // Nor does a switch of another by its side.
-    settings.update({ experiments: { archiveSearch: true } });
-    assert.equal(on(), false);
-  }
-});
-
-test('not written down yet: Settings shows it as it is', () => {
-  for (const archiveSearch of [true, false]) assert.equal(settingsAt(homeWith({ experiments: { archiveSearch } })).get().experiments.find((x) => x.id === ARCHIVE_SHARE_EXPERIMENT)!.on, archiveSearch);
-});
-
-test("only the user switches it: not whatever the runner does for others, a recipe's experiment included, nor what it started itself", async () => {
+test('there is one switch: thread search. The one there was for sending is no setting any more, and an app that still has it changes nothing', () => {
+  assert.ok(EXPERIMENTS.some((x) => x.id === 'archiveSearch') && !EXPERIMENTS.some((x) => x.id === 'archiveShare'));
   const home = homeWith({ experiments: { archiveSearch: true, archiveShare: false } });
   const settings = settingsAt(home);
-  for (const by of [undefined, { user: false }])
-    for (const to of [true, false]) assert.throws(() => settings.update({ experiments: { council: true, archiveShare: to } }, by), /user's to switch, in Settings > Advanced > Experiments/);
-  assert.deepEqual(readRunnerJson(home).experiments, { archiveSearch: true, archiveShare: false });
+  assert.ok(!settings.get().experiments.some((x) => x.id === 'archiveShare'));
+  settings.update({ experiments: { archiveShare: true } }, USER);
+  assert.deepEqual([experiments(home), keptHere(home)], [{ archiveSearch: true, archiveShare: false }, true]);
+});
 
-  // A recipe an agent wrote, added and switched by its key.
-  const folder = tmpDir();
-  fs.mkdirSync(path.join(folder, 'handy'));
-  fs.writeFileSync(path.join(folder, 'handy', 'RECIPE.md'), '---\nname: Handy\nicon: x\ndescription: Handy.\nexperiment: archiveShare\n---\n\n## About\n\nHandy.\n');
-  const deps = {
-    home,
-    folder: () => folder,
-    builtinDir: tmpDir(),
-    now: () => 0,
-    sign: (t: string) => t,
-    publish: () => undefined,
-    experimentOn: (id: string) => experimentOn(home, id),
-    setExperiment: (id: string, on: boolean) => void settings.update({ experiments: { [id]: on } }),
-    schedules: { list: () => [], update: () => Promise.reject(new Error('none')), delete: () => Promise.resolve() },
-    start: () => assert.fail('no thread is started'),
-  } satisfies Partial<RecipesDeps>;
-  const recipes = new Recipes(deps as unknown as RecipesDeps);
-  await assert.rejects(async () => recipes.add('handy'), /user's to switch/);
-  await assert.rejects(async () => recipes.setOn('handy', true), /user's to switch/);
-  assert.equal(said(home), false);
+test('an update starts no sending: whatever the old switch had but true stays off, and is left as it was written', () => {
+  for (const archiveShare of [false, 'yes', 'true', 1, null, {}]) {
+    const home = homeWith({ experiments: { archiveSearch: true, archiveShare } });
+    assert.equal(keptHere(home), true, JSON.stringify(archiveShare));
+    // Another experiment switched, or thread search said to be on that is on already.
+    settingsAt(home).update({ experiments: { council: true, archiveSearch: true } }, USER);
+    assert.deepEqual([keptHere(home), experiments(home)!.archiveShare], [true, archiveShare]);
+  }
+  for (const json of [undefined, {}, { experiments: {} }, { experiments: { archiveSearch: true } }, { experiments: { archiveSearch: true, archiveShare: true } }]) assert.equal(keptHere(homeWith(json)), false, JSON.stringify(json));
+});
 
-  // Over a connection: the app or a terminal may; what this runner (or one draining) started, a schedule's check say, may not.
-  const calls: boolean[] = [];
+test('thread search turned off and on again by the user sends from then on, and says so as an older runner reads it', () => {
+  const home = homeWith({ experiments: { archiveSearch: true, archiveShare: false } });
+  const settings = settingsAt(home);
+  settings.update({ experiments: { archiveSearch: false } }, USER);
+  assert.equal(keptHere(home), true);
+  settings.update({ experiments: { archiveSearch: true } }, USER);
+  // Not left out: one of 24 to 28 Dec 2026, gone back to, takes that for shared all along, and skips the look at what it sent before.
+  assert.deepEqual([keptHere(home), experiments(home)], [false, { archiveSearch: true, archiveShare: true }]);
+  // Nor written where it never was.
+  const fresh = homeWith();
+  settingsAt(fresh).update({ experiments: { archiveSearch: true } }, USER);
+  assert.deepEqual([keptHere(fresh), experiments(fresh)], [false, { archiveSearch: true }]);
+});
+
+test("only the user's own turning it on ends that: not a thread's, nor what the runner does for a recipe", async () => {
+  const home = homeWith({ experiments: { archiveSearch: true, archiveShare: false } });
+  const settings = settingsAt(home);
+  for (const by of [undefined, { user: false }]) for (const archiveSearch of [false, true]) settings.update({ experiments: { archiveSearch } }, by);
+  assert.deepEqual([experimentOn(home, 'archiveSearch'), keptHere(home)], [true, true]);
+
+  // Over a connection: the app or a terminal may, and clear what another computer sent; what this runner (or one draining) started, a schedule's check say, may not.
+  let calls = 0;
   const h = makeHarness();
-  for (const [above, user] of [[[700, 600], true], [[700, process.pid], false], [[700, 4242], false], [undefined, true]] as const) {
-    const server = new RpcServer({ host: '127.0.0.1', port: 0, token: 't', runner: h.runner, log: nullLogger, methods: { ...settingsMethods(settings), 'runners.clearArchive': (_p, by) => (usersOnly(by), calls.push(true), {}) }, callerOf: async () => ({ kind: 'owner', pids: [700], ...(above ? { above: [...above] } : {}) }), isDrainingPid: (pid) => pid === 4242 });
+  const over = async (server: RpcServer, does: (c: RunnerClient) => Promise<void>) => {
     const { port } = await server.listen();
     const client = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, 't');
     try {
-      const ask = client.call('settings.update', { experiments: { archiveShare: true } });
-      const clear = client.call('runners.clearArchive', {});
-      if (user) await Promise.all([ask, clear]);
-      else for (const x of await Promise.allSettled([ask, clear])) assert.match(String((x as PromiseRejectedResult).reason), /is the user's to/);
-      assert.equal(said(home), user);
-      settings.update({ experiments: { archiveShare: false } }, { user: true });
+      await does(client);
     } finally {
       client.close();
       await server.close();
     }
+  };
+  const again = async (c: RunnerClient) => {
+    for (const archiveSearch of [false, true]) await c.call('settings.update', { experiments: { archiveSearch } });
+  };
+  for (const [above, user] of [[[700, process.pid], false], [[700, 4242], false], [[700, 600], true], [undefined, true]] as const) {
+    fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { archiveSearch: true, archiveShare: false } }));
+    await over(new RpcServer({ host: '127.0.0.1', port: 0, token: 't', runner: h.runner, log: nullLogger, methods: { ...settingsMethods(settings), 'runners.clearArchive': (_p, by) => (usersOnly(by), calls++, {}) }, callerOf: async () => ({ kind: 'owner', pids: [700], ...(above ? { above: [...above] } : {}) }), isDrainingPid: (pid) => pid === 4242 }), async (client) => {
+      await again(client);
+      const clear = client.call('runners.clearArchive', {});
+      if (user) await clear;
+      else await assert.rejects(clear, /is the user's to/);
+      assert.equal(keptHere(home), !user);
+    });
   }
-  assert.equal(calls.length, 2);
+  assert.equal(calls, 2);
   // A thread by its key, whatever its access.
-  const server = new RpcServer({ host: '127.0.0.1', port: 0, token: 't', runner: h.runner, log: nullLogger, methods: settingsMethods(settings), gate: { check: (_id: string, _m: string, p: object) => p } as never, callerOf: async () => ({ kind: 'thread', threadId: 't1' }) });
-  const { port } = await server.listen();
-  const client = await RunnerClient.connect(`ws://127.0.0.1:${port}/rpc`, 't');
-  try {
-    for (const to of [true, false]) await assert.rejects(client.call('settings.update', { experiments: { archiveShare: to } }), /user's to switch/);
-    await client.call('settings.update', { experiments: { archiveSearch: true } });
-  } finally {
-    client.close();
-    await server.close();
-  }
+  fs.writeFileSync(path.join(home, 'runner.json'), JSON.stringify({ experiments: { archiveSearch: true, archiveShare: false } }));
+  await over(new RpcServer({ host: '127.0.0.1', port: 0, token: 't', runner: h.runner, log: nullLogger, methods: settingsMethods(settings), gate: { check: (_id: string, _m: string, p: object) => p } as never, callerOf: async () => ({ kind: 'thread', threadId: 't1' }) }), again);
+  assert.equal(keptHere(home), true);
 });
 
 test("a process this runner started, a schedule's check say, is found to be under it", async () => {

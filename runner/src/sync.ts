@@ -294,7 +294,9 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 192: only the archive marks changed since a time (ARCHIVE_MARKS_SINCE_API_VERSION).
 // API 193: the name and picture the phones show (PROFILE_API_VERSION).
 // API 194: how big the owner's cloud runner is (CLOUD_SIZE_API_VERSION).
-export const BACKEND_API_VERSION = 194;
+// API 195: a runner key's runner sends its archive with no leave of the main
+// Mac's, and one is cleared only while it doesn't (archive-access.ts).
+export const BACKEND_API_VERSION = 195;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide
 // later for one question; before it the phone isn't told it may offer them.
@@ -634,9 +636,8 @@ const PR_STATES_LINE = ':prStates';
 // the phones and the website (an `askTask` command, task-ask.ts).
 export const ASK_TASK_API_VERSION = 177;
 // The heartbeat's `threadSearch`: whether thread search is on here, and
-// whether this computer's threads are shared for it too (archive-share.ts), so
-// the main Mac can tell one that isn't let share from one it isn't turned on
-// at (archive:listRunnerArchives).
+// whether this computer's threads are sent for it too (archive-share.ts), so
+// the main Mac can say why one sends nothing (archive:listRunnerArchives).
 export const THREAD_SEARCH_API_VERSION = 183;
 // archive:liveSegments gives the newest it can when asked, of more than it gives at once.
 const ARCHIVE_NEWEST_API_VERSION = 184;

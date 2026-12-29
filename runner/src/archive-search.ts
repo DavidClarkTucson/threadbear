@@ -40,7 +40,7 @@ import { compare, type CloudAnswer } from './archive-compare.ts';
 import { farNotes, farRange, writeElsewhere, type Elsewhere, type ElsewhereSearch, type Held, type Written } from './archive-elsewhere.ts';
 import { indexFree, INDEX_SHARE, OLDER_SHARE, type Free } from './archive-limits.ts';
 import { roomLeft, SHARED } from './archive-schedule.ts';
-import { sentBefore, SHARE_NAME, SHARE_OFF, ShareNote } from './archive-share.ts';
+import { KEPT_HERE, sentBefore, ShareNote } from './archive-share.ts';
 import { SEG_MAX_BYTES } from './archive-segment.ts';
 import { MAX_WORDS, withheldLabel } from './archive-docs.ts';
 import type { Proof, Why } from './archive-proof.ts';
@@ -97,7 +97,7 @@ export type ArchiveRequest = { id: number } & (
 // `failing`: the ids of those that failed.
 export type ArchiveStats = { pending: number; failed: number; threads: number; bytes: number; failing?: string[] };
 // tb status's: whether it's up, and how far it's got.
-// `unshared`: this computer's threads aren't sent for the others to search (archive-share.ts); `telling`: Convex, which has some, hasn't answered yet that it knows;
+// `unshared`: this computer's threads aren't sent for the others to search (`off`: search is, or archive-share.ts keptHere); `telling`: Convex, which has some, hasn't answered yet that it knows;
 // `noNote`: they'd be, but that can't be written down here first (why). `unclean`: they are, but that isn't said yet (ArchiveSearch.unclean).
 // Search off (`state` too): only while Convex is still to be told.
 export type ArchiveStatus = { on: boolean; state: 'up' | 'starting' | 'down' | 'waiting' | 'off'; error?: string; upload?: UploadStatus; unshared?: 'off' | 'telling' | { noNote: string }; unclean?: Unclean; index?: IndexStatus | NoIndex } & Partial<ArchiveStats>;
@@ -468,7 +468,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     home: string;
     log: Logger;
     on: () => boolean;
-    // Whether this computer sends its threads to Convex for the others to search (archive-share.ts), while search is on. None: it does.
+    // Whether this computer sends its threads to Convex for the others to search, while search is on: not while an older no stands (archive-share.ts keptHere). None: it does.
     share?: () => boolean;
     known: KnownValues;
     // The runner's own scrub (one that never throws), over everything
@@ -741,7 +741,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (!backend || backend === 'tooOld' || !backend.nums) throw new Error(SEGMENTS_TOO_OLD);
     const seg = o.upload ? backend.segments : undefined;
     if (o.upload) {
-      if (!this.sharing()) throw new Error(`nothing is put: ${SHARE_OFF}`);
+      if (!this.sharing()) throw new Error(`nothing is put: ${NOT_SENT}`);
       if (o.keep) throw new Error('a build that uploads keeps no files: --keep is for a trial build');
       if (!seg) throw new Error(backend.segmentsOwnerOnly ? PUT_NOT_OWNER : PUT_TOO_OLD);
       const busy = this.mayPut();
@@ -1027,7 +1027,7 @@ export class ArchiveSearch implements ArchiveToolControl {
     if (say && (!this.sharing() || !this.uploader?.privateGone())) return;
     // Nor as it's shared again: Convex has it as off, so nothing there is found till it's all been made sure of.
     if (say && this.unclean()) return;
-    // Nor from one the main Mac hasn't let share: Convex has forgotten what it said, so it's said anew once it's let.
+    // Nor from one Convex takes nothing from (archive-upload.ts NOT_TAKEN): it has forgotten what it said, so that's said anew once it does.
     if (say && this.uploader?.status().usage?.allowance === 0) return void (this.reported = undefined);
     // A thread whose record can't be read may be private.
     const hidden = this.hiddenNow;
@@ -1164,7 +1164,7 @@ export class ArchiveSearch implements ArchiveToolControl {
         return true;
       }
       this.saidAt = r?.at;
-      // A report answered with nothing isn't kept: it isn't let share, as the uploader will find.
+      // A report answered with nothing isn't kept: nothing is taken from it, as the uploader will find.
       this.reported = turns !== this.turns || (!r && send.said && !('cant' in send.said)) ? undefined : send.as;
       this.reportRefused = undefined;
       if (!send.said) this.told(turns);
@@ -1368,7 +1368,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   private scheduleGuard(): string | undefined {
     if (!this.sharing() || !this.segmentsNow()) return 'putting index segments into Convex is off';
     // Convex would refuse it once it's built.
-    if (this.uploader?.status().state === 'notAllowed') return "the main Mac hasn't allowed this computer to upload";
+    if (this.uploader?.status().state === 'notAllowed') return 'Convex takes nothing from this computer yet';
     return this.mayPut();
   }
 
@@ -1415,7 +1415,7 @@ export class ArchiveSearch implements ArchiveToolControl {
    */
   private mayPut(): string | undefined {
     if (!this.writing || !this.index.ready) return 'this runner no longer writes the thread index (a handover)';
-    if (!this.sharing()) return SHARE_OFF;
+    if (!this.sharing()) return NOT_SENT;
     return this.deps.handingOver?.();
   }
 
@@ -1658,6 +1658,8 @@ export class ArchiveSearch implements ArchiveToolControl {
         this.deps.log.debug("thread index: couldn't note that it's switched off", { error: (e as Error).message });
       }
     }
+    // Nothing was ever sent, and there's no Convex to send to (sync off, or not up yet): nothing to note, nor to be told of later.
+    if (now && this.note.none() && !this.deps.text?.backend()) return false;
     if (now) {
       try {
         this.note.add(this.shared === false);
@@ -1877,7 +1879,9 @@ export class ArchiveSearch implements ArchiveToolControl {
     const sharing = mine && this.sharing();
     const telling = this.note.has() ? ('telling' as const) : undefined;
     if (!this.on()) return mine && telling && !this.closed ? { on: false, state: 'off', unshared: telling } : undefined;
-    const unshared = mine && !sharing ? { unshared: telling ?? (this.noteError !== undefined && this.deps.share?.() !== false ? { noNote: this.noteError } : ('off' as const)) } : {};
+    // None: it would, but there's no Convex to send to.
+    const why = telling ?? (this.deps.share?.() === false ? ('off' as const) : this.noteError !== undefined ? { noNote: this.noteError } : undefined);
+    const unshared = mine && !sharing && why ? { unshared: why } : {};
     if (this.writing && this.waiting) return { on: true, state: 'waiting', ...unshared };
     const side = this.writing ? this.index : this.query;
     const unclean = sharing ? this.unclean() : undefined;
@@ -2567,7 +2571,7 @@ export class ArchiveSearch implements ArchiveToolControl {
   async compare(args: Pick<SearchArgs, 'query' | 'mode' | 'since' | 'until'>, cloud: { runnerId: string; search: (a: Ranges & { query: string; mode: 'ranked' | 'exact' }) => Promise<CloudAnswer> }): Promise<string> {
     const query = args.query.trim();
     if (!query) throw new Error('query is required.');
-    if (!this.sharing()) throw new Error(`There's nothing of this computer's to find in Convex: ${SHARE_OFF}.`);
+    if (this.deps.share?.() === false) throw new Error(`There's nothing of this computer's to find in Convex: ${NOT_SENT}.`);
     const dates = ranges(args);
     const mode = args.mode ?? 'ranked';
     await this.ready();
@@ -2754,6 +2758,9 @@ export function lockHolderAlive<I>(pid: number, describe: (pid: number) => I | n
   return info ? isRunner(pid, info) : exists(pid);
 }
 
+// Why nothing goes to Convex, to one who asked for it by hand.
+const NOT_SENT = `this computer's threads aren't sent there (tb status says why)`;
+
 // Without the runner's own check (tests): any process with that pid.
 function signalable(pid: number): boolean {
   try {
@@ -2767,7 +2774,7 @@ function signalable(pid: number): boolean {
 /** tb status's line. */
 function formatUnshared(u: NonNullable<ArchiveStatus['unshared']>, on: boolean): string {
   if (typeof u === 'object') return `  sent for search from your other computers: no (it has to be noted on this computer first, and that failed: ${u.noNote})`;
-  const why = on ? `"${SHARE_NAME}" is off in Settings > Advanced > Experiments` : 'thread search is off';
+  const why = on ? KEPT_HERE : 'thread search is off';
   return `  sent for search from your other computers: no (${why})${u === 'telling' ? '; what it sent before is found until Convex has been told, which is tried each minute' : ''}`;
 }
 

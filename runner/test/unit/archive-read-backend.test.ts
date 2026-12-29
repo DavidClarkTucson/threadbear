@@ -13,11 +13,10 @@ const seqs = (r: Read) => r && r.events.map((e) => e.seq);
 const drop = (s: S, fromSeq: number, more: Record<string, unknown> = {}) => call(s.b.ctx, archive.dropText, { key: OWNER, runnerId: LAPTOP, threadId: T, fromSeq, ...more });
 const clearing = (s: S) => s.b.ctx.db.insert('threadClears', { threadId: T, runnerId: LAPTOP, clearState: { kind: 'clearing', moving: true, retryAt: 1 }, clearStateTimers: [] });
 const purge = (s: S) => call(s.b.ctx, { handler: (ctx: unknown) => (sync.purgeRunnerRows as (c: unknown, id: string) => Promise<boolean>)(ctx, LAPTOP) }, {});
-const toMini = async (s: S, sharing: 'yes' | 'off' | 'unsaid') => {
+const toMini = async (s: S, shares: boolean) => {
   await s.b.ctx.db.patch(s.b.rows('threads').find((x) => x.threadId === T)!._id, { runnerId: MINI });
   await s.b.ctx.db.patch(s.b.rows('archiveMarks').find((x) => x.threadId === T)!._id, { runnerId: MINI, movedTo: MINI, movedAt: 1 });
-  if (sharing !== 'off') await call(s.b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
-  if (sharing === 'yes') assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report: fine() })));
+  if (shares) assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report: fine() })));
 };
 
 // What's done to T (events 0 to 2, on the Laptop), and which of them may be seen then: by a search, and by a read.
@@ -35,9 +34,8 @@ const CASES: [what: string, does: (s: S) => Promise<unknown>, left: number[]][] 
   ['its row gone', (s) => s.b.ctx.db.delete(s.b.rows('threads')[0]!._id), []],
   ['its computer purged', purge, []],
   ['thread search off there', (s) => report(s, LAPTOP, null), []],
-  ['moved to a computer that shares', (s) => toMini(s, 'yes'), [0, 1, 2]],
-  ["moved to one that isn't let share", (s) => toMini(s, 'off'), []],
-  ["moved to one that hasn't said whether it shares", (s) => toMini(s, 'unsaid'), []],
+  ['moved to a computer that shares', (s) => toMini(s, true), [0, 1, 2]],
+  ["moved to one that hasn't said whether it shares", (s) => toMini(s, false), []],
   ['a computer that has yet to say, and has no index', async (s) => { for (const x of s.b.rows('archiveSegments')) await s.b.ctx.db.delete(x._id); }, []],
   ['one that has yet to say, its text sent since its index was built', async (s) => { for (const x of s.b.rows('archiveText')) await s.b.ctx.db.patch(x._id, { rev: 4 }); }, []],
   ["one that has yet to say, some of its text another computer's", async (s) => { await s.b.ctx.db.patch(s.b.rows('archiveText')[1]!._id, { uploadedBy: MINI }); }, [0, 2]],

@@ -1,53 +1,35 @@
-// The switch for sending this computer's threads to the user's Convex, so
-// agents on their other computers can search them: apart from thread search
-// itself (the archiveSearch experiment), which needs no Convex. Until 24 Dec
-// 2026 the one switch did both, so what a runner did then is carried over
-// once, as a true or a false of its own in runner.json: with the key
-// there, turning search on later never starts sending by itself.
+// Sending this computer's threads to the user's Convex, so agents on their
+// other computers can search them: part of thread search (the archiveSearch
+// experiment), by itself while sync is connected.
 //
-// An older runner knows only archiveSearch, and leaves this key be: rolled
-// back to one, it sends as it did, and the key still says what the user
-// chose when this one is back.
+// From 24 to 29 Dec 2026 it was a switch of its own, `archiveShare` in
+// runner.json, and off for anyone who turned thread search on then. Off there
+// still means not to send (keptHere), so no update starts it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './fsutil.ts';
-import { peekRunnerJson, readRunnerJson, writeRunnerJson, type RunnerJson } from './config.ts';
+import { peekRunnerJson, type RunnerJson } from './config.ts';
 import { openSqlite } from './sqlite.ts';
 
-export const ARCHIVE_SHARE_EXPERIMENT = 'archiveShare';
+const OLD_SWITCH = 'archiveShare';
 const SEARCH = 'archiveSearch';
-// As the experiment is named (experiments/archiveShare.md).
-export const SHARE_NAME = "Share this computer's threads for search";
-export const SHARE_REFUSED = `Sharing this computer's threads for search is the user's to switch, in Settings > Advanced > Experiments ("${SHARE_NAME}").`;
-export const SHARE_OFF = `"${SHARE_NAME}" is off here (Settings > Advanced > Experiments)`;
+export const KEPT_HERE = "sending them was switched off here while it had a switch of its own, and stays off till you turn Thread search off and on again in Settings > Advanced > Experiments; then it sends them, masked, to your own Convex";
 
-/** The experiments with this switch said, if it isn't there: as search is on in them. Settings.update's too, so search is never turned on with it unsaid. One there that isn't true, whatever it is, is off. */
-export function withShareSaid(experiments: RunnerJson['experiments']): NonNullable<RunnerJson['experiments']> {
-  return experiments && Object.hasOwn(experiments, ARCHIVE_SHARE_EXPERIMENT) ? experiments : { ...experiments, [ARCHIVE_SHARE_EXPERIMENT]: experiments?.[SEARCH] === true };
+/** Whether the old switch was left off here. One there that isn't true, whatever it is, is off. */
+export function keptHere(home: string): boolean {
+  const said = peekRunnerJson(home).experiments;
+  return said !== undefined && Object.hasOwn(said, OLD_SWITCH) && said[OLD_SWITCH] !== true;
 }
 
 /**
- * At a start: the switch written down, if it isn't yet. What it answers says
- * whether this computer sends, asked each time: by runner.json, or while the
- * key can't be written there (tried again at the next start), as it was at this start.
+ * `experiments` after a change of the user's: thread search turned on sends
+ * from then on, whatever the old switch said. Where that's there it becomes
+ * true rather than going, as a runner of those days, gone back to, takes one
+ * that's missing for threads shared all along, and wouldn't look through what
+ * was sent before it's found again.
  */
-export function carryShare(home: string, failed: (e: unknown) => void = () => undefined): () => boolean {
-  const said = () => peekRunnerJson(home).experiments;
-  const was = withShareSaid(said())[ARCHIVE_SHARE_EXPERIMENT] === true;
-  if (!Object.hasOwn(said() ?? {}, ARCHIVE_SHARE_EXPERIMENT)) {
-    try {
-      // It has shared all along. First, so runner.json failing for a moment leaves only the switch to write at the next start.
-      if (was) new ShareNote(home).tell();
-      const json = readRunnerJson(home);
-      writeRunnerJson(home, { ...json, experiments: withShareSaid(json.experiments) });
-    } catch (e) {
-      failed(e);
-    }
-  }
-  return () => {
-    const now = said();
-    return now && Object.hasOwn(now, ARCHIVE_SHARE_EXPERIMENT) ? now[ARCHIVE_SHARE_EXPERIMENT] === true : was;
-  };
+export function turnedOn(was: RunnerJson['experiments'], now: NonNullable<RunnerJson['experiments']>): NonNullable<RunnerJson['experiments']> {
+  return was?.[SEARCH] !== true && now[SEARCH] === true && Object.hasOwn(now, OLD_SWITCH) ? { ...now, [OLD_SWITCH]: true } : now;
 }
 
 /** Who asks for something only the user may: they do, by the app or a terminal of their own, and nothing a thread or the runner itself started. */
@@ -123,7 +105,7 @@ export class ShareNote {
     if (again || this.noted !== 'on') this.write('held');
   }
 
-  /** It's said to be shared: after a look that found all of it made sure of, or where it always was (carryShare). */
+  /** It's said to be shared: after a look that found all of it made sure of. */
   tell(): void {
     this.write('on');
   }

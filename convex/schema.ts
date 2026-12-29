@@ -1085,8 +1085,7 @@ export const appSchema = defineSchema({
     updatedAt: v.number(),
   }),
   // Each runner's archive bytes and files in storage (a row a runner, so
-  // runners don't write one row at once), and whether the owner lets a
-  // runner key upload at all. The deployment's total is their sum.
+  // runners don't write one row at once). The deployment's total is their sum.
   archiveUsage: defineTable({
     runnerId: v.string(),
     // Text files (stage 2's, and every upload with no kind).
@@ -1095,9 +1094,11 @@ export const appSchema = defineSchema({
     // Index segments' parts (stage 3); none: 0.
     indexBytes: v.optional(v.number()),
     indexFiles: v.optional(v.number()),
+    // Before API 195 a runner key uploaded only with true here. False still
+    // stands as the owner's no (archiveFiles.ts declined); true says nothing.
     allowed: v.optional(v.boolean()),
     // Whether its agents may search and read the others' (API 182,
-    // archive:allowSearch), sharing or not. Its key's, as `allowed` is: gone with it.
+    // archive:allowSearch), sharing or not. Its key's: gone with it.
     searches: v.optional(v.boolean()),
     // How many times text of its that could be found was taken out of reach
     // (API 178, archiveFiles.ts noteTaken), or a thread of its was made

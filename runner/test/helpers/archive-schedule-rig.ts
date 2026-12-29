@@ -118,7 +118,7 @@ export type Put = { t0: number; span: string; exact: string; at: number; words: 
 export const folded = (p: Period, now: number): string => (p.t0 >= dayStart(now) ? span({ t0: dayStart(now), t1: null }) : span(p));
 // One after another the same, once.
 export const once = (names: readonly string[]) => names.filter((x, i) => x !== names[i - 1]);
-export type Extra = { share?: false; start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined; disk?: true; answers?: string };
+export type Extra = { share?: false; sync?: false; start?: number; tickMs?: number; maxSegment?: number; kept?: () => string[]; handingOver?: () => string | undefined; disk?: true; answers?: string };
 // A kept thread's thread.json, as the runner that keeps it writes it.
 export const record = (home: string, id: string, more: Partial<ThreadRecord> = {}) => fs.writeFileSync(path.join(home, 'threads', id, 'thread.json'), JSON.stringify({ ...meta(id), status: 'idle', permissionMode: 'ask', ...more }));
 // The runner's side over a clock that runs on from `start`, moved by
@@ -156,6 +156,7 @@ export async function runner(extra: Extra = {}) {
   Object.defineProperty(be, 'taken', { get: cs.taken, set: () => undefined });
   const sw = { on: true, share: true, sync: true, segments: true, owner: true, tooOld: false, nums: true, reports: true };
   if (extra.share === false) sw.share = false;
+  if (extra.sync === false) sw.sync = false;
   cs.hooks.put = (a) => (puts.push({ t0: a.span.t0, t1: a.span.t1, span: folded(a.span, now()), exact: span(a.span), at: now(), words: Boolean(a.segment), replaced: a.replaces.length }), undefined);
   const kinds: string[] = [];
   const known = { now: new KnownValues({ env: {}, folders: false, ...(extra.answers ? { answersDir: extra.answers } : {}) }) };

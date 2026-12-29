@@ -11,7 +11,7 @@ import { ARCHIVE_FORMAT, packFiles } from '../../src/archive-format.ts';
 import { saidLines, type Computer } from '../../src/archive-said.ts';
 import { ElsewhereSearch, writeElsewhere, type FarBackend } from '../../src/archive-elsewhere.ts';
 import { nullLogger } from '../../src/log.ts';
-import { OWNER, MINI_KEY, LAPTOP, STUDIO, MINI, T, U, HOUR, MIB, ASKER, T0, sync, moves, archive, archiveSearch, noteTaken, SEARCH_BUDGET, type Answer, setup, type S, segment, thread, fine, report, where, events, simple, bruce } from '../helpers/archive-memory.ts';
+import { OWNER, MINI_KEY, LAPTOP, STUDIO, MINI, T, U, HOUR, MIB, ASKER, T0, sync, moves, archive, archiveSearch, noteTaken, SEARCH_BUDGET, type Answer, setup, type S, segment, thread, fine, report, where, events, simple, bruce, saidNo } from '../helpers/archive-memory.ts';
 
 test('it finds the text of every computer that has any, says which, and never the thread that asks', async (t) => {
   const s = await setup(t);
@@ -23,7 +23,7 @@ test('it finds the text of every computer that has any, says which, and never th
   assert.deepEqual([a.hits.find((h) => h.threadId === U)?.title, a.words, a.unread, a.more, a.unsure], ['Thread 8', ['apple'], [], false, 0]);
   assert.match(a.hits[0]!.snippet, /^apple e\dx$/);
   assert.deepEqual(a.computers.map((c) => [c.name, c.segments, c.searched, c.heard !== undefined]), [['Laptop', 1, 1, true], ['Studio', 1, 1, false], ['Mini', 0, 0, true]]);
-  assert.match(saidLines(a, Date.now()).join('\n'), /^Searched: Laptop to .*\nNot known what may be missing: Studio\.\nNot searched, as thread search is off or not allowed there: Mini\.$/);
+  assert.match(saidLines(a, Date.now()).join('\n'), /^Searched: Laptop to .*\nNot known what may be missing: Studio\.\nNot searched, as thread search is off there, or its threads aren't sent: Mini\.$/);
   assert.deepEqual(where(await s.search('apple', { exclude: [T] })), ['20', '21']);
   assert.deepEqual(where(await s.search('apple', { runners: [LAPTOP] })), ['10', '11', '12']);
   assert.deepEqual((await s.search('apple', { runners: [LAPTOP, LAPTOP] })).computers.map((c) => c.segments), [1], 'asked for twice, said once');
@@ -141,7 +141,7 @@ test('a segment replaced as it was being read still answers; one whose files hav
   assert.match(saidLines(a, Date.now()).join(), /Part of Laptop's index couldn't be read/);
 });
 
-test("a computer that isn't allowed to share is said to be off, and none of its files are read", async (t) => {
+test("a computer the owner said no to, or that has yet to say it shares with the key it has, is said to be off, and none of its files are read", async (t) => {
   const s = await setup(t);
   await simple(s);
   const laptops = new Set(s.blobs.keys());
@@ -154,15 +154,14 @@ test("a computer that isn't allowed to share is said to be off, and none of its 
     return [where(a), a.computers.filter((c) => c.off && c.name !== 'Studio').map((c) => c.name), s.fetched.some((f) => !laptops.has(f))];
   };
   assert.deepEqual(await off(), [['10', '11', '12', '20', '21'], [], true]);
+  await saidNo(s.b, MINI);
+  assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
+  // A new key, its no gone too, and nothing said with it yet.
   await s.b.ctx.db.patch(s.b.rows('archiveUsage').find((u) => u.runnerId === MINI)!._id, { allowed: undefined });
+  const { key } = await call(s.b.ctx, sync.addRunnerKey, { key: OWNER, runnerId: MINI, name: 'mini', ownerRunnerId: LAPTOP, replace: true });
   assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
-  // Switched off after it had said what it holds, which goes then.
-  await call(s.b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
-  assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: MINI_KEY, runnerId: MINI, report: fine() })));
+  assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key, runnerId: MINI, report: fine() })));
   assert.deepEqual(await off(), [['10', '11', '12', '20', '21'], [], true]);
-  await call(s.b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: false });
-  assert.deepEqual(s.b.rows('archiveReports').filter((r) => r.runnerId === MINI), []);
-  assert.deepEqual(await off(), [['10', '11', '12'], ['Mini'], false]);
 });
 
 test('text being sent again is named in the answer, by its thread', async (t) => {
@@ -616,7 +615,7 @@ async function searchesAtRandom(t: TestContext, seed: number): Promise<{ hits: n
     log.push(`${during}${name}`);
     await ops[name]!();
   };
-  for (const r of both) await ctx.db.insert('archiveUsage', { runnerId: r, bytes: 0, files: 0, allowed: true });
+  for (const r of both) await ctx.db.insert('archiveUsage', { runnerId: r, bytes: 0, files: 0 });
   const count = { hits: 0, covered: 0, during: 0 };
   for (let i = 0; i < 6; i++) await thread();
   for (let i = 0; i < 60; i++) {
@@ -729,7 +728,6 @@ test("a thread that has moved is found by the computer it's on, and not at all b
   await s.b.ctx.db.delete(s.b.rows('archiveUsage').at(-1)!._id);
   await report(s, LAPTOP, fine());
   const its = new Set(s.b.rows('archiveText').filter((f) => f.threadId === T).map((f) => f.storageId));
-  await call(s.b.ctx, archive.allowTextUploads, { key: OWNER, runnerId: MINI, allowed: true });
   for (const id of [STUDIO, MINI]) assert.ok('at' in (await call(s.b.ctx, archive.indexReport, { key: id === MINI ? MINI_KEY : OWNER, runnerId: id, report: fine() })));
   const move = async (threadId: string, to: string) => {
     await s.b.ctx.db.patch(s.b.rows('threads').find((x) => x.threadId === threadId)!._id, { runnerId: to });
@@ -878,7 +876,7 @@ test("the runner's side of it on what Convex really answers: a hit, its thread o
     const w = writeElsewhere(await far.search(asker.threadId, { query, mode }), { mode, now: Date.now(), here: () => false, brief: (x) => x, label: (k) => k });
     return [w.list(10, 8000).text, ...w.lines].join('\n');
   };
-  assert.match(await say(), new RegExp(`^${T}  Thread 7  \\[on Laptop; 2026-12-01\\]\\n   #\\d user, 2026-12-01 .*: apple e\\dx\\n[^]*\\nSearched: Laptop to .*Z\\.\\nNot searched, as thread search is off or not allowed there: Mini\\.$`));
+  assert.match(await say(), new RegExp(`^${T}  Thread 7  \\[on Laptop; 2026-12-01\\]\\n   #\\d user, 2026-12-01 .*: apple e\\dx\\n[^]*\\nSearched: Laptop to .*Z\\.\\nNot searched, as thread search is off there, or its threads aren't sent: Mini\\.$`));
   assert.deepEqual((await far.read(ASKER, { threadId: T, fromSeq: 1 }))!.events.map((e) => e.text), ['apple e1x', 'apple e2x']);
   assert.equal(await far.read(ASKER, { threadId: U, fromSeq: 1 }), null);
   assert.match(await say(Array.from({ length: 33 }, (_, i) => `w${i}`).join(' '), 'exact'), /the query has too many words for them/);

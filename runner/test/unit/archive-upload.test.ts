@@ -2821,7 +2821,7 @@ test('a thread found private as it is about to go is never uploaded, whatever th
   assert.equal(be.rows.length, 0);
 });
 
-test('a runner key not allowed yet waits, plainly, with nothing tried; refused at the URL, the same', async () => {
+test('a computer Convex takes nothing from waits, plainly, with nothing tried; refused at the URL, the same', async () => {
   const { index, threadsDir } = setup();
   new Thread(threadsDir, A).add(user('hello'));
   index.catchUp(A);
@@ -2833,7 +2833,7 @@ test('a runner key not allowed yet waits, plainly, with nothing tried; refused a
   assert.equal(u.status().state, 'notAllowed');
   assert.equal(u.status().error, undefined);
   assert.equal(be.calls.filter((c) => c === 'uploadUrl').length, 0);
-  assert.match(formatArchiveUpload(u.status()), /hasn't said this computer shares its threads/);
+  assert.match(formatArchiveUpload(u.status()), /waiting, as your Convex takes no threads from this computer: it isn't updated yet, or/);
   // Allowed: on after its pause.
   be.allowed = true;
   clock.t += 16 * 60_000;
@@ -3008,7 +3008,7 @@ test('tb status names the limit it is paused at, and what is in use of that one'
   assert.match(line('over', near), /as this computer's archive has reached what it may hold/);
 });
 
-test('a computer allowed again asks what Convex still holds before it sends, whether or not it saw that it was off', async () => {
+test('a computer whose text is taken again asks what Convex still holds before it sends, whether or not it saw that it was off', async () => {
   for (const saw of ['refused', 'twice', 'no']) {
     const { index, threadsDir } = setup();
     new Thread(threadsDir, A).add(user('one'), user('two'), turnEnd);
@@ -3033,7 +3033,7 @@ test('a computer allowed again asks what Convex still holds before it sends, whe
       more();
       await u.run();
       assert.equal(u.status().state, 'notAllowed');
-      assert.match(formatArchiveUpload(u.status()), /hasn't said this computer shares its threads \(tb runner archive on that Mac\)/);
+      assert.match(formatArchiveUpload(u.status()), /waiting, as your Convex takes no threads from this computer: it isn't updated yet, or the main Mac switched that off .*starts it\)/);
       clock.t += 16 * 60_000;
       // Each look while it's off asks for its usage alone.
       if (saw === 'twice') await u.run();
@@ -3059,7 +3059,7 @@ test('a computer allowed again asks what Convex still holds before it sends, whe
   }
 });
 
-test('a computer with nothing new to send, cleared and shared again meanwhile, sends it all again within a quarter of an hour of that', async () => {
+test('a computer with nothing new to send, cleared meanwhile, sends it all again within a quarter of an hour of that', async () => {
   for (const off of [2, 30]) {
     const { index, threadsDir } = setup();
     new Thread(threadsDir, A).add(user('one'), user('two'), turnEnd);
