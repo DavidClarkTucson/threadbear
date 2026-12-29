@@ -377,10 +377,13 @@ test("a new thread on a login that can't work in a Sprite shares Cloud's machine
   for (const o of [{}, { model: 'opus' }, { poolId: 'both' }]) {
     const { thread } = s.runner.create({ text: 'run pwd', cwd: path.join(s.top, 'web'), ...o });
     assert.deepEqual([s.runner.get(thread.id).accountId, s.own.owner(thread.cwd)], ['claude-second', thread.id], JSON.stringify(o));
+    await until(() => s.runner.events(thread.id).events.some((e) => e.type === 'turn.completed'));
   }
   // None that can has room, or it's another's that was asked for.
   s.accounts.base = base.map((a) => (a.provider === 'claude' ? { ...a, yearToken: undefined } : a));
-  assert.equal(s.runner.get(s.runner.create({ text: 'x', cwd: s.top }).thread.id).provider, 'claude');
+  const { id } = s.runner.create({ text: 'x', cwd: s.top }).thread;
+  assert.equal(s.runner.get(id).provider, 'claude');
+  await until(() => s.runner.events(id).events.some((e) => e.type === 'turn.completed'));
 });
 
 // Its Sprite goes out of reach in the middle of a turn, and comes back.
@@ -396,13 +399,17 @@ async function cutOff(s: Awaited<ReturnType<typeof cloudRunner>>, meanwhile = as
   for (let i = 0; i < 400 && s.replies().length === was; i++) await s.later();
   assert.ok(s.replies().length > was, 'carried on');
 }
+// Its Claude is on a `slow`, and has been heard to say so: cut off before that, it's rightly told again.
+async function atIt(s: Awaited<ReturnType<typeof cloudRunner>>) {
+  await s.until('at it', () => fs.existsSync(s.sprites.at(s.name, '/home/sprite/.slow')) && Boolean(s.runner.threads.get(s.id)!.rt.turn?.startedMessages?.size));
+}
 const heard = async (s: Awaited<ReturnType<typeof cloudRunner>>) => (JSON.parse(await s.say('heard')) as string[]).join('\n');
 
 test('a message its Claude took is never said again, whatever became of the answer', { skip }, async () => {
   const s = await cloudRunner();
   await s.start('say hi');
   s.runner.send(s.id, 'slow 60000');
-  await s.until('at it', () => fs.existsSync(s.sprites.at(s.name, '/home/sprite/.slow')));
+  await atIt(s);
   await cutOff(s);
   const all = await heard(s);
   assert.equal(all.split('slow 60000').length, 2);
@@ -420,8 +427,7 @@ test('one that was lost on the way is said once, first or sent into a turn', { s
   assert.equal((await heard(s)).split('say lost one').length, 2);
 
   s.runner.send(s.id, 'slow 60000');
-  const slow = s.sprites.at(s.name, '/home/sprite/.slow');
-  await s.until('at it', () => fs.existsSync(slow));
+  await atIt(s);
   s.sprites.deaf = true;
   s.runner.send(s.id, 'say lost two');
   await until(() => s.sprites.missed.includes('say lost two'));
