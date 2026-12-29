@@ -206,19 +206,22 @@ export class PluginAppPanels {
     const h = this.mustBeHere(key);
     if (h.waits || !h.c.read) return { items: [], nextMs: HELD_MS };
     let going = this.reading.get(key);
-    if (going && (going.digest !== h.plugin.digest || going.folder !== h.folder)) {
-      // Another version's, or in another project, which counts as far as it got.
+    const yours = how.opened === true || how.fresh === true;
+    if (going) going.yours ||= yours;
+    if (going && (!going.still() || going.folder !== h.folder)) {
+      // Another version's, in another project, or from before it was turned off and on, which counts as far as it got.
       going.stop.abort();
       await going.done;
       return this.read(key, how);
     }
-    const yours = how.opened === true || how.fresh === true;
-    if (going) going.yours ||= yours;
-    else if (how.fresh || (how.opened ? this.isOld(h) : this.isDue(h) && this.mayItself(h))) going = this.start(h, yours, how.fresh === true);
+    const had = this.kept.get(key);
+    if (!going && (how.fresh || (how.opened ? this.isOld(h) : this.isDue(h) && this.mayItself(h)))) going = this.start(h, yours, how.fresh === true);
     await going?.done;
     // What you asked for it couldn't say: you signed in or out, or pressed one of its
     // commands, while it was read, or it began before you pressed Refresh.
     if (yours && going && (going.overtaken || (how.fresh && !going.fresh))) return this.read(key, how);
+    // Off and on again meanwhile, before it had run or asked anything.
+    if (going?.stop.signal.aborted && this.kept.get(key) === had) return this.read(key, how);
     return this.answer(this.mustBeHere(key));
   }
 
@@ -395,6 +398,7 @@ export class PluginAppPanels {
         ...(folder === undefined ? { idleMs: IDLE_MS } : {}),
         host: async (kind, arg, signal) => {
           if (!still()) throw new Error('it was turned off');
+          if (kind === 'fetch') ran = true;
           const out = own
             ? await (kind === 'fetch' ? siteAnswer(plugin.ui, arg, { keys, signal, still, send: this.deps.send }) : own(kind, arg, signal))
             : await this.deps.panels.answer(plugin, folder!, kind, arg, { signal, still, maxAge: fresh ? 0 : c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)), wanted });

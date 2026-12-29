@@ -3391,6 +3391,21 @@ test("one in no project keeps to how often it said, and stops when its plugin do
   await until(() => !groupAlive(pid));
 });
 
+test('turned off and straight on again, one you have just opened is read anew', async () => {
+  let reads = 0, end = () => {};
+  const first = new Promise<never>((_, no) => (end = () => no(new Error('stopped'))));
+  const t = everywhere('app-again', [alone()], { read: async () => (++reads === 1 ? first : { value: { items: [{ title: `read ${reads}` }] }, logs: [] }) });
+  t.s.trust('stats', true, t.digest());
+  const before = t.ask({ opened: true });
+  await tick();
+  t.s.setEnabled('stats', false);
+  t.s.setEnabled('stats', true);
+  const after = t.ask({ opened: true });
+  end();
+  assert.deepEqual((await Promise.all([before, after])).map((r) => [r.items, r.error]), Array.from({ length: 2 }, () => [[{ title: 'read 2' }], undefined]));
+  assert.equal(reads, 2);
+});
+
 test('the app hears of a count on its own, and one that says not to show, or has no port yet, is not there', async () => {
   let next: () => unknown = () => ({ badge: 1 });
   const t = everywhere('app-list', [appPanel({ url: 'http://localhost:{port}/x', icon: 'play', picture: `${PLUGIN_NAMESPACE}/p.png`, note: 'About it' })], { reach: { run: undefined }, read: async () => ({ value: next(), logs: [] }) });

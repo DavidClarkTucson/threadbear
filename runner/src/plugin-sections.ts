@@ -169,6 +169,7 @@ export class PluginSections {
         idleMs: IDLE_MS,
         host: async (kind, arg, signal) => {
           if (!still()) throw new Error('it was turned off');
+          if (kind === 'fetch') ran = true;
           const out = kind === 'fetch' ? await siteAnswer(plugin.ui, arg, { keys, signal, still, send: this.deps.send }) : await run(kind, arg, signal);
           if (!still()) throw new Error('it was turned off');
           return out;
