@@ -468,8 +468,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   Threadbear window is showing your threads and the section isn't hidden. Its commands
   run as you, so they can go online (`gh` asks GitHub, say), in `<home>/plugin-empty`:
   a read-only folder Threadbear makes with nothing in it, that only you can
-  open, never one of your projects. Turning the plugin off stops one that's
-  running. Its rows are kept in memory only, and no agent is given them.
+  open, never one of your projects. Turning the plugin off, or the Plugins
+  experiment, stops one that's running. Its rows are kept in memory only, and no agent is given them.
   For the Plugins page the runner reads each plugin's own folder, and the
   `.git/config` of the clone it's in, for the GitHub repo it came from
   (`runner/src/plugin-repo.ts`), to link to it. Nothing is asked of GitHub.

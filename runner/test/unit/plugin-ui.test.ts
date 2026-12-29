@@ -2575,15 +2575,20 @@ test("a section takes nothing that's a panel's, and says so", () => {
   assert.match(off({ run: { 'a b': ['gh'] } }) ?? '', /plain letters and numbers/);
   assert.match(off({ run: { a: ['gh', 'sh', '-c', 'x'] } }) ?? '', /gives sh code to run/);
   for (const title of ['Inbox', ' running ', 'ARCHIVED', 'Inbox\ufe0f', '\ufe0fIn\ufe0fbox', '\uff29nbox', '\u{1d408}nbox', 'In\u200abox', 'Inbox\u{e0100}', 'Inbo\u200bx']) assert.match(off({ title }) ?? '', /one of Threadbear's own/, title);
+  // With no title that can be read it's called by its id, so that's what is looked at.
+  for (const over of [{ title: undefined }, { title: '' }, { title: ' \u200b' }, { title: 7 }]) assert.match(off({ id: 'inbox', ...over }) ?? '', /one of Threadbear's own/, JSON.stringify(over));
+  assert.equal(off({ id: 'inbox' }), undefined);
   // What comes after any of these can change with nothing for you to say yes to,
   // so the program itself is named: whatever flags it has, and however it's spelled.
   const whole = ['sh +e -c', 'bash x', '/bin/zsh x', 'dash x', 'fish x', 'pwsh-preview x', 'node --no-warnings /opt/lib/npm/bin/npx-cli.js x', 'node22 x', '/usr/local/bin/node x', 'bun x', 'deno run x', 'tsx x',
     'python3 -mpip', 'python3.13 x', 'python3.13t x', 'python3.13-intel64 x', 'PYTHON x', 'pypy3.10-v7.3 x', 'ruby3.2 x', 'perl5.34 x', 'php8.3 x', 'php-cgi x', 'osascript x', 'lua5.4 x', 'Rscript x', 'gawk x', 'java x',
     'xcrun npx', '/usr/bin/xcrun npx', 'env gh', '/usr/bin/env gh', 'sudo gh', 'nice gh', 'nohup gh', 'time gh', 'xargs gh', 'caffeinate gh', 'arch gh', 'command gh', 'exec gh', 'timeout 5 gh', 'script x', 'find . -exec', 'make x', 'ssh a npx',
-    'npx x', '/opt/homebrew/bin/npx x', 'npx.cmd x', 'npm run x', 'uvx x', 'go run x', '/bin/\u017fh x', '\uff4epx x'];
+    'npx x', '/opt/homebrew/bin/npx x', 'npx.cmd x', 'npm run x', 'uvx x', 'go run x', '/bin/\u017fh x', '\uff4epx x',
+    'taskpolicy -b gh', '/usr/sbin/taskpolicy -b gh', 'apply gh x', 'ex -c !gh', 'vi x', 'vim x', 'nvim x', 'view x', 'vimdiff x', 'ed x', 'emacs x', 'less x', 'more x', 'man -P gh x', 'dc x', 'leaks -atExit -- gh', 'xctrace record', 'xcodebuild x',
+    'git -c alias.x=!gh x', '/usr/bin/git log', 'sqlite3 :memory: x', 'tar x', 'lockf x gh', 'ssh-agent gh', 'rsync -e gh a b', 'scp x', 'm4 x', 'sc_usage -E gh', 'ktrace x', 'security x', 'par.pl x', 'at x', 'crontab x', 'shortcuts run x', 'cc x', 'clang++ x'];
   for (const words of whole) assert.match(off({ run: { a: words.split(' ') } }) ?? '', /starts with .*the program that does the work/, words);
   // One whose name only begins the same way does its own work, and what it's told is its own.
-  for (const words of ['gh search prs npm', 'gh search prs --repo nodejs/node', 'nodemon-status', 'shasum x', 'go2rtc x', 'shellcheck x', '/Users/alex/bin/python-news x', 'pwd']) assert.equal(off({ run: { a: words.split(' ') } }), undefined, words);
+  for (const words of ['gh search prs npm', 'gh search prs --repo nodejs/node', 'nodemon-status', 'shasum x', 'go2rtc x', 'shellcheck x', '/Users/alex/bin/python-news x', 'pwd', 'curl https://a.com', 'defaults read x', 'heap x', 'sample x', 'gitstats x']) assert.equal(off({ run: { a: words.split(' ') } }), undefined, words);
   for (const words of [['./x'], ['bin/x', 'y']]) assert.match(off({ run: { a: words } }) ?? '', /no project/, words.join(' '));
   assert.match(loadAgentPlugin(plugin(t.dir, { contributions: [section({ needs: ['threadSection', 'moon'] })] }), t.root).ui!.contributions[0]!.off!, /newer Threadbear, one with moon/);
   // Its own file is found in a section's command as in any other.
@@ -2765,7 +2770,7 @@ test("a section's commands run in an empty folder of Threadbear's, out of any re
   assert.equal(at, path.join(home, 'plugin-empty'));
   assert.equal(emptyFolder(home), at, 'the same one again');
   assert.deepEqual([fs.readdirSync(at), fs.statSync(at).mode & 0o777], [[], 0o500], 'nobody else can look in it, nor anyone write');
-  const run = (words: string[], alone: boolean) => runWords(words, { cwd: at, alone });
+  const run = (words: string[], alone: boolean) => runWords(words, { cwd: at, ...(alone ? { alone: { own: [] } } : {}) });
   assert.equal((await run(['pwd'], true)).trim(), at);
   assert.equal((await run(['git', 'rev-parse', '--show-toplevel'], false)).trim(), root, 'which it would find');
   await assert.rejects(run(['git', 'rev-parse', '--show-toplevel'], true), /not a git repository/);
@@ -2779,7 +2784,7 @@ test("a section's commands run in an empty folder of Threadbear's, out of any re
   // Git splits the folders it's told not to look above at a colon.
   const odd = path.join(root, 'a:b');
   fs.mkdirSync(odd);
-  await assert.rejects(runWords(['git', 'rev-parse', '--show-toplevel'], { cwd: emptyFolder(odd), alone: true }), /not a git repository/);
+  await assert.rejects(runWords(['git', 'rev-parse', '--show-toplevel'], { cwd: emptyFolder(odd), alone: { own: [] } }), /not a git repository/);
   // Never one that isn't ours any more.
   fs.chmodSync(at, 0o755);
   write(path.join(at, 'package.json'), '{}');
@@ -2788,6 +2793,36 @@ test("a section's commands run in an empty folder of Threadbear's, out of any re
   fs.rmSync(at, { recursive: true });
   fs.symlinkSync(root, at);
   assert.throws(() => emptyFolder(home), /isn't a folder/);
+});
+
+test("a section's program is the file its name leads to, and never one of the plugin's own", { skip: process.platform === 'win32' }, async () => {
+  const root = fs.realpathSync(tmpDir('section-program'));
+  const [bin, mine, dir, kept] = ['bin', 'mine', 'plugin', 'kept'].map((d) => path.join(root, d)) as [string, string, string, string];
+  const cwd = emptyFolder(root);
+  const program = (at: string, says: string) => {
+    write(at, `#!/bin/sh\necho ${says}\n`);
+    fs.chmodSync(at, 0o755);
+    return at;
+  };
+  fs.mkdirSync(bin);
+  const run = (words: string[], on = [bin]) => runWords(words, { cwd, alone: { own: [dir, kept], path: [...on, '/usr/bin', '/bin'].join(path.delimiter) } });
+  // A name of yours on PATH that leads into the plugin, at once or by way of another.
+  fs.symlinkSync(program(path.join(dir, 'reviews'), 'own'), path.join(bin, 'reviews'));
+  fs.symlinkSync(path.join(bin, 'reviews'), path.join(bin, 'again'));
+  fs.symlinkSync(program(path.join(kept, 'old'), 'kept'), path.join(bin, 'old'));
+  fs.symlinkSync(dir, path.join(root, 'more'));
+  for (const words of [['reviews'], ['again', 'x'], ['old'], [path.join(bin, 'again')]]) await assert.rejects(run(words), new RegExp(`it runs ${words[0]}, one of the plugin's own files`), words[0]);
+  await assert.rejects(run(['reviews'], [path.join(root, 'more')]), /own files/, 'its folder is on PATH, as a link');
+  await assert.rejects(run(['nothing-here']), /nothing-here wasn't found/);
+  // Anyone else's runs, and the first on PATH that can be started is the one that's looked at.
+  fs.symlinkSync(program(path.join(mine, 'reviews'), 'yours'), path.join(bin, 'fine'));
+  assert.equal(await run(['fine']), 'yours\n');
+  assert.equal(await run(['reviews'], [mine, bin]), 'yours\n');
+  write(path.join(root, 'first', 'reviews'), 'not a program');
+  assert.equal(await run(['reviews'], [path.join(root, 'first'), mine]), 'yours\n');
+  // Started by the name it has in the command, as one program can be several (a mise shim).
+  fs.symlinkSync(process.execPath, path.join(bin, 'many'));
+  assert.equal(await run(['many', '-p', 'process.argv0']), 'many\n');
 });
 
 test('rows go to a page that was allowed or to a thread, never both', () => {
@@ -2895,6 +2930,47 @@ test('a section is read once for everyone who asks, kept, and waits longer each 
   assert.throws(() => pluginSectionMethods(sections)['plugins.readSection']!({}), /key is required/);
 });
 
+test('a clock that is set back or on is no reason to read a section again', async (c) => {
+  const t = setup('section-clock');
+  plugin(t.dir, { contributions: [section()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  let reads = 0;
+  const sections = new PluginSections({ plugins: t.s, engine: { read: async () => ({ value: { items: [{ title: `read ${++reads}` }] }, logs: [] }) }, home: path.join(t.root, 'data'), log: quiet() });
+  const ask = () => sections.read('plugin.stats.reviews');
+  await ask();
+  const real = Date.now.bind(Date);
+  for (const by of [-86_400_000, -3_600_000, 3_600_000]) {
+    c.mock.method(Date, 'now', () => real() + by);
+    const { rows, ageMs, nextMs } = await ask();
+    assert.deepEqual([rows, ageMs! < 60_000, nextMs > 4 * 60_000 && nextMs <= 5 * 60_000], [[{ title: 'read 1' }], true, true], String(by));
+    assert.ok(Number.isInteger(ageMs) && Number.isInteger(nextMs));
+  }
+});
+
+test('turned off and straight on again, a section is read anew', async () => {
+  const t = setup('section-again');
+  plugin(t.dir, { contributions: [section()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  // The first takes a while to end once it's told to.
+  let reads = 0, end = () => {};
+  const first = new Promise<never>((_, no) => (end = () => no(new Error('stopped'))));
+  const sections = new PluginSections({ plugins: t.s, engine: { read: async () => (++reads === 1 ? first : { value: { items: [{ title: `read ${reads}` }] }, logs: [] }) }, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
+  t.hear.push(() => sections.changed());
+  const ask = () => sections.read('plugin.stats.reviews');
+  const before = ask();
+  await tick();
+  t.s.setEnabled('stats', false);
+  const between = assert.rejects(ask(), /isn't on/);
+  t.s.setEnabled('stats', true);
+  const after = ask();
+  end();
+  await between;
+  assert.deepEqual((await Promise.all([before, after])).map((r) => [r.rows, r.error]), Array.from({ length: 2 }, () => [[{ title: 'read 2' }], undefined]));
+  assert.equal(reads, 2);
+});
+
 // A program of yours that says each time it's run, what with and as which process, then does `then`.
 function programOf(root: string, name: string, then = ''): { at: string; ran: () => string[] } {
   const [at, log] = [path.join(root, 'bin', name), path.join(root, `${name}.log`)];
@@ -2985,6 +3061,42 @@ test("turning a plugin off, taking it off or a new version stops its section's c
     await new Promise((r) => setTimeout(r, 200));
     assert.deepEqual([slow.ran().length, after.ran()], [1, []], what);
   }
+});
+
+test('one Refresh runs a command once, though the plugin goes off and on while it runs', { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const t = setup('section-refresh-once');
+  const slow = programOf(t.root, 'slow', 'sleep 60');
+  plugin(t.dir, { contributions: [section({ run: { slow: [slow.at] } })] }, { scripts: { 'read.js': "export async function read({ run }) { return { items: [{ title: await run('slow') }] }; }" } });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  const sections = new PluginSections({ plugins: t.s, engine, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
+  t.hear.push(() => sections.changed());
+  const going = sections.read('plugin.stats.reviews', true);
+  await until(() => slow.ran().length === 1);
+  t.s.setEnabled('stats', false);
+  t.s.setEnabled('stats', true);
+  const { rows, error } = await going;
+  assert.deepEqual([rows, slow.ran().length], [[], 1]);
+  assert.match(error ?? '', /stopped part way/);
+});
+
+test("a section can't run a file from a copy kept of an older version of its plugin", { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const t = setup('section-old-copy');
+  const link = path.join(t.root, 'bin', 'reviews');
+  const version = (n: number) => plugin(t.dir, { contributions: [section({ run: { waiting: [link] } })] }, { version: `${n}.0.0`, scripts: { 'read.js': `export async function read({ run }) { return { items: [{ title: await run('waiting') }] }; } // ${n}`, 'helper.sh': '#!/bin/sh\necho own\n' } });
+  version(1);
+  t.s.add(t.dir);
+  const first = t.digest();
+  t.s.trust('stats', true, first);
+  version(2);
+  t.settle();
+  const helper = path.join(t.root, 'data', 'agent-plugins-snapshots', first, PLUGIN_NAMESPACE, 'helper.sh');
+  assert.ok(fs.existsSync(helper), 'the first version is kept to go back to');
+  assert.notEqual(t.digest(), first);
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(helper, link);
+  const sections = new PluginSections({ plugins: t.s, engine, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
+  assert.match((await sections.read('plugin.stats.reviews')).error ?? '', /own files/);
 });
 
 test('text cut to a length never keeps part of an emoji', () => {

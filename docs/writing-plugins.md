@@ -225,9 +225,13 @@ export async function read({ panel, run }) {
 - Its commands run in an empty folder, in no project: no `git()`, no `thread`, no files to find.
   Name what you want in the command (`--repo acme/app`).
 - A command names the program that does the work: `gh`, or a script of your own by its whole path.
-  It can't start with a shell, an interpreter (`node`, `python3`), `npx`, or a program that starts
-  another (`env`, `sudo`, `xcrun`), as anything after one of those can change without the user
-  being asked. Panels, buttons and checks can still use them.
+  It can't start with a shell, an interpreter (`node`, `python3`), `npx`, or a program that can start
+  another it's given (`env`, `sudo`, `xcrun`, `vim`, `sqlite3`, and `git`, whose aliases can be any
+  command), as anything after one of those can change without the user being asked. Nor can it
+  start a file in the plugin's own folder, by a link on `PATH` either. Panels, buttons and checks
+  can still use those programs.
+- That list is a help and not a wall, as no list has every such program (`gh` runs its extensions).
+  The words the user says yes to are the real check, so make them say what happens.
 - The yes is to those words, not to what's in the program. One on the user's Mac that they allowed
   can itself change later (a script in a repo, a tool they update), and some programs look for a
   config in the folders above the one they start in. So name one that does a single thing.

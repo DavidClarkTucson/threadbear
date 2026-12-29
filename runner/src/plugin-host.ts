@@ -3,15 +3,18 @@
 // the runner, after plugin-panels.ts has checked the ask against what you
 // allowed.
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { repoTop, realpath } from './module-scan.ts';
+import { onPath } from './platform.ts';
 import { killGroup } from './proc.ts';
 import { cutWhole } from './safe-cut.ts';
 import { trustBoundEnv } from './script-trust.ts';
 import { untrustedGit } from './safe-git.ts';
 import { liveCommandEnv } from './shell-allowlist.ts';
 import { repoCheckouts } from './plugin-projects.ts';
+import { namesOwnFile } from './plugin-ui.ts';
 
 const COMMAND_MS = 20_000;
 const MAX_OUT = 2 * 1024 * 1024;
@@ -19,8 +22,12 @@ const WORKTREES_KEPT = 100;
 // How long what a command printed may take to arrive once it has ended.
 const DRAIN_MS = 5_000;
 
-/** `alone`: `cwd` is a folder of Threadbear's that's in no project, whatever repo it may be under (a home folder kept in git). */
-export type HostOptions = { cwd: string; signal?: AbortSignal; timeoutMs?: number; home?: string; alone?: boolean };
+/**
+ * `alone`: `cwd` is a folder of Threadbear's that's in no project, whatever repo it may be under
+ * (a home folder kept in git). `own`: the plugin's folders, which nothing is started from.
+ * `path`: where programs are looked for instead (tests).
+ */
+export type HostOptions = { cwd: string; signal?: AbortSignal; timeoutMs?: number; home?: string; alone?: { own: string[]; path?: string } };
 
 /**
  * Runs exactly these words, with no shell, in `cwd`, and gives what it
@@ -32,11 +39,17 @@ export function runWords(words: string[], opts: HostOptions): Promise<string> {
   if (process.platform === 'win32') return Promise.reject(new Error("a plugin can't run commands on Windows yet"));
   const at = realpath(opts.cwd);
   const base = trustBoundEnv(() => ({}), { home: opts.home ?? os.homedir(), top: opts.alone ? at : repoTop(at) });
-  const env = opts.alone ? inNoRepo(base, at) : base;
+  const env = opts.alone ? inNoRepo({ ...base, ...(opts.alone.path === undefined ? {} : { PATH: opts.alone.path }) }, at) : base;
   return new Promise((resolve, reject) => {
     if (opts.signal?.aborted) return reject(new Error('stopped'));
     const name = words[0]!;
-    const child = spawn(name, words.slice(1), {
+    // What was looked at is what's started, by the name it has in the command:
+    // one program can be several, going by that (what mise puts on PATH).
+    const file = opts.alone ? programFile(name, env.PATH ?? '') : name;
+    if (file === undefined) return reject(new Error(`${name} wasn't found`));
+    if (opts.alone && namesOwnFile([file], opts.cwd, opts.alone.own)) return reject(new Error(`it runs ${name}, one of the plugin's own files`));
+    const child = spawn(file, words.slice(1), {
+      argv0: name,
       cwd: opts.cwd,
       env: { ...env, ...liveCommandEnv(env) } as NodeJS.ProcessEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -91,6 +104,17 @@ export function runWords(words: string[], opts: HostOptions): Promise<string> {
       else resolve(Buffer.concat(out).toString('utf8'));
     });
   });
+}
+
+// The file that starting `name` starts, found on PATH as the system would and
+// with every link followed: a name can lead anywhere.
+function programFile(name: string, PATH: string): string | undefined {
+  const at = name.includes('/') ? name : onPath(name, PATH);
+  try {
+    return at && fs.realpathSync.native(at);
+  } catch {
+    return undefined;
+  }
 }
 
 // Which repo git is in when it isn't told by the folder it starts in, and

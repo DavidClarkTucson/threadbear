@@ -319,7 +319,7 @@ function parse(section: unknown, readFile: ReadFile, repoOwn: boolean): PluginUi
     const note = shownLine(c.note, 200);
     const base = { id, kind, title, ...(icon ? { icon } : {}), ...(note ? { note } : {}) } satisfies PluginContribution;
     try {
-      const read = readContribution(c, kind, `"${title}"`, readFile);
+      const read = readContribution(c, kind, title, readFile);
       // Nobody but you decides what's in your thread list and runs by itself in
       // no project: a repo you've cloned has its say only about its own threads.
       if (kind === 'section' && repoOwn) throw new BadPluginUi("A repo's own plugin is on only in that repo, and a section in the thread list isn't in any. Keep the plugin in ~/.threadbear/plugins instead");
@@ -341,7 +341,8 @@ function isWhereFile(file: string): boolean {
   return file.length <= 100 && !file.includes('\\') && parts.length <= WHERE_FOLDERS + 1 && parts.every((p, i) => p !== '' && p !== '.' && p !== '..' && (i === parts.length - 1 || !/[*?]/.test(p)));
 }
 
-function readContribution(c: Record<string, unknown>, kind: PluginContribution['kind'], what: string, readFile: ReadFile): Partial<PluginContribution> {
+function readContribution(c: Record<string, unknown>, kind: PluginContribution['kind'], title: string, readFile: ReadFile): Partial<PluginContribution> {
+  const what = `"${title}"`;
   const needs = readStrings(c.needs, `${what}'s needs`, 30);
   const missing = needs.filter((f) => !PLUGIN_FEATURES.includes(f));
   if (missing.length) throw new BadPluginUi(`Needs a newer Threadbear, one with ${missing.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
@@ -358,7 +359,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     if (platform.some((p) => !PLATFORMS.has(p))) throw new BadPluginUi(`${what}'s where.platform is darwin, win32 or linux`);
     if (platform.length) out.platform = platform;
   }
-  if (kind === 'section') return { ...out, ...readSection(c, what, out.files !== undefined, readFile) };
+  if (kind === 'section') return { ...out, ...readSection(c, title, out.files !== undefined, readFile) };
   // Asks for nothing: whoever can change the plugin can change that patch.
   const replaces = readStrings(typeof c.replaces === 'string' ? [c.replaces] : c.replaces, `${what}'s replaces`, 20);
   if (replaces.some((r) => !PATCH_ITEM_RE.test(r))) throw new BadPluginUi(`${what}'s replaces is what it takes over from a patch, like "checks.worktrees": the patch file's name, then the title in small letters with hyphens`);
@@ -416,16 +417,17 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
 
 // Yours, not a thread's or a project's, and read by itself. What a panel or a
 // button could have besides would be left undone, so it's refused.
-function readSection(c: Record<string, unknown>, what: string, files: boolean, readFile: ReadFile): Partial<PluginContribution> {
+function readSection(c: Record<string, unknown>, title: string, files: boolean, readFile: ReadFile): Partial<PluginContribution> {
+  const what = `"${title}"`;
   const odd = files ? 'where.files' : ['replaces', 'picture', 'url', 'prompt', 'server', 'edited', 'tell'].find((k) => c[k] !== undefined);
   if (odd) throw new BadPluginUi(`${what} is a section in the thread list, which can't have ${odd}`);
-  if (OWN_SECTIONS.has(sameLetters(shownLine(c.title, 60) ?? ''))) throw new BadPluginUi(`${what} is one of Threadbear's own sections, so this one needs another title`);
+  if (OWN_SECTIONS.has(sameLetters(title))) throw new BadPluginUi(`${what} is one of Threadbear's own sections, so this one needs another title`);
   const commands = readCommands(c.run, `${what}'s run`, (name) => `${what}'s command "${name}"`);
   for (const [name, words] of Object.entries(commands)) {
     const its = `${what}'s command "${name}"`;
-    // Nothing after one of these is what does the work, so it could change with
+    // What does the work comes after one of these, so it could change with
     // nothing here for anyone to say yes to: a script, or a package's last version.
-    if (runsAnother(words[0]!)) throw new BadPluginUi(`${its} starts with ${words[0]}, and what a shell, an interpreter or a program that starts others is given can change without you being asked. A section's command names the program that does the work`);
+    if (runsAnother(words[0]!)) throw new BadPluginUi(`${its} starts with ${words[0]}, which can run another program it's given, and that one can change without you being asked. A section's command names the program that does the work`);
     if (/[\\/]/.test(words[0]!) && !path.isAbsolute(words[0]!)) throw new BadPluginUi(`${its} runs ${words[0]}, and a section has no project for that to be in. Use a program's name or its whole path`);
   }
   const read = readRead(c.read, what, readFile);

@@ -78,6 +78,19 @@ test('a section starts from a working example too, and is read in an empty folde
   const refused = await run(['new', its], { section: true });
   assert.deepEqual([refused.code, fs.existsSync(its)], [1, false]);
   assert.match(refused.err, /~\/\.threadbear\/plugins\/reviews instead/);
+  assert.equal(fs.existsSync(path.join(repo, '.threadbear')), false, 'nor any of the folders on the way');
+  // However it's spelled, on a disk that doesn't mind, or whatever link leads there.
+  const other = path.join(root, 'linked');
+  execFileSync('git', ['init', '-q', other]);
+  fs.mkdirSync(path.join(other, 'tools'));
+  fs.symlinkSync('./tools', path.join(other, '.threadbear'));
+  fs.symlinkSync(path.join(other, '.threadbear'), path.join(root, 'link'));
+  const reached = [path.join(other, '.threadbear', 'plugins', 'a'), path.join(other, 'tools', 'plugins', 'a'), path.join(root, 'link', 'a'), ...(fs.existsSync(path.join(repo, '.GIT')) ? [its.replace('.threadbear', '.Threadbear')] : [])];
+  for (const at of reached) assert.deepEqual([(await run(['new', at], { section: true })).code, fs.existsSync(at)], [1, false], at);
+  assert.deepEqual([fs.readdirSync(path.join(other, 'tools')), fs.readdirSync(repo)], [[], ['.git']]);
+  // An empty folder that was there stays.
+  fs.mkdirSync(its, { recursive: true });
+  assert.deepEqual([(await run(['new', its], { section: true })).code, fs.existsSync(its)], [1, true]);
   fs.cpSync(dir, its, { recursive: true });
   const moved = await run(['check', its]);
   assert.deepEqual([moved.code, /Review requests: A repo's own plugin is on only in that repo/.test(moved.out)], [1, true]);

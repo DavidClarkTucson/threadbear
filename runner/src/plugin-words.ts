@@ -89,8 +89,10 @@ const programName = (file: string) =>
     .replace(/\.(?:exe|cmd|bat|ps1|com|js|cjs|mjs)$/, '')
     .replace(/-cli$/, '');
 
-// Programs that do nothing of their own, only what comes after them says:
-// shells, interpreters and, with the ones above, what starts another program.
+// Programs that run what comes after them, or can: shells, interpreters and,
+// with the ones above, what starts another program. A help and not a wall, as
+// no list of names can be one (`gh` runs its extensions): what's asked for is a
+// yes to the very words.
 const RUNS_ANOTHER = new Set([
   'sh', 'ash', 'dash', 'bash', 'rbash', 'zsh', 'rzsh', 'ksh', 'mksh', 'oksh', 'csh', 'tcsh', 'fish', 'elvish', 'nu', 'xonsh', 'osh', 'ysh', 'yash', 'cmd', 'powershell', 'pwsh', 'pwsh-preview',
   'node', 'nodejs', 'tsx', 'ts-node', 'qjs', 'jsc', 'd8', 'python', 'pythonw', 'pypy', 'ipython', 'jython', 'micropython', 'ruby', 'irb', 'jruby', 'perl', 'raku', 'php', 'php-cgi',
@@ -98,6 +100,15 @@ const RUNS_ANOTHER = new Set([
   'ocaml', 'sbcl', 'guile', 'racket', 'clojure', 'clj', 'bb', 'awk', 'gawk', 'mawk', 'nawk', 'wscript', 'cscript', 'mshta',
   'xcrun', 'builtin', 'eval', 'source', 'find', 'gfind', 'fd', 'parallel', 'gparallel', 'watch', 'entr', 'make', 'gmake', 'ninja', 'just', 'task', 'rake', 'ant', 'gradle', 'mvn', 'ssh', 'mosh', 'screen', 'tmux', 'open', 'xdg-open', 'launchctl',
   'pkexec', 'login', 'strace', 'ltrace', 'dtrace', 'gdb', 'lldb', 'direnv', 'dotenv', 'dotenvx', 'nodenv', 'rbenv', 'pyenv', 'nvm', 'fnm', 'rtx', 'hyperfine', 'unbuffer', 'rlwrap', 'daemonize',
+  // On every Mac, or with Xcode: these start what they're given, or one of their options does.
+  'taskpolicy', 'apply', 'lockf', 'ssh-agent', 'ssh-copy-id', 'slogin', 'sshd', 'scp', 'sftp', 'rsync', 'autossh', 'newgrp', 'security', 'lsappinfo', 'shortcuts', 'automator', 'at', 'batch', 'crontab', 'cron', 'fc', 'fcgistarter', 'rotatelogs', 'uux', 'pppd', 'kinit',
+  'leaks', 'xctrace', 'sc_usage', 'ktrace', 'trace', 'estrace', 'lockstat', 'plockstat', 'dtruss', 'dapptrace', 'dappprof', 'procsystime', 'tcpdump', 'postlock', 'postmulti', 'ippfind', 'ippeveprinter',
+  'vi', 'vim', 'nvim', 'gvim', 'mvim', 'rvim', 'view', 'rview', 'vimdiff', 'vimtutor', 'ex', 'ed', 'emacs', 'emacsclient', 'mg', 'nano', 'pico', 'less', 'more', 'zless', 'zmore', 'bzless', 'bzmore', 'man', 'perldoc', 'pydoc',
+  'xcodebuild', 'xcdebug', 'xctest', 'simctl', 'devicectl', 'swift-run', 'swift-package', 'swift-build', 'swift-test', 'cc', 'c++', 'gcc', 'g++', 'clang', 'clang++', 'swiftc', 'c89', 'c99', 'gnumake', 'bmake', 'bison', 'yacc', 'm4', 'gm4', 'bm4', 'rpcgen', 'mib2c',
+  'sqlite3', 'dc', 'tar', 'bsdtar', 'gtar', 'zip', 'sort', 'gsort', 'split', 'gsplit', 'gsed', 'diff3', 'sdiff', 'socat', 'ncat',
+  'erb', 'rails', 'prove', 'cpan', 'par.pl', 'par', 'parl', 'parldyn', 'pp', 'jrunscript', 'jjs', 'jdb', 'tkcon',
+  // An alias it's given on the spot can be any command: `git -c alias.x='!npx y' x`.
+  'git', 'git-shell', 'git-upload-pack', 'git-receive-pack', 'git-upload-archive', 'scalar', 'hg', 'jj',
 ]);
 
 /**

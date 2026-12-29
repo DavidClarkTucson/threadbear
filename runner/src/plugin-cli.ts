@@ -34,8 +34,17 @@ function newPlugin(dir: string, section: boolean): number {
     console.error(`${dir} already has files in it. Pick a new folder.`);
     return 1;
   }
+  // Made first, as only the disk can say which folder this is: by another
+  // spelling, or through a link.
+  const first = fs.mkdirSync(dir, { recursive: true });
   const repo = section && repoOfPlugin(dir, os.homedir());
   if (repo) {
+    // And taken away again, each only if it's still empty.
+    try {
+      for (let at = dir; first && at.length >= first.length; at = path.dirname(at)) fs.rmdirSync(at);
+    } catch {
+      // Something's been put in it since.
+    }
     console.error(`A section in the thread list isn't any repo's, so a plugin in ${repo}'s own .threadbear folder can't add one. Make it in ~/.threadbear/plugins/${path.basename(dir)} instead.`);
     return 1;
   }

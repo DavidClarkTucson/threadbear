@@ -155,7 +155,8 @@ yours, not a thread's or a project's, and that's what sets it apart.
   a minute to an hour and rounded up to whole minutes. Its commands are its own, by name in
   `run` (as `afterTurn.run` and `server.run` are), and never `reach.run`'s. It can't have
   `where.files`, `replaces` or `picture`, nor the title of one of Threadbear's own sections,
-  whatever its case or width and whatever in it can't be seen.
+  whatever its case or width and whatever in it can't be seen. With no title it's called by its
+  id, which can't be one of those either.
 - **What its script gets.** `run(name)` for those commands, and `features`. No `git()`, no
   `thread` and no project, whatever the plugin's `reach` says for its panels: each ask is
   looked up in the section it came from. In one read each command runs once at most: asked for
@@ -165,15 +166,22 @@ yours, not a thread's or a project's, and that's what sets it apart.
   can open, with nothing in it. `PWD` says so too, and git is told not to look above it. One that's a
   link, or has something in it, runs nothing.
 - **A command names the program that does the work.** One that starts with a shell, an interpreter
-  (`node`, `python3.13`, `osascript`), a package runner (`npx`, `uvx`) or what starts another
-  program (`env`, `sudo`, `xcrun`, `find`, `ssh`) is refused, by the last part of its path and
-  whatever its flags: anything after one of those can change without you being asked. So is one
-  that starts with a path that isn't whole. Panels, buttons and checks run in a project you
-  picked and keep the rules above.
-- **What that doesn't cover.** A yes is to the words of a command, not to what's in the program.
-  One on your Mac that you allowed can itself change later: a script of a repo's outside the
-  plugin's folder, or a tool you update. And some programs look for a config in the folders
-  above the one they start in, which for this one are Threadbear's own and your home folder.
+  (`node`, `python3.13`, `osascript`), a package runner (`npx`, `uvx`) or what can start another
+  program it's given (`env`, `sudo`, `xcrun`, `find`, `ssh`, `vim`, `sqlite3`) is refused, by the
+  last part of its path and whatever its flags: anything after one of those can change without you
+  being asked. `git` is one, as an alias it's given on the spot can be any command
+  (`git -c alias.x='!npx y' x`). So is one that starts with a path that isn't whole. Panels,
+  buttons and checks run in a project you picked and keep the rules above.
+- **And never the plugin's own file**, by whatever name. Just before each run its program is found on
+  `PATH` as the system would, with every link followed, and that file is what's started. One in the
+  plugin's folder, or a kept copy of it, is refused. A program is still told the name in the
+  command, but a script is told its own file's.
+- **What that doesn't cover.** The list of programs above is a help and not a wall: no list has every
+  program that can start another (`gh` runs its extensions). The words you say yes to are the
+  real check. They don't say what's in the program: one on your Mac that you allowed can itself
+  change later (a script of a repo's outside the plugin's folder, or a tool you update). And some
+  programs look for a config in the folders above the one they start in, which for this one are
+  Threadbear's own and your home folder.
 - **Its rows** are a panel's, less `path`, `section` and `toggle`, plus `thread`, a thread's id, which opens
   that thread. A row has `url` or `thread`: one with both goes nowhere. At most 50, each
   field one line with no hidden characters. They come from outside (a pull request's title),
@@ -188,7 +196,9 @@ yours, not a thread's or a project's, and that's what sets it apart.
   never covers it for a section, nor the other way round, and a changed command, one run more
   often, another title or a new section waits for you. One run less often doesn't.
 - **It stops when its plugin does.** Turning the plugin off, removing it or a new version going in
-  ends a read there and then, with the command it's running and all that started.
+  ends a read there and then, with the command it's running and all that started. So does
+  switching the Plugins experiment off. Asked for again while that read is still ending, as when the
+  plugin is turned straight back on, it's read anew once it has, if no command had run.
 
 `PluginsListResponse.sections` is the ones on now, at the version you allowed: `{ key,
 plugin, digest, title, icon?, everyMs }[]`, with `key` `plugin.<plugin id>.<id>`. It's there, empty or
@@ -202,8 +212,9 @@ an app takes it down at once.
   hidden. The runner never reads one by itself. It keeps an answer for `cacheMs`, and callers
   meanwhile share a read that's going; `fresh` (the heading's Refresh) reads now. The
   time is the section's, not the version's: a new version has the last one's rows until it's
-  up (without a `url` it doesn't ask to link to), as has one turned off and on again. It's
-  only in memory, so once the runner has restarted the next ask reads.
+  up (without a `url` it doesn't ask to link to), as has one turned off and on again. Setting
+  the computer's clock makes no difference to it. It's only in memory, so once the runner has
+  restarted the next ask reads.
   - `rows`: `{ title, detail?, trailing?, icon?, tone?, url?, thread? }[]`. None (or `show:
     false`) is no section.
   - `error` says why the last read failed. `rows` are then the last there were, `ageMs` old;

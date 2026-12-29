@@ -504,8 +504,10 @@ open, and what was settled:
 - **A command names the program that does the work.** `npx thing` in a project runs the copy that
   project pinned. In an empty folder it downloads whatever is newest, every few minutes, with
   nobody looking. Refusing the ways to write that one by one kept missing some (`sh +e -c`,
-  `python3 -mpip`, `xcrun npx`: Codex's and Gemini's reviews, 29 Dec 2026), so nothing that only
-  runs what comes after it may start one: no shell, interpreter, package runner or wrapper.
+  `python3 -mpip`, `xcrun npx`: Codex's and Gemini's reviews, 29 Dec 2026), so nothing that
+  runs what comes after it may start one: no shell, interpreter, package runner or wrapper, nor
+  what a Mac has that can (`taskpolicy`, `vim`, `git` by an alias). That list is a help and not a
+  wall. What holds is that you say yes to the words.
 - **The app asks, the runner never starts one.** Only the app knows whether you can see the
   list, so a hidden window or a hidden section costs nothing. "Background checks" above
   would be the other way round, and still isn't built.

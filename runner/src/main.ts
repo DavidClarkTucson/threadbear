@@ -908,8 +908,11 @@ async function main(): Promise<void> {
     config: cfg,
     publish: (n) => {
       runner.publish(n);
+      if (n.method !== 'settings.updated') return;
       // Holds after an email switched off: the threads held now go free.
-      if (n.method === 'settings.updated') runner.dropOutsideHolds();
+      runner.dropOutsideHolds();
+      // The Plugins experiment switched off: what a section is running ends.
+      pluginSections?.changed();
     },
     poolIds: () => runner.listPools().pools.map((p) => p.id),
   });

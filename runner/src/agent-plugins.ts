@@ -158,7 +158,7 @@ export type SuggestedPlugin = {
 };
 
 /** A plugin's version that may show things now (activeUi). `only`: the one repo it's on in, if it's that repo's own. */
-// `shared`: it's from the directory. `kept`: where the copies are that no command of its may run a file from: everybody's then, else its own.
+// `shared`: it's from the directory. `kept`: where the copies are that no command of its may run a file from: everybody's then, else those of any plugin added here, its older versions too.
 export type ActivePluginUi = { id: string; name: string; title: string; dir: string; digest: string; root: string; kept: string[]; shared?: true; ui: PluginUi; scripts: Map<string, string>; only?: string };
 
 export type PluginView = {
@@ -1779,7 +1779,7 @@ export class AgentPluginsStore {
       const kept = this.uiRun(entry);
       if (!kept?.run.ui || !this.fits(entry.ui, kept.run)) continue;
       const only = this.onlyIn(entry);
-      out.push({ id: entry.id, name: kept.run.name ?? entry.id, title: kept.run.title ?? kept.run.name ?? entry.id, dir: entry.dir, digest: entry.trustedDigest, root: this.snapshotDir(entry.trustedDigest), ...(entry.from ? { shared: true as const, kept: this.kept } : { kept: [this.snapshotDir(entry.trustedDigest)] }), ui: kept.run.ui, scripts: kept.scripts, ...(only ? { only } : {}) });
+      out.push({ id: entry.id, name: kept.run.name ?? entry.id, title: kept.run.title ?? kept.run.name ?? entry.id, dir: entry.dir, digest: entry.trustedDigest, root: this.snapshotDir(entry.trustedDigest), ...(entry.from ? { shared: true as const, kept: this.kept } : { kept: [this.snapshotRoot] }), ui: kept.run.ui, scripts: kept.scripts, ...(only ? { only } : {}) });
     }
     return out;
   }

@@ -34,7 +34,7 @@ export type ActiveSection = { plugin: ActivePluginUi; c: PluginContribution };
 
 // `digest`: the version it was read by. `triedAt`: when its commands last ran, whatever came of it.
 type Kept = { plugin: string; digest: string; rows: SectionRow[]; at?: number; error?: string; triedAt: number; fails: number };
-type Going = { digest: string; still: () => boolean; stop: AbortController; done: Promise<void> };
+type Going = { still: () => boolean; stop: AbortController; done: Promise<void> };
 
 type PluginSectionsDeps = {
   plugins: Pick<AgentPluginsStore, 'activeSection' | 'isAdded' | 'noteRead'>;
@@ -42,6 +42,7 @@ type PluginSectionsDeps = {
   /** Threadbear's own folder, which the empty one is made in. */
   home: string;
   log: Logger;
+  /** Milliseconds, on a clock nobody can set. */
   now?: () => number;
 };
 
@@ -57,34 +58,36 @@ export class PluginSections {
   }
 
   private now(): number {
-    return this.deps.now?.() ?? Date.now();
+    return this.deps.now?.() ?? performance.now();
   }
 
   /** A section's rows: the ones kept, unless they're old or `fresh`. Everyone who asks while it's read waits for the same read. */
   async read(key: string, fresh = false): Promise<SectionAnswer> {
     const s = this.mustBeOn(key);
     const { digest, ui } = s.plugin;
-    const going = this.reading.get(key);
-    if (going && going.digest !== digest) {
-      // Another version's, which counts as its last read as far as it got.
+    let going = this.reading.get(key);
+    if (going && !going.still()) {
+      // Another version's, or from before it was turned off and on, which counts as its last read as far as it got.
       going.stop.abort();
       await going.done;
       return this.read(key, fresh);
     }
     const had = this.kept.get(key);
     if (fresh || going || !had || this.wait(s, had) <= 0) {
-      await (going ?? this.start(key, s)).done;
+      going ??= this.start(key, s);
+      await going.done;
       // Turned off, or another version, while it was read.
       this.mustBeOn(key, digest);
+      // Off and on again meanwhile, so as if it were asked for now, unless it got as far as running something: that was the read.
+      if (going.stop.signal.aborted) return this.read(key, fresh && this.kept.get(key) === had);
     }
-    // Off and on again meanwhile, before it had run anything.
     const kept = this.kept.get(key) ?? notOn();
     return {
       // Another version's, maybe, with a page this one hasn't asked to link to.
       rows: kept.rows.map(({ url, ...r }) => (url !== undefined && allowedLink(url, ui.links) ? { ...r, url } : r)),
-      ...(kept.at === undefined ? {} : { ageMs: Math.max(0, this.now() - kept.at) }),
+      ...(kept.at === undefined ? {} : { ageMs: Math.round(this.now() - kept.at) }),
       ...(kept.error === undefined ? {} : { error: kept.error }),
-      nextMs: Math.max(0, this.wait(s, kept)),
+      nextMs: Math.max(0, Math.ceil(this.wait(s, kept))),
     };
   }
 
@@ -100,18 +103,18 @@ export class PluginSections {
     return s && (digest === undefined || s.plugin.digest === digest) ? s : notOn();
   }
 
-  // How long until it may be read again. A clock put back doesn't add to it.
+  // How long until it may be read again.
   private wait({ plugin, c }: ActiveSection, had: Kept): number {
     const every = c.read!.cacheMs;
     // A new version may be what puts it right, so it only waits its turn.
     const wait = had.fails && had.digest === plugin.digest ? Math.min(Math.max(every, FAILED_MAX_MS), every * 2 ** Math.min(had.fails - 1, 10)) : every;
-    return wait - Math.abs(this.now() - had.triedAt);
+    return wait - (this.now() - had.triedAt);
   }
 
   private start(key: string, s: ActiveSection): Going {
     const stop = new AbortController();
     const still = () => !stop.signal.aborted && this.deps.plugins.activeSection(key)?.plugin.digest === s.plugin.digest;
-    const going = { digest: s.plugin.digest, still, stop, done: this.readNow(key, s, still, stop.signal).finally(() => this.reading.delete(key)) };
+    const going = { still, stop, done: this.readNow(key, s, still, stop.signal).finally(() => this.reading.delete(key)) };
     this.reading.set(key, going);
     return going;
   }
@@ -184,7 +187,7 @@ export function sectionHost(c: PluginContribution, own: string[], folder: () => 
     const cwd = folder();
     const file = namesOwnFile(words, cwd, own);
     if (file) throw new Error(`it runs ${file}, one of the plugin's own files`);
-    const out = runWords(words, { cwd, signal, alone: true });
+    const out = runWords(words, { cwd, signal, alone: { own } });
     ran.set(which, out);
     return out;
   };
