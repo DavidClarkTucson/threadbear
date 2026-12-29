@@ -18,7 +18,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sealBytes } from './secrets.ts';
-import { getYearTokenPath, TOKEN_FILE, readYearToken, rememberToken } from './year-token.ts';
+import { getYearTokenPath, TOKEN_FILE, readYearToken, rememberToken, yearTokenRemover } from './year-token.ts';
 import { atomicWriteFileSync, renameWithRetry } from './fsutil.ts';
 import type { Account, Pool } from './protocol.ts';
 import type { Clock, TimerHandle } from './clock.ts';
@@ -327,7 +327,7 @@ async function addLogin(layout: ShareLayout, l: SharedLogin, now: Date): Promise
     try {
       renameWithRetry(temp, final);
     } catch (e) {
-      fs.rmSync(getYearTokenPath(final, temp), { force: true });
+      yearTokenRemover(final, temp)();
       throw e;
     }
     return { accountId: id, said };
@@ -347,9 +347,9 @@ function removeLogin(layout: ShareLayout, id: string, dir: string, now: Date): v
   const aside = path.join(layout.accountsDir, REMOVED_DIR);
   fs.mkdirSync(aside, { recursive: true, mode: 0o700 });
   const to = path.join(aside, `${id}-${now.toISOString().replace(/[:.]/g, '-')}`);
-  const token = getYearTokenPath(dir);
+  const removeToken = yearTokenRemover(dir);
   renameWithRetry(dir, to);
-  fs.rmSync(token, { force: true });
+  removeToken();
   dropTokenFiles(to);
 }
 
@@ -398,7 +398,7 @@ function clearRemoved(accountsDir: string): void {
     // Only one this set aside: named for its login, with its marker.
     const id = /^(claude-\d+)-/.exec(name)?.[1];
     if (id && realFolder(dir) && readMarker(dir)) {
-      fs.rmSync(getYearTokenPath(path.join(accountsDir, id), dir), { force: true });
+      yearTokenRemover(path.join(accountsDir, id), dir)();
       dropTokenFiles(dir);
     }
   }
@@ -413,7 +413,7 @@ function clearPartials(accountsDir: string): void {
     if (!id) continue;
     const dir = path.join(accountsDir, name);
     if (!realFolder(dir)) continue;
-    fs.rmSync(getYearTokenPath(path.join(accountsDir, id), dir), { force: true });
+    yearTokenRemover(path.join(accountsDir, id), dir)();
     dropTokenFiles(dir);
     fs.rmSync(dir, { recursive: true, force: true });
   }

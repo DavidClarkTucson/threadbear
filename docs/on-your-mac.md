@@ -734,7 +734,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   setup-token` for that login, run by a small Python helper inside the app
   (`/usr/bin/python3`). It writes the token and its creation time to
   `secrets/claude-year-<hash>.json` (0600). The hash identifies the login
-  folder by path, device and inode. The runner moves older
+  folder by path, device and inode; when a restart gives the disk another
+  device number, the runner renames the file to match. It moves older
   `threadbear-token.json` files there, then removes the old copies.
   It watches both locations for changes, so the row
   changes as soon as it's made, and reads it and gives the token to that login's Claude Code as

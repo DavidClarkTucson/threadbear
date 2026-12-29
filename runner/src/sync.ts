@@ -2534,6 +2534,8 @@ export class ConvexSync {
   // Logins with a copied reading waiting. Its own reading after that goes even
   // if it matches what's up: otherwise the row's old time says the copy's newer.
   private accountCopyHeld = new Set<string>();
+  // Each login's sign-in as this run last sent it (sendAccounts).
+  private accountSignInSent = new Map<string, string>();
   private accountsTimer?: TimerHandle;
   // Project pictures (ICONS_API_VERSION): what the mirror has, projectId ->
   // picture name, read from it once; and whether the list has changed since
@@ -5525,6 +5527,7 @@ export class ConvexSync {
       const { readAt: _readAt, source: _source, ...usage } = u;
       return digest(JSON.stringify({ ...d, usage }));
     };
+    const signIn = (d: (typeof docs)[number]) => JSON.stringify([d.signedOut, d.loginEndsAt, d.planEnded, d.yearToken]);
     const sent = this.accountsSent;
     const now = this.deps.clock.now();
     let copyWaits = Infinity;
@@ -5538,13 +5541,15 @@ export class ConvexSync {
             return heldOwn;
           }
           // Blocked goes at once: that's what a phone's picker most needs to know.
-          if (u?.source !== 'shared' || u.blocked) {
+          // So does its sign-in, which no copied reading changes: after a restart
+          // bruce's logins went before they'd been checked, then their "signed
+          // out" waited, and the canary started a thread on one (30 Dec).
+          if (u?.source !== 'shared' || u.blocked || (this.accountSignInSent.has(id) && this.accountSignInSent.get(id) !== signIn(d))) {
             this.accountCopyHeld.delete(id);
             return true;
           }
           const due = (this.accountCopiedAt.get(id) ?? -Infinity) + USAGE_COPY_MS;
           if (now >= due) {
-            this.accountCopiedAt.set(id, now);
             this.accountCopyHeld.delete(id);
             return true;
           }
@@ -5566,6 +5571,18 @@ export class ConvexSync {
     const went = new Set(changed.map((d) => d.id as string));
     if (sent && v >= ACCOUNTS_DIFF_API_VERSION) await this.post('mutation', 'sync:upsertAccounts', { key, runnerId: this.runnerId, accounts: changed, removed });
     else await this.post('mutation', 'sync:setAccounts', { key, runnerId: this.runnerId, accounts: docs });
+    // Only now it went: a failed send starts no wait.
+    for (const d of docs) {
+      const id = d.id as string;
+      if (sent && !went.has(id)) continue;
+      this.accountSignInSent.set(id, signIn(d));
+      const u = d.usage as { source?: string; blocked?: boolean } | undefined;
+      if (sent && u?.source === 'shared' && !u.blocked) this.accountCopiedAt.set(id, now);
+    }
+    for (const id of removed) {
+      this.accountSignInSent.delete(id);
+      this.accountCopiedAt.delete(id);
+    }
     // A copy still waiting stays different from what's remembered, so it goes when due.
     this.accountsSent = new Map(docs.filter((d) => !sent || went.has(d.id as string) || sent.has(d.id as string)).map((d) => [d.id as string, !sent || went.has(d.id as string) ? entry(d) : (sent.get(d.id as string) ?? entry(d))]));
     this.noteSent();
