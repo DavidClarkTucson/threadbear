@@ -13,7 +13,7 @@ import { isLocalPath } from './platform.ts';
 import { PluginReadError, type PluginEngine } from './plugin-engine.ts';
 import { siteAnswer, type SiteSend } from './plugin-fetch.ts';
 import { allowedLink, readAnswer, stillThere, type PanelAnswer, type PluginPanels } from './plugin-panels.ts';
-import { mainCheckout, whereFinder, worksIn } from './plugin-projects.ts';
+import { whereFinder, worksIn } from './plugin-projects.ts';
 import { emptyFolder, IDLE_MS, sectionHost, untilNext } from './plugin-sections.ts';
 import type { PluginSignIn, PluginSignIns } from './plugin-sign-ins.ts';
 import { LIVE_MIN_MS, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, shownLine, type PluginContribution } from './plugin-ui.ts';
@@ -24,6 +24,8 @@ import { ErrorCode, RpcError, type PanelItem } from './protocol.ts';
 const HELD_MS = 15_000;
 // `triedAt` for one whose answer may not hold: due whatever the time.
 const OVERTAKEN = -Infinity;
+// Which project a folder is in hardly ever changes, and takes the disk a while to say for hundreds of threads.
+const PROJECT_MS = 30_000;
 
 /** As the app has it, in `PluginsListResponse.panels` and `plugins.panelsUpdated`. */
 export type AppPanel = {
@@ -55,10 +57,10 @@ type Here = { key: string; plugin: ActivePluginUi; c: PluginContribution; folder
 // `answer`: the last that worked, `at` when. `triedAt`: when it last ran anything, whatever came of it.
 type Kept = { plugin: string; digest: string; folder?: string; answer?: PanelAnswer; at?: number; error?: string; signIn?: string[]; triedAt: number; fails: number };
 // `yours`: you've opened it since it began, or pressed Refresh. `overtaken`: what it's reading may have changed since. `others`: and it was read as somebody else.
-type Going = { plugin: string; digest: string; folder?: string; yours: boolean; overtaken?: true; others?: true; still: () => boolean; stop: AbortController; done: Promise<void> };
+type Going = { plugin: string; digest: string; folder?: string; yours: boolean; fresh: boolean; overtaken?: true; others?: true; still: () => boolean; stop: AbortController; done: Promise<void> };
 
 type PluginAppPanelsDeps = {
-  plugins: Pick<AgentPluginsStore, 'appPanels' | 'isAdded' | 'noteRead' | 'stillOn' | 'startedIn' | 'canStartIn' | 'startIn'>;
+  plugins: Pick<AgentPluginsStore, 'appPanels' | 'isAdded' | 'noteRead' | 'stillOn' | 'startedIn' | 'projectOf' | 'startIn'>;
   /** What answers a script in a project, sharing what a command printed with the plugin's panels in threads there. */
   panels: Pick<PluginPanels, 'answer' | 'pressed'>;
   engine: Pick<PluginEngine, 'read'>;
@@ -78,15 +80,19 @@ type PluginAppPanelsDeps = {
   publish: (panels: AppPanel[]) => void;
   now?: () => number;
   platform?: NodeJS.Platform;
+  /** Your home folder: a test's own. */
+  userHome?: string;
 };
 
 export class PluginAppPanels {
   private readonly deps: PluginAppPanelsDeps;
   private kept = new Map<string, Kept>();
   private reading = new Map<string, Going>();
-  // The project each was last for, so that one doesn't go from one to another
-  // because a thread came or went.
-  private where = new Map<string, string>();
+  // The projects each has been for, so that one doesn't go from one to another
+  // because a thread came or went, and goes back to one that's only not it for
+  // now (another branch, say).
+  private where = new Map<string, string[]>();
+  private projects = new Map<string, { project: string | undefined; at: number }>();
   private said = '[]';
 
   constructor(deps: PluginAppPanelsDeps) {
@@ -102,25 +108,34 @@ export class PluginAppPanels {
   }
 
   private here(): Here[] {
-    const has = whereFinder();
+    const has = whereFinder(this.deps.userHome);
     let checkouts: string[] | undefined;
     return this.deps.plugins.appPanels().flatMap(({ key, plugin, c }): Here[] => {
       if (!c.files) return [{ key, plugin, c, waits: false }];
       const files = c.files;
       const needs = c.read !== undefined && readsWait(plugin.ui, this.platform);
-      checkouts ??= [...new Set([...new Set(this.deps.folders())].filter((f) => path.isAbsolute(f) && isLocalPath(f)).map(mainCheckout))];
-      // Your home folder has every project in it, so it's none to press Start for.
-      const works = checkouts.filter((at) => has(at, files) && (!needs || this.deps.plugins.canStartIn(at)));
+      const all = (checkouts ??= this.projectFolders());
+      const works = all.filter((at) => has(at, files));
       const begun = works.filter((at) => this.deps.plugins.startedIn(plugin.id, at));
       const from = begun.length ? begun : works;
-      const was = this.where.get(key);
-      const folder = was !== undefined && from.includes(was) ? was : from[0];
+      const been = (this.where.get(key) ?? []).filter((at) => all.includes(at) && (!begun.length || this.deps.plugins.startedIn(plugin.id, at)));
+      const folder = been.find((at) => from.includes(at)) ?? from[0];
       if (folder === undefined) return [];
-      // One it's only not in for now (another branch, say) is gone back to, unless you've started it here and never there.
-      const back = was !== undefined && checkouts.includes(was) && (!begun.length || this.deps.plugins.startedIn(plugin.id, was));
-      if (!back) this.where.set(key, folder);
+      this.where.set(key, been.includes(folder) ? been : [...been, folder]);
       return [{ key, plugin, c, folder, waits: needs && !begun.length }];
     });
+  }
+
+  // Not your home folder, which has every project in it.
+  private projectFolders(): string[] {
+    const known = this.projects;
+    this.projects = new Map();
+    for (const f of new Set(this.deps.folders())) {
+      if (!path.isAbsolute(f) || !isLocalPath(f)) continue;
+      const had = known.get(f);
+      this.projects.set(f, had && Math.abs(this.now() - had.at) < PROJECT_MS ? had : { project: this.deps.plugins.projectOf(f), at: this.now() });
+    }
+    return [...new Set([...this.projects.values()].flatMap(({ project }) => (project !== undefined && isLocalPath(project) ? [project] : [])))];
   }
 
   private mustBeHere(key: string): Here {
@@ -141,12 +156,15 @@ export class PluginAppPanels {
 
   private shown(h: Here): AppPanel | undefined {
     const { key, plugin, c, folder, waits } = h;
-    const k = waits ? undefined : this.keptFor(h);
+    const k = waits || !c.read ? undefined : this.keptFor(h);
     const said = k?.answer;
     const port = c.url !== undefined && portIsRead(c.url);
     // By its last answer. With none there's something to open: it says why, or
-    // has it read. So there is with one that's old and nothing will look again by itself.
-    if (said && hides(c, said) && !(this.isDue(h) && !(c.read?.live && this.mayItself(h)))) return undefined;
+    // has it read. So there is with another version's, with one that's old and
+    // nothing will look again by itself, and with a sign-in to make or a
+    // failure you'd be looking at.
+    const itself = c.read?.live === true && this.mayItself(h);
+    if (said && hides(c, said) && k!.digest === plugin.digest && !k!.signIn && (itself || (k!.error === undefined && !this.isDue(h)))) return undefined;
     const url = port ? said?.port && c.url!.replace('{port}', String(said.port)) : c.url;
     return {
       key,
@@ -175,7 +193,8 @@ export class PluginAppPanels {
   /** Whether an agent opening it would run a command. */
   runsCommands(key: string): boolean {
     const h = this.here().find((x) => x.key === key);
-    return h?.c.read !== undefined && h.c.url === undefined && Object.keys(h.folder === undefined ? (h.c.commands ?? {}) : h.plugin.ui.run).length > 0;
+    if (!h?.c.read || (h.c.url !== undefined && !portIsRead(h.c.url))) return false;
+    return h.folder === undefined ? Object.keys(h.c.commands ?? {}).length > 0 : readsWait(h.plugin.ui, this.platform);
   }
 
   /**
@@ -197,6 +216,9 @@ export class PluginAppPanels {
     if (going) going.yours ||= yours;
     else if (how.fresh || (how.opened ? this.isOld(h) : this.isDue(h) && this.mayItself(h))) going = this.start(h, yours, how.fresh === true);
     await going?.done;
+    // What you asked for it couldn't say: you signed in or out, or pressed one of its
+    // commands, while it was read, or it began before you pressed Refresh.
+    if (yours && going && (going.overtaken || (how.fresh && !going.fresh))) return this.read(key, how);
     return this.answer(this.mustBeHere(key));
   }
 
@@ -251,18 +273,18 @@ export class PluginAppPanels {
 
   /** A command of this plugin's was pressed in a folder: what it said there may not hold, so it's due again. */
   pressed(patch: string, cwd: string): void {
-    this.overtake((plugin, folder) => {
-      if (`plugin:${plugin}` !== patch || folder === undefined || !worksIn(cwd, folder)) return false;
-      // What its commands printed there too, which a thread in a folder further down doesn't share.
-      this.deps.panels.pressed(patch, folder);
-      return true;
-    });
+    const there = (plugin: string, folder?: string) => `plugin:${plugin}` === patch && folder !== undefined && worksIn(cwd, folder);
+    // What its commands printed there too, which a thread in a folder further down doesn't share.
+    for (const folder of new Set(this.here().flatMap((h) => (there(h.plugin.id, h.folder) ? [h.folder!] : [])))) this.deps.panels.pressed(patch, folder);
+    this.overtake(there);
   }
 
   /** You signed in to something of this plugin's, or out of it: what it read before, or is reading, was somebody else's to see. */
   accountChanged(id: string): void {
-    for (const k of this.kept.values()) {
-      if (k.plugin === id) forget(k);
+    for (const [key, k] of this.kept) {
+      if (k.plugin !== id) continue;
+      forget(k);
+      this.deps.plugins.noteRead(id, undefined, key.slice(`plugin.${id}.`.length));
     }
     for (const r of this.reading.values()) if (r.plugin === id) r.others = true;
     this.overtake((plugin) => plugin === id);
@@ -329,6 +351,7 @@ export class PluginAppPanels {
       digest: h.plugin.digest,
       ...(h.folder === undefined ? {} : { folder: h.folder }),
       yours,
+      fresh,
       still: () => !stop.signal.aborted && this.isOn(h) && (going.yours || this.mayItself(h)),
       stop,
       done: Promise.resolve(),

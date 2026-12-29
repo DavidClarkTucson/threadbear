@@ -1022,7 +1022,7 @@ async function main(): Promise<void> {
     log,
     folders: () => [...runner.appPanelFolders(), ...elsewhereNow().map((t) => t.cwd)],
     // Nor is it known of one on its way over from a runner that went.
-    asksIn: (checkout) => runner.asksIn(checkout) || peers.arrivingIds().length > peers.stuckIds().length || elsewhereNow().some((t) => t.permissionMode !== 'full' && isLocalPath(t.cwd) && worksIn(t.cwd, checkout)),
+    asksIn: (checkout) => runner.asksIn(checkout) || peers.arrivingIds().length > peers.stuckIds().length || elsewhereNow().some((t) => peers.authorityMode(t.id) !== 'full' && isLocalPath(t.cwd) && worksIn(t.cwd, checkout)),
     // What one runs by itself was said to be while Threadbear is open.
     mayLook: () => !draining && Boolean(rpcServer?.appConnected()),
     publish: (panels) => runner.publish({ method: 'plugins.panelsUpdated', params: { panels } }),

@@ -3123,7 +3123,7 @@ function everywhere(name: string, contributions: unknown[], opts: { reach?: obje
   t.s.add(t.dir);
   t.s.trust('stats', true, t.digest());
   const threads = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
-  const p = new PluginAppPanels({ plugins: t.s, panels: threads, engine: opts.read ? { read: opts.read } : engine, home: path.join(t.root, 'data'), log: quiet(), folders: () => t.folders, asksIn: (at) => asking.in.includes(at), publish: (panels) => said.push(panels), now: () => t.clock.now, ...opts.more });
+  const p = new PluginAppPanels({ plugins: t.s, panels: threads, engine: opts.read ? { read: opts.read } : engine, home: path.join(t.root, 'data'), log: quiet(), folders: () => t.folders, asksIn: (at) => asking.in.includes(at), userHome: path.join(t.root, 'home'), publish: (panels) => said.push(panels), now: () => t.clock.now, ...opts.more });
   t.hear.push(() => p.changed());
   const rpc = pluginAppPanelMethods(p) as Record<string, (q: object) => Promise<Record<string, unknown>>>;
   // Looks as the runner does every few seconds, and lets what that began end.
@@ -3315,12 +3315,25 @@ test('which project one is for: started first, then your projects, then your old
   assert.equal(where(), a);
   write(path.join(c!, 'tube.mjs'), '');
   assert.equal(where(), c);
+  // And one it went to meanwhile isn't left for another that turns up.
+  fs.rmSync(path.join(c!, 'tube.mjs'));
+  only(a!, c!, b!);
+  assert.equal(where(), a);
+  begin(t, b!);
+  only(b!, a!, c!);
+  assert.equal(where(), a);
   // Your home folder has every project in it, so there's no Start for it there.
   const home = path.join(t.root, 'home');
   repo(home);
   write(path.join(home, 'tube.mjs'), '');
   only(home);
   assert.equal(where(), undefined);
+  // With that a repo of your settings, a folder in it is still itself, and hasn't what that has.
+  const [plain, other] = ['plain', 'other'].map((n) => path.join(home, n));
+  for (const at of [plain!, other!]) fs.mkdirSync(at, { recursive: true });
+  write(path.join(plain!, 'tube.mjs'), '');
+  only(other!, plain!);
+  assert.equal(where(), plain);
 });
 
 test("one in no project gets its own commands, in the empty folder, and nothing of its plugin's", COMMANDS, async () => {
@@ -3534,6 +3547,10 @@ test('an agent can show one from any thread, but below Full access none that run
   // A project that's no repo is all of its folder.
   const plain = path.join(t.root, 'plain');
   fs.mkdirSync(path.join(plain, 'src'), { recursive: true });
+  // Though it's in one that has gone, by another way to it.
+  const link = path.join(t.root, 'link');
+  fs.symlinkSync(plain, link);
+  assert.equal(worksIn(path.join(link, 'gone', 'deep'), plain), true);
   assert.deepEqual([worksIn(path.join(plain, 'src'), plain), worksIn(plain, path.join(plain, 'src')), worksIn(`${plain}-2`, plain)], [true, true, false]);
 });
 
@@ -3557,9 +3574,49 @@ test("one that said there's nothing to open comes back when it's old and nothing
   plugin(t.dir, { contributions: [appPanel({ read: { ...slow, live: true } })] }, { version: '2.0.0' });
   t.s.trust('stats', true, t.digest());
   next = () => { throw new Error('no'); };
+  // Before it's read, even: how often it is hasn't changed.
+  assert.equal(there(), 1);
   t.clock.now += 60_000;
   await t.look();
   assert.equal(there(), 1);
+  next = () => ({ show: false, badge: 2 });
+  t.clock.now += 3_600_000;
+  await t.look();
+  assert.equal(there(), 0);
+  // One you opened that then fails stays, to say why.
+  plugin(t.dir, { contributions: [appPanel({ read: slow })] }, { version: '3.0.0' });
+  t.s.trust('stats', true, t.digest());
+  await t.ask({ opened: true }).catch(() => {});
+  assert.equal(there(), 0);
+  t.clock.now += 60_000;
+  next = () => { throw new Error('no'); };
+  assert.equal((await t.ask({ opened: true })).error, 'no');
+  assert.equal(there(), 1);
+  // One that has nothing to read any more has no count, and nothing to hide it.
+  plugin(t.dir, { contributions: [appPanel({ read: undefined, url: 'https://a.example/' })] }, { version: '4.0.0' });
+  t.s.trust('stats', true, t.digest());
+  assert.deepEqual(t.p.list().map((p) => [p.url, p.badge]), [['https://a.example/', undefined]]);
+});
+
+test("Refresh isn't answered by a read from before you pressed it, nor by one from before you signed in", async () => {
+  const asked: (() => void)[] = [];
+  let n = 0;
+  const t = everywhere('app-refresh', [appPanel()], { reach: { run: undefined }, read: () => new Promise((r) => { const badge = ++n; asked.push(() => r({ value: { badge }, logs: [] })); }) });
+  t.folders.push(t.project('northwind'));
+  t.p.look();
+  await until(() => asked.length === 1);
+  const refresh = t.ask({ fresh: true });
+  asked[0]!();
+  await until(() => asked.length === 2);
+  asked[1]!();
+  assert.equal((await refresh).badge, 2);
+  const mine = t.ask({ fresh: true });
+  await until(() => asked.length === 3);
+  t.p.accountChanged('stats');
+  asked[2]!();
+  await until(() => asked.length === 4);
+  asked[3]!();
+  assert.equal((await mine).badge, 4);
 });
 
 test('none is read by itself with no app to see it, though one of its commands is pressed', COMMANDS, async () => {

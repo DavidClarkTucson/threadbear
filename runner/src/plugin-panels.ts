@@ -459,7 +459,7 @@ export class PluginPanels {
   /** Whether opening this panel can run a command. */
   runsCommands(t: InThread, panelId: string): boolean {
     const found = this.find(t, panelId);
-    return Boolean(found?.c.read && found.c.url === undefined && Object.keys(found.plugin.ui.run).length);
+    return Boolean(found?.c.read && found.c.url === undefined && readsWait(found.plugin.ui, this.platform));
   }
 
   /** Whether an action it gave still stands, as its thread's list can be some seconds old when it's pressed. */

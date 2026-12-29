@@ -3,6 +3,7 @@
 // with its worktrees counting as it, or a folder inside either, or a folder in
 // no repo.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { realpath, repoTop } from './module-scan.ts';
 import { worktreeOf } from './patch-trust.ts';
@@ -85,9 +86,13 @@ export function startsIn(cwd: string, home: string): string | undefined {
   return holdsHome(at) ? undefined : at;
 }
 
-/** The checkout a folder counts as for a panel that's in no thread: its repo's main one, at the top, or the folder itself outside a repo. */
-export function mainCheckout(folder: string): string {
-  return inMain(folder).top;
+// A folder's true name, or its nearest parent's with the rest as it was said:
+// an agent can take away the very folder it's in.
+function onDisk(folder: string): string {
+  for (let [at, rest] = [folder, '']; ; [at, rest] = [path.dirname(at), path.join(path.basename(at), rest)]) {
+    if (fs.existsSync(at)) return path.join(trueName(at), rest);
+    if (path.dirname(at) === at) return folder;
+  }
 }
 
 /**
@@ -97,7 +102,7 @@ export function mainCheckout(folder: string): string {
  * a folder in any capitals.
  */
 export function worksIn(cwd: string, top: string): boolean {
-  const [real, at] = [trueName(path.resolve(cwd)), trueName(top)];
+  const [real, at] = [onDisk(path.resolve(cwd)), onDisk(top)];
   if (isInside(at, real)) return true;
   if (!isInside(real, at)) return false;
   const tree = worktreeOf(real);
@@ -118,7 +123,7 @@ function isFolder(at: string): boolean {
  * folder is read once for all that's asked of it: every thread and every
  * plugin asks, again and again.
  */
-export function whereFinder(): (cwd: string, files: string[]) => boolean {
+export function whereFinder(home = os.homedir()): (cwd: string, files: string[]) => boolean {
   const names = new Map<string, string[]>();
   const tops = new Map<string, string>();
   const once = <T>(had: Map<string, T>, key: string, get: () => T): T => {
@@ -135,7 +140,12 @@ export function whereFinder(): (cwd: string, files: string[]) => boolean {
   const hasFile = (cwd: string, file: string) => {
     const parts = file.split('/');
     const name = parts.pop()!;
-    let folder = once(tops, cwd, () => repoTop(realpath(cwd)));
+    // Your home folder being a repo (of your settings, say) makes nothing in it one project.
+    let folder = once(tops, cwd, () => {
+      const real = realpath(cwd);
+      const top = repoTop(real);
+      return isInside(realpath(home), top) ? real : top;
+    });
     for (const part of parts) {
       // By its own name, so in the same capitals on every computer, and not through a link to somewhere else.
       if (!inFolder(folder).includes(part)) return false;

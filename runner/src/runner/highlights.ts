@@ -114,7 +114,7 @@ export const highlightsPart = {
   // Asked again as the request goes to the app, which may not show it for
   // hours: the thread may have been taken off Full access since.
   opensCommand(this: Runner, st: ThreadState, panelId: string): boolean {
-    return this.modeOf(st.rec) !== 'full' && Boolean(this.pluginPanels?.has(panelId)) && (this.pluginPanels!.runsCommands(this.pluginThread(st), panelId) || Boolean(this.appPanels?.runsCommands(panelId)));
+    return this.modeOf(st.rec) !== 'full' && (Boolean(this.pluginPanels?.has(panelId) && this.pluginPanels.runsCommands(this.pluginThread(st), panelId)) || Boolean(this.appPanels?.runsCommands(panelId)));
   },
 
   // Puts the request on the thread, replacing an older one, and waits for

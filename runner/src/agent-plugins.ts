@@ -1901,13 +1901,18 @@ export class AgentPluginsStore {
    * nothing says what's in a folder of folders is yours, as a download may not be.
    */
   startedIn(id: string, cwd: string): boolean {
-    const project = startsIn(cwd, this.deps.homeDir ?? os.homedir());
+    const project = this.projectOf(cwd);
     return project !== undefined && (this.stored.find((p) => p.id === id)?.ui?.projects.includes(project) ?? false);
   }
 
   /** Whether there's a Start to press in `cwd`: not in your home folder, which has every project in it. */
   canStartIn(cwd: string): boolean {
-    return startsIn(cwd, this.deps.homeDir ?? os.homedir()) !== undefined;
+    return this.projectOf(cwd) !== undefined;
+  }
+
+  /** The project `cwd` is in, as a Start pressed there would be for it. */
+  projectOf(cwd: string): string | undefined {
+    return startsIn(cwd, this.deps.homeDir ?? os.homedir());
   }
 
   /** Your press of Start in `cwd`. False when it isn't on there any more. */
