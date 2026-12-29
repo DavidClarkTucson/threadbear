@@ -1,8 +1,8 @@
-# Plugins: the plan that replaces patches
+# Plugins: the plan that replaced patches
 
-Status, 28 Dec 2026 (thread eef61e14): stages 1 and 2 are built and on for Mike
-as an experiment, and stage 3 is nearly done ("Built in stages"). Mike has
-decided that patches go and plugins replace them. The rest is a proposal, from
+Status, 29 Dec 2026 (thread eef61e14): plugins are standard, and patches are gone
+from the code (stages 1, 2, 3 and 5 in "Built in stages"). Stage 4, the directory,
+is under way. The rest is a proposal, from
 a council of Codex, Grok and Gemini, a look at Mike's own patches, and a read of
 Ghostex's public extension catalogue. Plugins get a page of their own on the left
 bar (Mike's pick, 22 Dec), which can be hidden like any other button there.
@@ -218,12 +218,12 @@ worktree's version. A second list of what's allowed per branch wasn't worth it.)
 
 **After-turn checks are Limited** (23 Dec 2026). This plan first had them as Full
 access, each repo script they run approved by its bytes and asked about again when it
-changed, as patches do. But a panel's command already runs by itself approved by its words
+changed, as patches did. But a panel's command already runs by itself approved by its words
 alone, so that was half a wall, and a click for every change to a script is what Mike said
 no to. Instead the thread decides: with Full access the check just runs, as its agent could
 have run it, and in any other thread it waits as a button. Live panels that run commands
 now go by the same rule. (Gemini Neon's second opinion, checked against the code.) It
-leaves one gap patches don't have: a script changed by an agent that asks first, in a
+leaves one gap patches didn't have: a script changed by an agent that asks first, in a
 checkout it shares with a Full access thread, runs after that thread's turn. That thread's
 agent would run it too.
 
@@ -232,10 +232,10 @@ outside its own repo, a repo can have only one, and `tb land` reads it with no r
 running. So it's a setting of the repo's own (`.threadbear/worktree.json`: `setup`,
 `check`, `teardown`, `keep`). Mike passed over a card on the new thread page for it (23 Dec
 2026): almost nobody would see it, and he'd said yes to his already. It's held by the
-trust patches have (`patch-trust.ts`), with one yes of its own per repo, given on the
+trust patches had (`patch-trust.ts`), with one yes of its own per repo, given on the
 button above the message box that patches had. Threadbear's own checkout is trusted
-already, so he's asked nothing. When patches go, that
-trust stays for this file, Claude settings and schedule checks.
+already, so he's asked nothing. That trust is now for this file, Claude settings and
+schedule checks.
 
 ### Working on your own plugin
 
@@ -403,20 +403,18 @@ about four months, some by outside authors, so a directory grows slowly.
    process with `run` and `git`, the list of what it can reach, repo
    suggestions, the Plugins page, asking only when the list grows, Go back, and
    `tb plugin new`, `check` and `preview`. This repo's own Worktrees panel moves
-   over. Behind an experiment, off by default. Not in it: scripts with imports,
+   over. Behind an experiment until stage 5. Not in it: scripts with imports,
    `files`, a command that runs the plugin's own files, commands on
    Windows, and other computers' threads.
 2. **After-turn checks** (built 23 Dec 2026), then **worktree setup** as a repo's own
    setting, not a plugin (above, built 23 Dec 2026). With both, this repo's
    `checks.ts` went on 28 Dec, once every runner of Mike's read the setting.
-3. **Mike's other patches move**, 18 in 15 projects and his two personal ones.
-   An agent can do each. Built-in panels (Convex, Simulator) become ordinary
-   built-in features and stop being "patches" underneath. Under way:
+3. **Mike's other patches move** (done), 18 in 15 projects and his two
+   personal ones, each by an agent:
    - Built for it, 23 Dec 2026: a button that comes and goes (`button.read`), a
      count beside a web page (`panel.url.read`), plugins that follow a thread's
-     projects as patches do, and `replaces`, which takes over a patch's parts one
-     at a time while the plugin is on, so the two never show together and turning
-     it off brings the patch back.
+     projects as patches did, and `replaces`, which took over a patch's parts one at a
+     time while the plugin was on, so the two never showed together (it does nothing now).
    - 11 of Mike's repos have one each, 23 Dec 2026: Walkies, Poddle, Stash It,
      Cannvas, Sammy Cam, Bruce, Dad's shed, Pool, Stocks, Port Geo and the blog.
      Every panel and button gave the same rows as its patch on live data. Turn on
@@ -470,9 +468,12 @@ about four months, some by outside authors, so a directory grows slowly.
      kept, since names change hands; the three days counted from when the listing
      was merged, not the commit's own date, which its author sets; and each
      version downloaded to a folder of its own, deleted with the plugin.
-5. **Patches go.** First a release that says so in What's new, with a prompt
-   that has an agent convert a patch. The release after it deletes the code.
-   Anyone who hasn't moved sees which files stopped working and that prompt.
+5. **Patches go** (built 29 Dec 2026). In one step, not the two releases first planned: the
+   code that read, trusted and ran patch files is deleted, plugins need no experiment, and the
+   Plugins page lists the folders that still have patches, with a button that has an agent make
+   plugins of them (docs/protocol/plugins.md, "Old patches"). The Convex and Simulator panels
+   are ordinary built-in features. The trust they had lives on only for
+   `.threadbear/worktree.json`, Claude settings and schedule checks (docs/protocol/trust.md).
 
 Later, with no change to the design: row toggles, app-wide pages (a
 contribution with no thread), background checks (a `read` on a timer), and
@@ -483,7 +484,7 @@ panels on the phone and website.
 Mike asked on 23 Dec 2026 for a plugin to add a section of its own beside Inbox and
 Running, and said yes to building it on 29 Dec 2026, so that an idea like
 [PR #176](https://github.com/mikecann/threadbear/pull/176) ("Review requests" above the
-Inbox) is a plugin and not built in for everyone. Under the Plugins experiment, with no switch
+Inbox) is a plugin and not built in for everyone. It has no switch
 of its own. An older Threadbear leaves out a kind it doesn't know, so it needed no new API
 number. How it works is docs/protocol/plugins.md, "A section in the thread list". What was
 open, and what was settled:

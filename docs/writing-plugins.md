@@ -2,8 +2,7 @@
 
 How to make a Threadbear plugin that adds buttons above the message box, panels beside a
 thread, a section in the thread list, or a check that runs after an agent's turn. Written for agents as much as people. Every field is in
-[protocol/plugins.md](protocol/plugins.md); this is how to get one working. It needs the
-**Plugins** experiment (Settings > Advanced > Experiments).
+[protocol/plugins.md](protocol/plugins.md); this is how to get one working.
 
 ## Start one
 
@@ -306,25 +305,23 @@ export async function read({ panel, run }) {
 - The same rules as any command: a list of words, no shell, no file of the plugin's own.
 - In a thread without Full access it waits as a button instead of running by itself.
 
-## Moving a patch to a plugin
+## Turning an old patch into a plugin
 
-Do it an item at a time, and leave the patch where it is. `replaces` names what each part
-takes over, by the patch's file name and the title in small letters with hyphens:
+Threadbear ran patches, the code in `.threadbear/patches/`, until 29 Dec 2026. It doesn't now,
+and the Plugins page lists any that are left. One that isn't worth having can just be deleted.
+For the rest:
 
-```json
-{ "id": "release", "kind": "button", "title": "Release it", "replaces": ["walkies.release-it"], "prompt": "…" }
-```
-
-While the plugin is on, the patch's own isn't there. Until then, and on a computer or in a
-copy of Threadbear without plugins, it is. The plugin has to be in the same repo as the patch.
-One that `replaces` anything can't be shared with other people.
-
-- `when` and `badge` become a button's `read`; `items`, `summary` and `badge` a panel's.
+- A patch's button or panel is one here with the same title. Its `when` and `badge` become a
+  button's `read`; `items`, `summary` and `badge` a panel's. A hook on `turn.end` is an
+  `afterTurn`.
 - A cache of the patch's own goes: `cacheMs` does that.
-- Shell in a command (`&&`, a pipe, `~`, `$HOME`) goes in a script in the repo that the
-  plugin runs by name. Have it print JSON.
-- `where.files` is the nearest to `appliesTo`. A panel of rows with switches can't move yet.
-- Try it with `tb plugin preview`, and compare the rows with the patch's.
+- Shell in a command (`&&`, a pipe, `~`, `$HOME`), and anything that needs Node, files or the
+  network, goes in a script in the repo that the plugin runs by name. Have it print JSON.
+- `where.files` is the nearest to `appliesTo`. Rows can't have switches: leave them out, or
+  make a button for the one or two that matter.
+- A `worktree` block is `.threadbear/worktree.json` ([thread-worktrees.md](thread-worktrees.md)).
+- Compare the rows `tb plugin preview` draws with what the patch would have given, then delete
+  the patch.
 
 ## Ask for as little as you can
 
@@ -376,7 +373,7 @@ it clones that and adds the folder, and its page has **See it on GitHub** and **
 
 ## Not yet
 
-Switches on rows are still for patches ([protocol/patches.md](protocol/patches.md)), and so is a
-panel that has to run its own files. [plugins-plan.md](plugins-plan.md) says when each comes
-over. How a repo sets up each thread's own copy isn't a plugin at all: that's
-`.threadbear/worktree.json` ([thread-worktrees.md](thread-worktrees.md)).
+A plugin can't put a switch on a row, or run its own files for a panel.
+[plugins-plan.md](plugins-plan.md) says what may come. How a repo sets up each thread's own
+copy isn't a plugin at all: that's `.threadbear/worktree.json`
+([thread-worktrees.md](thread-worktrees.md)).

@@ -61,7 +61,7 @@ you've earned, when, and the most threads you've had. For the second quilt it al
 counts your schedules' runs and your messages in each thread, and keeps the last day
 you used Threadbear. To find two of them it looks
 once through your past threads' events for a message sent from the phone or the
-website, and for a patch an agent wrote, and keeps only yes or no. None of it is
+website, and for a plugin an agent wrote, and keeps only yes or no. None of it is
 uploaded. A picture you share has the squares and your number of threads.
 
 ## What setup and install add
@@ -196,12 +196,12 @@ output cannot renew image work. Rejected oversized output imports no images.
   the framework and five small "Threadbear Helper" apps beside it, copies
   of the GPUI app's own `threadbear-web-helper`, in `Threadbear
   Web.bundle` in a folder named for the build; `profile/`, Chromium's own
-  folder, where the patch web panels' sign-ins and site storage are kept between
+  folder, where web panels' sign-ins and site storage are kept between
   launches (its cookies aren't locked with a Keychain key, as Chromium
   would otherwise ask the Keychain for one: they're protected by your
   account's file permissions); and
   `web-runtime.log`, Chromium's warnings. A web link preview from a thread
-  uses its own in-memory browser session, separate from patch panels.
+  uses its own in-memory browser session, separate from web panels.
   The download goes through
   `download/` and is deleted once it's unpacked. When an update to the
   installed app moves the pinned build and an older one was installed
@@ -450,7 +450,7 @@ output cannot renew image work. Rejected oversized output imports no images.
 
 ## What runs in the background
 
-- **Plugins' panels (an experiment, off by default)**
+- **Plugins' panels**
   A plugin you've turned on can have a script that fills its panel
   (`runner/src/plugin-engine.ts`). Each plugin's run in a process of its own,
   `plugin-engine-child.mjs`, started when a panel is read and ended a minute
@@ -1126,8 +1126,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   `runner/state.json`, whether `run/error-exits.json`'s restart guard
   tripped, and free disk space only when under 10 GiB), the release tags
   (and the releases kept under `refs/threadbear/upstream/`; with a release
-  key pinned, each counts only if it verifies against it), which of Mike's
-  patches won't load, and how long `tb land`'s checks took
+  key pinned, each counts only if it verifies against it), whether the
+  repo's own `.threadbear/worktree.json` can be used, and how long `tb land`'s checks took
   (`.git/threadbear-land-times.log`: counts and times, step names only when
   they're `check.sh`'s, never host names). You see the
   draft; only if you say Send does it go, through your `gh`, as a comment on
@@ -1487,8 +1487,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   the network, read files outside their own folder, open other apps or write to the
   clipboard (`sandbox-exec` stops those two), and make no sound. It works on copies in a
   `threadbear-page-stills-*` folder under the system temporary folder, removed after.
-- **Patches** (`.threadbear/patches/`): code from a folder runs only after
-  you trust that folder (`runner/src/patch-trust.ts`). A folder's Claude
+- **A repo's worktree setup** (`.threadbear/worktree.json`): what it names runs
+  only after you trust that repo (`runner/src/patch-trust.ts`). A folder's Claude
   Code hooks, other commands, `env` settings and (in Ask and Auto threads)
   permission rules in its `.claude/settings*.json`, its `.mcp.json`
   servers, and hooks in its `.claude/agents`, `skills` and `commands`, are
@@ -1501,11 +1501,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   only: `runner/src/look-ahead.ts`), and keeps what you
   trusted in the same `patch-trust.json`. Beside it,
   `patch-trust-unvouched.json` lists worktrees a thread moved from another
-  Mac changed the patches or Claude settings of, which Threadbear's own
+  Mac changed the worktree setup or Claude settings of, which Threadbear's own
   checkout's standing trust doesn't reach. And `patch-trust-versions.json` keeps,
-  for the last few versions of each patch you trusted, the SHA-256 of each
-  file and the repo's HEAD, so a patch asked about again can say what
-  changed: for that it runs `git rev-list`, `git cat-file` and
+  for the last few versions of each worktree setup you trusted, the SHA-256 of each
+  script and the repo's HEAD, so one asked about again can say what
+  changed: for that it runs `git rev-list`, `git ls-files`, `git cat-file` and
   `git rev-parse` in the folder (`runner/src/patch-changes.ts`).
 
 ## What it reads
@@ -2021,7 +2021,7 @@ and pass trusted `mcp.json` servers into new threads. Turning a plugin off or
 removing it removes its Threadbear-managed skill symlinks and stops injecting
 its MCP servers.
 
-With the **Plugins** experiment on, a plugin can add buttons, panels and sections in the thread list too
+A plugin can add buttons, panels, checks after a turn and sections in the thread list too
 (docs/protocol/plugins.md). `agent-plugins.json` then also holds what you allowed
 each to reach, the projects you've pressed its Start in and its last ten versions, with a
 read-only copy of each version in `agent-plugins-snapshots/`. A server a panel's Start button
@@ -2033,7 +2033,9 @@ hosts you agreed to, never shown to the plugin's script, and deleted when you si
 you're signing in, the runner listens on 127.0.0.1 for the browser to come back, for ten minutes at most. The runner reads
 `.threadbear/plugins.json` at the top of the repos your threads are in and your
 projects have, and in your home folder, and the folders of the plugins it suggests, to list them. It
-runs none of them. What you type in "What would you like Threadbear to do?" goes to
+runs none of them. It also looks for old patches there (the names in `.threadbear/patches`,
+never opening one: `runner/src/old-patches.ts`), to say where some are left, and keeps the
+folders you press Hide for in `<home>/hidden-old-patches.json`. What you type in "What would you like Threadbear to do?" goes to
 your small model with each plugin's name and what it says it does, none from a private
 folder (`runner/src/plugin-finder.ts`). **Make it** makes `~/.threadbear/plugins`, and
 starts a thread that writes the plugin there and adds it to `~/.threadbear/plugins.json`.

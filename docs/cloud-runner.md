@@ -97,7 +97,7 @@ These work in `~/work/<repo>` itself, as every thread did before:
 
 - threads that started there before copies, or whose Mac is too old to say
   which thread it's asking for;
-- a repo whose own patch gives threads a worktree
+- a repo whose own `.threadbear/worktree.json` gives threads a worktree
   ([thread-worktrees.md](thread-worktrees.md)), which is made from there.
 
 A thread started on Cloud any other way (its sub-threads, one from the phone)

@@ -203,13 +203,13 @@ yours, not a thread's or a project's, and that's what sets it apart.
   never covers it for a section, nor the other way round, and a changed command, one run more
   often, another title or a new section waits for you. One run less often doesn't.
 - **It stops when its plugin does.** Turning the plugin off, removing it or a new version going in
-  ends a read there and then, with the command it's running and all that started. So does
-  switching the Plugins experiment off. Asked for again while that read is still ending, as when the
-  plugin is turned straight back on, it's read anew once it has, if no command had run.
+  ends a read there and then, with the command it's running and all that started. Asked for again
+  while that read is still ending, as when the plugin is turned straight back on, it's read anew
+  once it has, if it had run no command and asked no site.
 
 `PluginsListResponse.sections` is the ones on now, at the version you allowed: `{ key,
 plugin, digest, title, icon?, everyMs, account? }[]`, with `key` `plugin.<plugin id>.<id>`. It's there, empty or
-not, only from a runner that has them, while the experiment is on, and comes with every
+not, only from a runner that has them, and comes with every
 `plugins.updated`. One that's turned off, blocked or whose folder has gone isn't in it, and
 an app takes it down at once.
 
@@ -285,8 +285,8 @@ the plugin runs commands:
 seconds, and less and less often after a failure, as a section is. They count as one plugin's reads
 with its other panels in the folder: what a command printed is shared with them. One in no project has a process of its own.
 
-`PluginsListResponse.panels` is the ones there now, empty or not, only from a runner that has them,
-while the experiment is on. It comes with every `plugins.updated`:
+`PluginsListResponse.panels` is the ones there now, empty or not, only from a runner that has them.
+It comes with every `plugins.updated`:
 
 ```ts
 type AppPanel = {
