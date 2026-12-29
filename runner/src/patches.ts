@@ -71,6 +71,7 @@ import { sealStartupEnv } from './startup-env.ts';
 import { inBackground } from './background.ts';
 import { CUT_LOOKAHEAD, cutWhole, safeEnd, safeEndOfPartial } from './safe-cut.ts';
 import { groupAlive, killGroup } from './proc.ts';
+import type { PluginSignIn } from './plugin-sign-ins.ts';
 
 export const CONVEX_DASHBOARD = 'https://dashboard.convex.dev';
 // `npx convex dev` on an anonymous (no account) deployment serves the
@@ -1131,7 +1132,7 @@ function parseEnvWhere(text: string, test: (name: string) => boolean): string | 
 
 // ------------------------------------------------------------- rendering
 
-export type PanelRender = { image?: ImageRef; items?: PanelItem[]; note?: string };
+export type PanelRender = { image?: ImageRef; items?: PanelItem[]; note?: string; signIn?: PluginSignIn[] };
 
 // ------------------------------------------------------------ list panels
 

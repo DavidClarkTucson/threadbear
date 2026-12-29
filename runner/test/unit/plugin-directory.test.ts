@@ -149,7 +149,7 @@ test('each entry stands alone, and one that says who it is wrongly is left out',
 test("only a Limited one's listed, and one this Threadbear can't use isn't", () => {
   for (const more of [{ 'mcp.json': '{}' }, { 'skills/a/SKILL.md': 'x' }, { 'MCP.json': '{}' }, { 'Skills/x': 'x' }, { 'mcp.json/x': 'x' }] as unknown as Files[]) assert.deepEqual(only(entry(plugin({ more }))), [], Object.keys(more)[0]);
   assert.deepEqual(only(entry(plugin({ section: { api: 2 } }))), []);
-  assert.deepEqual(only(entry(plugin({ ui: { reach: { fetch: ['x.com'] }, contributions: [{ id: 'a', kind: 'button', title: 'A', prompt: 'x' }] } }))), []);
+  assert.deepEqual(only(entry(plugin({ ui: { reach: { files: ['x.txt'] }, contributions: [{ id: 'a', kind: 'button', title: 'A', prompt: 'x' }] } }))), []);
   const replaces = ['checks.runner-typecheck'];
   const read = { script: `${NS}/weight.js` };
   for (const c of [{ kind: 'button', prompt: 'x' }, { kind: 'panel', read }, { kind: 'button', prompt: 'x', picture: 'a.png' }]) {

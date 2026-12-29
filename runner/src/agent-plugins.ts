@@ -20,6 +20,7 @@ import { listingUrl, type Listing } from './plugin-listing.ts';
 import { readPluginPage, type PluginPage } from './plugin-page.ts';
 import { isInside } from './patches.ts';
 import { pluginRepo, type PluginRepo } from './plugin-repo.ts';
+import type { PluginSignIn } from './plugin-sign-ins.ts';
 import { projectHas, repoOfPlugin, startsIn } from './plugin-projects.ts';
 import { readSuggestions, type Suggestion } from './plugin-suggestions.ts';
 import { isPackageRunner } from './plugin-words.ts';
@@ -190,6 +191,8 @@ export type PluginView = {
   uiProblem?: string;
   reach?: PluginReach[];
   more?: PluginReach[];
+  /** What the version that's running signs in to. */
+  signIns?: PluginSignIn[];
   only?: string;
   /** Always, for an app from before 29 Dec 2026, which asks where. */
   everywhere?: true;
@@ -1244,6 +1247,8 @@ export type AgentPluginsDeps = {
     blocked(files: string, ownerId: number): string | undefined;
     standing(from: PluginFrom): { withdrawn?: string; moved?: true };
   };
+  /** What one that's on signs in to (plugin-sign-ins.ts). */
+  signIns?: (plugin: ActivePluginUi) => PluginSignIn[];
   now?: () => number;
 };
 
@@ -1622,6 +1627,8 @@ export class AgentPluginsStore {
     const only = this.onlyIn(entry);
     const from = entry.from && { listing: entry.from.listing, by: entry.from.repo.split('/')[0]!, url: listingUrl(entry.from), ...this.deps.directory?.standing(entry.from) };
     const blocked = this.blocked(entry);
+    const on = this.activeOf(entry);
+    const signIns = on && this.deps.signIns?.(on);
     // A folder that can't be read now says nothing of the version you have.
     const limited = loaded.valid ? loaded.uiOnly : mine !== undefined && !mine.full;
     return {
@@ -1634,6 +1641,7 @@ export class AgentPluginsStore {
       ...(uiProblem ? { uiProblem } : {}),
       reach: ui?.reach ?? [],
       ...(more.length ? { more } : {}),
+      ...(signIns?.length ? { signIns } : {}),
       ...(only ? { only } : {}),
       everywhere: true,
       ...(running ? { running: { digest: running.digest, ...(running.version ? { version: running.version } : {}), at: running.at } } : {}),
@@ -1773,15 +1781,32 @@ export class AgentPluginsStore {
   // what's on, and a look can end in a list.
   private onNow(): ActivePluginUi[] {
     if (!this.uiOn()) return [];
-    const out: ActivePluginUi[] = [];
-    for (const entry of this.stored) {
-      if (!entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry) || !this.folderThere(entry)) continue;
-      const kept = this.uiRun(entry);
-      if (!kept?.run.ui || !this.fits(entry.ui, kept.run)) continue;
-      const only = this.onlyIn(entry);
-      out.push({ id: entry.id, name: kept.run.name ?? entry.id, title: kept.run.title ?? kept.run.name ?? entry.id, dir: entry.dir, digest: entry.trustedDigest, root: this.snapshotDir(entry.trustedDigest), ...(entry.from ? { shared: true as const, kept: this.kept } : { kept: [this.snapshotRoot] }), ui: kept.run.ui, scripts: kept.scripts, ...(only ? { only } : {}) });
-    }
-    return out;
+    return this.stored.flatMap((entry) => this.activeOf(entry) ?? []);
+  }
+
+  private activeOf(entry: StoredPlugin): ActivePluginUi | undefined {
+    if (!this.uiOn() || !entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry) || !this.folderThere(entry)) return undefined;
+    const kept = this.uiRun(entry);
+    if (!kept?.run.ui || !this.fits(entry.ui, kept.run)) return undefined;
+    const only = this.onlyIn(entry);
+    return { id: entry.id, name: kept.run.name ?? entry.id, title: kept.run.title ?? kept.run.name ?? entry.id, dir: entry.dir, digest: entry.trustedDigest, root: this.snapshotDir(entry.trustedDigest), ...(entry.from ? { shared: true as const, kept: this.kept } : { kept: [this.snapshotRoot] }), ui: kept.run.ui, scripts: kept.scripts, ...(only ? { only } : {}) };
+  }
+
+  /** The one with this id, if it's on now. */
+  activeById(id: string): ActivePluginUi | undefined {
+    const entry = this.stored.find((p) => p.id === id);
+    return entry && this.activeOf(entry);
+  }
+
+  /** Whether what you signed in to for it is kept: while it's yours, on or off, and until its version is blocked. */
+  keepsSignIns(id: string): boolean {
+    const entry = this.stored.find((p) => p.id === id);
+    return entry !== undefined && !this.blocked(entry);
+  }
+
+  /** Something the list says of a plugin changed, that isn't kept here. */
+  said(): void {
+    this.deps.publish?.(this.list());
   }
 
   // What's in the thread list: on when its plugin is, as a section is no

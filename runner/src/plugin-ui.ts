@@ -40,13 +40,22 @@ export const PLUGIN_FEATURES: readonly string[] = [
   'button', 'button.prompt', 'button.url', 'button.run', 'button.read',
   'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'panel.server', 'where.path', 'picture', 'badge', 'summary', 'show', 'sections',
   'afterTurn', 'threadSection', 'replaces',
-  'reach.run', 'reach.git', 'reach.thread', 'reach.links',
+  'reach.run', 'reach.git', 'reach.thread', 'reach.links', 'reach.fetch', 'reach.signIn',
 ];
 
 const THREAD_FIELDS: Record<string, string> = {
   title: "See the thread's title",
   projects: 'See which of your projects the thread is in',
 };
+const MAX_SITES = 20;
+const MAX_SIGN_INS = 5;
+const MAX_SIGN_IN_SITES = 5;
+// A scope is shown between our quotes: nothing that could end them, and no spaces.
+const SCOPE_RE = /^[A-Za-z0-9_.:/*+-]{1,200}$/;
+const PRINTABLE_RE = /^[\x21-\x7e]+$/;
+const HEADER_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,99}$/;
+/** What a request itself is made of, or a browser would say of the page asking: never a plugin's to set. */
+export const NOT_THEIR_HEADER = /^(?:host|connection|content-length|transfer-encoding|te|trailer|upgrade|keep-alive|expect|cookie2?|origin|referer|user-agent|proxy-.*|sec-.*)$/i;
 // How many folders down `where.files` can look.
 const WHERE_FOLDERS = 5;
 const PLATFORMS = new Set(['darwin', 'win32', 'linux']);
@@ -74,7 +83,7 @@ const GAP = /[^\S\n]{20}|(?:\t *){8}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
 // The thread list's own sections, which one from a plugin can't pass for.
 const OWN_SECTIONS = new Set(['starred', 'inbox', 'running', 'hibernating', 'archived']);
 
-type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn' | 'section' | 'sectionRun';
+type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'fetch' | 'signIn' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn' | 'section' | 'sectionRun';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
 
 type PluginRead = { script: string; cacheMs: number; live: boolean };
@@ -107,6 +116,16 @@ export type PluginContribution = {
   off?: string;
 };
 
+/** An account of yours a plugin can use, as it asks for it: a key you paste, or a sign-in in your browser. */
+export type SignInAsk = {
+  title: string;
+  hosts: string[];
+  key?: { header: string; prefix: string; getOneAt?: string };
+  oauth?: { authorize: string; token: string; clientId: string; clientSecret?: string; scopes: string[]; port?: number };
+  /** Its key in `reach`: what a yes to it was a yes to. */
+  reach: string;
+};
+
 export type PluginUi = {
   /** Why none of it works: nothing below is used then. */
   problem?: string;
@@ -115,10 +134,13 @@ export type PluginUi = {
   git: boolean;
   thread: string[];
   links: string[];
+  /** The sites a script can ask, apart from the ones its sign-ins are for. */
+  fetch: string[];
+  signIns: Record<string, SignInAsk>;
   reach: PluginReach[];
 };
 
-const EMPTY = (problem: string): PluginUi => ({ problem, contributions: [], run: {}, git: false, thread: [], links: [], reach: [] });
+const EMPTY = (problem: string): PluginUi => ({ problem, contributions: [], run: {}, git: false, thread: [], links: [], fetch: [], signIns: {}, reach: [] });
 
 class BadPluginUi extends Error {}
 
@@ -292,7 +314,7 @@ function parse(section: unknown, readFile: ReadFile, repoOwn: boolean): PluginUi
   if (!isObject(asks)) throw new BadPluginUi('reach is an object');
   // One it doesn't know could be anything, so nothing of the plugin's works
   // rather than all but that.
-  const unknown = Object.keys(asks).filter((k) => !['run', 'git', 'thread', 'links'].includes(k));
+  const unknown = Object.keys(asks).filter((k) => !['run', 'git', 'thread', 'links', 'fetch', 'signIn'].includes(k));
   if (unknown.length) throw new BadPluginUi(`It needs a newer Threadbear, one with ${unknown.map((k) => shownLine(k, 40) ?? '?').join(', ')} in reach`);
   const run = readCommands(asks.run, 'reach.run', (name) => `The command "${name}"`);
   if (asks.git !== undefined && typeof asks.git !== 'boolean') throw new BadPluginUi('reach.git is true or false');
@@ -302,6 +324,8 @@ function parse(section: unknown, readFile: ReadFile, repoOwn: boolean): PluginUi
   if (strange.length) throw new BadPluginUi(`It needs a newer Threadbear, one that can tell it the thread's ${strange.map((k) => shownLine(k, 40) ?? '?').join(', ')}`);
   const links = readStrings(asks.links, 'reach.links', 20).map((h) => h.toLowerCase());
   for (const h of links) if (!HOST_RE.test(h) && h !== 'localhost' && !plainHttp(h)) throw new BadPluginUi('reach.links is a list of hosts, like "github.com", or "http://nas.example" for one that has no https');
+  const sites = readSites(asks.fetch, 'reach.fetch', MAX_SITES);
+  const signIns = readSignIns(asks.signIn);
 
   const list = raw.contributions;
   if (!Array.isArray(list) || !list.length) throw new BadPluginUi('It has no contributions');
@@ -329,9 +353,88 @@ function parse(section: unknown, readFile: ReadFile, repoOwn: boolean): PluginUi
       return { ...base, off: `${e.message}.` };
     }
   });
-  const ui: PluginUi = { contributions, run, git, thread, links, reach: [] };
+  const ui: PluginUi = { contributions, run, git, thread, links, fetch: sites, signIns, reach: [] };
   ui.reach = reachOf(ui);
   return ui;
+}
+
+// Hosts alone: https at its usual port is all there is, so there's nothing else to say.
+function readSites(v: unknown, what: string, max: number): string[] {
+  const hosts = readStrings(v, what, max).map((h) => h.toLowerCase());
+  if (!hosts.every((h) => HOST_RE.test(h))) throw new BadPluginUi(`${what} is a list of whole hosts, like "api.example.com"`);
+  return hosts;
+}
+
+/** A page or an address of a sign-in's: https, and shown by its host, so that has to be all there is to where it goes. */
+function readSignInPage(v: unknown, what: string): string {
+  if (typeof v !== 'string' || v.length > 2000 || !PRINTABLE_RE.test(v) || v.includes('\\') || !URL.canParse(v)) throw new BadPluginUi(`${what} needs a page's address`);
+  const u = new URL(v);
+  if (!v.startsWith(`https://${u.hostname}`) || u.protocol !== 'https:' || u.port || u.username || u.password || u.hash || !HOST_RE.test(u.hostname)) throw new BadPluginUi(`${what} needs a whole https address, with no port`);
+  return v;
+}
+
+function readSignIns(v: unknown): Record<string, SignInAsk> {
+  // No prototype, as with commands: its names are the plugin's.
+  const out = Object.create(null) as Record<string, SignInAsk>;
+  if (v === undefined) return out;
+  if (!isObject(v)) throw new BadPluginUi('reach.signIn gives each sign-in a name');
+  const entries = Object.entries(v);
+  if (entries.length > MAX_SIGN_INS) throw new BadPluginUi(`reach.signIn has over ${MAX_SIGN_INS} sign-ins`);
+  for (const [name, s] of entries) {
+    if (!ID_RE.test(name)) throw new BadPluginUi('A sign-in in reach.signIn has a name that is not a to z, 0 to 9 and hyphens');
+    const what = `The sign-in "${name}"`;
+    if (!isObject(s)) throw new BadPluginUi(`${what} isn't an object`);
+    knownKeys(s, ['title', 'hosts', 'key', 'oauth'], what);
+    const title = shownLine(s.title, 40);
+    if (!title) throw new BadPluginUi(`${what} needs a title`);
+    const hosts = readSites(s.hosts, `${what}'s hosts`, MAX_SIGN_IN_SITES);
+    if (!hosts.length) throw new BadPluginUi(`${what} needs the hosts it's for`);
+    if ((s.key === undefined) === (s.oauth === undefined)) throw new BadPluginUi(`${what} needs one of key or oauth`);
+    const how = s.key === undefined ? { oauth: readOauth(s.oauth, what) } : { key: readKey(s.key, what) };
+    out[name] = { title, hosts, ...how, reach: plainKey('signIn', [name, title, hosts, how]) };
+  }
+  return out;
+}
+
+// Anything it asks for that we'd leave undone would be shown as nothing.
+function knownKeys(v: Record<string, unknown>, known: string[], what: string): void {
+  const odd = Object.keys(v).find((k) => !known.includes(k));
+  if (odd !== undefined) throw new BadPluginUi(`It needs a newer Threadbear, one that knows what ${what.replace(/^The/, 'the')} asks with ${shownLine(odd, 40) ?? '?'}`);
+}
+
+function readKey(v: unknown, what: string): NonNullable<SignInAsk['key']> {
+  if (!isObject(v)) throw new BadPluginUi(`${what}'s key is an object`);
+  knownKeys(v, ['header', 'prefix', 'getOneAt'], what);
+  const header = v.header ?? 'Authorization';
+  if (typeof header !== 'string' || !HEADER_RE.test(header) || NOT_THEIR_HEADER.test(header)) throw new BadPluginUi(`${what}'s header isn't one a key can go in`);
+  const prefix = v.prefix ?? (header.toLowerCase() === 'authorization' ? 'Bearer ' : '');
+  if (typeof prefix !== 'string' || !/^[\x20-\x7e]{0,40}$/.test(prefix)) throw new BadPluginUi(`${what}'s prefix is a few plain characters, like "Bearer "`);
+  return { header, prefix, ...(v.getOneAt === undefined ? {} : { getOneAt: readSignInPage(v.getOneAt, `${what}'s getOneAt`) }) };
+}
+
+function readOauth(v: unknown, what: string): NonNullable<SignInAsk['oauth']> {
+  if (!isObject(v)) throw new BadPluginUi(`${what}'s oauth is an object`);
+  knownKeys(v, ['authorize', 'token', 'clientId', 'clientSecret', 'scopes', 'port'], what);
+  const plain = (x: unknown, its: string) => {
+    if (typeof x !== 'string' || x.length > 500 || !PRINTABLE_RE.test(x)) throw new BadPluginUi(`${what} needs a ${its}`);
+    return x;
+  };
+  const scopes = readStrings(v.scopes, `${what}'s scopes`, 30);
+  if (!scopes.every((x) => SCOPE_RE.test(x))) throw new BadPluginUi(`${what}'s scopes are names like "read" or "issues:write"`);
+  if (v.port !== undefined && !(Number.isInteger(v.port) && (v.port as number) >= 1024 && (v.port as number) <= 65535)) throw new BadPluginUi(`${what}'s port is from 1024 to 65535`);
+  return {
+    authorize: readSignInPage(v.authorize, `${what}'s authorize`),
+    token: readSignInPage(v.token, `${what}'s token`),
+    clientId: plain(v.clientId, 'clientId'),
+    ...(v.clientSecret === undefined ? {} : { clientSecret: plain(v.clientSecret, 'clientSecret that is text') }),
+    scopes,
+    ...(v.port === undefined ? {} : { port: v.port as number }),
+  };
+}
+
+/** Every host a script can ask, its sign-ins' among them. */
+export function sitesOf(ui: Pick<PluginUi, 'fetch' | 'signIns'>): Set<string> {
+  return new Set([...ui.fetch, ...Object.values(ui.signIns).flatMap((s) => s.hosts)]);
 }
 
 // A name, or a path down from the top of a project. Its folders are names
@@ -470,6 +573,10 @@ function plainHttp(link: string): boolean {
   return host !== undefined && HOST_RE.test(host) && URL.canParse(link) && new URL(link).origin === link;
 }
 
+// A plugin's own word goes between our quotes, so it can't close them and carry
+// on as if the rest were ours.
+const quoted = (own: string) => own.replace(/["\u201c-\u201f\u00ab\u00bb\u2039\u203a\u2033\u2036\u300c-\u300f\u301d-\u301f\uff02]/g, "'");
+
 function reachOf(ui: PluginUi): PluginReach[] {
   const out = new Map<string, PluginReach>();
   const add = (kind: ReachKind, value: unknown, text: string, code?: string) => {
@@ -480,11 +587,18 @@ function reachOf(ui: PluginUi): PluginReach[] {
   if (ui.git) add('git', true, 'Read git branches, history and worktrees, and which files have changed');
   for (const f of ui.thread) add('thread', f, THREAD_FIELDS[f]!);
   for (const h of ui.links) add('links', h, 'Show links to', h);
+  for (const h of ui.fetch) add('fetch', h, 'Talk to this site, and send it whatever the plugin reads:', h);
+  for (const s of Object.values(ui.signIns)) {
+    const hosts = s.hosts.join(', ');
+    const at = s.oauth && [...new Set([s.oauth.authorize, s.oauth.token].map((u) => new URL(u).hostname))].join(' and ');
+    const text = s.oauth
+      ? `Sign you in to “${quoted(s.title)}” at ${at}${s.oauth.scopes.length ? `, asking for ${s.oauth.scopes.map((x) => `“${x}”`).join(', ')}` : ''}, and use that, with whatever else it reads, only at`
+      : `Ask for a key of yours for “${quoted(s.title)}”${s.key?.getOneAt ? `, made at ${new URL(s.key.getOneAt).hostname}` : ''}, and use that, with whatever else it reads, only at`;
+    out.set(s.reach, { key: s.reach, kind: 'signIn', text, code: hosts });
+  }
   for (const c of ui.contributions) {
     if (c.off) continue;
-    // Its own word goes between our quotes, so it can't close them and carry
-    // on as if the rest were ours.
-    const name = c.title.replace(/["\u201c-\u201f\u00ab\u00bb\u2039\u203a\u2033\u2036\u300c-\u300f\u301d-\u301f\uff02]/g, "'");
+    const name = quoted(c.title);
     // By which button it is and what it says too, or "Deploy" could become
     // "Refresh", or two of them swap under a press already on its way.
     if (c.kind === 'section') {

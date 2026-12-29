@@ -64,6 +64,7 @@ import { PluginDirectory, directoryBase, listedPlugin, pluginDirectoryMethods } 
 import { PluginFinder, pluginFinderMethods } from './plugin-finder.ts';
 import { PluginPanels } from './plugin-panels.ts';
 import { PluginSections, pluginSectionMethods } from './plugin-sections.ts';
+import { PluginSignIns, pluginSignInMethods } from './plugin-sign-ins.ts';
 import { PluginServers } from './plugin-servers.ts';
 import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
@@ -491,6 +492,7 @@ async function main(): Promise<void> {
   // read at each session's start.
   let pluginServers: PluginServers | undefined;
   let pluginSections: PluginSections | undefined;
+  let pluginSignIns: PluginSignIns | undefined;
   // Ends a plugin's server once its plugin is off or its last open thread is
   // archived. While another runner is finishing its threads' turns they aren't
   // here to say they have the panel open, so then only its plugin counts.
@@ -511,7 +513,9 @@ async function main(): Promise<void> {
       runner?.rereadAllPatches();
       sweepServers();
       pluginSections?.changed();
+      pluginSignIns?.changed();
     },
+    signIns: (plugin) => pluginSignIns?.of(plugin) ?? [],
     handedOver: () => draining,
     // Made just below; asked for only once there's a list to say anything.
     directory: {
@@ -983,9 +987,24 @@ async function main(): Promise<void> {
   runner.modeElsewhere = (id) => peers.find(id)?.permissionMode;
   // Before start, which finishes cleaning up worktrees a plugin's server may still be running in.
   const pluginEngine = new PluginEngine({ log });
-  pluginSections = new PluginSections({ plugins: agentPlugins, engine: pluginEngine, home: cfg.home, log });
+  pluginSignIns = new PluginSignIns({
+    secrets: paths.secrets(cfg.home),
+    on: (id) => agentPlugins.activeById(id),
+    keeps: (id) => agentPlugins.keepsSignIns(id),
+    changed: (id, usable) => {
+      if (usable) {
+        runner.pluginPanels?.signedIn(id);
+        pluginSections?.signedIn(id);
+      }
+      agentPlugins.said();
+    },
+    known: (value) => scrubber.known.add(value),
+    log,
+  });
+  pluginSignIns.changed();
+  pluginSections = new PluginSections({ plugins: agentPlugins, engine: pluginEngine, signIns: pluginSignIns, home: cfg.home, log });
   pluginServers = new PluginServers({ home: cfg.home, log, changed: (top) => runner.rereadPluginServer(top) });
-  runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, servers: pluginServers, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
+  runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, servers: pluginServers, signIns: pluginSignIns, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
   // Load shared project memory before recovery can dispatch a turn.
   projects.start(runner);
   runner.start({ skip: kept, deferBackground: true });
@@ -2111,6 +2130,7 @@ async function main(): Promise<void> {
     ...connectorsMethods(connectors),
     ...agentPluginMethods(agentPlugins),
     ...pluginSectionMethods(pluginSections),
+    ...pluginSignInMethods(pluginSignIns),
     ...pluginFinderMethods(pluginFinder),
     ...pluginDirectoryMethods(pluginDirectory),
     ...recipeMethods(recipes),
@@ -3230,6 +3250,7 @@ async function main(): Promise<void> {
     // a restart of its own has no deadline.
     const checksDone = scheduler.settled(/^SIG|supervisor/.test(signal) || leavingAfterError ? 15_000 : undefined);
     pluginEngine.stop();
+    pluginSignIns?.stop();
     librarian.stop();
     memorySync.stop();
     vaultRules?.stop();

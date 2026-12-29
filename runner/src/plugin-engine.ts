@@ -37,7 +37,8 @@ const MAX_READS = 4;
 const MAX_QUEUED = 200;
 const MAX_GIVEN_CHARS = 2 * 1024 * 1024;
 
-export type EngineHost = (kind: 'run' | 'git', arg: string, signal: AbortSignal) => Promise<unknown>;
+export type EngineAsk = 'run' | 'git' | 'fetch';
+export type EngineHost = (kind: EngineAsk, arg: string, signal: AbortSignal) => Promise<unknown>;
 /**
  * `owner`: whose script it is, as what it was allowed goes by (plugin and version).
  * `still`: whether it may run yet, asked again when its turn comes.
@@ -377,7 +378,7 @@ class EngineProcess {
     if (!Number.isSafeInteger(n)) throw new Error('not an ask');
     const got = (ok: boolean, value: string) => this.jobs.has(id) && this.send({ t: 'got', id, n, ok, value });
     if (++job.asks > MAX_ASKS) return void got(false, `asked for over ${MAX_ASKS} things`);
-    if ((m.kind !== 'run' && m.kind !== 'git') || typeof m.arg !== 'string') return void got(false, "that isn't something a plugin can ask for");
+    if ((m.kind !== 'run' && m.kind !== 'git' && m.kind !== 'fetch') || typeof m.arg !== 'string') return void got(false, "that isn't something a plugin can ask for");
     const kind = m.kind;
     const arg = m.arg;
     const go = () => {

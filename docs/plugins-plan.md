@@ -134,7 +134,8 @@ handful of functions Threadbear provides, each checked against the plugin's list
 
 | It asks for | You see | What's enforced |
 | --- | --- | --- |
-| `fetch: ["api.example.com"]` | Talks to api.example.com | Exact hosts, https, no redirects elsewhere, nothing on your own network |
+| `fetch: ["api.example.com"]` (built 29 Dec 2026) | Talks to api.example.com | Exact hosts, https, no redirects elsewhere, nothing on your own network |
+| `signIn: { "tracker": { … } }` (built 29 Dec 2026) | Asks for a key of yours, or signs you in in your browser, for the hosts it names | The runner keeps the key and puts it on. The script never has it, and it goes to no other host |
 | `run: { "overview": ["npx","convex","run","--prod","stats:overview"] }` | Runs `npx convex run --prod stats:overview` | The whole command, fixed. The script picks one by name and can't add to it |
 | `files: ["docs/*.md"]` | Reads docs/*.md in this project | Inside the project, never hidden files or keys |
 | `git: true` | Reads this project's history | A few set questions, with the project's own git settings ignored |
@@ -403,7 +404,7 @@ about four months, some by outside authors, so a directory grows slowly.
    suggestions, the Plugins page, asking only when the list grows, Go back, and
    `tb plugin new`, `check` and `preview`. This repo's own Worktrees panel moves
    over. Behind an experiment, off by default. Not in it: scripts with imports,
-   `fetch` and `files`, a command that runs the plugin's own files, commands on
+   `files`, a command that runs the plugin's own files, commands on
    Windows, and other computers' threads.
 2. **After-turn checks** (built 23 Dec 2026), then **worktree setup** as a repo's own
    setting, not a plugin (above, built 23 Dec 2026). With both, this repo's

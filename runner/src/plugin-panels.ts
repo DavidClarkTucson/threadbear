@@ -10,10 +10,12 @@ import type { Logger } from './log.ts';
 import { realpath, repoTop } from './module-scan.ts';
 import { badgeCount, isInside, panelItem, projectRoots, summaryText, type CommandOutcome, type PanelRender, type PatchSet } from './patches.ts';
 import { isLocalPath } from './platform.ts';
-import { engineProblem, PluginReadError, type PluginEngine } from './plugin-engine.ts';
+import { engineProblem, PluginReadError, type EngineAsk, type PluginEngine } from './plugin-engine.ts';
+import { siteAnswer, type SiteSend } from './plugin-fetch.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import type { PluginServers, RunningServer, ServerOf } from './plugin-servers.ts';
 import { mainProject, projectHas, repoCheckouts } from './plugin-projects.ts';
+import type { PluginSignIns } from './plugin-sign-ins.ts';
 import { checkWaits, commandLine, LIVE_MIN_MS, namesOwnFile, PLUGIN_FEATURES, portIsRead, readsWait, serverLine, shownLine, type PluginContribution } from './plugin-ui.ts';
 import type { Action, Hook, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
@@ -71,13 +73,17 @@ type Running = { output: Promise<Output>; stop: AbortController; waiting: number
 
 // `at` for what was read before a press that may have changed it: old whatever the time.
 const OVERTAKEN = -Infinity;
-type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; port?: number; show: boolean; error?: string };
+type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; port?: number; show: boolean; error?: string; signIn?: string[] };
 
 export type PluginPanelsDeps = {
   plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string): boolean; startedIn(id: string, cwd: string): boolean; canStartIn(cwd: string): boolean; startIn(id: string, digest: string, cwd: string): boolean; noteRead(id: string, problem: string | undefined): void };
   engine: Pick<PluginEngine, 'read' | 'stop'>;
   /** What a panel with a server has started. Without it, none of those are given. */
   servers?: Pick<PluginServers, 'port' | 'start' | 'stop' | 'sweep'>;
+  /** The accounts of yours their scripts can use. Without it, none is signed in to. */
+  signIns?: Pick<PluginSignIns, 'keys' | 'of'>;
+  /** What asks a site, once it may be: a test's own. */
+  send?: SiteSend;
   log: Logger;
   /** What a live read changed shows in this folder's threads. */
   changed: (cwd: string) => void;
@@ -519,7 +525,19 @@ export class PluginPanels {
     const a = fresh ? { ...had, items: had.items.map(stillThere) } : await this.read(found.plugin, found.c, t);
     // Turned off, or changed, while it was being read.
     if (!this.deps.plugins.stillOn(found.plugin.id, found.plugin.digest, t.cwd)) return { note: 'This plugin was turned off or updated. Open the panel again.' };
-    return a.error ? { note: `Couldn't fill this panel: ${a.error}` } : { items: a.items, ...(a.items.length ? {} : { note: 'Nothing to show just now.' }) };
+    const signIn = this.deps.signIns?.of(found.plugin).filter((s) => a.signIn?.includes(s.name));
+    const wants = signIn?.length ? { signIn } : {};
+    if (a.error) return { note: a.signIn ? 'Sign in to fill this.' : `Couldn't fill this panel: ${a.error}`, ...wants };
+    return { items: a.items, ...(a.items.length ? {} : { note: 'Nothing to show just now.' }), ...wants };
+  }
+
+  /** You signed in to something of this plugin's, or out of it: whatever it read is from before that, wherever it was. */
+  signedIn(id: string): void {
+    const cwds = new Set([...this.answers.keys(), ...this.reading.keys()].map((k) => JSON.parse(k) as string[]).filter(([of]) => of === id).map(([, cwd]) => cwd!));
+    for (const cwd of cwds) {
+      this.pressed(`plugin:${id}`, cwd);
+      this.deps.changed(cwd);
+    }
   }
 
   /** A command of this plugin's was pressed here: what it said before may not hold, so it's read again. */
@@ -571,6 +589,8 @@ export class PluginPanels {
 
   private async readNow(p: ActivePluginUi, c: PluginContribution, t: InThread, still: () => boolean): Promise<Answer> {
     let oldest = Infinity;
+    const wanted = new Set<string>();
+    const signIn = () => (wanted.size ? { signIn: [...wanted] } : {});
     try {
       const script = p.scripts.get(c.read!.script);
       if (script === undefined) throw new PluginReadError('its script is missing');
@@ -583,7 +603,7 @@ export class PluginPanels {
         ctx: { panel: c.id, thread, features: PLUGIN_FEATURES },
         still,
         host: async (kind, arg, signal) => {
-          const got = await this.answer(p, t.cwd, kind, arg, { signal, still, maxAge: c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)) });
+          const got = await this.answer(p, t.cwd, kind, arg, { signal, still, maxAge: c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)), wanted });
           // Turned off while that ran: what it found isn't the script's to have.
           if (!still()) throw new Error('it was turned off');
           return got;
@@ -592,23 +612,24 @@ export class PluginPanels {
       const answer = await readAnswer(value, p.ui.links, t.cwd);
       // As old as what it was made from, or one read just before this would
       // have shown for up to twice as long as it said.
-      return { at: Math.min(this.now(), oldest), ...answer };
+      return { at: Math.min(this.now(), oldest), ...answer, ...signIn() };
     } catch (e) {
       const error = shownLine((e as Error)?.message, 300) ?? 'it failed';
       this.deps.log.info('a plugin panel could not be read', { plugin: p.id, panel: c.id, error });
-      return { at: this.now(), items: [], show: true, error };
+      return { at: this.now(), items: [], show: true, error, ...signIn() };
     }
   }
 
   // The gate: what a script asks for is looked up in the list you allowed,
   // here and now, never taken from what it says.
-  private async answer(p: ActivePluginUi, cwd: string, kind: 'run' | 'git', arg: string, o: { signal: AbortSignal; still: () => boolean; maxAge: number; used: (at: number) => void }): Promise<unknown> {
+  private async answer(p: ActivePluginUi, cwd: string, kind: EngineAsk, arg: string, o: { signal: AbortSignal; still: () => boolean; maxAge: number; used: (at: number) => void; wanted: Set<string> }): Promise<unknown> {
     const { signal } = o;
     if (!o.still()) throw new Error('it was turned off');
     if (kind === 'git') {
       if (!p.ui.git) throw new Error("reading git isn't in its reach");
       return gitAnswer(arg, { cwd, signal });
     }
+    if (kind === 'fetch') return siteAnswer(p.ui, arg, this.deps.signIns?.keys(p, o.wanted), signal, this.deps.send);
     const words = Object.hasOwn(p.ui.run, arg) ? p.ui.run[arg] : undefined;
     if (!words) throw new Error(`"${shownLine(arg, 40) ?? ''}" isn't a command in its reach`);
     const own = this.ownFile(p, words, cwd);

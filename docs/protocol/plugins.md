@@ -33,7 +33,9 @@ for clients. `ui` is a path inside the plugin folder:
     "run": { "overview": ["npx", "convex", "run", "--prod", "stats:overview"] },
     "git": true,
     "thread": ["title"],
-    "links": ["github.com"]
+    "links": ["github.com"],
+    "fetch": ["api.example.com"],
+    "signIn": { "tracker": { "title": "Tracker", "hosts": ["api.tracker.example"], "key": { "header": "Authorization", "prefix": "Bearer ", "getOneAt": "https://tracker.example/settings/keys" } } }
   },
   "contributions": [
     { "id": "site", "kind": "button", "title": "Website", "url": "https://example.com" },
@@ -66,7 +68,8 @@ for clients. `ui` is a path inside the plugin folder:
   off and `off` says why. `uses` lists ones it can. The features here:
   `button`, `button.prompt`, `button.url`, `button.run`, `button.read`, `panel.url`,
   `panel.read`, `panel.url.read`, `panel.url.port`, `panel.server`, `where.path`, `picture`, `badge`, `summary`, `show`, `sections`,
-  `afterTurn`, `threadSection`, `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
+  `afterTurn`, `threadSection`, `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`,
+  `reach.fetch`, `reach.signIn`. A contribution of a
   kind this Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
   the plugin adds, with the reason in `uiProblem`.
@@ -157,8 +160,9 @@ yours, not a thread's or a project's, and that's what sets it apart.
   `where.files`, `replaces` or `picture`, nor the title of one of Threadbear's own sections,
   whatever its case or width and whatever in it can't be seen. With no title it's called by its
   id, which can't be one of those either.
-- **What its script gets.** `run(name)` for those commands, and `features`. No `git()`, no
-  `thread` and no project, whatever the plugin's `reach` says for its panels: each ask is
+- **What its script gets.** `run(name)` for those commands, `fetch()` for the plugin's sites
+  ("Asking a site": they're in no project either), and `features`. No `git()`, no
+  `thread` and no project, whatever the plugin's `reach` says for its panels: each command is
   looked up in the section it came from. In one read each command runs once at most: asked for
   again, by that name or another, it's the same answer. Its script never shares a process with
   the plugin's panels, or another of its sections.
@@ -283,7 +287,7 @@ None of it but the tile is on the sheet you approve, which is Threadbear's own w
 ### A read
 
 ```js
-export async function read({ panel, thread, features, run, git }) {
+export async function read({ panel, thread, features, run, git, fetch }) {
   const trees = await git("worktrees");
   return { badge: 2, summary: ["2 dirty"], show: true, items: [{ title: "a", detail: "b", tone: "attention" }] };
 }
@@ -330,12 +334,100 @@ process, checks each call against what you allowed:
   `safe-git.ts`, so nothing the repo's own config names is run. A worktree counts
   only if it names the repo back. The repo is whichever one the project's folder is
   when it's asked.
+- `fetch(address, options)`: one of the sites in `reach`, asked by the runner ("Asking a site").
 - `thread`: only the fields in `reach.thread` (`title`, `projects`).
 - A row's `url` is dropped unless its host is in `reach.links` and it's https (or
   http to this computer, or to one listed whole, like `http://nas.example` or
   `http://nas.example:8080`), and its `path` unless it exists, links followed, inside
   the thread's folder or its repo's worktrees. A `path` that isn't whole is from the
   folder the plugin's commands run in (24 Dec 2026; before that it was dropped).
+
+### Asking a site
+
+`reach.fetch` is up to 20 hosts a script can ask for something (29 Dec 2026), each written out:
+no wildcards, ports or paths. The script has no network, so the runner asks:
+
+```js
+const res = await fetch("https://api.example.com/v1/items?limit=20", { headers: { accept: "application/json" } });
+if (res.ok) return { items: (await res.json()).map((x) => ({ title: x.name })) };
+```
+
+- **What it takes.** `method` (`GET`, `HEAD` or `POST`), `headers`, a text `body` of at most
+  256 KB on a POST, and `signIn`. Anything else is refused by name. No `Host`, `Cookie`,
+  `Origin`, `Referer`, `User-Agent` or other header that says who's asking or how the connection is made.
+- **What it gives.** `status`, `ok`, `url`, `headers.get(name)`, `text()` and `json()`. At most
+  1 MB, never a `Set-Cookie`, and nothing is kept between one ask and the next: no cookies, no cache.
+- **Only https, and only out there.** At its usual port, to an address that isn't on this
+  computer, your network or your tailnet: looked at as it connects, so a name can't pass
+  first and lead home after (`connector-engine/src/ssrf.ts`). A redirect is followed only to
+  another host in the list, five times at most.
+- Twenty seconds, and it counts as one of the read's 50 asks.
+- **What a yes to a host is.** That site hears from this computer, and can be sent whatever
+  else the script reads: a command's output, git, another site's answer. So it's said that way in the
+  list, and a new host is a new key.
+
+### Signing in
+
+`reach.signIn` is the accounts of yours a plugin can use, at most five, by a name its script
+says. **The script never has the key.** It asks with `fetch(url, { signIn: "tracker" })`, and the
+runner puts the key on, only for that sign-in's own `hosts` (one to five, which needn't be in `fetch` too).
+
+A key you paste, or a sign-in in your browser:
+
+```json
+"tracker": { "title": "Tracker", "hosts": ["api.tracker.example"],
+  "key": { "header": "Authorization", "prefix": "Bearer ", "getOneAt": "https://tracker.example/settings/keys" } },
+"films": { "title": "Films", "hosts": ["api.films.example"],
+  "oauth": { "authorize": "https://films.example/oauth/authorize", "token": "https://api.films.example/oauth/token",
+             "clientId": "6f1d…", "scopes": ["read"], "port": 21555 } }
+```
+
+- `key.header` is the header it goes in (`Authorization` unless said), after `prefix` (`Bearer `
+  unless said, or `""`). `getOneAt` is the page to make one on.
+- `oauth` is an authorization code with PKCE. It comes back to `http://127.0.0.1:<port>/callback`:
+  any free port, or `port` (1024 to 65535) for a service that has to be told the address first.
+  A `clientSecret` is for one that won't do without, and is as public as the rest of the plugin.
+  Refreshed by the runner when it's run out, one refresh at a time.
+- **Where it's kept.** `<home>/secrets/plugins/<plugin id>/<name>.json`, which only you can
+  read and which no thread below Full access can. Never in Convex, a log or a thread, and masked from
+  what's mirrored like the runner's other secrets. It's this computer's: another runner has its own.
+- **It's for exactly what you agreed to.** It's kept with the sign-in's key in `reach`, which
+  is made of its title, its hosts, its header and its addresses. A version that changes any of those waits
+  for your yes, and then has no key till you sign in again.
+- **It goes** when you sign out, or the plugin is removed or blocked. Turned off, it's kept and
+  not used. Signing out only forgets it here: the service still has it till you revoke it there.
+- An answer is cleared of the key before the script has it, however it's usually written, and a
+  redirect to a host that isn't the sign-in's goes without it. A site you gave a key to can
+  still do as it likes with it.
+- **A command has its own sign-in** (`gh`, `npx convex`), which a plugin never sees or needs to ask
+  for, and a web page panel keeps the page's own cookies, as a browser would.
+
+Until you've signed in, and once a site has answered 401, the ask fails with an error named
+`NotSignedIn`, and what's being read says so:
+
+```ts
+type PluginSignIn = {
+  plugin: string; name: string; title: string;
+  hosts: string[];              // where it's sent
+  how: 'key' | 'browser';
+  at?: string;                  // the page to make a key on, or the one to sign in on, whole
+  key: string;                  // its key in `reach`, sent back with plugins.signIn
+  state: 'out' | 'going' | 'in' | 'refused';   // refused: the site didn't take it, so sign in again
+  since?: number; problem?: string;            // problem: why the last try in the browser came to nothing
+};
+```
+
+A `PluginView` has `signIns: PluginSignIn[]` for the version that's running, and the answer of
+`panels.render` has the ones that read wanted and couldn't have (`signIn`), for a button above
+its rows. Both come from the runner, so a script can neither draw one nor hide it.
+
+- **`plugins.signIn`** `{ id, name, key, secret? }` -> `{ url? }`. With `secret`, one that's
+  pasted. Without, one in the browser: `url` is the page to open, which is only ever its `authorize`. Asked again
+  while one is going, it's the same page. It's over after ten minutes, and `plugins.updated` says how it went.
+- **`plugins.signOut`** `{ id, name }` -> `{}`. Ends one that's going too.
+
+Both are the user's own click, refused to threads at any access. `tb plugin preview` asks the
+sites for real, and takes a key from `THREADBEAR_SIGN_IN_<NAME>` (its name in capitals, `-` as `_`).
 
 ### Limited and Full access
 
@@ -350,7 +442,8 @@ identifies it. Kinds: `run` (each command, by its words), `serve` (each panel's 
 id, title and words), `turn` (each `afterTurn`, by its id,
 title, `edited`, `tell` and words, as the agent is told its title), `section` and `sectionRun` ("A
 section in the thread list"), `git`, `thread` (each
-field), `links` (each host), `page` (a web panel's page), and for a button, each with
+field), `links` (each host), `fetch` (each host), `signIn` (each, by its name, title, hosts, header or
+addresses, and scopes), `page` (a web panel's page), and for a button, each with
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
 command). A version whose
 every key is allowed goes in by itself once its folder has been still for two

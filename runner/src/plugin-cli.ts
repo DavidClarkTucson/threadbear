@@ -8,11 +8,12 @@ import path from 'node:path';
 import { repoTop } from './module-scan.ts';
 import { loadAgentPlugin, readPluginFile, PLUGIN_SCHEMA_V1, type LoadedPlugin } from './agent-plugins.ts';
 import { PluginEngine, PluginReadError } from './plugin-engine.ts';
+import { NotSignedIn, siteAnswer, type SiteKeys } from './plugin-fetch.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import { readAnswer } from './plugin-panels.ts';
 import { repoOfPlugin } from './plugin-projects.ts';
 import { emptyFolder, readSectionRows, sectionHost, type SectionRow } from './plugin-sections.ts';
-import { commandsOf, namesOwnFile, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE, waitsForStart, whereAdded } from './plugin-ui.ts';
+import { commandsOf, namesOwnFile, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE, waitsForStart, whereAdded, type PluginUi } from './plugin-ui.ts';
 import type { PanelItem } from './protocol.ts';
 
 type Flags = Record<string, unknown>;
@@ -253,6 +254,7 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
       script: script.bytes.toString('utf8'),
       ctx: { panel: panel.id, features: PLUGIN_FEATURES, thread: section ? {} : { ...(ui.thread.includes('title') ? { title: 'A thread' } : {}), ...(ui.thread.includes('projects') ? { projects: ['A project'] } : {}) } },
       host: async (kind, arg, signal) => {
+        if (kind === 'fetch') return siteAnswer(ui, arg, keyFromEnv(ui), signal);
         if (ofSection) return ofSection(kind, arg, signal);
         if (kind === 'git') {
           if (!ui.git) throw new Error('"git" isn\'t in its reach');
@@ -291,6 +293,18 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
     engine.stop();
     if (alone) fs.rmSync(alone, { recursive: true, force: true });
   }
+}
+
+// Nobody has signed in to anything for a plugin that isn't on, so whoever's
+// writing it gives the key: a command can have it from a file, and never say it.
+function keyFromEnv(ui: PluginUi): SiteKeys {
+  return async (name) => {
+    const from = `THREADBEAR_SIGN_IN_${name.toUpperCase().replaceAll('-', '_')}`;
+    const secret = process.env[from]?.trim();
+    if (!secret) throw new NotSignedIn(`not signed in to ${ui.signIns[name]!.title}: put a key in ${from} to try it with one`);
+    const { header = 'Authorization', prefix = 'Bearer ' } = ui.signIns[name]!.key ?? {};
+    return { header, value: `${prefix}${secret}`, secrets: [secret], said: (ok) => void (ok || console.error(`log: ${ui.signIns[name]!.title} didn't take the key in ${from}`)) };
+  };
 }
 
 type Previewed = { items: (PanelItem & { thread?: string })[]; badge?: number; summary?: string; show: boolean };

@@ -4,16 +4,19 @@
 // section can be seen.
 //
 // A section is nobody's project's, so its script gets none of what the
-// plugin's panels can reach: only the commands of the very section it's for,
-// each looked up here, in a folder with nothing in it.
+// plugin's panels can run: only the commands of the very section it's for,
+// each looked up here, in a folder with nothing in it. The plugin's sites are
+// in no project either, so those it can ask.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ActivePluginUi, AgentPluginsStore } from './agent-plugins.ts';
 import type { Logger } from './log.ts';
 import { realpath } from './module-scan.ts';
 import { PluginReadError, type EngineHost, type PluginEngine } from './plugin-engine.ts';
+import { siteAnswer } from './plugin-fetch.ts';
 import { runWords } from './plugin-host.ts';
 import { allowedLink, answerOf, rowOf } from './plugin-panels.ts';
+import type { PluginSignIns } from './plugin-sign-ins.ts';
 import { namesOwnFile, PLUGIN_FEATURES, shownLine, type PluginContribution } from './plugin-ui.ts';
 import { ErrorCode, RpcError, type PanelItem } from './protocol.ts';
 import { isThreadIdShape } from './thread-id.ts';
@@ -33,12 +36,13 @@ type SectionAnswer = { rows: SectionRow[]; ageMs?: number; error?: string; nextM
 export type ActiveSection = { plugin: ActivePluginUi; c: PluginContribution };
 
 // `digest`: the version it was read by. `triedAt`: when its commands last ran, whatever came of it.
-type Kept = { plugin: string; digest: string; rows: SectionRow[]; at?: number; error?: string; triedAt: number; fails: number };
+type Kept = { plugin: string; digest: string; rows: SectionRow[]; at?: number; error?: string; triedAt: number; fails: number; again?: true };
 type Going = { still: () => boolean; stop: AbortController; done: Promise<void> };
 
 type PluginSectionsDeps = {
   plugins: Pick<AgentPluginsStore, 'activeSection' | 'isAdded' | 'noteRead'>;
   engine: Pick<PluginEngine, 'read'>;
+  signIns?: Pick<PluginSignIns, 'keys'>;
   /** Threadbear's own folder, which the empty one is made in. */
   home: string;
   log: Logger;
@@ -98,6 +102,11 @@ export class PluginSections {
     for (const [key, k] of this.kept) if (!this.deps.plugins.isAdded(k.plugin)) this.kept.delete(key);
   }
 
+  /** You signed in to something of this plugin's: whoever asks next has it read again. */
+  signedIn(id: string): void {
+    for (const k of this.kept.values()) if (k.plugin === id) k.again = true;
+  }
+
   private mustBeOn(key: string, digest?: string): ActiveSection {
     const s = this.deps.plugins.activeSection(key);
     return s && (digest === undefined || s.plugin.digest === digest) ? s : notOn();
@@ -106,6 +115,7 @@ export class PluginSections {
   // How long until it may be read again.
   private wait({ plugin, c }: ActiveSection, had: Kept): number {
     const every = c.read!.cacheMs;
+    if (had.again) return 0;
     // A new version may be what puts it right, so it only waits its turn.
     const wait = had.fails && had.digest === plugin.digest ? Math.min(Math.max(every, FAILED_MAX_MS), every * 2 ** Math.min(had.fails - 1, 10)) : every;
     return wait - (this.now() - had.triedAt);
@@ -127,6 +137,8 @@ export class PluginSections {
       ran = true;
       return emptyFolder(this.deps.home);
     });
+    const wanted = new Set<string>();
+    const keys = this.deps.signIns?.keys(plugin, wanted);
     let got: Pick<Kept, 'rows' | 'at' | 'error' | 'fails'>;
     try {
       const script = plugin.scripts.get(c.read!.script);
@@ -142,14 +154,14 @@ export class PluginSections {
         idleMs: IDLE_MS,
         host: async (kind, arg, signal) => {
           if (!still()) throw new Error('it was turned off');
-          const out = await run(kind, arg, signal);
+          const out = kind === 'fetch' ? await siteAnswer(plugin.ui, arg, keys, signal) : await run(kind, arg, signal);
           if (!still()) throw new Error('it was turned off');
           return out;
         },
       });
       got = { rows: readSectionRows(value, plugin.ui.links), at: this.now(), fails: 0 };
     } catch (e) {
-      const error = shownLine((e as Error)?.message, 300) ?? 'it failed';
+      const error = wanted.size ? `Sign in to ${[...wanted].map((w) => plugin.ui.signIns[w]!.title).join(' and ')} on its page in Plugins.` : (shownLine((e as Error)?.message, 300) ?? 'it failed');
       got = { ...last, error, fails: (had?.digest === plugin.digest ? had.fails : 0) + 1 };
       if (still()) this.deps.log.info('a plugin section could not be read', { plugin: plugin.id, section: c.id, error });
     }
@@ -178,7 +190,7 @@ function notOn(): never {
 export function sectionHost(c: PluginContribution, own: string[], folder: () => string): (...ask: Parameters<EngineHost>) => Promise<string> {
   const ran = new Map<string, Promise<string>>();
   return async (kind, arg, signal) => {
-    if (kind === 'git') throw new Error("a section is in no project, so there's no git to ask");
+    if (kind !== 'run') throw new Error("a section is in no project, so there's no git to ask");
     const words = c.commands && Object.hasOwn(c.commands, arg) ? c.commands[arg] : undefined;
     if (!words) throw new Error(`"${shownLine(arg, 40) ?? ''}" isn't one of this section's commands`);
     const which = JSON.stringify(words);

@@ -116,7 +116,7 @@ test("a file it can't use, or doesn't know, turns off all of it or just that par
   const ok = { contributions: [{ id: 'a', kind: 'button', title: 'A', prompt: 'x' }] };
   assert.equal(read(ok).problem, undefined);
   assert.match(read(ok, { api: 2, ui: 'ui.json' }).problem!, /newer Threadbear/);
-  assert.match(read({ ...ok, reach: { fetch: ['x.com'] } }).problem!, /newer Threadbear, one with fetch/);
+  assert.match(read({ ...ok, reach: { files: ['x.txt'] } }).problem!, /newer Threadbear, one with files/);
   assert.match(read({ ...ok, reach: { thread: ['transcript'] } }).problem!, /newer Threadbear/);
   assert.match(read('{').problem!, /valid JSON/);
   assert.match(read({ contributions: [] }).problem!, /no contributions/);
@@ -558,7 +558,7 @@ test("a newer version that can't be used says why, asks nothing, and leaves the 
   plugin(t.dir, { contributions: [panel()] });
   t.s.add(t.dir);
   t.s.trust('stats', true, t.digest());
-  plugin(t.dir, { reach: { fetch: ['a.com'] }, contributions: [panel()] }, { version: '2.0.0' });
+  plugin(t.dir, { reach: { files: ['a.txt'] }, contributions: [panel()] }, { version: '2.0.0' });
   t.settle();
   assert.match(t.view().uiProblem!, /newer Threadbear/);
   assert.equal(t.view().waiting, undefined);

@@ -111,6 +111,47 @@ export async function read({ run }) {
 - A read gets 25 seconds in all, and each command 20.
 - Scripts run only where the runner is on Node 25 or newer. Elsewhere the panel says so.
 
+## Asking a site, and signing in to it
+
+A script can ask a site for something with `fetch`, once its host is in `reach.fetch`. If the
+site needs to know who's asking, name the account in `reach.signIn` and Threadbear does the rest:
+it shows the user a **Sign in** button, keeps the key, and puts it on your requests. Your script
+never sees it.
+
+```json
+"reach": {
+  "links": ["tracker.example"],
+  "signIn": { "tracker": { "title": "Tracker", "hosts": ["api.tracker.example"],
+    "key": { "getOneAt": "https://tracker.example/settings/keys" } } }
+}
+```
+
+```js
+export async function read({ fetch }) {
+  const res = await fetch("https://api.tracker.example/v1/issues?mine=1", { signIn: "tracker" });
+  if (!res.ok) throw new Error(`Tracker said ${res.status}`);
+  const issues = await res.json();
+  return { badge: issues.length, items: issues.map((x) => ({ title: x.title, url: x.url })) };
+}
+```
+
+- `key` is for a service that gives people a key to paste. It's sent as `Authorization: Bearer
+  <key>` unless you say another `header` or `prefix`.
+- `oauth` is for one people sign in to in their browser: its `authorize` and `token` addresses,
+  the `clientId` you registered, and `scopes`. The address it comes back to is
+  `http://127.0.0.1:<port>/callback`. Ask for the fewest scopes that will do: they're on the list
+  the user says yes to, and one more later asks again.
+- Don't catch `NotSignedIn` unless your panel has something to show without it. Threadbear puts
+  the button there either way.
+- A command that has its own sign-in (`gh`, `npx convex`) needs none of this: use `reach.run`. A
+  web page panel has its own cookies, so people sign in on the page.
+- List `reach.fetch` or `reach.signIn` in `needs`. A Threadbear from before 29 Dec 2026 turns the whole
+  plugin off, and says it needs a newer one.
+- To try one, `THREADBEAR_SIGN_IN_TRACKER="$(cat key-file)" tb plugin preview <folder>`. It asks the site for real.
+
+A script can read a site and act on it too (a `POST`), and it runs by itself. Read with it. Leave
+anything that changes something to a button, where the user has pressed something.
+
 ## A panel for a dev server
 
 For Storybook, a docs site or the app itself, say how it's started and leave the rest to
