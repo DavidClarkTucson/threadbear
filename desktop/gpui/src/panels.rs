@@ -50,6 +50,9 @@ pub(crate) struct PanelsState {
     /// Panels being fetched, so one fetch each: a slow runner's answers
     /// don't pile up behind the poll.
     fetching: HashSet<String>,
+    /// Ones whose answer on its way is out of date already: asked for again
+    /// as it lands.
+    again: HashSet<String>,
     /// Actions running now, by "<thread>/<action>" (`runningActions`).
     pub running: HashSet<String>,
     /// Each list panel's scroll by panel id, for its scroll bar: two panels
@@ -151,6 +154,31 @@ impl SidePane {
             .contains(&panel_key(thread_id, panel_id))
         {
             self.refresh_panel(thread_id, panel_id, cx);
+        }
+    }
+
+    /// The panels being asked for now and then whose id starts with `start`,
+    /// each as its thread and its id.
+    pub(crate) fn panels_on_show(&self, start: &str) -> Vec<(String, String)> {
+        (self.panels.polling.iter())
+            .filter_map(|key| key.split_once('/'))
+            .filter(|(_, panel)| panel.starts_with(start))
+            .map(|(thread, panel)| (thread.to_owned(), panel.to_owned()))
+            .collect()
+    }
+
+    /// Asks for one's rows now, whatever's on its way.
+    pub(crate) fn read_panel_again(
+        &mut self,
+        thread_id: &str,
+        panel_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = panel_key(thread_id, panel_id);
+        if self.panels.fetching.contains(&key) {
+            self.panels.again.insert(key);
+        } else {
+            self.fetch_panel(key, thread_id.to_owned(), panel_id.to_owned(), cx);
         }
     }
 
@@ -274,7 +302,10 @@ impl SidePane {
                     }
                     None => {}
                 }
-                t.panels.renders.insert(key, render);
+                t.panels.renders.insert(key.clone(), render);
+                if t.panels.again.remove(&key) {
+                    t.fetch_panel(key, thread_id, panel_id, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -303,16 +334,16 @@ impl SidePane {
                     self.refresh_panel(&thread.id, id, cx);
                     crate::files::pane_note("Loading…", p).into_any_element()
                 }
-                Some(render) => match render.items.clone().filter(|i| !i.is_empty()) {
-                    Some(items) => self.render_list_panel(thread, id, items, p, cx),
-                    None => {
-                        let note = render
-                            .note
-                            .clone()
-                            .unwrap_or_else(|| "Nothing in this list.".to_owned());
-                        crate::files::pane_note(&note, p).into_any_element()
+                Some(render) => {
+                    let items = render.items.clone().unwrap_or_default();
+                    let wants = self.panel_wants(render, cx);
+                    if items.is_empty() && wants.of.is_empty() {
+                        crate::files::pane_note(&wants.note, p).into_any_element()
+                    } else {
+                        let cards = self.panel_sign_in_cards(&wants.of, &panel.title, cx);
+                        self.render_list_panel(thread, id, items, cards, p, cx)
                     }
-                },
+                }
             },
             "image" => {
                 let picture = self.panels.pictures.get(&key).map(|(i, _)| i.clone());
@@ -440,12 +471,13 @@ impl SidePane {
         thread: &ThreadSummary,
         id: &str,
         items: Vec<PanelItem>,
+        above: Vec<AnyElement>,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let reserves = items.iter().any(|i| i.symbol().is_some());
         let headings = PanelItem::headings(&items);
-        let mut list = v_flex().py(px(8.));
+        let mut list = v_flex().py(px(8.)).children(above);
         for (index, item) in items.iter().enumerate() {
             if let Some(heading) = headings[index].clone() {
                 list = list.child(self.heading(
@@ -937,6 +969,7 @@ impl SidePane {
         pane: &mut serde_json::Map<String, Value>,
         thread: &ThreadSummary,
         id: &str,
+        cx: &App,
     ) {
         let Some(panel) = thread.panels().into_iter().find(|p| p.id == id) else {
             return;
@@ -949,15 +982,10 @@ impl SidePane {
                 }
                 Some(render) => match render.items.as_ref().filter(|i| !i.is_empty()) {
                     None => {
-                        pane.insert(
-                            "empty".into(),
-                            json!(render
-                                .note
-                                .clone()
-                                .unwrap_or_else(|| "Nothing in this list.".to_owned())),
-                        );
+                        self.fill_sign_ins_dump(pane, render, &panel.title, cx);
                     }
                     Some(items) => {
+                        self.fill_sign_ins_dump(pane, render, &panel.title, cx);
                         let headings = PanelItem::headings(items);
                         let mut sections: Vec<Value> = vec![];
                         for (index, item) in items.iter().enumerate() {

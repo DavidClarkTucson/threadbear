@@ -2,9 +2,10 @@
 // the runner's side: docs/protocol/plugins.md). One of the activity bar's
 // views: the plugins you've added and the ones your repos suggest where the
 // threads' list is, and the one picked in the main panel. How a plugin looks
-// is look.rs, the sheet that asks what it may do is sheet.rs, and other
-// people's are listed.rs. The patches still in your folders from before
-// plugins are old_patches.rs, at the end of the list.
+// is look.rs, the sheet that asks what it may do is sheet.rs, the accounts of
+// yours it uses are sign_in.rs, and other people's are listed.rs. The patches
+// still in your folders from before plugins are old_patches.rs, at the end of
+// the list.
 //
 // All of it is there only while the runner says `ui`, which one from before
 // the page doesn't. Settings > Plugins stays as it was, on its own copy of the
@@ -21,6 +22,7 @@ mod look;
 mod old_patches;
 mod pictures;
 mod sheet;
+mod sign_in;
 
 use crate::app::Threadbear;
 use crate::mac_switch::MacSwitch;
@@ -123,6 +125,8 @@ pub(crate) struct PluginsState {
     refusal: Option<Refusal>,
     /// The sheet that's asking, while it's up (sheet.rs).
     sheet: Option<sheet::Up>,
+    /// The accounts of yours they use (sign_in.rs).
+    sign_ins: sign_in::SignIns,
     /// Counts `plugins.list` asks, so an older answer never replaces a newer
     /// one.
     asked: u64,
@@ -255,6 +259,11 @@ impl Threadbear {
     /// After hello, on opening the page and on `plugins.updated`: the list,
     /// and whether the runner has the page.
     pub(crate) fn load_plugins_page(&mut self, cx: &mut Context<Self>) {
+        self.read_plugins(cx).detach();
+    }
+
+    /// The same, for one that waits till it's on the page.
+    fn read_plugins(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let client = self.client.clone();
         self.plugins_page.asked += 1;
         let asked = self.plugins_page.asked;
@@ -274,7 +283,6 @@ impl Threadbear {
             })
             .ok();
         })
-        .detach();
     }
 
     /// The runner's list, from `plugins.list` or an answer that has it: what's
@@ -284,6 +292,7 @@ impl Threadbear {
         self.set_app_panels(AppPanel::decode(list), cx);
         let list = Snapshot::decode(list);
         let state = &mut self.plugins_page;
+        let signed_in = state.list.sign_ins();
         state.on = list.ui;
         state.loaded = true;
         #[cfg(feature = "automation")]
@@ -307,6 +316,7 @@ impl Threadbear {
         if !state.on && self.mode == SidebarMode::Plugins {
             self.set_mode(SidebarMode::Inbox, cx);
         }
+        self.sign_ins_listed(&signed_in, cx);
         cx.notify();
     }
 
@@ -1043,6 +1053,7 @@ impl Threadbear {
                 (d.notes.iter()).map(|s| centred(look::quiet(cx).text_center().child(s.clone()))),
             )
             .children((d.waits.as_ref()).map(|w| self.render_plugin_waits(pick, d, w, cx)))
+            .children(self.sign_in_cards(&d.sign_ins, &d.title, cx))
             .children(picture)
             .children((d.about.as_ref()).map(|about| look::paragraphs(ABOUT, [about], cx)))
             .when(!d.uses.is_empty(), |s| {
@@ -1321,6 +1332,7 @@ impl Threadbear {
             .text_size(px(style::size::DETAIL))
             .line_height(px(17.))
             .text_color(style::secondary_text(cx))
+            .children(self.signed_in_lines(&d.sign_ins, cx))
             // It takes the room the links leave, or a line of its own.
             .child(div().flex_1().min_w(px(180.)).child(from))
             .child(links)
@@ -1402,6 +1414,7 @@ impl Threadbear {
         // `current`: still what the page would ask.
         let sheet = (state.sheet.as_ref()).map(|up| sheet_dump(&up.sheet, state.still_asks(up)));
         let thread = (detail.as_ref()).and_then(|(pick, d)| self.plugin_thread(pick, d));
+        let sign_ins = (detail.as_ref()).map(|(_, d)| self.sign_ins_dump(&d.sign_ins, &d.title));
         json!({
             "on": state.on,
             "loaded": state.loaded,
@@ -1412,6 +1425,8 @@ impl Threadbear {
             "detail": detail.map(|(_, d)| detail_dump(&d)),
             "thread": thread,
             "sheet": sheet,
+            "signIns": sign_ins,
+            "signInSheet": self.sign_in_sheet_dump(),
             "refusal": state.refusal.as_ref().map(|r| r.message.clone()).or_else(|| state.list_problem()),
             "busy": state.pending.values().map(|p| p.what.as_str()).collect::<Vec<_>>(),
             "adding": state.adding,
@@ -1609,7 +1624,7 @@ fn row(cx: &App) -> Div {
 /// The accent's button. `can` is whether it takes a click, which the caller
 /// gives it.
 fn blue_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     tip: String,
     can: bool,
     spinning: bool,
@@ -1642,7 +1657,7 @@ fn blue_button(
 
 /// Underlined words at the foot, in the colour of what's round them.
 fn quiet_link(
-    id: &'static str,
+    id: impl Into<ElementId>,
     tip: impl Into<SharedString>,
     spinning: bool,
     cx: &App,

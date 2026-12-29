@@ -3699,7 +3699,7 @@ impl SidePane {
             FILES => {}
             BROWSER => self.fill_browser_dump(&mut pane, thread, cx),
             id => {
-                self.fill_panel_dump(&mut pane, thread, id);
+                self.fill_panel_dump(&mut pane, thread, id, cx);
                 // A page panel's page, drawn by web_panels.rs.
                 crate::web_panels::fill_pane_dump(&mut pane, thread, id, cx);
             }
