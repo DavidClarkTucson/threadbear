@@ -41,7 +41,7 @@ export const GUESTS = {
 export type HostSize = keyof typeof GUESTS;
 // No size: one asked for before there was a choice, which was small.
 export type HostSpec = { app: string; region: string; runnerId: string; url: string; commit: string; disk: string; size?: HostSize };
-type Volume = { id: string; name: string; state: string; region?: string; encrypted: boolean };
+type Volume = { id: string; name: string; state: string; region?: string; encrypted: boolean; created_at?: string };
 type Machine = { id: string; state: string; instance_id?: string; config?: { metadata?: Record<string, string>; env?: Record<string, string>; mounts?: { volume: string; path?: string }[]; guest?: object }; events?: { status?: string; timestamp?: number }[] };
 
 /** Fly said no, by its status alone: its own words can quote what it was sent. */
@@ -312,6 +312,10 @@ const OURS = /^tb_[0-9a-f]{20}$/;
 // Two hourly looks, give or take when each starts.
 const SPARE_MS = 55 * 60_000;
 export type Spare = { id: string; at: number };
+/** A disk a move left. `used`: Cloud ran on it, so it may have been copied by hand; `volume` is then Fly's id for it, when that's known. */
+export type Left = { disk: string; until: number; used?: boolean; volume?: string };
+/** When a move could be making disks. */
+export type Moving = { from: number; to?: number };
 
 /**
  * Deletes what moves left behind: every machine on those disks, and each disk
@@ -319,15 +323,22 @@ export type Spare = { id: string; at: number };
  * its disk are never touched. And any other disk of ours, by Fly's id: one
  * asked for twice, whose first answer was lost, can have any of its names and be
  * listed any time later, and it's billed. `spare`: those the looks before saw.
+ *
+ * A copy the owner makes by hand gets the same name from Fly, so a name is
+ * never enough: only a disk made while a move was going (`moves`) is a move's.
  */
-export async function tidyOnFly(g: CloudTarget, token: string, left: { disk: string; until: number }[], spare: Spare[], now: number, request: typeof fetch = fetch): Promise<{ gone: string[]; spare: Spare[] }> {
+export async function tidyOnFly(g: CloudTarget, token: string, { left, spare, moves }: { left: Left[]; spare: Spare[]; moves: Moving[] }, now: number, request: typeof fetch = fetch): Promise<{ gone: string[]; spare: Spare[] }> {
   const gone: string[] = [];
-  for (const { disk, until } of left) {
+  const byMove = (v: Volume) => {
+    const at = Date.parse(v.created_at ?? '');
+    return moves.some((m) => m.to !== undefined && at >= m.from && at <= m.to);
+  };
+  for (const { disk, until, used, volume } of left) {
     if (disk === g.disk) continue;
     if (await dropMachines(g, token, disk, g.machineId, request) || until > now) continue;
     const volumes = await ask<Volume[]>(g, token, 'GET', '/volumes', request);
     if (!volumes) throw refusal(404);
-    const there = volumes.filter((v) => KEPT(v) && v.name === disk);
+    const there = volumes.filter((v) => KEPT(v) && v.name === disk && (!used || v.id === volume || byMove(v)));
     for (const v of there) await ask(g, token, 'DELETE', `/volumes/${encodeURIComponent(v.id)}`, request);
     // One whose making got lost may not be listed for a while.
     if (!there.length && until + 10 * 60_000 < now) gone.push(disk);
@@ -337,24 +348,24 @@ export async function tidyOnFly(g: CloudTarget, token: string, left: { disk: str
   const mounted = (machines ?? []).filter((m) => m.state !== 'destroyed').flatMap((m) => (m.config?.mounts ?? []).map((x) => ({ machine: m.id, volume: x.volume })));
   // Which one is in use is the machine's to say.
   if (!volumes || !mounted.some((x) => x.machine === g.machineId)) return { gone, spare };
-  const unused = volumes.filter((v) => KEPT(v) && OURS.test(v.name) && !mounted.some((x) => x.volume === v.id) && !left.some((l) => l.disk === v.name && l.disk !== g.disk));
+  const unused = volumes.filter((v) => KEPT(v) && OURS.test(v.name) && byMove(v) && !mounted.some((x) => x.volume === v.id) && !left.some((l) => l.disk === v.name && l.disk !== g.disk));
   const seen = unused.map(({ id }) => spare.find((s) => s.id === id) ?? { id, at: now });
   for (const { id, at } of seen) if (now - at >= SPARE_MS) await ask(g, token, 'DELETE', `/volumes/${encodeURIComponent(id)}`, request);
   return { gone, spare: seen };
 }
 
 /**
- * Deletes its machine and disk, then the app. True once the app itself has
- * gone, as a disk Fly was still making when it was last listed goes with
- * it. An app with something else in it is left: then it's true once neither
- * is listed. `left`: other disks of its own, from a move.
+ * Deletes its machine and disk, then the app: 'gone' once Fly says the app
+ * is, as a disk Fly was still making when it was last listed goes with it. An
+ * app with something else in it is left: 'clear' once neither is listed.
+ * `left`: other disks of its own, from a move.
  */
-export async function destroy(s: { app: string; disk: string; left?: string[] }, token: string, request: typeof fetch = fetch): Promise<boolean> {
+export async function destroy(s: { app: string; disk: string; left?: string[] }, token: string, request: typeof fetch = fetch): Promise<'gone' | 'clear' | undefined> {
   const gone = async () => (await ask(s, token, 'GET', '', request)) === null;
-  if (await gone()) return true;
+  if (await gone()) return 'gone';
   const machines = await ask<Machine[]>(s, token, 'GET', '/machines', request);
   const volumes = await ask<Volume[]>(s, token, 'GET', '/volumes', request);
-  if (!machines || !volumes) return false;
+  if (!machines || !volumes) return undefined;
   const live = machines.filter(LIVE);
   const kept = volumes.filter(KEPT);
   const names = [s.disk, ...(s.left ?? [])];
@@ -362,15 +373,15 @@ export async function destroy(s: { app: string; disk: string; left?: string[] },
   const disks = kept.filter((v) => names.includes(v.name));
   for (const m of ours) await ask(s, token, 'DELETE', `/machines/${encodeURIComponent(m.id)}?force=true`, request);
   for (const v of disks) await ask(s, token, 'DELETE', `/volumes/${encodeURIComponent(v.id)}`, request);
-  if (ours.length || disks.length) return false;
-  if (live.length || kept.length) return true;
+  if (ours.length || disks.length) return undefined;
+  if (live.length || kept.length) return 'clear';
   // Fly only says it will: it's gone when it says there's no such app.
   await ask(s, token, 'DELETE', '', request);
   try {
-    return await gone();
+    return (await gone()) ? 'gone' : undefined;
   } catch (e) {
     // For a few seconds after, Fly turns the app's own key away instead. That isn't a dead key.
-    if (e instanceof FlyRefusal && e.key) return false;
+    if (e instanceof FlyRefusal && e.key) return undefined;
     throw e;
   }
 }

@@ -14,7 +14,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from './_generated/server';
 import { cloudPlace, isChanging, movable, requestsCompute, type CloudGrant, type CloudTarget } from './cloudControl';
 import { hostSizeV, UPDATE_EVERY_MS } from './cloudHostStates';
-import { backOnFly, destroy as destroyOnFly, DiskGone, diskOf, FlyRefusal, moveOnFly, provision as provisionOnFly, putOnRelease, tidyOnFly, type HostSpec, type Move, type Moved, type Spare } from './cloudFly';
+import { backOnFly, destroy as destroyOnFly, DiskGone, diskOf, FlyRefusal, moveOnFly, provision as provisionOnFly, putOnRelease, tidyOnFly, type HostSpec, type Left, type Move, type Moved, type Moving, type Spare } from './cloudFly';
 import { checkSpritesKey, dropSprites, spriteNames } from './cloudSprites';
 import { actionAuth, checkRunnerId, runnerAuth, sha256 } from './lib';
 import { cloudHost as host, machines } from './machines';
@@ -260,10 +260,10 @@ export const destroy = internalAction({
     let event: { type: 'GONE' } | { type: 'REFUSED' } | { type: 'SPRITES_REFUSED' } | undefined;
     // A seal key that was changed leaves the app's key as lost as one Fly turns down.
     const secrets = await open(s.sealed, s.spec.runnerId).catch(() => undefined);
-    let app: 'gone' | 'refused' | undefined = s.appGone ? 'gone' : secrets ? undefined : 'refused';
+    let app: 'gone' | 'clear' | 'refused' | undefined = s.appGone ? 'gone' : secrets ? undefined : 'refused';
     if (!app && secrets) {
       try {
-        if (await destroyOnFly(s.spec, secrets.fly)) app = 'gone';
+        app = await destroyOnFly(s.spec, secrets.fly);
       } catch (e) {
         // Anything else is asked again by the machine's timer: only Fly's own list says it's gone.
         if (e instanceof FlyRefusal && e.key) app = 'refused';
@@ -281,7 +281,7 @@ export const destroy = internalAction({
     }
     if (app === 'refused') event = { type: 'REFUSED' };
     else if (app && sprites) event = { type: sprites === 'gone' ? 'GONE' : 'SPRITES_REFUSED' };
-    await ctx.runMutation(internal.cloudHost.report, { hostId, lease: s.lease, ...(event ? { event } : {}) });
+    await ctx.runMutation(internal.cloudHost.report, { hostId, lease: s.lease, ...(app === 'gone' ? { appGone: true } : {}), ...(event ? { event } : {}) });
     return null;
   },
 });
@@ -294,14 +294,15 @@ async function allSpritesGone(sprites: { token: string; prefix: string }): Promi
 
 // A step is over, with what came of it if that changes anything.
 export const report = machines.internalMutation({
-  args: { hostId: v.id('cloudHosts'), lease: v.number(), event: v.optional(v.union(v.object({ type: v.literal('CREATED'), machineId: v.string() }), v.object({ type: v.literal('FAILED'), error: v.string() }), v.object({ type: v.literal('GONE') }), v.object({ type: v.literal('REFUSED') }), v.object({ type: v.literal('AWAKE') }), v.object({ type: v.literal('STARTED') }), v.object({ type: v.literal('REVERTED') }), v.object({ type: v.literal('STUCK'), error: v.string() }), v.object({ type: v.literal('ASLEEP'), volume: v.string() }), v.object({ type: v.literal('CLEARED') }), v.object({ type: v.literal('MADE'), machineId: v.string() }), v.object({ type: v.literal('RETURNED'), machineId: v.string() }), v.object({ type: v.literal('SPRITES_REFUSED') }))) },
+  args: { hostId: v.id('cloudHosts'), lease: v.number(), appGone: v.optional(v.boolean()), event: v.optional(v.union(v.object({ type: v.literal('CREATED'), machineId: v.string() }), v.object({ type: v.literal('FAILED'), error: v.string() }), v.object({ type: v.literal('GONE') }), v.object({ type: v.literal('REFUSED') }), v.object({ type: v.literal('AWAKE') }), v.object({ type: v.literal('STARTED') }), v.object({ type: v.literal('REVERTED') }), v.object({ type: v.literal('STUCK'), error: v.string() }), v.object({ type: v.literal('ASLEEP'), volume: v.string() }), v.object({ type: v.literal('CLEARED') }), v.object({ type: v.literal('MADE'), machineId: v.string() }), v.object({ type: v.literal('RETURNED'), machineId: v.string() }), v.object({ type: v.literal('SPRITES_REFUSED') }))) },
   returns: v.null(),
-  handler: async (ctx, { hostId, lease, event }) => {
+  handler: async (ctx, { hostId, lease, appGone, event }) => {
     const row = await ctx.db.get('cloudHosts', hostId);
     if (!row) return null;
     // One that overran has no say any more: the next has looked at Fly since.
     if (row.busyUntil !== lease) return null;
     await ctx.db.patch('cloudHosts', hostId, { busyUntil: 0 });
+    if (appGone) await host.send(ctx, hostId, { type: 'APP_GONE' });
     if (!event) return null;
     const r = await host.send(ctx, hostId, event);
     if (r.status === 'done' && r.to === 'removed') await host.purge(ctx, hostId);
@@ -541,19 +542,19 @@ export const beginTidy = internalMutation({
     if (row?.hostState.kind !== 'ready' || row.busyUntil > Date.now() || row.url !== process.env.CONVEX_CLOUD_URL) return null;
     const lease = Date.now() + STEP_MS;
     await ctx.db.patch('cloudHosts', row._id, { busyUntil: lease });
-    return { hostId: row._id, lease, sealed: row.sealed, target: targetOf(row, row.hostState.machineId), left: row.left ?? [], spare: row.spare ?? [] };
+    return { hostId: row._id, lease, sealed: row.sealed, target: targetOf(row, row.hostState.machineId), left: row.left ?? [], spare: row.spare ?? [], moves: row.moves ?? [] };
   },
 });
 
-/** Deletes what's left on Fly: a machine a move no longer uses at once, its disk when it's due, and any other disk of ours nothing uses. Asked as a move ends, and hourly. */
+/** Deletes what's left on Fly: a machine a move no longer uses at once, its disk when it's due, and any other disk a move made that nothing uses. Asked as a move ends, and hourly. */
 export const tidy = internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    const s = (await ctx.runMutation(internal.cloudHost.beginTidy, {})) as { hostId: Id<'cloudHosts'>; lease: number; sealed: string; target: CloudTarget; left: { disk: string; until: number }[]; spare: Spare[] } | null;
+    const s = (await ctx.runMutation(internal.cloudHost.beginTidy, {})) as { hostId: Id<'cloudHosts'>; lease: number; sealed: string; target: CloudTarget; left: Left[]; spare: Spare[]; moves: Moving[] } | null;
     if (!s) return null;
     // Whatever goes wrong, it's looked at again within the hour.
-    const { gone, spare } = await open(s.sealed, s.target.runnerId).then(({ fly }) => tidyOnFly(s.target, fly, s.left, s.spare, Date.now())).catch(() => ({ gone: [], spare: s.spare }));
+    const { gone, spare } = await open(s.sealed, s.target.runnerId).then(({ fly }) => tidyOnFly(s.target, fly, s, Date.now())).catch(() => ({ gone: [], spare: s.spare }));
     await ctx.runMutation(internal.cloudHost.tidied, { hostId: s.hostId, lease: s.lease, gone, spare });
     return null;
   },

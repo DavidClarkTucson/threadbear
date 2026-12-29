@@ -599,12 +599,15 @@ export const appSchema = defineSchema({
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- asked for in one state and acted on in another
     move: v.optional(v.object({ to: v.string(), error: v.optional(v.string()) })),
     // Disks a move left in its app, by name: deleted from `until`, their
-    // machines at once (cloudHost.ts tidy).
+    // machines at once (cloudHost.ts tidy). `used`: Cloud ran on it; `volume`: Fly's id for it then, if known.
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- kept across states, and rows from before API 200 have none
-    left: v.optional(v.array(v.object({ disk: v.string(), region: v.string(), until: v.number() }))),
+    left: v.optional(v.array(v.object({ disk: v.string(), region: v.string(), until: v.number(), used: v.optional(v.boolean()), volume: v.optional(v.string()) }))),
     // Disks of ours in its app that nothing uses, by Fly's id, and when each was first seen (cloudFly.ts tidyOnFly).
     // eslint-disable-next-line machines/no-optional-on-machine-tables -- as above, and none when there are none
     spare: v.optional(v.array(v.object({ id: v.string(), at: v.number() }))),
+    // When each of its last moves could be making disks, `to` once that's over: only those are a move's to delete (cloudFly.ts tidyOnFly).
+    // eslint-disable-next-line machines/no-optional-on-machine-tables -- as above, and none for one that never moved
+    moves: v.optional(v.array(v.object({ from: v.number(), to: v.optional(v.number()) }))),
     // The app's Fly key, the Sprites key and the machine's boot token, under BOX_SEAL_KEY
     // (cloudHost.ts). Empty once there's nothing on Fly to reach.
     sealed: v.string(),

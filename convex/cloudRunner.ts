@@ -7,7 +7,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
 import { type CloudPlace, cloudPlace, cloudUp, readIntervals, requestsCompute, startIfNeeded } from './cloudControl';
 import { openGrant } from './cloudHost';
-import { dueOf, lookAgain, nextTry, tidyingFirst } from './cloudTidy';
+import { dueOf, lastTry, lookAgain, nextTry, tidyingFirst } from './cloudTidy';
 import { senderGone } from './commandSender';
 import { command, machines } from './machines';
 import { canWake, cleanUntaken, failUntaken } from './sync';
@@ -109,7 +109,9 @@ export const wake = internalAction({
 // A hibernation until a set time has run out (cloudTidy.ts noteSleep), or the limit a
 // thread waits for has reset: with Cloud asleep it's started, and does the rest itself.
 // So too each time a thread waiting for a connection (`since`) is to try again, which
-// books the next, but for one try at new keys (`once`). Each thread's time has its own
+// books the next, but for one try at new keys (`once`). Cloud tries for them all
+// whenever it starts, so any start in the hour before is this one's try, and the
+// next comes an hour after that: threads that began apart soon share one. Each thread's time has its own
 // look, which is nothing once the row says otherwise or Cloud has started since. However
 // many are due, they share a start and what's left of them: each counts for everything
 // that was due by then, whether Cloud was heard from after it or not.
@@ -130,8 +132,20 @@ async function stillWaits(ctx: QueryCtx, { threadId, until, since }: Due): Promi
 
 async function overdue(ctx: QueryCtx, of: Due): Promise<CloudPlace | null> {
   const g = await stillWaits(ctx, of);
-  const runner = g && await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', g.runnerId)).unique();
-  return runner && Date.parse(runner.startedAt) >= Date.parse(of.until) ? null : g;
+  return g && await startedAt(ctx, g) >= startsFrom(of) ? null : g;
+}
+
+async function startedAt(ctx: QueryCtx, g: CloudPlace): Promise<number> {
+  const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', g.runnerId)).unique();
+  return runner ? Date.parse(runner.startedAt) : -Infinity;
+}
+
+// Cloud having started since then is as good as starting it now. The last try is
+// for the thread to say its day is over, so it has to be.
+function startsFrom({ until, since, once }: Due): number {
+  const at = Date.parse(until);
+  if (!since || once) return at;
+  return at < lastTry(since) ? at - HOUR + 1 : lastTry(since) - HOUR / 2 + 1;
 }
 
 export const due = internalMutation({
@@ -145,8 +159,11 @@ export const due = internalMutation({
       return null;
     }
     // Whatever comes of this try.
-    const next = of.since && !of.once && attempt === 0 && await stillWaits(ctx, of) ? nextTry(of.since) : undefined;
-    if (next) await lookAgain(ctx, { ...of, until: next, attempt }, Date.parse(next) - now);
+    const place = of.since && !of.once && attempt === 0 ? await stillWaits(ctx, of) : null;
+    if (place && at < lastTry(of.since!)) {
+      const next = g ? Date.parse(nextTry(of.since!) ?? '') || lastTry(of.since!) : Math.min(await startedAt(ctx, place) + HOUR, lastTry(of.since!));
+      await lookAgain(ctx, { ...of, until: new Date(next).toISOString(), attempt }, next - now);
+    }
     const host = g && await ctx.db.query('cloudHosts').first();
     if (!host) return null;
     const starts = host.dueStarts ?? [];

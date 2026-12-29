@@ -28,13 +28,18 @@ async function remove(ctx: MutationCtx, row: { _id: Id<'cloudHosts'>; runnerId: 
 }
 
 // Where a move leaves a disk it isn't using: `until` it's deleted (cloudHost.ts tidy).
-const leaving = (row: Doc<'cloudHosts'>, disk: string, region: string, until: number) => [...(row.left ?? []).filter((l) => l.disk !== disk), { disk, region, until }];
+const leaving = (row: Doc<'cloudHosts'>, disk: string, region: string, until: number, used: { used?: true; volume?: string } = {}) => [...(row.left ?? []).filter((l) => l.disk !== disk), { disk, region, until, ...used }];
+
+// A move makes disks from its start until it has arrived or given up on that
+// place, and no others are its to delete (cloudFly.ts tidyOnFly).
+const movesFrom = (row: Doc<'cloudHosts'>) => [...(row.moves ?? []).slice(-9), { from: Date.now() }];
+const movesOver = (row: Doc<'cloudHosts'>) => (row.moves ? { moves: row.moves.map((m) => ({ ...m, to: m.to ?? Date.now() })) } : {});
 
 // In use where it was. What the move made goes, and `error` is kept for the
 // owner. Without one it's tried again another time.
 async function stayed(ctx: MutationCtx, row: Doc<'cloudHosts'>, state: { machineId: string; to: string; disk?: string }, error?: string) {
   const had = !state.disk || row.left?.some((l) => l.disk === state.disk);
-  await ctx.db.patch('cloudHosts', row._id, { ...(error ? { move: { to: state.to, error } } : {}), ...(had ? {} : { left: leaving(row, state.disk!, state.to, Date.now()) }) });
+  await ctx.db.patch('cloudHosts', row._id, { ...movesOver(row), ...(error ? { move: { to: state.to, error } } : {}), ...(had ? {} : { left: leaving(row, state.disk!, state.to, Date.now()) }) });
   await ctx.scheduler.runAfter(0, internal.cloudHost.tidy, {});
   return { kind: 'ready' as const, machineId: state.machineId, at: Date.now() };
 }
@@ -46,8 +51,10 @@ async function step<S extends { retryAt: number }>(ctx: MutationCtx, id: Id<'clo
 }
 
 type Moving = Extract<Doc<'cloudHosts'>['hostState'], { kind: 'moving' }>;
-const goBack = (ctx: MutationCtx, id: Id<'cloudHosts'>, { machineId, to, volume, disk }: Moving, why: string) =>
-  step(ctx, id, { kind: 'movingBack' as const, machineId, to, volume, ...(disk ? { disk } : {}), why, retryAt: 0, tries: 0 });
+async function goBack(ctx: MutationCtx, row: Doc<'cloudHosts'>, { machineId, to, volume, disk }: Moving, why: string) {
+  await ctx.db.patch('cloudHosts', row._id, movesOver(row));
+  return step(ctx, row._id, { kind: 'movingBack' as const, machineId, to, volume, ...(disk ? { disk } : {}), why, retryAt: 0, tries: 0 });
+}
 
 const backOff = (tries: number) => Math.min(TRY_MS * 2 ** Math.min(tries, 10), REMOVE_MAX_MS);
 
@@ -65,7 +72,7 @@ export const cloudHost = defineMachine(
     events: {
       owner: { CREATE: {}, REMOVE: {}, FORGET: {}, MOVE_ANYWAY: { region: v.string() } },
       runner: { READY: {}, BACK: {}, ARRIVED: {} },
-      server: { CREATED: { machineId: v.string() }, FAILED: { error: v.string() }, GONE: {}, REFUSED: {}, UPDATE: { commit: v.string() }, AWAKE: {}, STARTED: {}, ASKING: {}, REVERTED: {}, STUCK: { error: v.string() }, MOVE: { region: v.string() }, ASLEEP: { volume: v.string() }, CLEARED: {}, MADE: { machineId: v.string() }, RETURNED: { machineId: v.string() }, USE_OLD_DISK: { disk: v.string() }, SPRITES_REFUSED: {} },
+      server: { CREATED: { machineId: v.string() }, FAILED: { error: v.string() }, GONE: {}, REFUSED: {}, UPDATE: { commit: v.string() }, AWAKE: {}, STARTED: {}, ASKING: {}, REVERTED: {}, STUCK: { error: v.string() }, MOVE: { region: v.string() }, ASLEEP: { volume: v.string() }, CLEARED: {}, MADE: { machineId: v.string() }, RETURNED: { machineId: v.string() }, USE_OLD_DISK: { disk: v.string() }, SPRITES_REFUSED: {}, APP_GONE: {} },
     },
     guards: {
       timeLeft: 'It has been tried for less than ten minutes.',
@@ -78,6 +85,7 @@ export const cloudHost = defineMachine(
       mayMakeSprites: 'It had a key for Sprites, and this is the first look that finds nothing left.',
       outOfReach: "Fly doesn't take the key for all that's left (the app when it has no Sprites, or its Sprites once the app has gone), or this is a copy of another deployment's data, so it can't be deleted from here.",
       appOutOfReach: "Fly doesn't take the app's key any more, but its Sprites may still be there.",
+      appWasThere: "It has checked in from there, or no try at making it can still be under way: an app Fly doesn't know yet isn't one that has gone.",
       neverCameUp: 'It is being deleted because it never came up, not because the owner asked.',
     },
     states: {
@@ -182,6 +190,7 @@ export const cloudHost = defineMachine(
             { to: 'removed', guard: 'settled', effect: 'removed', description: 'Nothing is left on Fly, and the row goes in this step.' },
             { guard: 'mayMakeSprites', effect: 'goneOnce', description: 'Nothing is left, but a Sprite that was being made as its machine went may not be listed yet: they are looked for again a few minutes later.' },
           ],
+          APP_GONE: { guard: 'appWasThere', effect: 'appHasGone', description: "Fly says the app has gone, whatever comes of its Sprites. Its key isn't used again, as it can stop working then." },
           SPRITES_REFUSED: { effect: 'spritesRefused', description: "Its machine, disk and app have gone, but its Sprites can't be deleted with the key for them: the owner is asked to delete those on fly.io. It goes on being tried." },
           REFUSED: { effect: 'refused', description: "Fly turned the app's key down: the owner is asked to delete the app on fly.io. Its Sprites are deleted all the same. It goes on being tried." },
           RETRY: { effect: 'removeAgain', description: 'Fly is asked again.' },
@@ -211,6 +220,7 @@ export const cloudHost = defineMachine(
       mayMakeSprites: (_ctx, { row, state }) => row.sprites !== undefined && state.error === undefined && state.goneAt === undefined,
       outOfReach: (_ctx, { row, state }) => state.refused === 'sprites' || (state.refused === true && (!row.sprites || state.error !== undefined)) || row.url !== process.env.CONVEX_CLOUD_URL,
       appOutOfReach: (_ctx, { state }) => state.refused === true,
+      appWasThere: (_ctx, { row, state }) => row.bootTokenHash === '' || state.settledAt <= Date.now(),
       neverCameUp: (_ctx, { state }) => state.error !== undefined && state.settledAt <= Date.now(),
     },
     effects: {
@@ -271,9 +281,12 @@ export const cloudHost = defineMachine(
         if (state.blame) await ctx.db.patch('cloudHosts', id, { release: { ...row.release, failed: state.commit } });
         return { kind: 'ready' as const, machineId: state.machineId, at: Date.now() };
       },
-      move: async (ctx, { id, state, event }) => step(ctx as unknown as MutationCtx, id, { kind: 'moving' as const, machineId: state.machineId, to: event.region, retryAt: 0, giveUpAt: Date.now() + MOVE_MS }),
+      move: async (ctx, { id, row, state, event }) => {
+        await ctx.db.patch('cloudHosts', id, { moves: movesFrom(row as Doc<'cloudHosts'>) });
+        return step(ctx as unknown as MutationCtx, id, { kind: 'moving' as const, machineId: state.machineId, to: event.region, retryAt: 0, giveUpAt: Date.now() + MOVE_MS });
+      },
       moveAnyway: async (ctx, { id, row, state, event }) => {
-        if (state.disk) await ctx.db.patch('cloudHosts', id, { left: leaving(row as Doc<'cloudHosts'>, state.disk, state.to, Date.now()) });
+        await ctx.db.patch('cloudHosts', id, { moves: movesFrom(row as Doc<'cloudHosts'>), ...(state.disk ? { left: leaving(row as Doc<'cloudHosts'>, state.disk, state.to, Date.now()) } : {}) });
         return step(ctx as unknown as MutationCtx, id, { kind: 'moving' as const, machineId: state.machineId, to: event.region, volume: state.volume!, retryAt: 0, giveUpAt: Date.now() + MOVE_MS });
       },
       moveAgain: async (ctx, { id, state }) => step(ctx as unknown as MutationCtx, id, state),
@@ -282,17 +295,17 @@ export const cloudHost = defineMachine(
       cleared: async (ctx, { id, row, state }) => step(ctx as unknown as MutationCtx, id, { ...state, disk: 'tb_' + (await sha256(JSON.stringify([row.disk, state.to, Date.now()]))).slice(0, 20) }),
       made: async (ctx, { id, state, event }) => step(ctx as unknown as MutationCtx, id, { ...state, made: event.machineId }),
       arrived: async (ctx, { id, row, state }) => {
-        await ctx.db.patch('cloudHosts', id, { region: state.to, disk: state.disk!, move: undefined, left: leaving(row as Doc<'cloudHosts'>, row.disk, row.region, Date.now() + OLD_DISK_MS) });
+        await ctx.db.patch('cloudHosts', id, { ...movesOver(row as Doc<'cloudHosts'>), region: state.to, disk: state.disk!, move: undefined, left: leaving(row as Doc<'cloudHosts'>, row.disk, row.region, Date.now() + OLD_DISK_MS, { used: true, ...(state.volume ? { volume: state.volume } : {}) }) });
         return { kind: 'ready' as const, machineId: state.made!, at: Date.now() };
       },
       putOff: async (ctx, { row, state }) => stayed(ctx as unknown as MutationCtx, row as Doc<'cloudHosts'>, state),
       moveFailed: async (ctx, { row, state, event }) => stayed(ctx as unknown as MutationCtx, row as Doc<'cloudHosts'>, state, event.error),
       moveTimeout: async (ctx, { row, state }) => stayed(ctx as unknown as MutationCtx, row as Doc<'cloudHosts'>, state, "Fly couldn't move it in 20 minutes."),
-      moveRefused: async (ctx, { id, state, event }) => goBack(ctx as unknown as MutationCtx, id, state, event.error),
-      neverArrived: async (ctx, { id, state }) => goBack(ctx as unknown as MutationCtx, id, state, "It didn't come up there within 20 minutes."),
+      moveRefused: async (ctx, { row, state, event }) => goBack(ctx as unknown as MutationCtx, row as Doc<'cloudHosts'>, state, event.error),
+      neverArrived: async (ctx, { row, state }) => goBack(ctx as unknown as MutationCtx, row as Doc<'cloudHosts'>, state, "It didn't come up there within 20 minutes."),
       useOldDisk: async (ctx, { id, row, state, event }) => {
         const old = row.left!.find((l) => l.disk === event.disk)!;
-        await ctx.db.patch('cloudHosts', id, { disk: old.disk, region: old.region, move: undefined, left: leaving(row as Doc<'cloudHosts'>, row.disk, row.region, Date.now() + OLD_DISK_MS).filter((l) => l.disk !== old.disk) });
+        await ctx.db.patch('cloudHosts', id, { disk: old.disk, region: old.region, move: undefined, left: leaving(row as Doc<'cloudHosts'>, row.disk, row.region, Date.now() + OLD_DISK_MS, { used: true }).filter((l) => l.disk !== old.disk) });
         return step(ctx as unknown as MutationCtx, id, { kind: 'movingBack' as const, machineId: state.machineId, to: row.region, disk: row.disk, retryAt: 0, tries: 0 });
       },
       goBackAgain: async (ctx, { id, state }) => {
@@ -311,8 +324,8 @@ export const cloudHost = defineMachine(
         await ctx.scheduler.runAfter(0, internal.cloudHost.destroy, { hostId: id });
         return { ...state, refused: false, appGone: true, tries: 0, retryAt: Date.now() + TRY_MS };
       },
-      // (Its app isn't asked for again: its key can stop working once it has gone.)
-      goneOnce: async (_ctx, { state }) => ({ ...state, goneAt: Date.now(), ...(state.settledAt <= Date.now() ? { appGone: true } : {}), tries: 0, retryAt: Date.now() + SPRITES_LATE_MS }),
+      appHasGone: async (_ctx, { state }) => ({ ...state, appGone: true }),
+      goneOnce: async (_ctx, { state }) => ({ ...state, goneAt: Date.now(), tries: 0, retryAt: Date.now() + SPRITES_LATE_MS }),
       removeAgain: async (ctx, { id, state }) => {
         await ctx.scheduler.runAfter(0, internal.cloudHost.destroy, { hostId: id });
         return { ...state, tries: state.tries + 1, retryAt: Date.now() + backOff(state.tries) };

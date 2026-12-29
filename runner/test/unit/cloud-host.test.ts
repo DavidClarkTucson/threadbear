@@ -366,7 +366,7 @@ test("something else in the app is left alone, and isn't used", async () => {
   const fly = pretendFly();
   fly.machines.push({ id: 'theirs', name: 'web', state: 'started', config: {} });
   await assert.rejects(provision(spec, FLY, 'tbc_x', fly.request), /something else in it/);
-  assert.equal(await destroy(spec, FLY, fly.request), true);
+  assert.equal(await destroy(spec, FLY, fly.request), 'clear');
   assert.deepEqual([fly.machines.length, fly.app, fly.seen.some((l) => !l.startsWith('GET'))], [1, true, false]);
 });
 
@@ -397,11 +397,11 @@ test('a second disk, from a first that was made but not listed in time, is delet
 test("Fly saying it will delete the app isn't it being gone", async () => {
   const fly = pretendFly();
   const slow = (async (url: string, init: RequestInit) => (init.method === 'DELETE' ? Response.json({}, { status: 202 }) : fly.request(url, init))) as typeof fetch;
-  assert.equal(await destroy(spec, FLY, slow), false);
+  assert.equal(await destroy(spec, FLY, slow), undefined);
   let deleted = false;
   const away = (async (url: string, init: RequestInit) => (deleted ? new Response('', { status: 403 }) : ((deleted = init.method === 'DELETE'), slow(url, init)))) as typeof fetch;
-  assert.equal(await destroy(spec, FLY, away), false, 'nor is it a key Fly has stopped taking');
-  assert.equal(await destroy(spec, FLY, fly.request), true);
+  assert.equal(await destroy(spec, FLY, away), undefined, 'nor is it a key Fly has stopped taking');
+  assert.equal(await destroy(spec, FLY, fly.request), 'gone');
 });
 
 test('a failed one is put away whatever is said about it, and on a copy too', async (t) => {

@@ -644,13 +644,13 @@ test('a thread waiting for the network has Cloud started every hour for a day, u
   // Each start tries, gets nowhere, and Cloud sleeps again.
   const hours = async (from: number, to: number) => {
     const at: number[] = [];
-    for (let min = from; min < to; min += 10) if (await s.starts(min * 60_000)) {
+    for (let min = from; min < to; min++) if (await s.starts(min * 60_000)) {
       at.push(min);
       await later(min * 60_000 + 20_000, async () => { await s.boot(); await s.push(); await s.asleep(); });
     }
     return at;
   };
-  assert.deepEqual(await hours(0, 5 * 60), [90, 150, 210, 270], 'Cloud itself stays up the first half hour');
+  assert.deepEqual(await hours(0, 5 * 60), [90, 151, 212, 273], 'Cloud itself stays up the first half hour, and each is an hour after the last start');
   assert.equal((await hours(5 * 60, 3 * 24 * 60)).length, 20, 'and once more after a day, to say it has stopped');
   assert.equal(s.jobs.filter((j) => j.fn.endsWith('.due')).length, 0);
 
@@ -668,8 +668,33 @@ test('a thread waiting for the network has Cloud started every hour for a day, u
     assert.equal(await k.startsWithin(40 * 60_000, 45 * 60_000), waits ? 1 : 0);
     if (!waits) continue;
     await later(46 * 60_000, async () => { await k.boot(); await k.asleep(); });
-    assert.deepEqual([await k.startsWithin(47 * 60_000, 89 * 60_000, { step: 60_000 }), await k.starts(90 * 60_000 + 10)], [0, 1], 'and its own next try is still to come');
+    assert.deepEqual([await k.startsWithin(47 * 60_000, 105 * 60_000, { step: 60_000 }), await k.starts(106 * 60_000 + 10)], [0, 1], 'and the next is an hour after that');
   }
+});
+
+test('one start an hour is every waiting thread\'s try, however far apart they began, and each still gets its last', async () => {
+  const s = await world({ rec: { ...seenByMike }, asleep: false });
+  const began = Date.now();
+  const since = (min: number) => new Date(began + min * 60_000).toISOString();
+  s.rec.waitingForNetwork = { since: since(0) };
+  await s.push();
+  // Nine more, six minutes apart.
+  const rows = [...Array(9).keys()].map((i) => ({ ...THREAD_BASICS, threadId: `w${i}`, runnerId: CLOUD, title: 't', needsYou: false, view: 'inbox', lastActivityAt: since(0), waitingForNetwork: { since: since(6 * (i + 1)) } }));
+  await call(s.ctx, sync.upsertThreads, { key: CLOUD_KEY, threads: rows });
+  await s.asleep();
+  const at: number[] = [];
+  for (let min = 0; min < 2 * 24 * 60; min++) if (await s.starts(min * 60_000)) {
+    at.push(min);
+    await later(min * 60_000 + 20_000, async () => { await s.boot(); await s.asleep(); });
+  }
+  const day = at.filter((min) => min <= 23 * 60);
+  assert.equal(day[0], 90);
+  assert.ok(day.length >= 21 && day.length <= 23, `${day.length} in a day`);
+  assert.ok(day.slice(1).every((min, i) => min - day[i]! >= 60), `${day}`);
+  // Each has one a day after it began, to say it has stopped.
+  for (let i = 0; i < 10; i++) assert.ok(at.some((min) => min >= 24 * 60 + 6 * i && min <= 24 * 60 + 6 * i + 35), `${i}: ${at.slice(-6)}`);
+  assert.ok(at.length <= 28, `${at.length} in all`);
+  assert.equal(s.jobs.filter((j) => j.fn.endsWith('.due')).length, 0);
 });
 
 test('many due together get one start, and one archived, woken, put off or until Cloud restarts none', async () => {

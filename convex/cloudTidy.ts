@@ -387,10 +387,13 @@ export const waitFields = (t: Sleep): Sleep => ({ archivedAt: t.archivedAt, snoo
 
 /** A thread waiting for the network, or a key: Cloud stays up for it for half an hour (runner/src/runner/network.ts waitingLately), then is started every hour for a day, and once more for the thread to say it has stopped trying. The next of those. */
 export function nextTry(since: string, now = Date.now()): string | undefined {
-  const first = Date.parse(since) + 90 * 60_000;
-  const at = first + Math.max(0, Math.floor((now - first) / HOUR) + 1) * HOUR;
-  return at - first <= 23 * HOUR ? new Date(at).toISOString() : undefined;
+  const last = lastTry(since);
+  const at = last - Math.min(23, Math.ceil((last - now) / HOUR) - 1) * HOUR;
+  return at <= last ? new Date(at).toISOString() : undefined;
 }
+
+/** Half an hour past the day a runner waits (net-wait.ts), so it's over by then. */
+export const lastTry = (since: string) => Date.parse(since) + 24.5 * HOUR;
 
 /** What a thread is due back for by itself, if anything: its time to come back from hibernating, its login's limit resetting, or a connection (`since`). */
 export function dueOf(t: Sleep): { until?: string; since?: string } {
