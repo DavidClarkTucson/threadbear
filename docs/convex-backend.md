@@ -674,10 +674,11 @@ nothing.
 
 ## Archive text (API 151, 18 Dec 2026)
 
-Stage 2 of docs/archive-search-plan.md, behind the `archiveSearch` and
-`archiveShare` experiments, both on (`threadSearch` on the heartbeat, API 183,
-says how far that is on each runner: `off`, `here` or `shared`). The runner uploads each thread's scrubbed text as files in
-`runner/src/archive-format.ts`'s format (`convex/archive.ts`,
+Stage 2 of docs/archive-search-plan.md, behind the `archiveSearch` experiment
+(`threadSearch` on the heartbeat, API 183,
+says how it is on each runner: `off`, `shared` while it sends, or `here` for one
+that searches its own alone). The runner uploads each thread's scrubbed text
+as files in `runner/src/archive-format.ts`'s format (`convex/archive.ts`,
 `convex/archiveFiles.ts`):
 
 - `archiveUploads`: one-hour tickets from `archive:textUploadUrl` for
@@ -719,11 +720,14 @@ says how far that is on each runner: `off`, `here` or `shared`). The runner uplo
   thread's rows (`clearRows`) and its runner's purge.
 - `archiveUsage`: bytes (each file at least 4 KiB) and files per runner;
   the deployment total is their sum, held to the text limit and 50,000
-  files. A runner key uploads only once `archive:allowTextUploads` (owner only)
-  allows it, up to 300 MiB and 20,000 files; a new, revoked or audited
-  key loses that. None of it counts against the picture allowance.
+  files. A runner key uploads up to 300 MiB and 20,000 files, by itself since
+  API 195. Before that it took `archive:allowTextUploads`, which left `allowed`
+  on the row: only `false` still means anything, that the owner said no, and it
+  goes when that computer's heartbeat goes from `off` or `here` to `shared`.
+  None of it counts against the picture allowance.
   `archive:clearRunnerArchive` (owner only, API 180) takes out all one
-  runner has and leaves its row at nothing; `archive:listRunnerArchives`
+  runner has and leaves its row at nothing (refused while that runner is
+  `shared`, 195); `archive:listRunnerArchives`
   reads every other runner's for `tb runner archive`. `searches` on the same
   row (`archive:allowSearch`, owner only, API 182) lets that runner's agents
   search and read what the others share, and goes with the key too; what each
@@ -731,7 +735,7 @@ says how far that is on each runner: `off`, `here` or `shared`). The runner uplo
   Stage 3: `indexBytes` and `indexFiles`, the runner's index uploads,
   counted apart (`countArchive` with its kind) but summed with the text
   against the limit. An index part's ticket (`archive:indexUploadUrl`,
-  a runner key's from API 179, once allowed) says which live segments its put replaces
+  a runner key's from API 179) says which live segments its put replaces
   (`replaces`), and `archiveFiles.ts indexRoom` admits it: a segment where
   there's none, or what a replacement grows by, with everything stored within 92% of
   the limit, and within the allowance (a

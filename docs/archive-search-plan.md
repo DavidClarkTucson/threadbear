@@ -582,7 +582,7 @@ stops offering Agent Archive's thread search.
      (`/archive/upload`, one-hour tickets) and is counted at the file's
      real size, never against the picture allowance. A runner key may
      upload only once the owner allows it (`archive:allowTextUploads`;
-     nothing in the app sets it yet), up to 300 MiB, and the whole
+     by itself since API 195), up to 300 MiB, and the whole
      deployment stops at 700 MiB, which `tb status` shows. Files are
      never handed out by link; stage 3 reads them inside Convex.
    - A thread moved to another runner keeps its files (they and its
@@ -614,7 +614,7 @@ stops offering Agent Archive's thread search.
        whatever the cached marks say. Whether a
        thread is private is asked again just before each stretch goes.
      - A replaced, revoked or audited-away runner key loses its
-       `allowTextUploads`; `tb runner revoke --purge` takes its archive
+       `allowTextUploads` (until API 195); `tb runner revoke --purge` takes its archive
        rows, files, tickets and counts; leftover archive text keeps a
        thread id from another runner key.
      - Ticket rows stay their day whatever happens to their file, so a
@@ -2915,7 +2915,7 @@ stops offering Agent Archive's thread search.
        that threads have left it. The line isn't cut by `until` either, as
        when a thread began isn't known there. A runner
        whose key was revoked and that is back on the owner's key stays
-       hidden until it's allowed (`archive:allowTextUploads`).
+       hidden until it says it shares with a new key.
      - The search (`archive:search`, `convex/archiveSearch.ts`; its core,
        `runner/src/archive-texts.ts`, has no Convex in it). As planned, but
        for: a runner's own reads past 20 s stop, since a segment that's
@@ -3094,6 +3094,8 @@ Archive on Bruce, as do sessions run outside Threadbear.
 
 ## Stage 4, piece 1 (24 Dec, API 179): other computers' segments
 
+(The owner's leave it speaks of went in API 195: see "Sending is automatic".)
+
 A runner on a key of its own puts its own index segments, once the owner
 allows it (`allowTextUploads`; none is allowed yet). Nothing changes for the
 main Mac's own puts: every new limit is for a runner key only, but the last.
@@ -3125,6 +3127,9 @@ against each computer's own average, so what it says of those doesn't. Places th
 guard then hides cost reads of text, which aren't shared out by computer.
 
 ## Stage 4, piece 2 (24 Dec, API 180): the switch, and clearing one computer
+
+(`share on|off` went in API 195, and `clear` no longer switches anything off:
+see "Sending is automatic".)
 
 `tb runner archive` on the main Mac (`runner/src/archive-access.ts`). No
 computer is switched on by this; the app's card comes after.
@@ -3327,6 +3332,9 @@ part takes out all of it from there on, for good, and the line says so.
 
 ## Stage 6, piece 1 (24 Dec, API 183): searching here and sharing are two switches
 
+(They are one again since 29 Dec: see "Sending is automatic". What Convex was
+last told, and the look before anything is found again, are as below.)
+
 Thread search on one computer needs nothing from Convex, yet its switch also
 uploaded everything. Now it's the local index and `search_threads` alone, under
 the same key (`archiveSearch`). Sending is a second experiment, "Share this
@@ -3405,6 +3413,43 @@ computer's threads for search" (`archiveShare`, `runner/src/archive-share.ts`).
   and says when there are more.
 - **A limit raised while uploads are paused.** Setting it clears the pause on
   that computer. Any other waits out its own, 15 minutes at most.
+
+## Sending is automatic (29 Dec, API 195)
+
+The user has one Convex, theirs, and wants every computer of theirs found. So
+the second experiment, its gates and the leave the main Mac gave each computer
+are gone.
+
+- **One switch: Thread search** (`archiveSearch`). On, with Convex connected, a
+  computer sends its threads by itself. Off, it stops and nothing it sent is
+  found. The note of what Convex was last told and the look through everything
+  sent, before any of it is found again, are as they were.
+- **Any runner key that works may send its own runner's text**, within the same
+  300 MiB. A revoked one is refused, and no runner writes as another. What a
+  runner with a key of its own sent is found only once it has said, with the key
+  it has now, that it shares.
+- **An update never starts sending.** From 24 to 28 Dec sending was off for
+  anyone who turned Thread search on. `archiveShare` in `runner.json` that isn't
+  true is still off (`archive-share.ts keptHere`), and `tb status` says so. The
+  user turning Thread search off and on again makes it true; a thread or a
+  recipe that does it doesn't. It's made true rather than taken out, as a runner
+  of those days, gone back to, takes a missing one for shared all along and
+  would skip the look.
+- **A computer the main Mac said no to** (`share off`, or a `clear` then) has
+  `allowed: false` in Convex. That still refuses it, over a new key too, until its
+  heartbeat goes from `off` or `here` to `shared`, which only switching it on
+  there does. One switched off and on again between two heartbeats isn't seen
+  to have been, so the words say a few minutes.
+- **`clear` is refused while that computer sends**, as it would all go again.
+  Turn Thread search off there, or revoke the key of one that's gone.
+- **Whether another computer's agents may search the rest** is as it was: off,
+  and only the user's to change (`tb runner archive <runnerId> search on`).
+- **A roll-out in either order.** New runners on an older backend: one that was
+  never allowed waits, asking its usage each 15 minutes, and starts by itself
+  once Convex is updated; `clear` is refused, as an older one would leave
+  `allowed: false`. Older runners on this backend: `archiveShare` off there
+  sends nothing, on sends without the main Mac's leave, and `share on` from an
+  older main Mac fails as there's no such function.
 
 ## Stage 5, the Mac app (28 Dec): Inside threads
 

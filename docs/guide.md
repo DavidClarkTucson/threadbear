@@ -193,21 +193,21 @@ When a search runs out of time it says there may be more, and when the messages
 couldn't be searched and no name matches, it says that. The ⌘P box looks at
 names only.
 
-With the same experiment on, agents can search
-every word of this computer's threads, tool output included, with
-`search_threads`, and open what they find with `read_thread`. Ask one
-"find the thread where we fixed the land queue" and it looks there. Text is
-scrubbed of secrets first, and threads in a folder marked private are left
-out. On the main Mac they also search your other computers that share their
-threads (`tb runner archive`), asleep or not, and the answer names each one
-that wasn't searched. A thread started by an email or another tool doesn't get
-`search_threads`. None shares until you say so there, with **Share this
-computer's threads for search** in the same place, and on the main Mac
-(`tb runner archive <runnerId> share on`): that uploads its threads and tool
-output, masked, and never a private folder's. With one computer, leave it off:
-Thread search needs none of it. Agents on your other
-computers search only their own, until you let that computer's search the rest
-(`tb runner archive <runnerId> search on`).
+With the same experiment on, agents can search every word of this computer's
+threads, tool output included, with `search_threads`, and open what they find
+with `read_thread`. Ask one "find the thread where we fixed the land queue" and
+it looks there. Text is scrubbed of secrets first, and threads in a folder
+marked private are left out. With Convex connected, this one switch also sends
+that text to your own Convex, tool output included, so your other computers can
+be searched too: secrets are masked, which can miss one, and private folders
+stay out. Each computer has its own: turn it off there and that
+computer stops sending, and what it sent is in no search. On the main Mac
+agents search all
+your computers, asleep or not, and the answer names each one that wasn't
+searched (`tb runner archive` lists them). A thread started by an email or
+another tool doesn't get `search_threads`. Agents on your other computers
+search only their own, until you let that computer's search the rest (`tb
+runner archive <runnerId> search on`).
 
 ### What a row tells you
 

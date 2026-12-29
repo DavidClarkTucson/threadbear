@@ -1213,11 +1213,9 @@ output cannot renew image work. Rejected oversized output imports no images.
   `archive-search/writer.lock` (its process id); in an update the old
   runner hands it over and keeps searching. Search results go only to the
   agent that asked. On Mike's 4,600 threads the file is about 1.8 GB, nine
-  tenths of the size of their events. None of that needs Convex or sends
-  anything there. With a second switch on too, **Share this computer's
-  threads for search** (`archiveShare`, `runner/src/archive-share.ts`), and
-  Convex at API 151 or later, the writing runner also uploads that same
-  scrubbed text to your Convex deployment as compressed files
+  tenths of the size of their events. None of that needs Convex. With Convex
+  connected (API 151 or later), the writing runner also uploads
+  that same scrubbed text to your Convex deployment as compressed files
   (`runner/src/archive-upload.ts`), a chunk of a thread at a time once its
   tools have finished, older threads slowly, newest first. Each file goes
   up through a one-hour upload ticket (`archive:textUploadUrl`, then
@@ -1237,15 +1235,19 @@ output cannot renew image work. Rejected oversized output imports no images.
   up (the search index below takes about as much again) while live ones go on, and at the limit new text waits, which `tb
   status` says with the numbers. Text sent again (a secret found in it, a
   tool withheld, a rewind) goes on up to 64 MiB past the limit, and
-  anything taken out never waits. A runner key uploads nothing until the owner allows
-  it (`tb runner archive`, below). With either switch off, nothing is uploaded. Each start with sharing off asks Convex once whether it still has it as off, if anything was ever sent.
-  Sharing turned off after it was on, the runner tells Convex so each minute
+  anything taken out never waits. With the experiment off, nothing is
+  uploaded, and each start asks Convex once whether it still has this
+  computer as off, if anything was ever sent.
+  Turned off after it was on, the runner tells Convex so each minute
   till it answers (`archive-search/shared` in the data folder is there until
-  then), which hides what it sent from every search and keeps it stored; on
-  again, it sends what was missed. Both switches were one until 24 Dec 2026:
-  the first start since writes `archiveShare` in `runner.json`, true where
-  `archiveSearch` was on and false where it wasn't, and nothing but you turns
-  it on after that. No thread may, Full access or not.
+  then), which hides what it sent from every search and keeps it stored. On
+  again, all of that is looked through first, with every secret known by then
+  masked, and only then can it be found; then it sends what was missed.
+  From 24 to 29 Dec 2026 sending had a switch of its own (`archiveShare` in
+  `runner.json`), off for anyone who turned Thread search on in those days.
+  Off there still counts (`runner/src/archive-share.ts`), so an update never
+  starts sending: `tb status` says so, and turning Thread search off and on
+  again yourself starts it. A thread that does that doesn't.
   For the next stage (search from other computers) the index also keeps,
   in the same file, what Convex says it holds of each thread, each
   thread's number in Convex, and which UTC days have changed since
@@ -1262,22 +1264,21 @@ output cannot renew image work. Rejected oversized output imports no images.
   `tb archive search <words>` (the main Mac's, backend API 178) looks words
   up in Convex and in this Mac's own index, and prints what either has that
   the other hasn't, with why. It prints threads' names and snippets.
-  Your other computers send nothing until you say so on the main Mac, and
-  sharing is turned on there:
-  `tb runner archive` lists each one's switch, how much it has sent and what
-  it says may be missing (`tb status` there has the same lines), and tells one
-  that isn't allowed to share from one that is but hasn't it turned on there. `tb runner
-  archive <runnerId> share on` says what goes where, and with `--yes` that
-  computer, once sharing is on there too, sends the text of every thread that isn't in one of its own
-  private folders. Private folders are set on each computer, so check them
-  there first. `share off` hides what it sent at once; `clear --yes` takes its
+  Your other computers send theirs by themselves too, each while Thread search
+  is on there, every thread that isn't in one of its own private folders.
+  Private folders are set on each computer, so check them there first.
+  `tb runner archive` on the main Mac lists each one, whether it sends, how
+  much it has sent and what it says may be missing (`tb status` there has the
+  same lines). `tb runner archive <runnerId> clear --yes` takes its
   text and index out of Convex and leaves its threads, messages, schedules and
-  key alone. Text of threads that moved to another computer stays, as that
+  key alone. It's refused while Thread search is on there, as it would all be
+  sent again: turn it off there first, or for a computer that's gone, revoke
+  its key. Text of threads that moved to another computer stays, as that
   computer's; what a thread moved to the cleared one had before the move goes,
-  and isn't sent again if it shares later.
+  and isn't sent again if it's turned on later.
   `tb runner archive <runnerId> search on --yes` is apart from that: it lets
   agents on that computer search and read, full tool output included, what
-  every other computer shares, this Mac too, without asking you. `search off`
+  every other computer sends, this Mac too, without asking you. `search off`
   stops it at once, and `tb status` says how much each did today. No
   thread may do any of these (`runner/src/archive-access.ts`).
   `tb status` and `tb archive limits` say when that index last took today's
