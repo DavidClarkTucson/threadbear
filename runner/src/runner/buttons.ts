@@ -1,13 +1,14 @@
 // Reply buttons (docs/protocol/events.md, "Reply buttons"): an agent's add_button
 // makes one, its reply links button:<id>, and Mike's press starts a thread
-// with the brief or sends the message, once, or opens another folder's patch
+// with the brief or sends the message, once, or opens another folder's web
 // panel beside the thread, every time.
 // Part of the Runner (runner.ts); each method's `this` is the Runner.
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import type { EffortLevel, PanelRequest, PermissionMode, ReplyButton } from '../protocol.ts';
+import type { EffortLevel, Panel, PanelRequest, PermissionMode, ReplyButton } from '../protocol.ts';
 import { AGENT_MESSAGE_PREFIX, ErrorCode, RpcError } from '../protocol.ts';
 import { isDirectory } from '../fsutil.ts';
+import { projectPanels } from '../patches.ts';
 import { findPool } from '../pools.ts';
 import type { ThreadState } from '../runner.ts';
 import { PANEL_ACK_WAIT_MS } from '../panel-requests.ts';
@@ -39,13 +40,24 @@ export type ButtonInput = {
 };
 
 // A panel button's panel as the thread it's opened beside lists it: its own
-// id, so it's never taken for the folder's own panel (the YouTube patch's
+// id, so it's never taken for the folder's own panel (the YouTube
 // page lists the threads that have its panel as ones to ask in).
 export function borrowedPanelId(cwd: string, panelId: string): string {
   return `${panelId}@${crypto.createHash('sha256').update(cwd).digest('hex').slice(0, 8)}`;
 }
 
 const clean = (s: string | undefined): string | undefined => (s?.trim() ? s.trim() : undefined);
+
+// The one a name means: its id, its title, or the last part of its id, in any
+// capitals. A button saved when a folder's panels came from patch files names
+// `youtube.youtube`: a plugin made from it has that as `plugin.<its id>.youtube`.
+function namedPanel<P extends { id: string; title: string }>(panels: P[], name: string): P | undefined {
+  const wanted = name.trim().toLowerCase();
+  const last = (id: string) => id.slice(id.lastIndexOf('.') + 1);
+  const old = wanted.startsWith('plugin.') ? wanted : last(wanted);
+  const is = (test: (id: string, p: P) => boolean) => panels.find((p) => test(p.id.toLowerCase(), p));
+  return is((id) => id === wanted) ?? is((_, p) => p.title.toLowerCase() === wanted) ?? is((id) => last(id) === (id.startsWith('plugin.') ? old : wanted));
+}
 
 export const buttonsPart = {
   // Only the thread's own agent calls this (add_button, bound to its
@@ -57,7 +69,7 @@ export const buttonsPart = {
     const title = clean(input.title)?.replace(/\s+/g, ' ');
     if (!title) throw new RpcError(ErrorCode.badParams, 'A button needs a title.');
     if (title.length > MAX_BUTTON_TITLE) throw new RpcError(ErrorCode.badParams, `A button's title is at most ${MAX_BUTTON_TITLE} characters.`);
-    if ([input.start, input.send, input.panel].filter(Boolean).length !== 1) throw new RpcError(ErrorCode.badParams, 'Give a button one of start (a new thread), send (a message to a thread) or panel (a folder\'s patch panel).');
+    if ([input.start, input.send, input.panel].filter(Boolean).length !== 1) throw new RpcError(ErrorCode.badParams, 'Give a button one of start (a new thread), send (a message to a thread) or panel (a folder\'s web panel).');
     // What the maker's agent can do now: a button can't hand Mike a
     // thread or a message with more access than that, as its title is the
     // agent's and he presses it trusting it (threadbear-mcp.ts, "Raising access").
@@ -185,11 +197,10 @@ export const buttonsPart = {
     return { button: structuredClone(next) };
   },
 
-  // A panel button: the folder's panel joins this thread's (readPatches
-  // adds every pressed one's, running its badge and summary as that
-  // folder's threads would, which is what starts a patch's server), and is
-  // put in front of Mike as show_panel would. Every press does that again,
-  // so it isn't once only: it opens the panel, it doesn't do a job.
+  // A panel button: the folder's panel joins this thread's (readPatches adds
+  // every pressed one's), and is put in front of Mike as show_panel would.
+  // Every press does that again, so it isn't once only: it opens the panel, it
+  // doesn't do a job.
   pressPanelButton(this: Runner, st: ThreadState, button: ReplyButton): { button: ReplyButton } {
     const p = button.panel!;
     if (!isDirectory(p.cwd)) {
@@ -204,44 +215,43 @@ export const buttonsPart = {
     return { button: structuredClone(next) };
   },
 
-  // Shows the panel as soon as it's found: from its own folder, once its
-  // badge and summary have run there (what starts a patch's server, and
-  // what a `when` hiding it is read with), never after the rest of the
-  // thread's patches: waiting for the thread's whole read left the Daily
-  // brief's Go through comments doing nothing for 13 minutes on a busy
-  // runner (23 Nov 2026). The thread reads its patches again behind it,
-  // which keeps the panel from then on. A panel that isn't there (its patch
-  // broke or went, or hid it) is saved as a failed press, for Mike to see
-  // on the pill.
+  // Shows the panel as soon as it's found: once what it reads has run in its
+  // own folder (which can start its page's server, and can hide it), never
+  // after the rest of what this thread's folder gives: waiting for that left
+  // the Daily brief's Go through comments doing nothing for 13 minutes on a
+  // busy runner (23 Nov 2026). The thread reads its folder again behind it,
+  // which keeps the panel from then on. A panel that isn't there (its plugin
+  // went, hid it or waits for its Start) is saved as a failed press, for Mike
+  // to see on the pill.
   async showPanelButton(this: Runner, st: ThreadState, button: ReplyButton): Promise<void> {
     const p = button.panel!;
     // One that's in no thread is there already, whichever folder it's for.
     if (this.isAppPanel(p.panelId)) return this.showAppPanelButton(st, button);
     const cwd = st.rec.cwd;
     const own = p.cwd === cwd;
-    const id = own ? p.panelId : borrowedPanelId(p.cwd, p.panelId);
+    // By its id there now: the plugin it's from may have come since.
+    const there = namedPanel(this.webPanelsIn(p.cwd), p.panelId)?.id ?? p.panelId;
+    const id = own ? there : borrowedPanelId(p.cwd, there);
     // Alongside, before patchSet could start a read of its own: one read,
-    // which brings the panel for good. The badge's command is shared
-    // between it and the look below (runLiveCommand).
+    // which brings the panel for good.
     this.rereadPatches(st);
-    let panel = this.patchSet(st).panels.find((x) => x.id === id);
+    let panel: Panel | undefined;
     const press = (lastPress.get(st) ?? 0) + 1;
     lastPress.set(st, press);
+    // Every press: what it reads runs again (a server that has stopped starts).
     if (!own) {
-      // Every press: its badge again (a server that has stopped starts),
-      // and its `when` and trust looked at again.
-      panel = await this.borrowedPanel(st, p.cwd, p.panelId);
+      panel = await this.borrowedPanel(st, p.cwd, there, true);
       if (panel && !st.rt.deleted && st.rec.cwd === cwd) this.addBorrowedPanel(st, panel);
     } else {
-      // The thread's own folder: its badge and `when` the same way, and the
-      // panel as the thread has it, or, missing, as its next read says.
-      const live = await this.folderPanelLive(st, p.cwd, p.panelId);
+      // The thread's own folder: the same way, and the panel as the thread
+      // has it, or, missing, as its next read says.
+      const live = await this.folderPanelLive(st, p.cwd, there, true);
       panel = live && this.patchSet(st).panels.find((x) => x.id === id);
       if (live && !panel) {
         try {
           await this.threadPatchesIdle(st);
         } catch (e) {
-          this.log.warn('could not read patches for a panel button', { threadId: st.rec.id, error: String(e) });
+          this.log.warn('could not read the folder for a panel button', { threadId: st.rec.id, error: String(e) });
         }
         panel = this.patchSet(st).panels.find((x) => x.id === id);
       }
@@ -252,7 +262,7 @@ export const buttonsPart = {
     if (st.rt.deleted || st.rec.cwd !== cwd) return;
     if (!panel) {
       const now = st.rec.buttons?.find((b) => b.id === button.id) ?? button;
-      this.persistButton(st, { ...now, failed: { at: this.isoNow(), error: `${p.title} isn't a panel in ${path.basename(p.cwd)} just now.` } });
+      this.persistButton(st, { ...now, failed: { at: this.isoNow(), error: this.pluginPanels?.whyNotLent(p.cwd, there) ?? `${p.title} isn't a panel in ${path.basename(p.cwd)} just now.` } });
       return;
     }
     const request: PanelRequest = { id: crypto.randomUUID(), panel: panel.id, title: panel.title, at: this.isoNow() };
@@ -270,22 +280,34 @@ export const buttonsPart = {
     void this.requestPanel(st, { id: crypto.randomUUID(), panel: panelId, title: there!.title, at: this.isoNow() }, PANEL_ACK_WAIT_MS);
   },
 
-  // A folder's web panel by its id or title (any case), for add_button's
-  // panel: the folder's patches read as a thread there would have them. Or a
-  // plugin's that's in no thread, which any folder has.
-  async folderPanel(this: Runner, cwd: string, name: string): Promise<{ cwd: string; panelId: string; title: string }> {
+  // A folder's web panel by name (namedPanel), for add_button's panel: a
+  // built-in one, or one of a plugin on in that folder. Or a plugin's that's in
+  // no thread, which any folder has.
+  folderPanel(this: Runner, cwd: string, name: string): { cwd: string; panelId: string; title: string } {
     if (!isDirectory(cwd)) throw new RpcError(ErrorCode.badParams, `Folder not found: ${cwd}`);
+    const web = this.webPanelsIn(cwd);
     const everywhere = this.appPanel(name);
-    if (everywhere && everywhere.id.toLowerCase() === name.trim().toLowerCase()) return { cwd, panelId: everywhere.id, title: everywhere.title };
-    const set = await this.loadSharedPatchSet(cwd, [], this.projects?.allFolders() ?? []);
-    const wanted = name.trim().toLowerCase();
-    const hit = set.panels.find((x) => x.id.toLowerCase() === wanted) ?? set.panels.find((x) => x.title.toLowerCase() === wanted);
-    const web = set.panels.filter((x) => x.kind === 'url');
-    const names = web.map((x) => `${x.id} (${x.title})`).join(', ');
-    if (!hit && everywhere) return { cwd, panelId: everywhere.id, title: everywhere.title };
-    if (!hit) throw new RpcError(ErrorCode.badParams, `No panel called ${name.trim()} in ${cwd}. ${names ? `Its web panels: ${names}.` : 'It has no web panels.'}`);
-    if (hit.kind !== 'url') throw new RpcError(ErrorCode.badParams, `${hit.title} is a list panel; a button can only open a web panel from another folder.${names ? ` Its web panels: ${names}.` : ''}`);
-    return { cwd, panelId: hit.id, title: hit.title };
+    const byId = everywhere?.id.toLowerCase() === name.trim().toLowerCase();
+    const hit = byId ? everywhere : (namedPanel(web, name) ?? everywhere);
+    if (hit) return { cwd, panelId: hit.id, title: hit.title };
+    const names = web.length ? ` Its web panels: ${web.map((x) => `${x.id} (${x.title})`).join(', ')}.` : '';
+    const other = namedPanel(this.panelsIn(cwd), name);
+    if (other) throw new RpcError(ErrorCode.badParams, `${other.title} isn't a web panel; a button can only open a web panel from another folder.${names}`);
+    throw new RpcError(ErrorCode.badParams, `No panel called ${name.trim()} in ${cwd}.${names || ' It has no web panels.'}`);
+  },
+
+  // What a thread in `cwd` would have beside it, whatever shows just now.
+  panelsIn(this: Runner, cwd: string): Pick<Panel, 'id' | 'title' | 'kind'>[] {
+    try {
+      return [...projectPanels(cwd, this.panelsRoot, [], this.folderCache), ...(this.pluginPanels?.panelsIn(cwd) ?? [])];
+    } catch (e) {
+      this.log.warn("could not read a folder's panels", { cwd, error: String(e) });
+      return [];
+    }
+  },
+
+  webPanelsIn(this: Runner, cwd: string): Pick<Panel, 'id' | 'title' | 'kind'>[] {
+    return this.panelsIn(cwd).filter((p) => p.kind === 'url');
   },
 
   // The pressed panel buttons' panels, newest press first, one per panel.
@@ -294,10 +316,12 @@ export const buttonsPart = {
     const out: { cwd: string; panelId: string }[] = [];
     for (const b of [...(st.rec.buttons ?? [])].reverse()) {
       if (!b.panel || !b.pressed || b.panel.cwd === st.rec.cwd || this.isAppPanel(b.panel.panelId)) continue;
-      const key = `${b.panel.cwd}\u0000${b.panel.panelId}`;
+      const { cwd } = b.panel;
+      const panelId = namedPanel(this.webPanelsIn(cwd), b.panel.panelId)?.id ?? b.panel.panelId;
+      const key = `${cwd}\u0000${panelId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ cwd: b.panel.cwd, panelId: b.panel.panelId });
+      out.push({ cwd, panelId });
     }
     return out;
   },

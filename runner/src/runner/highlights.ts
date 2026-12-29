@@ -95,7 +95,7 @@ export const highlightsPart = {
     let panel: { id: string; title: string };
     try {
       const everywhere = (this.appPanels?.list() ?? []).map(({ key, title }) => ({ id: key, title }));
-      panel = resolvePanel(ask.panel, { panels: [...set.panels, ...everywhere], hasPatches: set.patches.length > 0 || Boolean(this.worktreeAction(st.rec)) });
+      panel = resolvePanel(ask.panel, { panels: [...set.panels, ...everywhere], hasSetup: set.patches.some((p) => p.source !== 'builtin') });
     } catch (e) {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }

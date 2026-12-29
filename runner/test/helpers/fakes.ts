@@ -239,14 +239,11 @@ export function makeHarness(home = tmpDir(), cfgExtra: Partial<Config> = {}, dep
     clock,
     log: nullLogger,
     defer: (fn) => fn(),
-    // Patch trust has its own tests; the rest load every patch file.
+    // Trust has its own tests; the rest take every worktree.json as it is.
     patchTrust: TRUST_ALL,
-    // Never the real ~/.threadbear/patches: trusted as above, a home patch
-    // would run its live commands (gh and the like) in every test's runner.
-    // Tyler Lusk's fork found it: a Mac with a few home patches took over 40
-    // minutes on the quick check and failed its timing tests (9 Nov 2026).
-    // The preload makes HOME private, and all fixture temps live under it.
-    // A sibling temp root would make ancestor scans walk past HOME.
+    // Where the walk up from a thread's folder ends. The preload makes HOME
+    // private, and all fixture temps live under it. A sibling temp root
+    // would make ancestor scans walk past HOME.
     panelsRoot: os.homedir(),
     // Never touch a real Claude config dir from a test.
     copyTranscript: () => false,

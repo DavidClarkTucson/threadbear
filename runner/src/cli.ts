@@ -18,7 +18,6 @@ import { parseIsoTime, parseWhen as parseLater, relativeFuture } from './when.ts
 import { DEV_HELP, formatModels, logsCommand, runDev } from './tb-dev.ts';
 import { createLogger } from './log.ts';
 import { findWorktreePatch, isInside } from './patches.ts';
-import { patchCheckCommand } from './patch-check.ts';
 import { pluginCommand } from './plugin-cli.ts';
 import { TRUST_ALL } from './patch-trust.ts';
 import { checkHostSet, checkoutTop, git, land, landCheckRoot, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
@@ -175,13 +174,13 @@ const HELP = `tb: talk to the Threadbear runner
   tb accounts --json              every login with its usage (weekly %, resets) and resetHint as JSON
   tb accounts <account> [--json]  that account's models and its default
   tb pools [--json]               the pools, their logins and room (* new threads start on it)
-  tb actions <threadId> [--json]  the thread's actions, panels and patches (from its folder)
-  tb patch-check <file.ts>... [--json]  loads patch files now: each one's load error, or the ids it gives
+  tb actions <threadId> [--json]  the thread's action buttons and panels, and its folder's setup and hooks
   tb plugin new <folder> [--section]  starts a plugin there from a working example (docs/writing-plugins.md): a panel, or a section in the thread list
   tb plugin check <folder> [--json]  what it adds, what it can reach and what's wrong with it. Runs none of it
   tb plugin preview <folder> [--panel ID] [--in FOLDER] [--out FILE] [--json]
                                   runs a panel's script as Threadbear would, here, and draws its rows on a page
-  tb untrust-patches <threadId> <patch file>  stops trusting the repo that patch is in: its patches wait in Patches again
+  tb untrust-patches <threadId> <worktree.json>  stops trusting the worktree setup of the repo that .threadbear/worktree.json
+                                  is in: it waits in Setup and hooks again
   tb highlights <threadId> [--json]  what the thread made, shared and pinned, and the librarian's brief
   tb pr-watch on|off <threadId> <pr url>...  a PR's auto-fix wand, for that thread
   tb pr-watch list [--json]          the PRs whose auto-fix wand is on
@@ -288,7 +287,6 @@ const COMMAND_FLAGS: Record<string, Flag[]> = {
   move: ['to', 'cwd', 'account', 'preview', 'json'],
   delete: [],
   accounts: ['json'],
-  'patch-check': ['json'],
   plugin: ['json', 'panel', 'in', 'out', 'section'],
   'untrust-patches': [],
   pools: ['json'],
@@ -381,8 +379,6 @@ async function main(argv: string[]): Promise<number> {
     cfg = loadConfig(process.env, { readOnly: true });
   }
   if (cmd === 'logs') return logsCommand(cfg, values);
-  // Loads patch files here, not in the runner: no runner needed.
-  if (cmd === 'patch-check') return patchCheckCommand(args, Boolean(values.json));
   if (cmd === 'plugin') return pluginCommand(args, values);
   // The app's activity log is files on this Mac: no runner needed.
   if (cmd === 'activity') return activityCommand(cfg, values);
@@ -477,7 +473,7 @@ type Flags = Record<string, string | boolean | string[] | undefined>;
 // all. Anywhere else, the folder wins: a thread's sub-agents work in
 // worktrees of their own with its THREADBEAR_THREAD_ID, and went for the
 // parent's (GPUI port thread, 11 Nov). The check is the one in that
-// worktree's own patch, so a branch that changes it lands under its own.
+// worktree's own worktree.json, so a branch that changes it lands under its own.
 async function resolveLandTarget(
   cfg: ReturnType<typeof loadConfig>,
   here: string,
@@ -663,8 +659,8 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     : undefined;
   const checkFrom = safeEnvCheckFrom ?? path.relative(realpath(target.path), realpath(from));
   const checkSource = expectCommit ? (checkFrom ? path.join(target.mainCheckout, checkFrom) : target.mainCheckout) : from;
-  const checkAt = async (dir: string) => (await findWorktreePatch(dir, undefined, undefined, undefined, TRUST_ALL, true))?.check;
-  const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true) : undefined;
+  const checkAt = async (dir: string) => (await findWorktreePatch(dir, undefined, undefined, TRUST_ALL, true))?.check;
+  const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, TRUST_ALL, true) : undefined;
   const sealedRoot = expectCommit ? landCheckRoot(cfg.home) : undefined;
   const mainAt = async () => {
     const r = await untrustedGit(target.mainCheckout, ['rev-parse', '--verify', 'refs/heads/main']);
@@ -680,7 +676,7 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     checkFrom,
     // Read after the landing lock and rebase: main may have changed the
     // check while we waited. For an approval-pinned landing (`expectCommit`),
-    // read the patch's check command string from mainCheckout (preserving any
+    // read worktree.json's check command from mainCheckout (preserving any
     // subfolder `checkFrom`), while executing that command inside a fresh
     // fsck-verified clone under `sealedRoot` (inside cfg.home, write-denied by
     // Seatbelt) on the branch's tree. A branch that names no check (it
@@ -932,10 +928,10 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
       return 0;
     }
     case 'untrust-patches': {
-      if (!args[1]) throw new Error('usage: tb untrust-patches <threadId> <patch file>');
+      if (!args[1]) throw new Error('usage: tb untrust-patches <threadId> <worktree.json>');
       const id = await resolveId(client, args[0]);
       const r = await client.call<{ untrusted: boolean }>('patches.untrust', { threadId: id, file: path.resolve(args[1]) });
-      console.log(r.untrusted ? `stopped trusting the repo ${args[1]} is in: its patches wait in Patches again` : `${args[1]}'s repo wasn't trusted (or is always trusted)`);
+      console.log(r.untrusted ? `stopped trusting ${args[1]}: its repo's worktree setup waits in Setup and hooks again` : `${args[1]} wasn't trusted (or is always trusted)`);
       return 0;
     }
     case 'delete': {
@@ -1052,15 +1048,14 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
       const thread = (await client.call<{ threads: ThreadSummary[] }>('threads.list', { include: ['inbox', 'snoozed', 'archived'] })).threads.find((x) => x.id === id);
       if (!thread) throw new Error(`No thread ${id}`);
       if (f.json) {
-        console.log(JSON.stringify({ actions: thread.actions ?? [], panels: thread.panels ?? [], hooks: thread.hooks ?? [], patches: thread.patches ?? [] }, null, 2));
+        console.log(JSON.stringify({ actions: thread.actions ?? [], panels: thread.panels ?? [], patches: thread.patches ?? [] }, null, 2));
         return 0;
       }
       const actions = thread.actions ?? [];
       const panels = thread.panels ?? [];
-      const hooks = thread.hooks ?? [];
-      const patches = thread.patches ?? [];
-      if (!actions.length && !panels.length && !hooks.length && !patches.length) {
-        console.log(`No patches apply to ${thread.cwd}. Add .threadbear/patches/<name>.ts there (see docs/protocol.md, Patches).`);
+      const waits = (thread.patches ?? []).filter((p) => p.source !== 'builtin');
+      if (!actions.length && !panels.length && !waits.length) {
+        console.log(`${thread.cwd} has no buttons or panels. A plugin can add them (docs/writing-plugins.md).`);
         return 0;
       }
       if (actions.length) {
@@ -1071,12 +1066,10 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
         console.log('Panels:');
         for (const p of panels) console.log(`  ${p.id.padEnd(32)} ${p.title}${p.url ? `  ${p.url}` : `  (${p.kind})`}${p.note ? `  ${p.note}` : ''}`);
       }
-      if (hooks.length) {
-        console.log('Hooks:');
-        for (const h of hooks) console.log(`  ${h.id.padEnd(32)} ${h.title}  after a turn${h.edited ? ` that edited ${h.edited}` : ''}  $ ${h.command}  (tell ${h.tell})`);
+      if (waits.length) {
+        console.log('Setup and hooks:');
+        for (const p of waits) console.log(`  ${p.id.padEnd(32)} ${p.file ?? p.source}${p.untrusted ? '  waiting for a yes in the app' : ''}${p.error ? `  ERROR ${p.error}` : ''}`);
       }
-      console.log('Patches:');
-      for (const p of patches) console.log(`  ${p.id.padEnd(32)} ${p.source}${p.file ? `  ${p.file}` : ''}${p.error ? `  ERROR ${p.error}` : ''}`);
       return 0;
     }
     case 'run': {

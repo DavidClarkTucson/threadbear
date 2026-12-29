@@ -1,26 +1,24 @@
 // The buttons and panels a thread gets from plugins (docs/protocol/plugins.md):
 // what works where it is, a panel's rows from the plugin's script, and
 // the badge, summary and showing that come with them. They go in the thread's
-// summary as Actions and Panels like a patch's, so every app draws them
-// already (runner/patches.ts adds them).
+// summary as Actions and Panels (runner/patches.ts adds them).
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ActivePluginUi } from './agent-plugins.ts';
 import type { Logger } from './log.ts';
 import { realpath, repoTop } from './module-scan.ts';
-import { badgeCount, isInside, panelItem, projectRoots, summaryText, type CommandOutcome, type PanelRender, type PatchSet } from './patches.ts';
+import { badgeCount, isInside, panelItem, projectRoots, summaryText, type CommandOutcome, type PanelRender } from './patches.ts';
 import { isLocalPath } from './platform.ts';
-import { engineProblem, PluginReadError, type EngineAsk, type PluginEngine } from './plugin-engine.ts';
+import { PluginReadError, type EngineAsk, type PluginEngine } from './plugin-engine.ts';
 import { siteAnswer, type SiteSend } from './plugin-fetch.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import type { PluginServers, RunningServer, ServerOf } from './plugin-servers.ts';
 import { mainProject, projectHas, repoCheckouts, whereFinder } from './plugin-projects.ts';
 import type { PluginSignIns } from './plugin-sign-ins.ts';
 import { checkWaits, commandLine, LIVE_MIN_MS, namesOwnFile, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, serverLine, shownLine, type PluginContribution } from './plugin-ui.ts';
-import type { Action, Hook, Panel, PanelItem } from './protocol.ts';
+import type { Action, HookTell, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
 import { pathMatch } from './plugin-words.ts';
-import { folderHolding } from './worktree-json.ts';
 
 const ITEMS_KEPT = 200;
 const ANSWERS_KEPT = 500;
@@ -61,7 +59,7 @@ export type PluginThread = {
 };
 type InThread = Omit<PluginThread, 'live' | 'full'>;
 /** A plugin's afterTurn, as it runs in one thread's checkout. */
-export type PluginCheck = { id: string; title: string; patch: string; plugin: string; command: string; edited?: string[]; tell: Hook['tell']; cwd: string };
+export type PluginCheck = { id: string; title: string; patch: string; plugin: string; command: string; edited?: string[]; tell: HookTell; cwd: string };
 // One thing a plugin gives a thread, and the folder it works in: the thread's
 // own, or one of its projects'. `waits` for Start there, or `never` can.
 type Given = { plugin: ActivePluginUi; c: PluginContribution; cwd: string; waits: boolean; never: boolean };
@@ -94,6 +92,10 @@ export type PluginPanelsDeps = {
 
 const patchOf = (p: ActivePluginUi) => `plugin:${p.id}`;
 const itemId = (p: ActivePluginUi, c: PluginContribution) => `plugin.${p.id}.${c.id}`;
+const baseOf = (p: ActivePluginUi, c: PluginContribution) => ({ id: itemId(p, c), title: c.title, patch: patchOf(p), ...(c.icon ? { icon: c.icon } : {}), ...(c.picture ? { iconFile: path.join(p.root, c.picture) } : {}), ...(c.note ? { note: c.note } : {}) });
+const saysOf = (c: PluginContribution, had: Answer | undefined) => ({ ...(had?.badge ? { badge: had.badge } : {}), ...(c.kind === 'panel' && had?.summary ? { summary: had.summary } : {}) });
+// A page something on this computer has to be up for.
+const isThisComputers = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(?=[:/?#]|$)/i.test(url);
 const beginId = (p: ActivePluginUi) => `plugin.${p.id}${BEGIN}`;
 function waitsNote(p: ActivePluginUi, start: boolean): string {
   const runs = Object.keys(p.ui.run).length > 0;
@@ -136,7 +138,7 @@ export class PluginPanels {
 
   /**
    * The folders a thread has plugins from: its own, then its projects'. One in
-   * the repo it has a worktree of is the worktree's copy, as for patches.
+   * the repo it has a worktree of is the worktree's copy.
    */
   places(t: Pick<InThread, 'cwd' | 'folders'>): string[] {
     const others = (t.folders ?? []).filter((f) => path.isAbsolute(f) && isLocalPath(f)).map((folder) => ({ folder, projectId: '' }));
@@ -144,7 +146,7 @@ export class PluginPanels {
   }
 
   // What plugins give the thread where they work: its own folder, else one of
-  // its projects' folders, as patches do: a thread about Bruce has Bruce's
+  // its projects' folders: a thread about Bruce has Bruce's
   // panel wherever it works. Each once, from the first folder that has it.
   private here(t: Pick<InThread, 'cwd' | 'folders'>): Given[] {
     const active = this.deps.plugins.activeUi();
@@ -176,17 +178,6 @@ export class PluginPanels {
     return out;
   }
 
-  /**
-   * What the thread gets from plugins that takes the place of a patch's, by the
-   * patch's own ids for it, and where the plugin is: only that repo's patches
-   * (or the ones it's beside) are its to replace. Not by one whose script
-   * can't run on this computer or in this folder, nor by one from the directory.
-   */
-  replaced(t: InThread): { item: string; dir: string }[] {
-    const unread = engineProblem() !== undefined;
-    return this.here(t).flatMap(({ plugin, c, never }) => (plugin.shared || (c.read && unread) || never ? [] : (c.replaces ?? []).map((item) => ({ item, dir: plugin.dir }))));
-  }
-
   /** What the thread gets now. A live panel's badge and the rest are from its last read, and a new one starts when that's old. */
   forThread(t: PluginThread): { panels: Panel[]; actions: Action[]; live: boolean } {
     const panels: Panel[] = [];
@@ -198,7 +189,7 @@ export class PluginPanels {
     const here = this.here(t);
     for (const { plugin, c, cwd, waits: before } of here) {
       const at = { ...t, cwd };
-      const base = { id: itemId(plugin, c), title: c.title, patch: patchOf(plugin), ...(c.icon ? { icon: c.icon } : {}), ...(c.picture ? { iconFile: path.join(plugin.root, c.picture) } : {}), ...(c.note ? { note: c.note } : {}) };
+      const base = baseOf(plugin, c);
       const place = cwd === t.cwd ? {} : { folder: cwd };
       let had: Answer | undefined;
       if (c.read) {
@@ -214,7 +205,7 @@ export class PluginPanels {
           if (!there) continue;
         } else if (had && !had.show) continue;
       }
-      const says = { ...(had?.badge ? { badge: had.badge } : {}), ...(c.kind === 'panel' && had?.summary ? { summary: had.summary } : {}) };
+      const says = saysOf(c, had);
       if (c.kind === 'button') {
         if (!c.read) this.noteButton(plugin, c, at);
         const button = { ...base, ...place, ...says };
@@ -231,16 +222,15 @@ export class PluginPanels {
         fixed.push({ ...base, note: c.note ?? "Checks the agent's last changes. It's waiting for you to press it.", kind: 'command', command: commandLine(c.run!) });
       } else if (c.server) {
         if (!this.deps.servers) continue;
-        const port = this.deps.servers.port(serverOf(plugin, c, cwd), c.run!);
-        const up = port !== undefined;
+        const page = this.page(plugin, c, at, had);
+        const up = page !== undefined;
         this.noteButton(plugin, c, at);
         this.noteSwap(plugin, c, cwd, up);
-        if (up) panels.push({ ...base, kind: 'url', url: c.url!.replaceAll('{threadId}', encodeURIComponent(t.id)).replace('{port}', String(port)) });
+        if (page) panels.push(page);
         comeAndGo.push({ ...base, ...place, id: `${base.id}:${up ? 'stop' : 'start'}`, title: `${up ? 'Stop' : 'Start'} ${c.title}`, icon: up ? 'stop.circle' : (c.icon ?? 'play'), kind: 'command', command: serverLine(c.run!) });
       } else if (c.url !== undefined) {
-        const url = c.url.replaceAll('{threadId}', encodeURIComponent(t.id));
-        if (!portIsRead(url)) panels.push({ ...base, kind: 'url', url, ...says });
-        else if (had?.port) panels.push({ ...base, kind: 'url', url: url.replace('{port}', String(had.port)), ...says });
+        const page = this.page(plugin, c, at, had);
+        if (page) panels.push(page);
       } else if (c.read) {
         panels.push({ ...base, kind: 'list', ...says });
       }
@@ -250,6 +240,51 @@ export class PluginPanels {
       comeAndGo.push({ id: beginId(plugin), title: `Start ${plugin.title}`, patch: patchOf(plugin), icon: 'play', note: `Lets ${plugin.title} run this by itself in this project`, ...(cwd === t.cwd ? {} : { folder: cwd }), kind: 'command', command: this.byItselfLine(plugin) });
     }
     return { panels, actions: [...fixed, ...comeAndGo], live };
+  }
+
+  // A web page panel as it is now: not there while its port isn't known, which
+  // for one with a server is while that isn't up.
+  private page(plugin: ActivePluginUi, c: PluginContribution, t: Pick<InThread, 'id' | 'cwd'>, had: Answer | undefined): Panel | undefined {
+    const url = c.url!.replaceAll('{threadId}', encodeURIComponent(t.id));
+    const panel = { ...baseOf(plugin, c), kind: 'url' as const, ...saysOf(c, had) };
+    if (!portIsRead(url)) return { ...panel, url };
+    const port = c.server ? this.deps.servers?.port(serverOf(plugin, c, t.cwd), c.run!) : had?.port;
+    return port === undefined ? undefined : { ...panel, url: url.replace('{port}', String(port)) };
+  }
+
+  /** The panels a folder's threads have from plugins, for a panel button to name one: whatever they show just now. */
+  panelsIn(cwd: string): Pick<Panel, 'id' | 'title' | 'kind'>[] {
+    return this.here({ cwd }).filter(({ c }) => c.kind === 'panel').map(({ plugin, c }) => ({ id: itemId(plugin, c), title: c.title, kind: c.url === undefined ? 'list' : 'url' }));
+  }
+
+  /**
+   * A folder's web panel, for a thread somewhere else (a panel button). What it
+   * reads runs in that folder by the same rules as in a thread there, for this
+   * thread's access. Its page is told of no thread, as this one isn't the
+   * folder's. `pressed`: it's read again before it's shown, which is what
+   * starts the server of a page that has its own.
+   */
+  async lend(to: PluginThread, cwd: string, panelId: string, pressed: boolean): Promise<Panel | undefined> {
+    const t = { ...to, id: '', cwd, folders: [] };
+    const found = this.find(t, panelId);
+    if (!found || found.c.kind !== 'panel' || found.c.url === undefined) return undefined;
+    const { plugin, c } = found;
+    if (found.waits && isThisComputers(c.url!)) return undefined;
+    const itself = this.byItself(plugin, c, t);
+    if (c.read && pressed && itself()) {
+      this.pressed(patchOf(plugin), cwd);
+      await this.read(plugin, c, t, itself);
+    }
+    const had = c.read && !found.waits ? this.answers.get(this.key(plugin, c, t)) : undefined;
+    if (c.read) this.readByItself(plugin, c, t, had);
+    return had && !had.show ? undefined : this.page(plugin, c, t, had);
+  }
+
+  /** Why a folder's panel isn't there for a panel button, when there's something to do about it. */
+  whyNotLent(cwd: string, panelId: string): string | undefined {
+    const found = this.find({ id: '', cwd, title: '', projects: [] }, panelId);
+    if (!found?.waits) return undefined;
+    return found.never ? waitsNote(found.plugin, false) : `Press Start ${found.plugin.title} in a thread in ${path.basename(cwd)} first. It runs a command in that project.`;
   }
 
   private get platform(): NodeJS.Platform {
@@ -687,30 +722,6 @@ export class PluginPanels {
   }
 }
 
-/**
- * A thread's patches without what plugins on for it take over
- * (`PluginPanels.replaced`). A plugin's own neighbours only: a patch in the
- * same repo, whichever checkout of it the thread is in, or in the same
- * `.threadbear` folder where there's no repo, and for your home folder's.
- */
-export function withoutReplaced(set: PatchSet, replaced: { item: string; dir: string }[]): PatchSet {
-  if (!replaced.length) return set;
-  const beside = (dir: string, file: string, home: boolean) => {
-    const holds = realpath(folderHolding(file));
-    const top = repoTop(holds);
-    return !home && fs.existsSync(path.join(top, '.git')) ? projectHas([mainProject(top)], dir) : isInside(realpath(dir), path.join(holds, '.threadbear'));
-  };
-  const patches = new Map(set.patches.map((p) => [p.id, p]));
-  const stays = (x: { id: string; patch: string }) => {
-    const { id, file, source } = patches.get(x.patch) ?? {};
-    if (!id || !file) return true;
-    // By its file's name: one that shares it with another folder's goes by more here.
-    const item = path.basename(file, path.extname(file)) + x.id.slice(id.length);
-    return !replaced.some((r) => r.item === item && beside(r.dir, file, source === 'home'));
-  };
-  return { ...set, panels: set.panels.filter(stays), actions: set.actions.filter(stays), hooks: set.hooks.filter(stays) };
-}
-
 // As the disk spells it, links and capitals followed: nothing if it isn't there.
 function trueName(file: string): string | undefined {
   try {
@@ -739,7 +750,7 @@ export function answerOf(value: unknown): Record<string, unknown> & { items: unk
 export function rowOf(raw: unknown, links: string[]): { item: PanelItem; file?: string } | undefined {
   const read = panelItem(raw);
   if (!read) return undefined;
-  const { toggle: _toggle, url, path: file, icon, ...rest } = read;
+  const { url, path: file, icon, ...rest } = read;
   const item: PanelItem = { ...rest, title: shownLine(rest.title, 300) ?? '' };
   if (!item.title) return undefined;
   for (const [k, max] of [['detail', 2000], ['section', 80], ['trailing', 24]] as const) {

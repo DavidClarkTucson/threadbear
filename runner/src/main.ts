@@ -6,8 +6,8 @@ import { findProfile } from './profile-find.ts';
 import { localDay, taskBadge, taskBadges, threadLive } from './task-badge.ts';
 import { Exposure, exposure, setExposure } from './patch-exposure.ts';
 import './win32-hide.ts';
-// Before any patch can run: patch trust reads files through its own copy of
-// node:fs, taken here (trusted-fs.ts, Daybreak 220).
+// Early: the trust code reads files through its own copy of node:fs, taken
+// here (trusted-fs.ts, Daybreak 220).
 import './trusted-fs.ts';
 import { patientConnects } from './network-cause.ts';
 import { onYearToken, useYearTokenHome } from './year-token.ts';
@@ -175,10 +175,10 @@ export const REPORTS_LISTENING = true;
 
 async function main(): Promise<void> {
   patientConnects();
-  // Windows: nothing the runner starts (a CLI, a patch's command, a hook,
+  // Windows: nothing the runner starts (a CLI, a plugin's command, a hook,
   // npm's cmd.exe) runs a program from the folder it's in by name, as cmd.exe
   // otherwise does before PATH (a node.exe beside a package.json would run
-  // for `node x.js`, unseen by patch trust: Codex's reviews, 18 Nov 2026).
+  // for `node x.js`, unseen by Threadbear: Codex's reviews, 18 Nov 2026).
   if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';
   // How long each part of a start takes, said once listening ('started in'),
   // so a slow restart shows where the time went.
@@ -285,7 +285,7 @@ async function main(): Promise<void> {
   } catch {
     // broken since it was loaded: the checks below say so
   }
-  // When an agent below Full access could have written a patch folder with
+  // When an agent below Full access could have written a .threadbear folder with
   // nothing to stop it, kept across restarts (patch-exposure.ts).
   setExposure(new Exposure({ file: path.join(cfg.home, 'patch-exposure.json') }));
   process.on('exit', () => exposure().flush());
@@ -511,7 +511,6 @@ async function main(): Promise<void> {
     claudeMainDir: cfg.claudeMainDir,
     codexMainDir: cfg.codexMainDir,
     publish: (payload) => runner.publish({ method: 'plugins.updated', params: payload }),
-    uiOn: () => experimentOn(cfg.home, 'plugins'),
     suggestingFolders: () => runner?.suggestingFolders() ?? [],
     uiChanged: () => {
       runner?.rereadAllPatches();
@@ -534,7 +533,6 @@ async function main(): Promise<void> {
     home: cfg.home,
     log,
     store: agentPlugins,
-    on: () => experimentOn(cfg.home, 'plugins'),
     base: directoryBase(process.env.THREADBEAR_PLUGIN_DIRECTORY),
     now: () => realClock.now(),
     handedOver: () => draining,
@@ -591,7 +589,7 @@ async function main(): Promise<void> {
     registry,
     log,
     mcpServersFor: (threadId) => ({
-      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, () => memoryTools, () => taskControl, archiveToolsFor(threadId), runner.councilToolFor(threadId), experimentOn(cfg.home, 'plugins')),
+      [SERVER_NAME]: threadbearMcpServer(router(), threadId, scheduleControl(), projectControl(), appRestarts, () => cfg.bulletReplies, () => cfg.oneReply, () => cfg.connectorsUrl, gatewayHealth, remoteControl, () => memoryTools, () => taskControl, archiveToolsFor(threadId), runner.councilToolFor(threadId)),
       ...Object.fromEntries(
         Object.entries(sessionMcpServers({threadId,provider:'claude'})).map(([name, server]) => [
           name,
@@ -923,11 +921,8 @@ async function main(): Promise<void> {
     config: cfg,
     publish: (n) => {
       runner.publish(n);
-      if (n.method !== 'settings.updated') return;
       // Holds after an email switched off: the threads held now go free.
-      runner.dropOutsideHolds();
-      // The Plugins experiment switched off: what a section is running ends.
-      pluginSections?.changed();
+      if (n.method === 'settings.updated') runner.dropOutsideHolds();
     },
     poolIds: () => runner.listPools().pools.map((p) => p.id),
   });
@@ -1892,6 +1887,7 @@ async function main(): Promise<void> {
   const pluginFinder = new PluginFinder({
     list: () => agentPlugins.list(),
     listed: () => pluginDirectory.listings().map(listedPlugin),
+    oldPatches: () => agentPlugins.oldPatches(),
     models,
     guide: () => {
       const how = path.join(path.dirname(guidePath()), 'writing-plugins.md');

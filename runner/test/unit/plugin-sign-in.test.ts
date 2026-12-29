@@ -514,7 +514,7 @@ test('a panel: says what to sign in to, then has its rows, and its script never 
   fs.writeFileSync(path.join(dir, PLUGIN_NAMESPACE, 'ui.json'), JSON.stringify({ reach: { signIn: { tracker } }, contributions: [{ id: 'items', kind: 'panel', title: 'Items', read: { script: `${PLUGIN_NAMESPACE}/read.js` }, needs: ['reach.signIn'] }] }));
   const events: string[] = [];
   let s: PluginSignIns | undefined;
-  const store = new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(JSON.stringify(p)), skillRoots: () => [], uiOn: () => true, uiChanged: () => s?.changed(), signIns: (p) => s?.of(p) ?? [] });
+  const store = new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(JSON.stringify(p)), skillRoots: () => [], uiChanged: () => s?.changed(), signIns: (p) => s?.of(p) ?? [] });
   let during: (() => void) | undefined;
   const { asked, send } = network((a) => (during?.(), json({ name: 'Fix the login', you: a.headers.authorization }, 200, { 'x-left': '9' })));
   let panels: PluginPanels | undefined;
@@ -560,7 +560,7 @@ test('a panel: says what to sign in to, then has its rows, and its script never 
   const list = path.join(root, 'data', 'agent-plugins.json');
   const had = fs.readFileSync(list);
   fs.writeFileSync(list, '{');
-  const lost = new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), skillRoots: () => [], uiOn: () => true });
+  const lost = new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), skillRoots: () => [] });
   assert.deepEqual([lost.list().plugins.length, lost.keepsSignIns(plugin.id)], [0, true]);
   fs.writeFileSync(list, had);
   // A version that's only skills has nothing to sign in to.

@@ -461,7 +461,7 @@ export async function buildTreeAt(dir: string, prefix: string): Promise<string> 
 // step 1 runs (check.sh --runner on a check host, the same two with npm
 // here), by the names check.sh prints them under.
 export const LAND_CHECK_STEPS = ['runner typecheck', 'runner unit tests'];
-// The landing checks that run those steps: this repo's own, as its patch
+// The landing checks that run those steps: this repo's own, as its worktree.json
 // names it, and the full one. Any other command's output is only words: on
 // 13 Nov a test's `echo "ok    runner typecheck"` was logged as that step.
 export const LAND_CHECK_COMMANDS = ['./check.sh --quick', './check.sh'];

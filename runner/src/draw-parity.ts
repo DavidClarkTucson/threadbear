@@ -115,7 +115,7 @@ export const DRAWN: Record<string, DrawRow> = {
   'section.running': { what: 'Running section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'RUNNING' } },
   'section.hibernating': { what: 'Hibernating section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'HIBERNATING' } },
   'section.archived': { what: 'Archived section', ios: 'yes', android: 'yes', web: 'yes', sign: { android: 'ARCHIVED' } },
-  'section.plugin': { what: "A section a plugin adds, with rows of its own (the Plugins experiment)", ios: PLUGIN_SECTION, android: PLUGIN_SECTION, web: PLUGIN_SECTION },
+  'section.plugin': { what: "A section a plugin adds, with rows of its own", ios: PLUGIN_SECTION, android: PLUGIN_SECTION, web: PLUGIN_SECTION },
   'status.Time': { what: 'Last activity time', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'RelativeTime', android: 'RelativeTime', web: 'lastActivityMs' } },
   'status.Working': { what: 'Working spinner and timer', ios: 'yes', android: 'yes', web: 'yes', sign: { ios: 'workingLabel', android: 'workingLabel', web: 'busy' } },
   'status.Background': { what: 'Background work and what runs', ios: 'yes', android: 'yes', web: NOT_YET, sign: { ios: 'working', android: 'doing' } },

@@ -953,11 +953,11 @@ class ClaudeSession implements AgentSession {
   // "ask" goes to canUseTool whatever allow rule ("Always allow", the
   // user's settings) or auto classifier would have let it through, so an
   // edit of a file that runs as code gets a card in Ask and Auto.
-  // Below Full access, an edit of a patch folder (any `.threadbear`) is
-  // refused outright, whatever any rule says: a trusted repo's patches load
-  // as they are (code-writes.ts, inPatchFolder). The rest, from the check
+  // Below Full access, an edit in any `.threadbear` folder is refused
+  // outright, whatever any rule says: a trusted repo's worktree setup counts
+  // as it is (code-writes.ts, inPatchFolder). The rest, from the check
   // to its result, is a window in which a link swapped under the path
-  // could still land it in one, which patch trust watches for
+  // could still land it in one, which Threadbear watches for
   // (patch-exposure.ts).
   private onEditCall(input: HookInput): { hookSpecificOutput?: { hookEventName: 'PreToolUse'; permissionDecision: 'ask' | 'deny'; permissionDecisionReason: string } } {
     const call = input as { tool_name?: string; tool_use_id?: string; tool_input?: unknown; permission_mode?: string };
@@ -988,9 +988,9 @@ class ClaudeSession implements AgentSession {
   }
 
   // Below Full access, another server's MCP tool may write files: one whose input names a `.threadbear` folder is
-  // refused, and the rest are each a window patch trust watches, from here
-  // to the result (patch-exposure.ts). Threadbear's own tools write no
-  // patch files.
+  // refused, and the rest are each a window Threadbear watches, from here
+  // to the result (patch-exposure.ts). Threadbear's own tools write
+  // none there.
   // Plan first: a call a saved rule would let through asks instead, as a
   // hook's ask comes before allow rules (Daybreak 232). Threadbear's own
   // tools are onMcpCall's.
@@ -1166,7 +1166,7 @@ class ClaudeSession implements AgentSession {
   }
 
   // Edit calls below Full access whose result hasn't come: each a window
-  // patch trust watches (onEditCall).
+  // Threadbear watches (onEditCall).
   private editWindows = new Map<string, () => void>();
   private editWindowStarts = new Map<string, number>();
   private openEditWindow(id: string): void {
@@ -1190,7 +1190,7 @@ class ClaudeSession implements AgentSession {
   }
 
   // On Linux and Windows the whole time the session is below Full access is
-  // a window patch trust watches; on a Mac only its edit calls are
+  // a window Threadbear watches; on a Mac only its edit calls are
   // (patch-exposure.ts, sessionExposed).
   private platform: NodeJS.Platform = process.platform;
   private started = false;

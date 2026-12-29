@@ -1896,7 +1896,7 @@ test("which page's Data view is open, when its rows change, and what a plugin's 
     agent.onNotification((m, p) => { heard.agent.push(m); if (m === 'plugins.updated') plugins.agent = p; });
     const panels = [{ key: 'plugin.stats.tube', plugin: 'stats', digest: 'd', kind: 'list' as const, title: 'YouTube', summary: 'Anybody can write this' }];
     h.runner.publish({ method: 'plugins.panelsUpdated', params: { panels } });
-    h.runner.publish({ method: 'plugins.updated', params: { enabled: true, plugins: [], panels } });
+    h.runner.publish({ method: 'plugins.updated', params: { enabled: true, ui: true, find: true, plugins: [], suggested: [], sections: [], panels } });
     h.runner.publish({ method: 'artifacts.dataChanged', params: { path: '/Users/me/party.html' } });
     // The Live pages list names files from every thread and folder.
     h.runner.publish({ method: 'artifacts.updated', params: { pages: [] } });

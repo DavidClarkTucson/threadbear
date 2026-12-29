@@ -14,7 +14,7 @@
 // them with the scripts they reach; and says what Claude should be started
 // with while they aren't trusted: the folder's settings without any of it.
 //
-// Trust itself is kept with the patches' (patch-trust.ts), per folder,
+// Trust itself is kept with the worktree setups' (patch-trust.ts), per folder,
 // under the same folder key, so a worktree counts as its main checkout.
 import fs, { digestOf } from './trusted-fs.ts';
 import type { Dirent } from 'node:fs';
@@ -271,7 +271,7 @@ function commandsOf(cwd: string, home: string, opts: ClaudeOptions, findMarkdown
   ].sort();
   // Joined with newlines, and still only one way to read it: stableJson
   // escapes every newline, and each line is a path with no space or
-  // newline (or one as JSON), a space and 64 hex. (Patch trust's version 2
+  // newline (or one as JSON), a space and 64 hex. (A patch file's hash once
   // joined paths that could hold newlines, and was fooled: Gautam's scan,
   // 6 Nov. Moving this to its JSON form too would ask about every
   // folder's Claude settings again for nothing.)
@@ -876,7 +876,7 @@ export function frontmatter(text: string): string | undefined {
 // The files the parts reach, hashed with them: every word in them that's
 // a file in the repo, with or without a `/` (`node hook.mjs`, an MCP
 // server's `"args": ["server.js"]`), and everything each command runs in
-// turn, followed as patch trust follows a patch's commands
+// turn, followed as Threadbear follows a setup's commands
 // (script-trust.ts). `problem` when one runs code that can't be followed
 // (`python -m x`, a command in a variable), or names a folder in an
 // environment variable (`PATH=./bin`): a stored hash can't vouch for what
@@ -915,8 +915,7 @@ function reachedFiles(parts: Record<string, unknown>, dir: string, sources: stri
     for (const b of bins ?? []) resolvedBins.add(b);
     if (why) problem ??= `${label ? `${label} ` : ''}${why}`;
   };
-  // Each held to the short list of shell (shell-allowlist.ts), as a live
-  // patch command is, and followed by the pattern follower too for the
+  // Each held to the short list of shell (shell-allowlist.ts), and followed by the pattern follower too for the
   // files it reaches: both must pass.
   const command = (cmd: string, label: string, searchPath?: string) => {
     const shown = `\`${cmd.length > 120 ? `${cmd.slice(0, 120)}...` : cmd}\``;
@@ -1452,12 +1451,10 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-// JSON's own, taken as the runner starts (patch-trust.ts says why).
-const stringify = JSON.stringify;
 function stableJson(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
-  if (isObject(v)) return `{${Object.keys(v).sort().map((k) => `${stringify(k)}:${stableJson(v[k])}`).join(',')}}`;
-  return stringify(v) ?? 'null';
+  if (isObject(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableJson(v[k])}`).join(',')}}`;
+  return JSON.stringify(v) ?? 'null';
 }
 
 function isFile(p: string): boolean {
@@ -1494,7 +1491,7 @@ function readOr(file: string): Buffer | 'big' {
   }
 }
 
-// Through trusted-fs.ts's one-shot hash, which a patch can't reach into.
+// Through trusted-fs.ts's one-shot hash.
 function sha256(data: Buffer | string): string {
   return digestOf('sha256', data);
 }

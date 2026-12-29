@@ -24,7 +24,7 @@ import { changedFiles, cloneRepo, cloneableUrl, originUrl, packGit, repoKey, rep
 import { moveInfoFrom, movedSchedules, movingFreezes, type MoveInfo, type MovePlan, type MovePreview, type MoveRow, type MovedSchedule, type ThreadMoving } from '../moves.ts';
 import { projectDirName, sessionTranscriptPath } from '../transcripts.ts';
 import { findWorktreePatch } from '../patches.ts';
-import { isPatchFile, mainCheckoutOf as mainCheckoutFromGit, patchHash } from '../patch-trust.ts';
+import { mainCheckoutOf as mainCheckoutFromGit, patchHash } from '../patch-trust.ts';
 import { claudeCommands } from '../claude-trust.ts';
 import { untrustedGit } from '../safe-git.ts';
 import { isPermissionMode } from '../protocol.ts';
@@ -147,10 +147,10 @@ function plainPlace(p: string): boolean {
   return plain(path.resolve(p), home) && (!fs.existsSync(p) || plain(realpath(p), realpath(home)));
 }
 
-// Whether a worktree patch found from `repo` (in `folder`) belongs to that
+// Whether a worktree.json found from `repo` (in `folder`) belongs to that
 // repo: makeWorktree makes the worktree from the main checkout of the repo
-// the patch is in, which a patch found upward from a nested checkout isn't.
-async function patchMakesIn(folder: string, repo: string): Promise<boolean> {
+// it's in, which one found upward from a nested checkout isn't.
+async function setupMakesIn(folder: string, repo: string): Promise<boolean> {
   const top = await repoTop(folder);
   const main = top ? ((await mainCheckoutOf(top)) ?? top) : undefined;
   return main !== undefined && realpath(main) === realpath(repo);
@@ -518,7 +518,7 @@ function sanitizeMoved(rec: Record<string, any>, from: string, notes: string[], 
 }
 
 // Whether the worktree's setup would run something the moved git work
-// changed: the patch's own copy, or a file it reaches, differs in the
+// changed: worktree.json's own copy, or a file it reaches, differs in the
 // worktree from the commit it was made from (this runner's own main), or
 // can't be followed. Threadbear's own checkout is always trusted, so for
 // its worktrees nothing else would stop the old runner's version of the
@@ -534,7 +534,7 @@ export async function setupChangedByMove(w: WorktreeRecord, patchFile: string): 
     if (h.incomplete) return `what it runs can't all be followed (${h.incomplete})`;
     reached = [copy, ...h.deps.map((d) => (path.isAbsolute(d.path) ? d.path : path.resolve(path.dirname(copy), d.path))), ...h.unnamed.map((u) => (path.isAbsolute(u) ? u : path.resolve(path.dirname(copy), u)))];
   } catch (e) {
-    return `its patch couldn't be read (${e instanceof Error ? e.message : String(e)})`;
+    return `its .threadbear/worktree.json couldn't be read (${e instanceof Error ? e.message : String(e)})`;
   }
   const root = realpath(w.path);
   for (const file of new Set(reached)) {
@@ -555,13 +555,13 @@ export async function setupChangedByMove(w: WorktreeRecord, patchFile: string): 
   return undefined;
 }
 
-// Whether the moved git work changed anything patch or Claude settings
-// trust covers in the worktree, from the commit T made it from: a file
-// under any .threadbear or .claude folder, a .mcp.json, or a file a patch
-// there or the Claude settings reach. Threadbear's own checkout is always
-// trusted, and its worktrees with it, so without this the old runner's
-// patches would load and its Claude hooks run here (Codex's review, 10 Nov
-// 2026). True when it did, or when it can't tell.
+// Whether the moved git work changed anything the trust for worktree setup
+// or Claude settings covers in the worktree, from the commit T made it
+// from: a file under any .threadbear or .claude folder, a .mcp.json, or a
+// file a worktree.json there or the Claude settings reach. Threadbear's own
+// checkout is always trusted, and its worktrees with it, so without this
+// the old runner's setup and Claude hooks would run here (Codex's review,
+// 10 Nov 2026). True when it did, or when it can't tell.
 // `tips`: the move's own commits (its head, and the commit of its
 // uncommitted work), whose trees say exactly what it brought, ignore rules
 // or not (a file this machine ignores is still written, untracked). Without
@@ -580,11 +580,11 @@ export async function trustTouchedByMove(w: WorktreeRecord, home: string, tips?:
   if (!changed.length) return false;
   // Without case: on the Mac .CLAUDE is .claude, and a name from a
   // case-sensitive machine can be either.
-  // node_modules too: a committed package is code a patch may import.
+  // node_modules too: a committed package is code a setup script may import.
   if (changed.some((f) => f.toLowerCase().split('/').some((part) => part === '.threadbear' || part === '.claude' || part === 'node_modules') || path.posix.basename(f).toLowerCase() === '.mcp.json')) return true;
   const touchedLower = new Set(changed.map((f) => path.join(realpath(w.path), ...f.split('/')).toLowerCase()));
   const root = realpath(w.path);
-  // A changed symlink can point an unchanged patch's import at another
+  // A changed symlink can point an unchanged script's import at another
   // file, which the reached paths name rather than the link: any changed
   // link counts (Codex's review).
   for (const f of changed) {
@@ -599,18 +599,17 @@ export async function trustTouchedByMove(w: WorktreeRecord, home: string, tips?:
     const real = realpath(path.isAbsolute(file) ? file : path.join(root, file));
     return touched.has(real) || touchedLower.has(real.toLowerCase());
   };
-  // What the patches already there reach (a patch file itself changing
-  // was caught above).
-  const patches = await untrustedGit(w.path, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/.threadbear/patches/*', ':(glob)**/.threadbear/worktree.json']);
-  if (!patches.ok) return true;
-  for (const rel of patches.stdout.split('\0').filter(Boolean)) {
+  // What each worktree.json already there reaches (one itself changing was
+  // caught above).
+  const setups = await untrustedGit(w.path, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(glob)**/.threadbear/worktree.json']);
+  if (!setups.ok) return true;
+  for (const rel of setups.stdout.split('\0').filter(Boolean)) {
     const file = path.join(root, ...rel.split('/'));
-    if (!isPatchFile(file)) continue;
     try {
       const h = patchHash(file);
       if (h.incomplete) return true;
       const near = (p: string) => (path.isAbsolute(p) ? p : path.resolve(path.dirname(file), p));
-      if ([...h.deps.map((d) => d.path), ...h.unnamed, ...h.code.keys()].some((p) => hit(near(p)))) return true;
+      if ([...h.deps.map((d) => d.path), ...h.unnamed].some((p) => hit(near(p)))) return true;
     } catch {
       return true;
     }
@@ -644,7 +643,7 @@ async function mainCheckoutOf(top: string): Promise<string | undefined> {
   return r.ok ? parseCheckouts(r.stdout.trim()).find((c) => c.branch === MAIN)?.path : undefined;
 }
 
-const UNVOUCHED_NOTE = "Its worktree's work changes this repo's patches or Claude Code settings, so they wait for you to trust them in Patches here.";
+const UNVOUCHED_NOTE = "Its worktree's work changes this repo's worktree setup or Claude Code settings, so they wait for you to trust them in Setup and hooks here.";
 
 // The words adoptMoved has put on every thread it took in since moves
 // began (8 Nov 2026), as JSON has them in its event log.
@@ -786,7 +785,7 @@ export function movedInWorktrees(threadDir: string): string[] {
 }
 
 export const movesPart = {
-  // At start, before anything loads a patch or starts a CLI: the worktrees
+  // At start, before anything runs a setup or starts a CLI: the worktrees
   // the always-trust doesn't reach, worked out again from the threads when
   // patch-trust-unvouched.json can't be relied on (missing, unreadable, or
   // from before it was complete; PatchTrust.unvouchedKnown). The list moved
@@ -796,7 +795,7 @@ export const movesPart = {
   // runner's movedIn, an older one's `unvouched`), and one whose thread's
   // log says it was moved here, as a move finished before any mark can't
   // say whether its work changed what trust covers. A clean move is held
-  // too, then: trusting its patches in Patches lets them run.
+  // too, then: trusting it in Setup and hooks lets it run.
   // `broken`: threads whose record can't be read, about to be rebuilt
   // without their worktree: the worktree their log's note names is held,
   // if it's one (movedInWorktrees).
@@ -821,7 +820,7 @@ export const movesPart = {
     }
     for (const id of broken) held.push(...movedInWorktrees(this.store.threadDir(id)));
     trust.settleUnvouched(held);
-    this.log.info('worked out which worktrees patch trust holds', { held: held.length });
+    this.log.info('worked out which worktrees trust holds', { held: held.length });
   },
 
   // ThreadSummary.moving, and while it's set no turn starts: messages wait
@@ -1095,7 +1094,7 @@ export const movesPart = {
       // itself too (a dotfiles repo, whose Library/LaunchAgents would be a
       // subdir): on S's word the thread only goes into one in a plain place.
       if (!cloneTo && (!plainPlace(repo) || !(inside(repo, home) || known.has(realpath(repo))))) return { problem: `${here}'s copy of ${info.origin} is ${repo}, the home folder or a hidden or tools' folder, so the thread only goes there if you pick it.` };
-      // A worktree is made with a worktree patch, which for a fresh clone
+      // A worktree is made with a worktree.json, which for a fresh clone
       // could be a trusted one in a folder above it, running its setup in
       // the old runner's checkout: clone it there first, by hand.
       if (info.worktree && cloneTo) return { problem: `${here} has no copy of ${info.origin} to make the thread's worktree in. Clone it there yourself, then move it again.` };
@@ -1173,12 +1172,12 @@ export const movesPart = {
       }
 
       if (plan.worktree) {
-        const patch = await findWorktreePatch(plan.worktree.repo, this.panelsRoot, this.patchCache, undefined, this.patchTrust);
-        if (!patch) throw new Error(`${plan.worktree.repo} on ${this.moveRunnerName(row.to)} has no worktree patch, so the thread's worktree has nowhere to go.`);
-        // makeWorktree makes it in the repo the patch is in: the one planned
-        // and previewed, never a repo around it whose patch was found by
-        // looking upward (security review, 17 Nov 2026).
-        if (!(await patchMakesIn(patch.folder, plan.worktree.repo))) throw new Error(`${plan.worktree.repo} on ${this.moveRunnerName(row.to)} has no worktree patch of its own, so the thread's worktree has nowhere to go.`);
+        const patch = await findWorktreePatch(plan.worktree.repo, this.panelsRoot, undefined, this.patchTrust);
+        if (!patch) throw new Error(`${plan.worktree.repo} on ${this.moveRunnerName(row.to)} has no .threadbear/worktree.json, so the thread's worktree has nowhere to go.`);
+        // makeWorktree makes it in the repo worktree.json is in: the one
+        // planned and previewed, never a repo around it whose own was found
+        // by looking upward (security review, 17 Nov 2026).
+        if (!(await setupMakesIn(patch.folder, plan.worktree.repo))) throw new Error(`${plan.worktree.repo} on ${this.moveRunnerName(row.to)} has no .threadbear/worktree.json of its own, so the thread's worktree has nowhere to go.`);
         const made = await makeWorktree({ cwd: plan.worktree.repo, threadId: row.threadId, patch, inUse: this.foldersInUse(row.threadId) });
         if (!made.ok) throw new Error(`Couldn't make the thread's worktree: ${made.reason}`);
         this.madeFresh(made);
@@ -1196,8 +1195,8 @@ export const movesPart = {
           const r = await unpackGit(made.worktree.path, meta, bundle ? bundleFile : undefined);
           fs.rmSync(bundleFile, { force: true });
           if (!r.ok) throw new Error(r.reason);
-          // Patches and Claude settings it changed are held to the stored
-          // hashes here, even in an always-trusted checkout.
+          // Worktree setup and Claude settings it changed are held to the
+          // stored hashes here, even in an always-trusted checkout.
           placed.gitTips = [meta.head, ...(meta.wip ? [meta.wip] : [])];
           if (await trustTouchedByMove(placed.worktree, os.homedir(), placed.gitTips, under(made.worktree.path, plan.worktree.subdir))) {
             this.patchTrust.unvouch?.(placed.worktree.path);
@@ -1349,8 +1348,8 @@ export const movesPart = {
       }
     };
     // Worked out again here: one placed by a runner from before this
-    // never was (trustTouchedByMove), and it must be before anything loads
-    // the worktree's patches or starts its CLI.
+    // never was (trustTouchedByMove), and it must be before anything runs
+    // the worktree's setup or starts its CLI.
     // One placed by a runner from before unpackGit refused packages in the
     // uncommitted work may have them there, untracked, which trust reads
     // as installed and doesn't hash: they go (setup installs them again).
@@ -1394,7 +1393,7 @@ export const movesPart = {
     const result = { adopted: true, ...(schedules.length ? { schedules } : {}) };
     fs.rmSync(stage, { recursive: true, force: true });
     if (placed.worktree && placed.patchFile && placed.patchName) {
-      const patch = await findWorktreePatch(placed.worktree.mainCheckout, this.panelsRoot, this.patchCache, undefined, this.patchTrust).catch(() => undefined);
+      const patch = await findWorktreePatch(placed.worktree.mainCheckout, this.panelsRoot, undefined, this.patchTrust).catch(() => undefined);
       if (this.draining || this.stopping || st.rt.deleted) return result;
       const changed = patch?.setup ? await setupChangedByMove(placed.worktree, placed.patchFile) : undefined;
       if (this.draining || this.stopping || st.rt.deleted) return result;
@@ -1463,9 +1462,9 @@ export const movesPart = {
     // after the thread has frozen and packed. A repo still to be cloned
     // can't be looked at yet.
     if (plan.worktree && !plan.clone) {
-      const patch = await findWorktreePatch(plan.worktree.repo, this.panelsRoot, this.patchCache, undefined, this.patchTrust).catch(() => undefined);
-      if (!patch) problems.push(`${plan.worktree.repo} on ${this.moveRunnerName(p.self)} has no worktree patch, so the thread's worktree has nowhere to go.`);
-      else if (!(await patchMakesIn(patch.folder, plan.worktree.repo))) problems.push(`${plan.worktree.repo} on ${this.moveRunnerName(p.self)} has no worktree patch of its own (the one found is another repo's), so the thread's worktree has nowhere to go.`);
+      const patch = await findWorktreePatch(plan.worktree.repo, this.panelsRoot, undefined, this.patchTrust).catch(() => undefined);
+      if (!patch) problems.push(`${plan.worktree.repo} on ${this.moveRunnerName(p.self)} has no .threadbear/worktree.json, so the thread's worktree has nowhere to go.`);
+      else if (!(await setupMakesIn(patch.folder, plan.worktree.repo))) problems.push(`${plan.worktree.repo} on ${this.moveRunnerName(p.self)} has no .threadbear/worktree.json of its own (the one found is another repo's), so the thread's worktree has nowhere to go.`);
     }
     return {
       cwd: plan.cwd,

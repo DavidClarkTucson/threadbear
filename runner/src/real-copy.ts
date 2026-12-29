@@ -59,7 +59,7 @@ function isUnder(p: string, dir: string): boolean {
 
 // What a copy brings: the threads (records, events, pictures) and the
 // projects they're in. Nothing else in the data dir: runner.json (accounts,
-// relay), secrets, schedules, backend keys, sync state, patch trust, the
+// relay), secrets, schedules, backend keys, sync state, Threadbear, the
 // restart file and releases all act on the real world.
 const COPIED = ['threads', 'projects.json', 'project-notes', 'project-icons'];
 

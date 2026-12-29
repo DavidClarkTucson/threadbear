@@ -32,10 +32,14 @@ export function write(dir: string, files: Record<string, string>): void {
   }
 }
 
-export const PATCH = (w: string) => `export default { worktree: ${w} };\n`;
+// A repo's own worktree settings: where they are, and their text.
+export const WT_JSON = '.threadbear/worktree.json';
+export const wtJson = (folder: string) => path.join(folder, WT_JSON);
+export const WORKTREE = (settings: object) => JSON.stringify(settings, null, 2) + '\n';
 
-// A repo at <root>/proj on main, with a runner/ folder and the given patch.
-export function makeRepo(patch = PATCH(`{ setup: "echo setting up in $PWD; touch .setup-ran" }`)): { root: string; main: string } {
+// A repo at <root>/proj on main, with a runner/ folder and the given
+// worktree.json ('' for none).
+export function makeRepo(settings = WORKTREE({ setup: 'echo setting up in $PWD; touch .setup-ran' })): { root: string; main: string } {
   const root = fs.realpathSync(tmpDir('tb-wt-'));
   const main = path.join(root, 'proj');
   fs.mkdirSync(main);
@@ -48,7 +52,7 @@ export function makeRepo(patch = PATCH(`{ setup: "echo setting up in $PWD; touch
     '.gitignore': 'node_modules\n.setup-ran\n.build\n',
     'README.md': 'one\ntwo\nthree\n',
     'runner/a.ts': 'export const a = 1;\n',
-    ...(patch ? { '.threadbear/patches/checks.ts': patch } : {}),
+    ...(settings ? { [WT_JSON]: settings } : {}),
   });
   sh(main, 'git add -A && git commit -qm init');
   return { root, main };
@@ -106,7 +110,7 @@ export function addBorrowScript(main: string): void {
   fs.copyFileSync(path.join(import.meta.dirname, '..', '..', '..', 'borrow-worktree.sh'), path.join(main, 'borrow-worktree.sh'));
   fs.mkdirSync(path.join(main, 'runner', 'src'), { recursive: true });
   fs.copyFileSync(path.join(import.meta.dirname, '..', '..', 'src', 'lived-in.ts'), path.join(main, 'runner', 'src', 'lived-in.ts'));
-  for (const file of ['platform.ts', 'trusted-fs.ts', 'startup-env.ts']) fs.copyFileSync(path.join(import.meta.dirname, '..', '..', 'src', file), path.join(main, 'runner', 'src', file));
+  for (const file of ['platform.ts', 'trusted-fs.ts']) fs.copyFileSync(path.join(import.meta.dirname, '..', '..', 'src', file), path.join(main, 'runner', 'src', file));
   write(main, { 'worktree-setup.sh': '#!/bin/sh\n' });
   sh(main, 'chmod +x borrow-worktree.sh worktree-setup.sh && git add -A && git commit -qm scripts');
 }

@@ -1199,7 +1199,7 @@ export class CodexSession implements AgentSession {
       if (method === 'item/started') {
         const turnId = typeof p.turnId === 'string' ? p.turnId : undefined;
         if (Array.isArray(item.changes)) {
-          // A rename's new name too: a file moved to .threadbear/patches is
+          // A rename's new name too: a file moved into .threadbear is
           // written there (code-writes.ts).
           this.itemPaths.set(item.id, extractChangePaths(item.changes));
           if (this.itemPaths.size > 200) this.itemPaths.delete(this.itemPaths.keys().next().value!);
@@ -1639,8 +1639,8 @@ export class CodexSession implements AgentSession {
   // Below Full access, from the first thing in a turn that can write
   // outside Codex's read-only sandbox (a command or edit allowed, extra
   // filesystem access, another server's MCP tool) to the turn's end: a
-  // window patch trust watches (patch-exposure.ts), as what runs then runs
-  // as you and could write a patch folder.
+  // window Threadbear watches (patch-exposure.ts), as what runs then runs
+  // as you and could write a .threadbear folder.
   private turnWindow: (() => void) | undefined;
   private busyChildren = new Set<string>();
   private exposeTurn(): void {

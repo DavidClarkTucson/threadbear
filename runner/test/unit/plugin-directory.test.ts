@@ -150,12 +150,9 @@ test("only a Limited one's listed, and one this Threadbear can't use isn't", () 
   for (const more of [{ 'mcp.json': '{}' }, { 'skills/a/SKILL.md': 'x' }, { 'MCP.json': '{}' }, { 'Skills/x': 'x' }, { 'mcp.json/x': 'x' }] as unknown as Files[]) assert.deepEqual(only(entry(plugin({ more }))), [], Object.keys(more)[0]);
   assert.deepEqual(only(entry(plugin({ section: { api: 2 } }))), []);
   assert.deepEqual(only(entry(plugin({ ui: { reach: { files: ['x.txt'] }, contributions: [{ id: 'a', kind: 'button', title: 'A', prompt: 'x' }] } }))), []);
-  const replaces = ['checks.runner-typecheck'];
-  const read = { script: `${NS}/weight.js` };
-  for (const c of [{ kind: 'button', prompt: 'x' }, { kind: 'panel', read }, { kind: 'button', prompt: 'x', picture: 'a.png' }]) {
-    const takes = plugin({ ui: { contributions: [{ id: 'a', title: 'A', ...c, replaces }] }, more: { 'a.png': 'x' } });
-    assert.deepEqual(only(entry(takes)), [], "taking over a repo's own is for a plugin in that repo");
-  }
+  // What took a patch's place does nothing now there are none, so it's no reason to leave one out.
+  const takes = plugin({ ui: { contributions: [{ id: 'a', title: 'A', kind: 'button', prompt: 'x', replaces: ['checks.runner-typecheck'] }] } });
+  assert.equal(only(entry(takes)).length, 1);
   const bare = { 'plugin.json': JSON.stringify({ $schema: PLUGIN_SCHEMA_V1, name: 'page-weight' }) };
   assert.deepEqual(only(entry(bare)), []);
 });
@@ -284,10 +281,10 @@ function world(o: { base?: string; home?: string } = { base: BASE }) {
   const start = () => {
     const log = createLogger(null);
     const store: AgentPluginsStore = new AgentPluginsStore({
-      dataDir: home, log, skillRoots: () => [], homeDir: tmpDir(), uiOn: () => true, suggestingFolders: () => [], now: clock.now, handedOver: () => handedOver,
+      dataDir: home, log, skillRoots: () => [], homeDir: tmpDir(), suggestingFolders: () => [], now: clock.now, handedOver: () => handedOver,
       directory: { blocked: (f, o) => directory?.blocked(f, o), standing: (f) => directory?.standing(f) ?? {} },
     });
-    const directory: PluginDirectory = new PluginDirectory({ home, log, store, on: () => true, base: o.base, now: clock.now, get, handedOver: () => handedOver });
+    const directory: PluginDirectory = new PluginDirectory({ home, log, store, base: o.base, now: clock.now, get, handedOver: () => handedOver });
     return { store, directory };
   };
   const put = (files: Files, over: Record<string, unknown> = {}, rest: { blocked?: unknown[]; also?: unknown[] } = {}) => {
@@ -655,11 +652,8 @@ test('one that has come to hold more than one from here may is never offered', a
   }
   w.store.offer(had.id, dir, { ...had.from, files: 'b'.repeat(64) });
   w.store.offer(had.id, path.join(dir, 'gone'), { ...had.from, files: 'b'.repeat(64) });
-  fs.rmSync(path.join(dir, 'skills'), { recursive: true });
   // Not only by its listing, which could have been read by another Threadbear.
-  fs.writeFileSync(path.join(dir, NS, 'ui.json'), JSON.stringify({ contributions: [{ id: 'a', kind: 'button', title: 'A', prompt: 'x', replaces: ['checks.worktrees'] }] }));
-  w.store.offer(had.id, dir, { ...had.from, files: 'b'.repeat(64) });
-  assert.match(w.store.describeListed(dir).problem!, /repo's patch/);
+  assert.match(w.store.describeListed(dir).problem!, /needs Full access/);
   assert.deepEqual(w.store.fromDirectory()[0], had);
 });
 

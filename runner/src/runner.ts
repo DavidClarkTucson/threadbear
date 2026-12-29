@@ -144,11 +144,10 @@ import {
   EMPTY_PATCH_SET,
   runCommand,
   simctlScreenshot,
+  isInside,
   type CommandOutcome,
-  type PatchCache,
   type PatchSet,
   type Screenshot,
-  webPage,
 } from './patches.ts';
 import { cutSafely } from './safe-cut.ts';
 import { DRAIN_MAX_OLD_MS, DRAIN_SETTLE_MS, FOLDER_CACHE_MS, NO_WAKE_TIME, SAVE_RETRY_MS, UNTIL_RESTART } from './runner/timings.ts';
@@ -176,7 +175,6 @@ import { buttonsPart, MAX_BUTTONS, type ButtonsPart } from './runner/buttons.ts'
 import { clisPart, type ClisPart } from './runner/clis.ts';
 import { editingPart, type EditingPart } from './runner/editing.ts';
 import { patchesPart, type PatchesPart } from './runner/patches.ts';
-import { isInside, withThreadId } from './patches.ts';
 import { appPanelsPart, type AppPanelsPart } from './runner/app-panels.ts';
 import { highlightsPart, type HighlightsPart } from './runner/highlights.ts';
 import { ciRunsPart, type CiRunsPart, type CiShell } from './runner/ci-runs.ts';
@@ -724,7 +722,7 @@ export type Runtime = {
   // rules not trusted for a thread that asks first (StartSessionOptions.heldGrants).
   claudeHeldGrants?: boolean;
   claudeNoted?: string;
-  // The last patch said to make every edit ask (noteEditsAsk), so it's said once.
+  // The last worktree.json said to make every edit ask (noteEditsAsk), so it's said once.
   editsAskNoted?: string;
   // The installed version when the live session was started (what E says
   // new sessions start on), and whether it has got going since.
@@ -798,14 +796,14 @@ export type Runtime = {
   deltaTimer?: TimerHandle;
   // When deltas last went out (flushDeltas), for addDelta's leading edge.
   deltaSentAt?: number;
-  // What the folder's patches give the thread (patches.ts). Read again in
-  // the background when the folder changes or PATCHES_TTL_MS has passed,
-  // and a new summary goes out if anything differs, so a `convex dev` that
-  // has just written .env.local, or a patch file the agent has just
-  // written, shows up within seconds. Until the first read finishes the
-  // built-in panels stand in.
-  // `base` is the set as the files give it; `set` is that with live state
-  // applied (applyLive), which is what the app sees. `live`: base has any.
+  // What the folder and its plugins give the thread (patches.ts,
+  // plugin-panels.ts). Read again in the background when the folder changes
+  // or PATCHES_TTL_MS has passed, and a new summary goes out if anything
+  // differs, so a `convex dev` that has just written .env.local shows up
+  // within seconds. Until the first read finishes the built-in panels stand in.
+  // `base` is what the folder gives; `set` is that with the plugins' and any
+  // panel button's, which is what the app sees. `live`: a plugin's needs
+  // reading often.
   // `pressed`: each panel button's panel a press put in `set`, by the
   // `presses` count then, so a read that started before it keeps it.
   patches?: { cwd: string; key: string; at: number; base: PatchSet; set: PatchSet; refreshing: boolean; again?: boolean; read?: Promise<void>; loaded: boolean; live?: boolean; presses?: number; pressed?: Map<string, number> };
@@ -948,13 +946,13 @@ export type RunnerDeps = {
   opencodeDbPath?: string;
   // Takes the Simulator panel's screenshot (patches.ts); tests pass a fake.
   screenshot?: Screenshot;
-  // Where patches stop being looked for up the folder tree (the home folder).
+  // Where panels and a worktree.json stop being looked for up the folder tree (the home folder).
   panelsRoot?: string;
-  // Which project patch files may load (patch-trust.ts). Tests that
-  // don't exercise trust pass TRUST_ALL.
+  // Which repo's worktree.json, Claude settings and checks may run
+  // (patch-trust.ts). Tests that don't exercise trust pass TRUST_ALL.
   patchTrust?: PatchTrustStore;
   // The trust worker (trust-off-thread.ts) for the slow parts of reading a
-  // folder's patches; without one they run on the main thread (tests).
+  // folder; without one they run on the main thread (tests).
   offThread?: TrustOffThread;
   // Takes secrets out of what goes to another login (main.ts); without one,
   // the shape rules alone (tests).
@@ -1164,13 +1162,12 @@ export class Runner {
   memoryBrief?: (rec: ThreadRecord, req: VaultBriefRequest) => Partial<VaultBrief> | undefined;
   memoryViewInUse?: (view: string) => boolean;
   activity = new Set<(a: ThreadActivity) => void>();
-  patchCache: PatchCache = new Map();
   patchTrust: PatchTrustStore;
   offThread?: TrustOffThread;
   folderCache: FolderCache;
   sharedPatchSets = new Map<string, { at: number; set: Promise<PatchSet> }>();
   patchReads = new Set<Promise<void>>();
-  liveRuns = new Map<string, { doneAt?: number; out: Promise<CommandOutcome> }>();
+
   // Each folder's Claude settings verdict for its patch list, read again
   // as often as the folders are (claudePatchInfo).
   claudeChecks = new Map<string, { at: number; look?: ClaudeLook; verdict?: ClaudeVerdict }>();
@@ -1473,9 +1470,7 @@ export class Runner {
         this.recoveryFailed(st, e);
       }
     }
-    // Before anything reads a thread's patches. Every thread on disk,
-    // including ones a draining runner still has.
-    this.seedPatchTrust(records.map((r) => r.cwd));
+
     this.flush();
     void this.settleLostCleanups();
     // A guess the last runner was still making when it stopped or let a
@@ -4633,13 +4628,14 @@ export class Runner {
         this.updateSubagent(st, o.update);
         break;
       case 'wrote':
-        // Patch files, and helpers a trusted patch may import, an edit the
-        // CLI says it made: trusted as that edit left them, and only while
-        // the file still has those bytes (patch-trust.ts). Only one made on
-        // Full access, by the mode recorded with the call: in Ask and Auto
-        // permission to edit a file isn't permission to run it, so what it
-        // wrote waits for Mike in Patches (code-writes.ts, Gautam's scan
-        // F1 and F4). Only inside the thread's own folder.
+        // A script a trusted worktree.json runs, or the folder's Claude
+        // settings, that an edit the CLI says it made wrote: approved as that
+        // edit left it, and only while the file still has those bytes
+        // (patch-trust.ts). Only one made on Full access, by the mode recorded
+        // with the call: in Ask and Auto permission to edit a file isn't
+        // permission to run it, so what it wrote waits for Mike in Setup and
+        // hooks (code-writes.ts, Gautam's scan F1 and F4). Only inside the
+        // thread's own folder.
         if (o.mode !== 'full') break;
         this.trustAgentPatches(
           o.files.map((f) => ({ ...f, path: path.resolve(rec.cwd, f.path) })),
@@ -5509,9 +5505,9 @@ export class Runner {
     // A raise to Full mid-turn that its agent acted on ends it too
     // (runner/ceiling.ts, raiseEndsCarry).
     if (finished && !finished.local && !finished.housekeeping && (outcome === 'completed' || (finished.clearsCarry && finished.modelOutput) || this.raiseEndsCarry(st, finished, outcome)) && !rec.waitingForNetwork) delete rec.carryCeiling;
-    // The turn may have added a patch file or a convex/ folder.
+    // The turn may have added a worktree.json or a convex/ folder.
     this.forgetFolders();
-    // The folder's turn.end hooks, after a turn the agent finished itself
+    // Plugins' checks, after a turn the agent finished itself
     // (not one the runner opened for a background task's approval).
     if (outcome === 'completed' && finished && !finished.auto && !this.stopping) void this.runHooks(st, finished).catch((e: unknown) => this.log.warn('turn.end hooks failed', { threadId: st.rec.id, error: String(e) }));
     // The turn may have changed what live state reads (comments resolved,
@@ -7753,9 +7749,8 @@ export class Runner {
     const actions = this.actionsOf(st, set);
     const builtins = [...(this.worktreeAction(rec) ? ['worktree'] : []), ...(actions.some((a) => a.patch === COUNCIL_PATCH) ? [COUNCIL_PATCH] : [])];
     const patches = builtins.length ? [...set.patches, ...builtins.map((id) => ({ id, source: 'builtin' as const }))] : set.patches;
-    if (set.panels.length) s.panels = withThreadId(set.panels, rec.id);
+    if (set.panels.length) s.panels = set.panels;
     if (actions.length) s.actions = actions;
-    if (set.hooks.length) s.hooks = set.hooks;
     if (patches.length) s.patches = patches;
     if (background.length) s.background = background;
     if (rec.subagents?.length) s.subagents = rec.subagents.map(publicSubagent);
@@ -8845,7 +8840,7 @@ function round6(n: number): number {
 // to `open` as one argument, so nothing in it can be read as a command, and
 // it's checked again here as only a web page.
 function openInBrowser(url: string): Promise<void> {
-  const page = webPage(url);
+  const page = URL.canParse(url) && /^https?:$/.test(new URL(url).protocol) ? new URL(url).href : undefined;
   if (!page) return Promise.reject(new RpcError(ErrorCode.badParams, `Not a web page: ${url}`));
   return new Promise((resolve, reject) => {
     execFile('/usr/bin/open', [page], (err) => (err ? reject(new RpcError(ErrorCode.other, `Couldn't open ${page}: ${err.message}`)) : resolve()));

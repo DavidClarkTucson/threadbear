@@ -11,6 +11,7 @@ import { CloudFolders, repoName, type CloudFoldersDeps } from '../../src/cloud-f
 import { defaultBranch, fetchFrom, programIn } from '../../src/cloud-copies.ts';
 import type { Account } from '../../src/protocol.ts';
 import { FakeAccounts, makeHarness, tick, withCodex } from '../helpers/fakes.ts';
+import { pluginsFor } from '../helpers/plugins.ts';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-cloud-folders-')));
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -646,10 +647,18 @@ test("a thread is told when Cloud couldn't clear up its copy", async () => {
 test('what a thread left running in a folder still uses it once the thread has moved', async () => {
   const [from, to] = ['from', 'to'].map((d) => path.join(root, d));
   fs.mkdirSync(to);
-  fs.mkdirSync(path.join(from, '.threadbear', 'patches'), { recursive: true });
-  const wait = (name: string) => `touch ${name}-on; while [ ! -e ${name}-off ]; do sleep 0.05; done`;
-  fs.writeFileSync(path.join(from, '.threadbear', 'patches', 'slow.mjs'), `export default { actions: [{ title: 'Slow', run: ${JSON.stringify(wait('action'))} }], hooks: [{ on: 'turn.end', title: 'Check', run: ${JSON.stringify(wait('hook'))} }] };`);
+  fs.mkdirSync(from);
+  for (const name of ['action', 'hook']) fs.writeFileSync(path.join(from, `${name}.sh`), `touch ${name}-on; while [ ! -e ${name}-off ]; do sleep 0.05; done\n`);
   const h = makeHarness(undefined, {}, { accounts: new FakeAccounts(withCodex()), actionShell: ['/bin/sh', '-c'] });
+  let later = 0;
+  const plugins = pluginsFor(h, undefined, () => Date.now() + later);
+  const id = plugins.turnOn('slow', {
+    contributions: [
+      { id: 'slow', kind: 'button', title: 'Slow', run: ['sh', 'action.sh'] },
+      { id: 'check', kind: 'afterTurn', title: 'Check', run: ['sh', 'hook.sh'], tell: 'never' },
+    ],
+  });
+  plugins.start(id, from);
   const until = async (what: string, is: () => boolean) => {
     for (let i = 0; i < 3000 && !is(); i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(is(), what);
@@ -676,7 +685,9 @@ test('what a thread left running in a folder still uses it once the thread has m
   move(from);
   h.runner.get(t.id);
   await h.runner.patchesIdle();
-  const action = h.runner.runAction(t.id, 'slow.slow');
+  // Its button has just come back, and one that has takes no press for a moment.
+  later = 60_000;
+  const action = h.runner.runAction(t.id, `plugin.${id}.slow`);
   await until('the action runs', () => fs.existsSync(path.join(from, 'action-on')));
   move(to);
   assert.deepEqual(uses(), ['working', 'working'], 'and its action');

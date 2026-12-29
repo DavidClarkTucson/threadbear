@@ -4,7 +4,7 @@
 // is the Runner; runner.ts puts them on its prototype.
 import type { Runner } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
-import { SAMPLE_THREADS, WELCOME_PATCH } from '../samples.ts';
+import { SAMPLE_THREADS } from '../samples.ts';
 import type { Account, EffortLevel, ImageRef, MessageOrigin, PermissionMode, Provider, ThreadStartedBy, ThreadSummary } from '../protocol.ts';
 import { CARRY_ON_GONE, CARRY_ON_MOVING, ErrorCode, LIMITS, PERSISTENT_EFFORT, RpcError } from '../protocol.ts';
 import type { CloudStart, ThreadRecord } from '../store.ts';
@@ -298,23 +298,16 @@ export const newThreadsPart = {
 
   // The tour's sample threads (docs/protocol.md, threads.samples; samples.ts):
   // made up exchanges written as finished turns, in the
-  // folder the app gives (~/ThreadbearThreads/Welcome, where its example patch
-  // is), so someone new has threads to hibernate, archive and look round.
+  // folder the app gives (~/ThreadbearThreads/Welcome), so someone new has threads to hibernate, archive and look round.
   // Asking again makes them afresh; remove deletes them all, archived and
   // hibernating ones too.
   samples(this: Runner, params: { cwd: string; remove?: boolean }): { threads: ThreadSummary[] } {
     // Any there are go first, made fresh each time: ones left by a tour that
-    // didn't finish could be hibernating, archived, in another folder, or
-    // from a runner that didn't trust the patch yet (Tinker Desk, 30 Oct).
+    // didn't finish could be hibernating, archived or in another folder.
     for (const st of [...this.threads.values()].filter((st) => st.rec.sample)) this.delete(st.rec.id);
     if (params.remove) return { threads: [] };
-    // The folder and its example patch, written here and trusted as written:
-    // one changed since is someone's code, and waits like any other.
     const cwd = path.resolve(expandHome(params.cwd));
-    const patchFile = path.join(cwd, '.threadbear', 'patches', 'welcome.ts');
-    fs.mkdirSync(path.dirname(patchFile), { recursive: true });
-    if (!fs.existsSync(patchFile)) fs.writeFileSync(patchFile, WELCOME_PATCH);
-    if (fs.readFileSync(patchFile, 'utf8') === WELCOME_PATCH) this.trustAgentPatches([{ path: patchFile, sha256: crypto.createHash('sha256').update(WELCOME_PATCH).digest('hex'), base: null }], cwd);
+    fs.mkdirSync(cwd, { recursive: true });
     const made: ThreadSummary[] = [];
     // Oldest first, so the first in SAMPLE_THREADS is the newest in the list.
     for (const sample of [...SAMPLE_THREADS].reverse()) {
@@ -529,9 +522,9 @@ export const newThreadsPart = {
       }
     }
     if (checked.effort) rec.effort = checked.effort;
-    // Whether the first turn should look for a worktree patch. Reading the
-    // patch files is async, so it happens there; a folder with no patch
-    // files at all (most of them) starts its CLI straight away as before.
+    // Whether the first turn should look for a worktree.json. Reading and
+    // checking it is async, so it happens there; a folder with none (most of
+    // them) starts its CLI straight away as before.
     if (params.worktree !== false && this.mayWantWorktree(cwd)) rec.worktreePending = true;
     if (params.origin === 'schedule' && params.scheduleId) rec.schedule = { id: params.scheduleId, title: params.title?.trim() || rec.title };
     const { scheduledBy, editedBy } = params.startedBy?.kind === 'schedule' ? params.startedBy : {};

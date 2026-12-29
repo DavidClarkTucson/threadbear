@@ -52,8 +52,6 @@ export type PluginDirectoryDeps = {
   home: string;
   log: Logger;
   store: Pick<AgentPluginsStore, 'describeListed' | 'addListed' | 'offer' | 'fromDirectory' | 'heard'>;
-  /** Whether plugins may add things you see here (the `plugins` experiment). */
-  on: () => boolean;
   /** Where files are fetched from, or nothing while there's no directory. */
   base: string | undefined;
   now: () => number;
@@ -136,7 +134,6 @@ export class PluginDirectory {
 
   /** Those you could add, newest first. */
   listings(): Listing[] {
-    if (!this.d.on()) return [];
     const have = new Set(this.d.store.fromDirectory().map((p) => p.from.listing));
     return this.plugins.filter((p) => !p.withdrawn && !this.blocked(p.key, p.ownerId) && !have.has(p.id)).sort((a, b) => b.listedAt - a.listedAt || (a.id < b.id ? -1 : 1));
   }
@@ -155,7 +152,7 @@ export class PluginDirectory {
 
   private async refresh(after: number): Promise<void> {
     const { base } = this.d;
-    if (base === undefined || !this.d.on() || this.over()) return;
+    if (base === undefined || this.over()) return;
     if (!this.asking && this.d.now() - this.askedAt >= (this.problem ? RETRY_MS : after)) this.asking = this.ask(base).finally(() => (this.asking = undefined));
     await this.asking;
     // By itself, as fetching a newer version needn't hold the page up.
@@ -249,7 +246,7 @@ export class PluginDirectory {
 
   private async fetch(id: string, which?: string): Promise<{ p: Listing; dir: string }> {
     const { base } = this.d;
-    if (!this.d.on() || base === undefined) throw new RpcError(ErrorCode.badParams, "There's no list of other people's plugins here.");
+    if (base === undefined) throw new RpcError(ErrorCode.badParams, "There's no list of other people's plugins here.");
     const listed = () => {
       const p = this.listings().find((x) => x.id === id);
       if (!p) throw new RpcError(ErrorCode.badParams, "That plugin isn't on the list any more.");

@@ -1123,7 +1123,7 @@ export function buildThreadbearTools(
     ? [
         tool(
           'add_button',
-          "Makes a button the user can press while reading your reply: it starts a new thread with your brief (start) or messages another thread (send), once, only when pressed, or opens a folder's patch panel beside this thread (panel). Put the [title](button:<id>) it returns on the line it belongs to. Only for a clear next job they'd otherwise type out.",
+          "Makes a button the user can press while reading your reply: it starts a new thread with your brief (start) or messages another thread (send), once, only when pressed, or opens a folder's web panel beside this thread (panel). Put the [title](button:<id>) it returns on the line it belongs to. Only for a clear next job they'd otherwise type out.",
           {
             title: z.string().min(1).max(60).describe('What the button says, a few words starting with a verb: "Fill in the form".'),
             start: z.object({
@@ -1246,9 +1246,9 @@ export function buildThreadbearTools(
     // moves one Mike has open: his layout is his.
     tool(
       'show_panel',
-      "Opens one of Threadbear's panels for the user, or brings it to the front where they have it: this thread's Highlights or Patches, one of its patch panels (by id or title, like the Convex dashboard or the Simulator), or the app's Usage, Updates or Connectors (which of the user's gateway services are signed in, with Connect buttons). Use it when what they should look at is a panel; for a file or a link, use pin with show: true. It happens while the user is looking at this thread in the Mac app: straight away if they are, otherwise when they next open it (unless they send a message first). The answer says which. A panel they have open stays where they put it; `where` only says where a closed one opens.",
+      "Opens one of Threadbear's panels for the user, or brings it to the front where they have it: this thread's Highlights or Setup and hooks, one of its own panels (by id or title, like the Convex dashboard or a plugin's), or the app's Usage, Updates or Connectors (which of the user's gateway services are signed in, with Connect buttons). Use it when what they should look at is a panel; for a file or a link, use pin with show: true. It happens while the user is looking at this thread in the Mac app: straight away if they are, otherwise when they next open it (unless they send a message first). The answer says which. A panel they have open stays where they put it; `where` only says where a closed one opens.",
       {
-        panel: z.string().min(1).max(200).describe("highlights, patches, usage, updates, connectors, or one of this thread's panels by id or title."),
+        panel: z.string().min(1).max(200).describe("highlights, setup and hooks, usage, updates, connectors, or one of its panels by id or title."),
         where: z
           .enum(PANEL_PLACES as [PanelPlace, ...PanelPlace[]])
           .optional()
@@ -1601,7 +1601,7 @@ export function buildThreadbearTools(
   // reads of it (read_project), for join_project's card.
   const briefShown = (p: Project): Record<string, unknown> => ({
     title: p.title,
-    // Where each really leads (its patches come from there), so a link
+    // Where each really leads (its setup and plugins come from there), so a link
     // retargeted while the card waits changes what's compared.
     ...(p.folders.length ? { folders: p.folders.map(realOr) } : {}),
     ...(p.goals ? { goals: p.goals } : {}),
@@ -1874,7 +1874,7 @@ export function buildThreadbearTools(
     ), (args) => Object.entries(args).every(([k, v]) => k === 'project' || k === 'coordinator' || v === undefined)),
     tool(
       'join_project',
-      "Puts a thread (this one by default) in a project, so it gets the project's brief and the patches from its folders. Pinned: the librarian won't take it out.",
+      "Puts a thread (this one by default) in a project, so it gets the project's brief and its folders' plugins. Pinned: the librarian won't take it out.",
       { project: z.string().describe('Project id, id prefix or title.'), ...thisOrOther },
       handle(async ({ project: q, threadId, id: alias }, extra) => {
         const id = await resolve(threadId ?? alias);
@@ -1890,7 +1890,7 @@ export function buildThreadbearTools(
         const reasons = caller && id !== selfId && above(shownAccess, caller) ? [`Put the project "${p.title}" and its brief into "${shownAccess.title}", which has ${accessName(shownAccess)}`] : [];
         const current = (await mustProjects().get(p.id)).project;
         // A folder that's a link keeps leading wherever it's pointed after
-        // the card (the project holds the name, and its patches load from
+        // the card (the project holds the name, and its setup and plugins come from
         // there), so a card can't speak for it. The user can join it themselves.
         const linked = reasons.length ? current.folders.find((f) => realOr(f) !== f) : undefined;
         if (linked) throw new Error(`${linked} in the project "${p.title}" is a link (to ${realOr(linked)}), so "${p.title}" can't be put into a thread with more access from here. Ask the user to do it.`);
@@ -3450,7 +3450,7 @@ export function pageProblemsNote(problems: ReviewPageProblem[] | undefined): str
 export const SHOWING_THE_USER =
   "When the user is choosing between things they'd see, hear or watch happen (layouts, menus, screens, looks, sounds, how a feature would behave for them), make a rough version of each, or a worked example of what they'd see, and put them in front of them with show_options (a review window where they compare them, pick any or none, mark them up and reply), not as pins, before you ask: never describe them in words and offer to mock up their pick. Their answer comes back as a message. Options that are only words (names, wording, plans, architecture) go in your reply. " +
   "For a single file or link they should look at (a doc, a screenshot, a preview URL, a PR), use pin, with show: true to open it in Threadbear's side pane rather than running `open`. " +
-  "To put one of Threadbear's own panels in front of them (this thread's Highlights, a patch panel such as the Convex dashboard, Usage), use show_panel.";
+  "To put one of Threadbear's own panels in front of them (this thread's Highlights, the Convex dashboard, a plugin's panel, Usage), use show_panel.";
 
 // The Mac and iPhone apps draw these fences as what they show, in a box
 // with a switch to the source (Ayush's bearfooding notes, 6 Nov). Agents
@@ -3517,18 +3517,7 @@ export function guideLine(file = guidePath(), exists: (p: string) => boolean = f
 // Also in the instructions. Asked on a fresh install for a button that
 // sends a message, a web panel and a list panel, Haiku built a Claude Code
 // mod, pinned the page and wrote an npm script that made an HTML file:
-// nothing told it that in Threadbear those are a patch file (2 Nov).
-export function patchesLine(guide = guidePath(), exists: (p: string) => boolean = fs.existsSync): string {
-  const protocol = path.join(path.dirname(guide), 'protocol', 'patches.md');
-  if (!exists(protocol)) return '';
-  return (
-    'When the user asks for a button above the message box (one that runs a command or sends you a message) or a panel beside the thread (a web page, or a list of rows), for this folder or a project, make it a Threadbear patch: a `.threadbear/patches/<name>.ts` file in that folder, as ' +
-    `${protocol} describes (actions with run, prompt or url, panels with a url or an items function). ` +
-    'Write it with Edit or Write, so on Full access it is trusted as you left it, then check it loaded in Patches with show_panel. Not a Claude Code plugin, hook, mod or slash command, and not a pin.'
-  );
-}
-
-// Instead of patchesLine while the plugins experiment is on.
+// nothing told it that Threadbear has its own way to add those (2 Nov).
 export function pluginsLine(guide = guidePath(), exists: (p: string) => boolean = fs.existsSync): string {
   const how = path.join(path.dirname(guide), 'writing-plugins.md');
   if (!exists(how)) return '';
@@ -3547,14 +3536,14 @@ export function pluginsLine(guide = guidePath(), exists: (p: string) => boolean 
 // council experiment is on).
 const COUNCIL_LINE = 'When the user asks for a council on something ("run a council on this", "ask the council", /council partway through a message), call ask_council with the question, then end your turn.';
 
-export function serverInstructions(selfId: string, o: { one: boolean; bulletReplies: boolean; projects: boolean; council?: boolean; plugins?: boolean }): string {
+export function serverInstructions(selfId: string, o: { one: boolean; bulletReplies: boolean; projects: boolean; council?: boolean }): string {
   const guide = guideLine();
-  const patches = (o.plugins && pluginsLine()) || patchesLine();
+  const plugins = pluginsLine();
   return (
     `This session is a thread in Threadbear, the app the user runs agent threads in (thread id ${selfId}). ` +
     userLine() +
     (guide ? `${guide} ` : '') +
-    (patches ? `${patches} ` : '') +
+    (plugins ? `${plugins} ` : '') +
     'These tools manage Threadbear itself: list and read threads, start new ones, message them, rename, snooze, archive, move and delete them, schedule messages for later (once or on a cron), and keep the user\'s projects (groupings above folders with goals, state and notes) up to date. ' +
     'Use move_thread when the work belongs in another folder (for example a repo), so this thread runs there from the next turn. ' +
     `${SHOWING_THE_USER} ` +
@@ -3595,13 +3584,13 @@ export function settlingNames(t: SdkTool): SdkTool {
   return { ...t, inputSchema: letAnythingThrough(shape), handler } as unknown as SdkTool;
 }
 
-export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, archive?: () => ArchiveToolControl | undefined, council = false, plugins = false): McpSdkServerConfigWithInstance {
+export function threadbearMcpServer(control: ThreadControl, selfId: string, schedules?: ScheduleControl, projects?: ProjectControl, appRestarts?: AppRestartControl, bulletReplies: () => boolean = () => true, oneReply: () => boolean = () => false, gateway?: () => string | undefined, gatewayHealth?: (shared?: boolean) => Promise<ConnectorService[] | undefined>, remote?: () => RemoteControl | undefined, memory?: () => MemoryToolControl | undefined, tasks?: () => TaskControl | undefined, archive?: () => ArchiveToolControl | undefined, council = false): McpSdkServerConfigWithInstance {
   const one = oneReply();
   const tools = buildThreadbearTools(control, selfId, Date.now, schedules, projects, appRestarts, { bulletReplies, oneReply: () => one, gateway, gatewayHealth, remote, memory, tasks, archive, council });
   const server = createSdkMcpServer({
     name: SERVER_NAME,
     version: RUNNER_VERSION,
-    instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects), council, plugins }),
+    instructions: serverInstructions(selfId, { one, bulletReplies: bulletReplies(), projects: Boolean(projects), council }),
     tools: tools.map(settlingNames),
   });
   server.tools = [...ALWAYS_ASK_TOOLS].map((name) => ({ name: name.split('__').at(-1)!, permission_policy: 'always_ask' as const }));

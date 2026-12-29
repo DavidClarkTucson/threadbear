@@ -525,7 +525,7 @@ export type ThreadRecord = {
   agentNotice?: string;
   // The setup its agent was asked to run in this worktree (askAgentToSetUp,
   // runner/worktrees.ts), to ask again when its first message is edited and
-  // a new session starts (runner/editing.ts), if the patch it's from is
+  // a new session starts (runner/editing.ts), if the worktree.json it's from is
   // still the version that was trusted.
   setupAsked?: { notice: string; file: string; hash: string };
   // Started by another thread but not part of its work, so it doesn't

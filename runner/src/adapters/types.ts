@@ -69,7 +69,7 @@ export type StartSessionOptions = {
   // to restricted threads (`main-vouch.ts`).
   followCheckout?: string;
   // Whether an edit of this file (absolute) changes code Threadbear runs
-  // by itself: a patch, what a hashed patch covers, Claude settings and
+  // by itself: a worktree.json and what it runs, Claude settings and
   // what they name (code-writes.ts). Outside Full access such an edit
   // always asks, with no "Always allow". The adapter checks the names in
   // code-writes.ts too, so leaving this out never asks less.
@@ -158,10 +158,10 @@ export type AdapterOutput =
   // Files an Edit or Write call left, sent only for one the CLI says it
   // made, just before its successful tool.result. Never for a preview (an
   // edit.diff before approval) or a denied or failed edit: the runner
-  // trusts patch files by these alone (patch-trust.ts). `sha256` is the
+  // trusts the scripts a setup or a hook runs by these alone (patch-trust.ts). `sha256` is the
   // hash of the bytes the edit wrote, rebuilt from the result. Only
   // Claude's adapter sends it: a Codex patch's result doesn't say what it
-  // wrote, so a patch file Codex writes waits for Mike. `mode`: the
+  // wrote, so one of those Codex writes waits for Mike. `mode`: the
   // thread's permission mode when the CLI let the call through, recorded
   // with the call (not read when the result comes, after a switch to Full
   // access); only 'full' trusts anything (code-writes.ts). Absent when it

@@ -136,7 +136,6 @@ export const THREAD_METHODS = new Set([
   'plans.approve',
   'secrets.answer',
   'panels.render',
-  'panels.toggle',
   'panels.convexKey',
   'panels.convexDeployments',
   'panels.convexLogin',
@@ -1128,7 +1127,7 @@ export class RpcServer {
         conn.subs.add(threadId);
         // Opened: the done card's loose ends may have moved since (a land
         // from a terminal, another thread's turn), and an archived thread
-        // whose patches were deferred on list() loads them now.
+        // whose panels were deferred on list() loads them now.
         const st = r.threads.get(threadId);
         r.recheckLooseEnds(st, true);
         r.threadTouched(threadId);
@@ -1258,9 +1257,6 @@ export class RpcServer {
         });
       case 'panels.render':
         return r.renderPanel(reqString(p, 'threadId'), reqString(p, 'panelId'));
-      case 'panels.toggle':
-        if (typeof p.on !== 'boolean') throw bad('on must be true or false');
-        return r.togglePanel(reqString(p, 'threadId'), reqString(p, 'panelId'), reqString(p, 'toggleId'), p.on);
       case 'panels.convexKey':
         return r.convexPanelKey(reqString(p, 'threadId'), reqString(p, 'panelId'), p.renew === true, optString(p, 'deployment'));
       case 'panels.convexLogin':

@@ -2942,7 +2942,7 @@ export class Librarian {
 
   // The repo a file belongs to (the nearest folder with .git), else its
   // folder. A git worktree counts as its main checkout: worktrees come and
-  // go, and the main one is where the project's patches live.
+  // go, and the main one is where the project's own files live.
   private repoOf(file: string): string {
     return this.repoOfDir(path.dirname(file));
   }

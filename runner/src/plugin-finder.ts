@@ -14,6 +14,7 @@ import { outermostBraces } from './linear-text.ts';
 import type { ListedPlugin } from './plugin-directory.ts';
 import type { ModelFailure, ModelResult } from './models/index.ts';
 import { mainProject } from './plugin-projects.ts';
+import { oldPatchesBrief, type OldPatches } from './old-patches.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
 import { alike, askWords } from './thread-ask.ts';
 
@@ -99,6 +100,8 @@ export type PluginFinderDeps = {
   };
   /** docs/writing-plugins.md, for the agent that makes one, where this copy has it. */
   guide: () => string | undefined;
+  /** The folders with patch files left in them (old-patches.ts), as `plugins.list` has them. */
+  oldPatches?: () => OldPatches[];
   home?: string;
 };
 
@@ -173,15 +176,22 @@ export class PluginFinder {
       ].join('\n'),
     };
   }
+
+  /** plugins.brief for a folder's old patch files: where a thread that turns them into plugins runs, and what it's told. */
+  briefOldPatches(repo: string): { cwd: string; text: string } {
+    const of = this.d.oldPatches?.().find((o) => o.repo === repo);
+    if (!of) throw new RpcError(ErrorCode.badParams, 'There are no old patches in that folder now.');
+    return oldPatchesBrief(of, this.d.guide());
+  }
 }
 
-export function pluginFinderMethods(f: Pick<PluginFinder, 'find' | 'brief'>): Record<string, (p: Record<string, unknown>) => unknown> {
+export function pluginFinderMethods(f: Pick<PluginFinder, 'find' | 'brief' | 'briefOldPatches'>): Record<string, (p: Record<string, unknown>) => unknown> {
   const text = (p: Record<string, unknown>): string => {
     if (typeof p.text !== 'string') throw new RpcError(ErrorCode.badParams, 'text must be a string');
     return p.text;
   };
   return {
     'plugins.find': (p) => f.find(text(p)),
-    'plugins.brief': (p) => f.brief(text(p), typeof p.project === 'string' && p.project ? p.project : undefined),
+    'plugins.brief': (p) => (typeof p.oldPatches === 'string' ? f.briefOldPatches(p.oldPatches) : f.brief(text(p), typeof p.project === 'string' && p.project ? p.project : undefined)),
   };
 }

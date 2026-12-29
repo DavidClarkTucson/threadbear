@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realpath, repoTop } from './module-scan.ts';
 import { clicksOnly, isLocalPath } from './platform.ts';
-import type { Hook } from './protocol.ts';
+import type { HookTell } from './protocol.ts';
 import { cutWhole } from './safe-cut.ts';
 import { eitherOf, runsAnother, sameLetters, shellWord } from './plugin-words.ts';
 
@@ -39,6 +39,7 @@ const MINUTE = 60_000;
 export const PLUGIN_FEATURES: readonly string[] = [
   'button', 'button.prompt', 'button.url', 'button.run', 'button.read',
   'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'panel.server', 'panel.app', 'where.path', 'picture', 'badge', 'summary', 'show', 'sections',
+  // `replaces` took over a patch's parts, and does nothing now there are none.
   'afterTurn', 'threadSection', 'replaces',
   'reach.run', 'reach.git', 'reach.thread', 'reach.links', 'reach.fetch', 'reach.signIn',
 ];
@@ -65,8 +66,6 @@ const ICON_RE = /^[a-z0-9][a-z0-9.]{0,79}$/i;
 // What `edited` can be made of. No spaces or quotes, so it can't end the
 // sentence it's shown in and carry on as ours: `?` stands for a space.
 const PATTERN_RE = /^[\p{L}\p{N}_@.+*?{},/()[\]-]{1,200}$/u;
-// A patch's item, by the id it has in the app: `<patch>.<slug of its title>`.
-const PATCH_ITEM_RE = /^[A-Za-z0-9][\w-]{0,79}\.[a-z0-9][a-z0-9-]{0,99}$/;
 const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
 // Characters that hide, reorder or break up what the approval shows: C0 and
@@ -108,11 +107,9 @@ export type PluginContribution = {
   /** afterTurn: only after a turn that changed a file one of these matches. */
   edited?: string[];
   /** afterTurn: when what it printed goes to the agent. */
-  tell?: Hook['tell'];
+  tell?: HookTell;
   files?: string[];
   platform?: string[];
-  /** What it takes over from a patch in the same place as the plugin, by id. */
-  replaces?: string[];
   needs?: string[];
   /** Why this one does nothing here. */
   off?: string;
@@ -480,12 +477,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   if (kind === 'section') return { ...out, ...readSection(c, title, out.files !== undefined, readFile) };
   if (scope === 'app') out.app = true;
   // What it could have in a thread would be left undone, so it's refused.
-  const odd = out.app && (['replaces', 'server'] as const).find((k) => c[k] !== undefined);
-  if (odd) throw new BadPluginUi(`${what} is in no thread, and a panel like that can't have ${odd}${odd === 'server' ? ' yet' : ''}`);
-  // Asks for nothing: whoever can change the plugin can change that patch.
-  const replaces = readStrings(typeof c.replaces === 'string' ? [c.replaces] : c.replaces, `${what}'s replaces`, 20);
-  if (replaces.some((r) => !PATCH_ITEM_RE.test(r))) throw new BadPluginUi(`${what}'s replaces is what it takes over from a patch, like "checks.worktrees": the patch file's name, then the title in small letters with hyphens`);
-  if (replaces.length) out.replaces = replaces;
+  if (out.app && c.server !== undefined) throw new BadPluginUi(`${what} is in no thread, and a panel like that can't have server yet`);
   if (c.picture !== undefined) out.picture = readPicture(c.picture, what, readFile);
   if (kind === 'button') {
     const ways = (['prompt', 'url', 'run'] as const).filter((k) => c[k] !== undefined);

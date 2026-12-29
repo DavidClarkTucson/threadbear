@@ -9,7 +9,7 @@ import path from 'node:path';
 import { checkHostSet, clashesWith, land, landLimits, watchForClash, type LandTarget } from '../../src/worktrees.ts';
 import { CARRY_MS, joinQueue, leaveQueue, queueDir, readEntry, readRunning, setRunning, waiting, waitingLine, writeEntry, type QueueEntry } from '../../src/land-queue.ts';
 import { tmpDir } from '../helpers/tmp.ts';
-import { PATCH, capture, commit, holdUntil, makeBranch, makeRepo, sh, startTb, until, wrapGit, write } from '../helpers/worktrees-harness.ts';
+import { WORKTREE, capture, commit, holdUntil, makeBranch, makeRepo, sh, startTb, until, wrapGit, write } from '../helpers/worktrees-harness.ts';
 
 // A check that writes down which of the files it saw, and holds the first
 // landing (a.txt alone) until the test lets it go, so the rest queue up.
@@ -307,7 +307,7 @@ test('a real group check records every entry id and identifies each member as be
 // process of its own (land-detach.ts), so killing the tb that was run, and its
 // whole process group, leaves the group's check to finish and land them all.
 test("a holder's tb killed during its group check still lands the whole group", async () => {
-  const { root, main } = makeRepo(PATCH(`{ check: "./check.sh" }`));
+  const { root, main } = makeRepo(WORKTREE({ check: "./check.sh" }));
   commit(main, { 'check.sh': `#!/bin/sh
 ls *.txt | tr '\\n' ' ' >> '${root}/checks'; echo >> '${root}/checks'
 if test -f b.txt; then touch '${root}/group-checking'; ${holdUntil(`${root}/group-release`)}; fi
@@ -382,7 +382,7 @@ async function lockHeld(root: string, common: string) {
 // it, for a check of its own): it stops waiting and says so, rather than
 // queue for the lock with nothing left to do (24 Nov: about an hour).
 test('a landing its group has landed stops waiting for the lock', async () => {
-  const { root, main } = makeRepo(PATCH(`{ check: "true" }`));
+  const { root, main } = makeRepo(WORKTREE({ check: "true" }));
   const [b] = branches(main, ['b']);
   const common = path.join(main, '.git');
   const goneMs = landLimits.goneMs;
@@ -690,7 +690,7 @@ for (const [which, set] of Object.entries(keepsItsPlace)) test(`a landing ${whic
 // that was run passes the signal on to the landing's own process, or, killed
 // outright, the landing notices its tb has gone.
 for (const signal of ['SIGTERM', 'SIGKILL'] as const) test(`a tb land ${signal === 'SIGTERM' ? 'stopped' : 'killed outright'} while it waits takes its landing out of the line`, async () => {
-  const { root, main } = makeRepo(PATCH(`{ check: "true" }`));
+  const { root, main } = makeRepo(WORKTREE({ check: "true" }));
   const [b] = branches(main, ['b']);
   const common = path.join(main, '.git');
   const drop = await lockHeld(root, common);

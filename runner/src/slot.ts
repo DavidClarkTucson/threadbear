@@ -46,7 +46,7 @@
 //             (removedAt and spare): brought back, the thread never goes
 //             back in, whatever is at that path now.
 //
-// Marks every state with a worktree carries: tornDownAt, when the patch's
+// Marks every state with a worktree carries: tornDownAt, when its
 // teardown ran at the last archive (the next turn in it says so), and
 // `stray`, any of the four fields as found that the state doesn't explain
 // (cleanupOwed left on a removed one by an older settleLostCleanups, a

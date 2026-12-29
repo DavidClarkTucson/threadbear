@@ -11,7 +11,6 @@ import path from 'node:path';
 import { linkTargetInside, sameLinkTarget } from './codex-home-share.ts';
 import { expandHome } from './config.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
-import { startupEnv } from './startup-env.ts';
 import type { Logger } from './log.ts';
 import { realpath } from './module-scan.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
@@ -23,6 +22,7 @@ import { isInside } from './patches.ts';
 import { pluginRepo, type PluginRepo } from './plugin-repo.ts';
 import type { PluginSignIn } from './plugin-sign-ins.ts';
 import { projectHas, repoOfPlugin, startsIn } from './plugin-projects.ts';
+import { oldPatches, type OldPatches } from './old-patches.ts';
 import { readSuggestions, type Suggestion } from './plugin-suggestions.ts';
 import { isPackageRunner } from './plugin-words.ts';
 
@@ -180,8 +180,7 @@ export type PluginView = {
   ignoredExtensions: string[];
   warnings: string[];
   errors: string[];
-  // Only for a plugin with our section, while the `plugins` experiment is on
-  // (docs/protocol/plugins.md, "Requests").
+  // Only for a plugin with our section (docs/protocol/plugins.md, "Requests").
   access?: 'limited' | 'full';
   title?: string;
   fullWhy?: string[];
@@ -210,18 +209,17 @@ export type PluginSection = { key: string; plugin: string; digest: string; title
 export type PluginsListResponse = {
   enabled: boolean;
   plugins: PluginView[];
-  /** The `plugins` experiment is on: the app has a Plugins page. */
-  ui?: true;
-  /**
-   * The sections plugins add to the thread list that are on now
-   * (plugin-sections.ts). There while the experiment is on, even with none.
-   */
-  sections?: PluginSection[];
-  /** The panels they add that are in no thread (plugin-app-panels.ts), likewise. */
+  /** Always, for an app from before 29 Dec 2026, which has no Plugins page without it. */
+  ui: true;
+  /** The sections plugins add to the thread list that are on now (plugin-sections.ts). */
+  sections: PluginSection[];
+  /** The panels they add that are in no thread (plugin-app-panels.ts). */
   panels?: AppPanel[];
   /** It can look for a plugin by what you'd like (plugin-finder.ts). */
-  find?: true;
-  suggested?: SuggestedPlugin[];
+  find: true;
+  suggested: SuggestedPlugin[];
+  /** Folders with patch files, which nothing runs any more (old-patches.ts). */
+  oldPatches?: OldPatches[];
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -1236,8 +1234,6 @@ export type AgentPluginsDeps = {
   platform?: NodeJS.Platform;
   /** PATH bare MCP commands are looked up on (defaults to the runner's, as it started). */
   pathEnv?: () => string | undefined;
-  /** Whether plugins may add things you see here (the `plugins` experiment). */
-  uiOn?: () => boolean;
   /** The folders whose repos may suggest plugins: your threads' and your projects'. */
   suggestingFolders?: () => string[];
   /** What may show, or where, changed: threads read theirs again. */
@@ -1358,6 +1354,7 @@ function isSymlink(p: string): boolean {
 export class AgentPluginsStore {
   private readonly storePath: string;
   private readonly linksPath: string;
+  private readonly hiddenPath: string;
   private readonly dataRoot: string;
   private readonly snapshotRoot: string;
   /** Where copies of plugins are kept: no command of one from the directory may run a file from there, whoever's it is. */
@@ -1381,12 +1378,14 @@ export class AgentPluginsStore {
   // The ones whose folder isn't there now.
   private readonly away = new Set<string>();
   private suggestedCache?: { at: number; list: SuggestedPlugin[] };
+  private oldCache?: { at: number; list: OldPatches[] };
   private readonly readProblems = new Map<string, string>();
 
   constructor(deps: AgentPluginsDeps) {
     this.deps = deps;
     this.storePath = path.join(deps.dataDir, 'agent-plugins.json');
     this.linksPath = path.join(deps.dataDir, 'agent-plugins-links.json');
+    this.hiddenPath = path.join(deps.dataDir, 'hidden-old-patches.json');
     this.dataRoot = path.join(deps.dataDir, 'agent-plugins-data');
     this.snapshotRoot = path.join(deps.dataDir, 'agent-plugins-snapshots');
     this.kept = [this.snapshotRoot, path.join(deps.dataDir, 'plugin-downloads')];
@@ -1398,7 +1397,7 @@ export class AgentPluginsStore {
   }
 
   private loadOpts(): PluginLoadOptions {
-    return { pathEnv: this.deps.pathEnv ? this.deps.pathEnv() : pathOf(startupEnv(), this.deps.platform), ...(this.deps.platform ? { platform: this.deps.platform } : {}) };
+    return { pathEnv: this.deps.pathEnv ? this.deps.pathEnv() : pathOf({ ...process.env }, this.deps.platform), ...(this.deps.platform ? { platform: this.deps.platform } : {}) };
   }
 
   private load(dir: string, id: string, sourceRoot?: string, onFile?: PluginLoadOptions['onFile']): LoadedPlugin {
@@ -1579,19 +1578,21 @@ export class AgentPluginsStore {
   }
 
   list(): PluginsListResponse {
+    const old = this.oldPatches();
     return {
       // Always true since the experiment became standard (5 Dec 2026); kept for tolerance.
       enabled: true,
       plugins: this.stored.map((e) => this.viewOf(e)),
-      ...(this.uiOn() ? { ui: true as const, find: true as const, suggested: this.suggested(), sections: this.sections(), ...(this.deps.appPanels ? { panels: this.deps.appPanels() } : {}) } : {}),
+      ui: true,
+      find: true,
+      suggested: this.suggested(),
+      sections: this.sections(),
+      ...(this.deps.appPanels ? { panels: this.deps.appPanels() } : {}),
+      ...(old.length ? { oldPatches: old } : {}),
     };
   }
 
   // ---- What plugins add that you can see (docs/protocol/plugins.md) ----
-
-  private uiOn(): boolean {
-    return this.deps.uiOn?.() ?? false;
-  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now();
@@ -1614,7 +1615,6 @@ export class AgentPluginsStore {
   }
 
   private uiViewOf(entry: StoredPlugin, loaded: LoadedPlugin): Partial<PluginView> {
-    if (!this.uiOn()) return {};
     // Without our section, only why it's Full access: `access` says it has one.
     if (!loaded.ui && !entry.ui) return loaded.skills.length || loaded.mcpSummaries.length ? { fullWhy: fullWhy(loaded) } : {};
     const ui = loaded.ui;
@@ -1622,11 +1622,11 @@ export class AgentPluginsStore {
     const running = mine && entry.trustedDigest ? mine.versions.find((v) => v.digest === entry.trustedDigest) : undefined;
     const differs = loaded.valid && loaded.digest !== undefined && loaded.digest !== entry.trustedDigest;
     const held = mine?.held && mine.held.digest === loaded.digest ? mine.held : undefined;
-    // Trusted for its skills or servers with the experiment off: what it adds
-    // to threads is still to be allowed.
+    // Trusted for its skills or servers before 29 Dec 2026 with the experiment
+    // these were then off: what it adds to threads is still to be allowed.
     const unseen = !mine && ui !== undefined && entry.trustedDigest !== undefined;
     const more = unseen ? ui.reach : mine && ui ? newReach(ui, mine.allowed) : [];
-    // Trusted as it is, but with the experiment off, so what it adds wasn't seen.
+    // Trusted as it is then too, so what it adds wasn't seen.
     const half = !differs && more.length > 0;
     // A newer version that can't be used at all has nothing to say yes to: the
     // one allowed carries on, and `uiProblem` says why the newer one didn't.
@@ -1714,6 +1714,30 @@ export class AgentPluginsStore {
     return this.suggestedCache.list.filter((s) => !added.has(s.dir));
   }
 
+  /** The folders with patch files left in them, without the ones you've hidden. Names only. */
+  oldPatches(): OldPatches[] {
+    const now = this.now();
+    if (!this.oldCache || now - this.oldCache.at >= SUGGESTED_KEPT_MS) {
+      const hidden = new Set(this.hiddenOldPatches());
+      const list = oldPatches(this.deps.suggestingFolders?.() ?? [], this.deps.homeDir).filter((o) => !hidden.has(o.repo));
+      this.oldCache = { at: now, list };
+    }
+    return this.oldCache.list;
+  }
+
+  private hiddenOldPatches(): string[] {
+    const raw = readJsonSync<{ folders?: unknown }>(this.hiddenPath);
+    return Array.isArray(raw?.folders) ? raw.folders.filter((f): f is string => typeof f === 'string') : [];
+  }
+
+  /** The user has seen a folder's old patches and doesn't want to be told again. */
+  hideOldPatches(repo: string): void {
+    const hidden = this.hiddenOldPatches();
+    if (!hidden.includes(repo)) atomicWriteFileSync(this.hiddenPath, JSON.stringify({ folders: [...hidden, repo] }));
+    this.oldCache = undefined;
+    this.deps.publish?.(this.list());
+  }
+
   /** What a plugin you haven't added holds, read from its folder. None of it runs. */
   describe(s: Suggestion, shared = false): SuggestedPlugin {
     const only = shared ? undefined : this.repoOf(s.dir);
@@ -1784,7 +1808,6 @@ export class AgentPluginsStore {
    * still there.
    */
   activeUi(): ActivePluginUi[] {
-    if (!this.uiOn()) return [];
     this.look();
     return this.onNow();
   }
@@ -1792,12 +1815,11 @@ export class AgentPluginsStore {
   // The same, without looking whether a folder has changed: list() asks for
   // what's on, and a look can end in a list.
   private onNow(): ActivePluginUi[] {
-    if (!this.uiOn()) return [];
     return this.stored.flatMap((entry) => this.activeOf(entry) ?? []);
   }
 
   private activeOf(entry: StoredPlugin): ActivePluginUi | undefined {
-    if (!this.uiOn() || !entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry) || !this.folderThere(entry)) return undefined;
+    if (!entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry) || !this.folderThere(entry)) return undefined;
     const kept = this.uiRun(entry);
     if (!kept?.run.ui || !this.fits(entry.ui, kept.run)) return undefined;
     const only = this.onlyIn(entry);
@@ -1884,7 +1906,7 @@ export class AgentPluginsStore {
   // It's on at `digest`, wherever that is.
   private onAt(id: string, digest: string): (StoredPlugin & { ui: StoredUi }) | undefined {
     const entry = this.stored.find((p) => p.id === id);
-    const on = this.uiOn() && entry?.enabled && entry.ui && entry.trustedDigest === digest && !this.blocked(entry) && this.folderThere(entry);
+    const on = entry?.enabled && entry.ui && entry.trustedDigest === digest && !this.blocked(entry) && this.folderThere(entry);
     return on ? (entry as StoredPlugin & { ui: StoredUi }) : undefined;
   }
 
@@ -2011,7 +2033,7 @@ export class AgentPluginsStore {
   private mustGetUi(id: string): StoredPlugin & { ui: StoredUi } {
     const entry = this.stored.find((p) => p.id === id);
     if (!entry) throw new RpcError(ErrorCode.badParams, `Unknown plugin "${id}".`);
-    if (!this.uiOn() || !entry.ui) throw new RpcError(ErrorCode.badParams, 'Turn this plugin on first.');
+    if (!entry.ui) throw new RpcError(ErrorCode.badParams, 'Turn this plugin on first.');
     return entry as StoredPlugin & { ui: StoredUi };
   }
 
@@ -2019,13 +2041,6 @@ export class AgentPluginsStore {
   // version's snapshot, so what's allowed is what the bytes kept ask for.
   private allowUi(entry: StoredPlugin, copy: LoadedPlugin, seen: string[] | undefined): void {
     if (!copy.ui) return;
-    if (!this.uiOn()) {
-      // Nothing it adds was seen, only its skills and servers: from here on
-      // no version of it goes in by itself.
-      if (entry.ui && !copy.uiOnly) entry.ui.full = true;
-      if (copy.uiOnly) throw new RpcError(ErrorCode.badParams, 'This plugin only adds buttons and panels, which need Settings > Advanced > Experiments > Plugins.');
-      return;
-    }
     const problem = copy.ui.problem ?? this.ownFileProblem(copy, entry.dir, entry.from !== undefined);
     if (problem && copy.uiOnly) throw new RpcError(ErrorCode.badParams, problem);
     const had = entry.ui;
@@ -2075,7 +2090,6 @@ export class AgentPluginsStore {
    * is a click of its own, on the page that says what it starts.
    */
   addSuggested(dir: string, digest: string, repo: string, seen?: string[]): PluginsListResponse {
-    if (!this.uiOn()) throw new RpcError(ErrorCode.badParams, 'The Plugins experiment is off.');
     this.suggestedCache = undefined;
     const found = this.suggested().find((s) => s.dir === dir && s.repo === repo);
     if (!found) throw new RpcError(ErrorCode.badParams, "That repo doesn't suggest this plugin now. Look again.");
@@ -2114,7 +2128,6 @@ export class AgentPluginsStore {
 
   /** Adds one from the directory, as it was looked at in `dir`, allows it and turns it on: one press (addSuggested). */
   addListed(dir: string, from: PluginFrom, digest: string, seen: string[]): PluginsListResponse {
-    if (!this.uiOn()) throw new RpcError(ErrorCode.badParams, 'The Plugins experiment is off.');
     if (this.stored.some((p) => p.from?.listing === from.listing)) throw new RpcError(ErrorCode.badParams, "You've added this one already.");
     this.refuseBlocked(this.deps.directory?.blocked(from.files, from.ownerId));
     const found = this.describeListed(dir);
@@ -2284,8 +2297,8 @@ export class AgentPluginsStore {
     if (not) throw new RpcError(ErrorCode.badParams, not);
     this.refuseBlocked(this.blocked(entry) ?? (entry.from && this.versionBlocked(entry, entry.from.files)));
     // What it reaches was on the screen the click came from, so which version that was isn't optional.
-    if (shown === undefined && (loaded.ui || entry.ui || this.uiOn())) throw new RpcError(ErrorCode.badParams, 'Say which version was shown (digest).');
-    if (shown !== undefined && shown !== loaded.digest) {
+    if (shown === undefined) throw new RpcError(ErrorCode.badParams, 'Say which version was shown (digest).');
+    if (shown !== loaded.digest) {
       const list = this.list();
       this.deps.publish?.(list);
       throw new RpcError(ErrorCode.badParams, 'The plugin changed since it was shown. Look at it again, then trust it.');
@@ -2320,6 +2333,7 @@ export class AgentPluginsStore {
 
   reload(): PluginsListResponse {
     this.suggestedCache = undefined;
+    this.oldCache = undefined;
     this.refreshCache();
     this.syncSkills();
     const list = this.list();
@@ -2535,11 +2549,10 @@ export class AgentPluginsStore {
 // How a contribution comes to do anything, beside its title. Commands and
 // addresses are whole in the list of what it reaches.
 function detailOf(c: PluginContribution): string {
-  const patches = [...new Set((c.replaces ?? []).map((r) => r.slice(0, r.indexOf('.'))))];
   const does = whatItDoes(c);
   const names = plainNames(c.files ?? []);
   const where = c.app ? `, beside every thread${names ? `, for the project with ${names}` : ''}` : names ? `, in projects with ${names}` : '';
-  return does && `${does}${patches.length ? `, in place of the ${patches.join(' and ')} patch's` : ''}${where}`;
+  return does && `${does}${where}`;
 }
 
 function whatItDoes(c: PluginContribution): string {
@@ -2577,8 +2590,7 @@ function fullWhy(loaded: LoadedPlugin): string[] {
 
 /** Why one with this in it can't come from the directory, whatever its listing said. */
 function notShareable(loaded: LoadedPlugin): string | undefined {
-  if (!loaded.uiOnly) return "It needs Full access, which one from other people can't have yet.";
-  return loaded.ui?.contributions.some((c) => c.replaces) ? "It takes the place of something in a repo's patch, which one from other people can't do." : undefined;
+  return loaded.uiOnly ? undefined : "It needs Full access, which one from other people can't have yet.";
 }
 
 // One from the directory, as it was saved. No block could be known to be about
@@ -2645,5 +2657,9 @@ export function agentPluginMethods(store: AgentPluginsStore): Record<string, (p:
     'plugins.goBack': (p) => store.goBack(needStr(p, 'id'), needStr(p, 'digest')),
     'plugins.later': (p) => store.later(needStr(p, 'id'), needStr(p, 'digest')),
     'plugins.reload': () => store.reload(),
+    'plugins.hideOldPatches': (p) => {
+      store.hideOldPatches(needStr(p, 'repo'));
+      return {};
+    },
   };
 }

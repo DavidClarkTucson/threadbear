@@ -44,7 +44,6 @@ gpui-driver-evidence.test.ts
 grok-out-of-usage.test.ts
 hangup-guard.test.ts
 highlights.test.ts
-home-patch-edits.test.ts
 instructions.test.ts
 land-alone-hosts.test.ts
 land-alone.test.ts
