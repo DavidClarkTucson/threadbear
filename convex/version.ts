@@ -1013,7 +1013,8 @@
 //    cloudHost:offerRelease({ key, commit }), the owner's alone, says which
 //    release the main Mac runs; the backend moves the machine to it while
 //    it's asleep, and back if it doesn't come up. cloudHost:cloud says its
-//    `commit` and `failedCommit`. A runner offers one only to 196 or later
+//    `commit` and `failedCommit`, `updating` while it changes, and `error` when
+//    it can't be put back. A runner offers one only to 196 or later
 //    (CLOUD_RELEASE_API_VERSION).
 // 197: cloud.prepare takes the new thread's `id`, so Cloud gives it a copy
 //    of the repo of its own (docs/protocol/cloud-start.md). The main Mac

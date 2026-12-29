@@ -9,7 +9,7 @@ import { boundedReviewResult } from './reviewResult';
 import { ConvexError, v, type GenericValidator, type Infer } from 'convex/values';
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Doc, Id } from './_generated/dataModel';
-import { cloudPlace, releaseName, type CloudPlace } from './cloudControl';
+import { changingRelease, cloudPlace, releaseName, type CloudPlace } from './cloudControl';
 import { internal } from './_generated/api';
 import { mailReply, messageButton, NOTE_CARD_KINDS, noteCardSent, type NoteCardKind, projectTask, taskActivityItem, taskActivityPage, resetHint, runnerDefaults, screenKept, taskBadgeValidator, taskBadgesValidator, TASK_BADGES_MAX, TASK_BADGE_VIEW_MAX, agentFinishedValidator, AGENT_FINISHED_MAX, threadFields, updateFailedValidator, usagePool, usageResets, userPrefsPatch, userPrefsSnapshot, views } from './schema';
 import { API_VERSION } from './version';
@@ -2104,8 +2104,12 @@ export const heartbeat = mutation({
     // A new cloud runner's first heartbeat, or its first on the release it's
     // being moved to: it's up (cloudHostMachine.ts).
     const booting = !caller.owner && caller.keyId ? await ctx.db.query('cloudHosts').first() : null;
-    const up = booting && (booting.hostState.kind === 'booting' || ((booting.hostState.kind === 'updating' || booting.hostState.kind === 'reverting') && runner.release === releaseName(booting.hostState.commit)));
-    if (!caller.owner && up && booting.keyId === caller.keyId) await cloudHost.send(ctx, booting._id, { type: 'READY' });
+    if (!caller.owner && booting && booting.keyId === caller.keyId) {
+      const state = booting.hostState;
+      if (state.kind === 'booting' || ((state.kind === 'updating' || state.kind === 'reverting') && runner.release === releaseName(state.commit))) await cloudHost.send(ctx, booting._id, { type: 'READY' });
+      // Any other is on the release that's being put back.
+      else if (state.kind === 'reverting') await cloudHost.send(ctx, booting._id, { type: 'BACK' });
+    }
     const grant = await cloudPlace(ctx);
     const seconds = Number(process.env.CLOUD_RUNNER_IDLE_SECONDS);
     // The authenticated runner can still idle when Fly access expires.
@@ -4137,6 +4141,7 @@ export const pendingCommands = query({
   handler: async (ctx, { key, runnerId }) => {
     const caller = await runnerAuth(ctx, key, 'pendingCommands');
     await actAs(ctx, caller, runnerId);
+    if (await changingRelease(ctx, caller.owner ? undefined : caller.keyId)) return [];
     const out = [];
     // "any" (a phone's new thread with no owner's runner online) waits for
     // the owner key: its text is whatever Mike said (runnerAccess.ts mayTake).
@@ -4192,6 +4197,8 @@ export const takeCommand = mutation({
     }
     if (c.state !== 'pending') return false;
     if (!(await mayConsume(ctx, caller, c))) throw forbidden("take that command: it isn't for its runner");
+    // It asks again with its next heartbeat.
+    if (await changingRelease(ctx, caller.owner ? undefined : caller.keyId)) throw new ConvexError({ kind: 'retryLater', message: 'Cloud is changing release.' });
     // In the same transaction as the take, so a revoke either comes first
     // and this fails it, or comes after a take that already had it.
     const gone = await senderGone(ctx, c);

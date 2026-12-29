@@ -35,7 +35,7 @@ function machine() {
 }
 
 type Cloud = {
-  up?: boolean; gone?: boolean; prepare: () => Prepared | Promise<Prepared>; gitHub: () => GitHubState | Promise<GitHubState>; share: { state: string; message?: string };
+  up?: boolean; gone?: boolean; updating?: boolean; error?: string; prepare: () => Prepared | Promise<Prepared>; gitHub: () => GitHubState | Promise<GitHubState>; share: { state: string; message?: string };
   give: (deliver: () => Promise<void>) => Promise<void>; asked: unknown[]; m: ReturnType<typeof machine>; at: string; repo: () => void;
 };
 function make(home?: string, over: Partial<Cloud> = {}) {
@@ -51,7 +51,7 @@ function make(home?: string, over: Partial<Cloud> = {}) {
     save: (id, start) => h.runner.setCloudStart(id, start),
     release: (id) => h.runner.endCloudStart(id),
     remove: (id, to) => void h.runner.delete(id, to),
-    cloud: async () => (cloud.gone ? undefined : { runnerId: cloud.at, ready: cloud.up! }),
+    cloud: async () => (cloud.gone ? undefined : { runnerId: cloud.at, ready: cloud.up!, ...(cloud.updating ? { updating: true as const } : {}), ...(cloud.error ? { error: cloud.error } : {}) }),
     codeChanged: () => {},
     repo: async () => (cloud.repo(), { repo: { origin: 'https://github.com/me/app', subfolder: '', baseBranch: 'main' }, note: 'Stayed.' }),
     logins: (rec) => [{ provider: rec.provider, email: 'me@example.com', title: 'Mine' }],
@@ -374,4 +374,25 @@ test('what goes wrong says so, and Try again tries again', async () => {
   await s.starts.act(t.id, 'retry');
   await s.wait();
   assert.equal(s.runner.has(t.id), false);
+});
+
+test("it outlasts an update of Cloud and going back from it, and says so", async () => {
+  const s = make(undefined, { updating: true });
+  const t = s.start();
+  for (let i = 0; i < 20; i++) await s.wait(60_000);
+  assert.deepEqual([s.step(t.id)?.step, s.cloud.asked], ['starting', []]);
+  assert.match(s.step(t.id)!.message!, /Cloud is updating/);
+  // Its answers late at first, once it's back.
+  s.cloud.updating = false;
+  let late = 3;
+  s.cloud.prepare = () => { if (late-- > 0) throw new Error("Cloud hasn't answered yet."); return s.READY; };
+  await s.wait(3000);
+  assert.equal(s.step(t.id)?.message, undefined);
+  for (let i = 0; i < 5; i++) await s.wait(3000);
+  assert.deepEqual(s.cloud.m.heard(), [['build it']]);
+
+  const stuck = make(undefined, { error: 'Fly needs a way to pay for that organization.' });
+  const u = stuck.start();
+  await stuck.until(u.id, 'failed');
+  assert.match(stuck.step(u.id)!.message!, /way to pay/);
 });

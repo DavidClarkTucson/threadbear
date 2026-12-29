@@ -496,19 +496,21 @@ In use: asleep when idle, and woken by a
 message (cloudRunner.ts).
   end note
   state "updating" as updating
-  updating : machineId, commit, retryAt, giveUpAt, tries
+  updating : machineId, commit, retryAt, giveUpAt, tries, started?
   note right of updating
 Being started on another release, which
 it downloads as it boots. Messages for
 it wait.
   end note
   state "reverting" as reverting
-  reverting : machineId, commit, retryAt, tries
+  reverting : machineId, commit, retryAt, tries, blame, error?
   note right of reverting
 The new release never came up: the last
 one that worked, still on its disk, is
-being put back. That one isn't tried
-again.
+being put back. A release that was
+started and never checked in isn't tried
+again. No runner on it takes a message
+meanwhile.
   end note
   state "removing" as removing
   removing : settledAt, retryAt, tries, error?, refused?
@@ -543,12 +545,15 @@ that put it here.
   ready --> removing : REMOVE (owner) / remove
   updating --> ready : READY (runner) / updated
   updating --> ready : AWAKE (server) / leftAlone
-  updating --> reverting : FAILED(error) (server) / revert
+  updating --> updating : STARTED (server) / started
+  updating --> reverting : FAILED(error) (server) / notItsFault
   updating --> updating : RETRY at retryAt [1. timeLeft] / updateAgain
   updating --> reverting : RETRY at retryAt [else] / revert
   updating --> removing : REMOVE (owner) / remove
   reverting --> ready : REVERTED (server) / reverted
   reverting --> ready : READY (runner) [betweenSteps] / updated
+  reverting --> ready : BACK (runner) / reverted
+  reverting --> reverting : STUCK(error) (server) / stuck
   reverting --> reverting : RETRY at retryAt / revertAgain
   reverting --> removing : REMOVE (owner) / remove
   removing --> failed : GONE (server) [1. neverCameUp] / gone
@@ -590,7 +595,8 @@ From `updating`:
 - The clock sends `RETRY` at retryAt. It hasn't checked in on that release yet.
 - `READY (runner)` → `ready`. Its first heartbeat on the new release, which is now the one to go back to.
 - `AWAKE (server)` → `ready`. Fly says it's on after all, so nothing was changed. It's updated another time.
-- `FAILED(error) (server)` → `reverting`. Fly said no in a way that trying again won't change.
+- `STARTED (server)` stays put. Fly has started it on that release. If it never checks in now, the release is why.
+- `FAILED(error) (server)` → `reverting`. Fly said no (its key, the money) in a way that trying again won't change. That says nothing of the release.
 - `RETRY at retryAt` [1. timeLeft] stays put. Fly is looked at again, and started if it stopped.
 - `RETRY at retryAt` [else] → `reverting`. Ten minutes, and the new release never checked in.
 - `REMOVE (owner)` → `removing`. The owner deletes it.
@@ -600,7 +606,9 @@ From `reverting`:
 - The clock sends `RETRY` at retryAt. Fly hasn't said the old release is back.
 - `REVERTED (server)` → `ready`. Asleep on the release it had, and woken by the next message as before.
 - `READY (runner)` [betweenSteps] → `ready`. The new release came up late, before anything was put back, so it is kept.
-- `RETRY at retryAt` stays put. Fly is asked again.
+- `BACK (runner)` → `ready`. A heartbeat from a runner on the old release, however it was started: there is nothing to put back.
+- `STUCK(error) (server)` stays put. Fly won't let it be put back. The owner is told why, messages fail with that, and it goes on being tried.
+- `RETRY at retryAt` stays put. Fly is asked again, up to an hour apart.
 - `REMOVE (owner)` → `removing`. The owner deletes it.
 
 From `removing`:

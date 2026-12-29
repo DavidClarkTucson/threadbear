@@ -1852,6 +1852,9 @@ export class Runner {
   // On the owner's cloud runner only: the copies of their repos its threads
   // have to themselves (cloud-folders.ts).
   ownCopies?: Pick<CloudFolders, 'copyAt' | 'restore' | 'leave'>;
+  // Threads deleted there whose copy hasn't been looked at yet: whether the
+  // CLI has let go, and where each went (delete's `movedTo`).
+  deletedInCopy = new Map<ThreadState, { ended: boolean; movedTo?: string }>();
   formatLoginNotice(accountId: string, provider: Provider, pooled = false): string {
     const where = this.ownName ?? this.cfg.sync.name ?? this.cfg.sync.runnerId ?? 'this runner';
     const lead = `${MISSING_LOGIN_PREFIX}${where}.`;
@@ -6573,9 +6576,12 @@ export class Runner {
         .then(() => this.cleanUpWorktree(st, true))
         .catch((e: unknown) => this.log.error('worktree cleanup failed', { threadId, error: String(e) }));
     } else if (this.ownCopies) {
-      void Promise.resolve(ended ?? rt.closing)
-        .catch(() => undefined)
-        .then(() => this.leaveCopy(st, movedTo));
+      const its = { ended: false, ...(movedTo ? { movedTo } : {}) };
+      this.deletedInCopy.set(st, its);
+      void Promise.allSettled([ended, rt.closing, rt.cleaning, rt.preparing]).then(() => {
+        its.ended = true;
+        this.leaveDeletedCopy(st);
+      });
     }
     this.store.trash(threadId, this.clock.now());
     this.log.info('thread deleted', { threadId, title: rec.title });
@@ -6852,6 +6858,7 @@ export class Runner {
   // still running holds it the same way (runAction comes back here).
   archiveWhenGone(st: ThreadState): void {
     const { rec, rt } = st;
+    if (rt.deleted) this.leaveDeletedCopy(st);
     if (rt.session || rt.closing || rt.deleted || rt.hooksRunning || rt.runningActions?.size) return;
     if (!this.worktreeOp(st, { kind: 'takeArchive' }).out.archiveTaken) return;
     if (rec.archivedAt) {

@@ -6,9 +6,11 @@ import type { QueryCtx } from './_generated/server';
 export type CloudTarget = { app: string; runnerId: string; url: string; machineId: string; disk: string; keyId: string };
 /**
  * `expiresAt`: when its Fly key does. `updating`: it's changing release, so
- * nothing else starts it. `since`: when it was last free to be started.
+ * nothing else starts it. `problem`: why it can't be used just now, when it
+ * couldn't be put back on the last release. `since`: when it was last free to
+ * be started.
  */
-export type CloudPlace = CloudTarget & { expiresAt: number; updating: boolean; since: number };
+export type CloudPlace = CloudTarget & { expiresAt: number; updating: boolean; problem?: string; since: number };
 export type CloudGrant = CloudPlace & { token: string };
 
 /** What a cloud runner on that commit calls its release in its heartbeats (runner/src/main.ts), in the form the apps shorten. */
@@ -23,8 +25,18 @@ export async function cloudPlace(ctx: QueryCtx): Promise<CloudPlace | null> {
   if (state.kind !== 'ready' && state.kind !== 'updating' && state.kind !== 'reverting') return null;
   return {
     app: row.app, runnerId: row.runnerId, url: row.url, disk: row.disk, keyId: row.keyId, expiresAt: row.keyExpiresAt,
-    machineId: state.machineId, updating: state.kind !== 'ready', since: state.kind === 'ready' ? state.at : 0,
+    machineId: state.machineId, updating: state.kind !== 'ready', ...(state.kind === 'reverting' && state.error ? { problem: state.error } : {}), since: state.kind === 'ready' ? state.at : 0,
   };
+}
+
+/**
+ * Whether that key's runner is a cloud runner that's changing release: until
+ * it has checked in on the one it's to be on, it may yet be stopped, so it
+ * takes nothing.
+ */
+export async function changingRelease(ctx: QueryCtx, keyId: string | undefined): Promise<boolean> {
+  const row = keyId ? await ctx.db.query('cloudHosts').first() : null;
+  return row?.keyId === keyId && (row?.hostState.kind === 'updating' || row?.hostState.kind === 'reverting');
 }
 
 // The calls that set a thread up there (docs/protocol/cloud-start.md). A

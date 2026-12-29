@@ -29,7 +29,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ThreadState } from '../runner.ts';
+import { SAVED_DAYS } from '../cloud-folders.ts';
 import { movedNotice, setupNotice } from './mail.ts';
+
+const stillRunning = ({ rt }: ThreadState) => Boolean(rt.session || rt.closing || rt.hooksRunning || rt.runningActions?.size || rt.cleaning || rt.preparing);
 
 export const worktreesPart = {
   // ------------------------------------------------------------ worktrees
@@ -117,6 +120,30 @@ export const worktreesPart = {
     return held;
   },
 
+  // A thread deleted on Cloud: once nothing runs for it, as an archive waits
+  // (archiveWhenGone, which comes here as each hook and action ends).
+  leaveDeletedCopy(this: Runner, st: ThreadState): void {
+    const its = this.deletedInCopy.get(st);
+    if (!its?.ended || st.rt.hooksRunning || st.rt.runningActions?.size) return;
+    this.deletedInCopy.delete(st);
+    void this.leaveCopy(st, its.movedTo);
+  },
+
+  // Whether anything here is using a folder (cloud-folders.ts `uses`). A
+  // thread put away still is while its CLI, a hook, an action or a cleanup
+  // hasn't finished. `except` has, unless it's been brought back.
+  folderUse(this: Runner, dir: string, except?: string): 'working' | 'away' | undefined {
+    let away = false;
+    for (const st of [...this.threads.values(), ...this.deletedInCopy.keys()]) {
+      if (!isInside(realpath(st.rec.cwd), dir)) continue;
+      if (!st.rt.deleted && !st.rec.archivedAt) return 'working';
+      if (st.rec.id === except) continue;
+      if (st.rt.deleted || stillRunning(st)) return 'working';
+      away = true;
+    }
+    return away ? 'away' : undefined;
+  },
+
   // On Cloud, a thread archived or deleted: its own copy of the repo goes,
   // unless something in it isn't on origin (cloud-folders.ts).
   async leaveCopy(this: Runner, st: ThreadState, movedTo?: string): Promise<void> {
@@ -125,10 +152,11 @@ export const worktreesPart = {
       this.log.error("could not clear up a thread's copy", { threadId: rec.id, error: String(e) });
     });
     if (!left) return;
-    this.log.info(left.kept ? "kept a thread's copy" : "removed a thread's copy", { threadId: rec.id, ...left });
-    if (!rt.deleted) this.emit(st, { type: 'system.note', text: left.kept ? `This thread's copy of the repo at ${left.dir} stays: ${left.kept}.` : `Removed this thread's copy of the repo at ${left.dir}, as origin has everything committed in it. If you bring the thread back, it's made again with your next message.` });
+    const kept = 'kept' in left ? left.kept : undefined;
+    this.log.info(kept ? "kept a thread's copy" : "removed a thread's copy", { threadId: rec.id, ...left });
+    if (!rt.deleted) this.emit(st, { type: 'system.note', text: 'kept' in left ? `This thread's copy of the repo at ${left.dir} stays: ${left.kept}.` : `Removed this thread's copy of the repo at ${left.dir}, as origin has everything committed in it. If you bring the thread back, it's made again with your next message. Its git history stays for ${SAVED_DAYS} days in ${left.saved}, in case something in it is missed.` });
     // A move says what it leaves behind before it goes (leftBehindByMove).
-    else if (left.kept && !movedTo) this.notice('info', `"${rec.title}" was deleted, but its copy of the repo at ${left.dir} stays: ${left.kept}.`);
+    else if (kept && !movedTo) this.notice('info', `"${rec.title}" was deleted, but its copy of the repo at ${left.dir} stays: ${kept}.`);
   },
 
   // Before a turn: one that went with an archive is made again where it was.

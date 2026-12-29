@@ -574,6 +574,117 @@ test('an update whose answer was lost is found done, not taken for a machine in 
   assert.equal(s.state(), 'ready');
 });
 
+const waitingFor = async (s: Awaited<ReturnType<typeof asleep>>, id = 'B') => {
+  await s.ctx.db.insert('threads', { threadId: id, runnerId: RUNNER } as never);
+  return call(s.ctx, load('relay').queueCommand, { key: OWNER, runnerId: RUNNER, threadId: id, kind: 'send', args: { text: 'hi' } }) as Promise<string>;
+};
+const pending = async (s: Awaited<ReturnType<typeof asleep>>) => (await call(s.ctx, sync.pendingCommands, { key: s.key, runnerId: RUNNER })).length;
+const take = (s: Awaited<ReturnType<typeof asleep>>, commandId: string) => outcome(call(s.ctx, sync.takeCommand, { key: s.key, commandId }));
+
+test("Fly is asked to wait for the version it was just given, and however that goes it isn't the release's fault", async (t) => {
+  const s = await asleep(t);
+  const waits: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    if (!url.includes('/wait?')) return real(url, init);
+    waits.push(new URL(url).search);
+    return new Response('', { status: waits.length === 1 ? 400 : 200 });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  await s.offer();
+  assert.deepEqual([s.state(), s.machine.state], ['updating', 'stopped']);
+  assert.match(waits[0]!, new RegExp(`state=stopped&timeout=15&version=${s.machine.instance_id}&instance_id=${s.machine.instance_id}`));
+  await s.pass(91_000);
+  assert.deepEqual([s.state(), s.machine.state], ['updating', 'started']);
+});
+
+test("one that's on after all is left alone on a later try too", async (t) => {
+  const s = await asleep(t);
+  s.fly.answer = () => 503;
+  await s.offer();
+  s.fly.answer = () => undefined;
+  s.machine.state = 'started';
+  await s.pass(91_000);
+  assert.deepEqual([s.state(), (await s.seen()).failedCommit, s.env().RUNNER_COMMIT], ['ready', undefined, spec.commit]);
+});
+
+test("the old release that can't be put back is said, tried less and less, and fails messages with why", async (t) => {
+  for (const [what, words] of [[401, /no longer accepts the key/], [402, /way to pay/], ['seal', /BOX_SEAL_KEY/]] as const) {
+    const s = await asleep(t);
+    await s.offer();
+    assert.equal((await s.seen()).updating, true);
+    if (what === 'seal') process.env.BOX_SEAL_KEY = Buffer.alloc(32, 9).toString('base64');
+    else s.fly.answer = () => what;
+    await s.pass(91_000);
+    const seen = await s.seen();
+    assert.deepEqual([s.state(), seen.state, seen.updating, seen.failedCommit, seen.commit], ['reverting', 'ready', undefined, undefined, spec.commit]);
+    assert.match(seen.error, words);
+    const commandId = await waitingFor(s);
+    s.jobs.length = 0;
+    const g = { machineId: s.machine.id, keyId: s.row()!.keyId };
+    await call(s.ctx, cloudRunner.dispatch, { commandId, ...g, attempt: 0 });
+    const failed = (await s.ctx.db.get(commandId as never)) as Thing;
+    assert.deepEqual([failed.state, words.test(failed.note)], ['failed', true]);
+    // At first every minute and a half, then up to an hour apart.
+    s.fly.seen.length = 0;
+    for (let m = 5; m <= 24 * 60; m += 5) await s.pass(m * 60_000);
+    if (what !== 'seal') assert.ok(s.fly.seen.length > 20 && s.fly.seen.length < 40, `${s.fly.seen.length} in a day`);
+    process.env.BOX_SEAL_KEY = SEAL_KEY;
+    s.fly.answer = () => undefined;
+    await s.pass(26 * 3600_000);
+    assert.deepEqual([s.state(), s.env().RUNNER_COMMIT, (await s.seen()).error, (await s.seen()).failedCommit], ['ready', spec.commit, undefined, undefined], 'and it is fine once that is');
+  }
+});
+
+test('Fly down for the whole update is no word on the release, and is said once it goes on', async (t) => {
+  const s = await asleep(t);
+  s.fly.answer = () => 503;
+  await s.offer();
+  await s.pass(11 * 60_000);
+  assert.equal(s.state(), 'reverting');
+  for (const m of [13, 15, 20]) await s.pass(m * 60_000);
+  assert.match((await s.seen()).error, /isn't answering/);
+  s.fly.answer = () => undefined;
+  await s.pass(3 * 3600_000);
+  assert.deepEqual([s.state(), (await s.seen()).failedCommit], ['ready', undefined]);
+});
+
+test('a runner takes nothing until it has checked in on the release it is to be on', async (t) => {
+  const s = await asleep(t);
+  await s.offer();
+  const commandId = await waitingFor(s);
+  assert.deepEqual([await pending(s), await take(s, commandId)], [0, 'retryLater'], 'it may yet be stopped');
+  await s.pass(2 * 60_000);
+  s.fly.answer = () => 503;
+  await s.pass(11 * 60_000);
+  assert.equal(s.state(), 'reverting');
+  assert.deepEqual([await pending(s), await take(s, commandId)], [0, 'retryLater']);
+  // Late, and kept: it can take it from then on.
+  await s.beat(s.key, RUNNER, NEW);
+  assert.deepEqual([s.state(), await pending(s), await take(s, commandId)], ['ready', 1, 'ok']);
+
+  const old = await asleep(t);
+  await old.offer();
+  const waits = await waitingFor(old);
+  old.fly.answer = () => 401;
+  await old.pass(91_000);
+  assert.equal(await pending(old), 0);
+  // Started by hand on the one being gone back to, which from before 196 doesn't name it.
+  await old.beat(old.key);
+  assert.deepEqual([old.state(), await pending(old), await take(old, waits), (await old.seen()).commit], ['ready', 1, 'ok', spec.commit]);
+});
+
+test('the Mac going back to the release Cloud is on takes back the one it offered', async (t) => {
+  const s = await asleep(t);
+  await s.beat(s.key);
+  s.machine.state = 'started';
+  await s.offer();
+  await s.offer(spec.commit);
+  await s.sleep();
+  await s.run();
+  assert.deepEqual([s.state(), s.env().RUNNER_COMMIT, s.row()!.release.wanted], ['ready', spec.commit, spec.commit]);
+});
+
 test('one that comes up late is kept, unless the old one is on its way back', async (t) => {
   const s = await asleep(t);
   await s.offer();

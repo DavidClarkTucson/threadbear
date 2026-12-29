@@ -1263,6 +1263,8 @@ async function main(): Promise<void> {
     gitHubLogin: () => gitHub.login(),
     worktrees: (dir) => runner.givesWorktree(dir),
     file: path.join(cfg.home, 'cloud-copies.json'),
+    saved: path.join(cfg.home, 'removed-copies'),
+    uses: (dir, except) => runner.folderUse(dir, except),
     // One on disk only is still with the runner this one took over from.
     thread: (id) => runner.has(id) ? (runner.get(id).archivedAt ? 'archived' : 'open') : runner.hasThreadOnDisk(id) ? 'open' : undefined,
   }) : undefined;
@@ -2576,7 +2578,7 @@ async function main(): Promise<void> {
       // Just started, and the backend's version not heard yet.
       if (!sync.cloudHostReady()) throw new Error("Cloud can't be used yet: this Mac couldn't reach your backend, or it isn't up to date.");
       const at = (await cloudRunner.state()).runner;
-      return at && { runnerId: at.runnerId, ready: at.state === 'ready' };
+      return at && { runnerId: at.runnerId, ready: at.state === 'ready', ...(at.updating ? { updating: at.updating } : {}), ...(at.state === 'ready' && at.error ? { error: at.error } : {}) };
     },
     codeChanged: () => cloudRunner.look(),
     repo: repoForCloud,

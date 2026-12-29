@@ -15,7 +15,7 @@ import { CONVEX_BIN } from './convex-keys.ts';
 import { convexScratchDir } from './runner-keys.ts';
 import type { Clock, TimerHandle } from './clock.ts';
 
-type Cloud = { runnerId: string; name: string; org: string; region: string; createdAt: number; keyExpiresAt: number; app: string; size?: string; commit?: string; failedCommit?: string; state: string; error?: string; refused?: true };
+type Cloud = { runnerId: string; name: string; org: string; region: string; createdAt: number; keyExpiresAt: number; app: string; size?: string; commit?: string; updating?: true; state: string; error?: string; refused?: true };
 const SIZES: readonly unknown[] = ['small', 'medium', 'large'];
 /** `sizes`: how big it is can be chosen. `logins`: this Mac's Claude logins it would get; `sharing`: whether it does (login-share.ts). */
 export type CloudRunnerState = { fly: FlyState; runner?: Cloud; sizes?: true; logins: string[]; sharing: boolean; github?: { code: string; url: string } };
@@ -111,8 +111,8 @@ export class CloudRunner {
     if (runner?.state === 'failed' && logins.on(runner.runnerId)) logins.forget(runner.runnerId);
     const github = this.deps.code();
     const state = { fly: this.deps.fly.state(), ...(runner ? { runner } : {}), ...(this.deps.sizes() ? { sizes: true as const } : {}), logins: logins.emails(), sharing: Boolean(runner && logins.on(runner.runnerId)), ...(github ? { github } : {}) };
-    // Being made or deleted, which the backend does by itself.
-    if (runner && runner.state !== 'ready' && runner.state !== 'failed') this.again();
+    // Being made, updated or deleted, which the backend does by itself.
+    if (runner && (runner.updating || (runner.state !== 'ready' && runner.state !== 'failed'))) this.again();
     const said = JSON.stringify(state);
     if (said !== this.said) {
       this.said = said;
@@ -146,13 +146,17 @@ export class CloudRunner {
     this.offers?.cancel();
   }
 
-  /** The release this Mac runs, for the backend to move Cloud to while it's asleep: only one that's on the public main. */
+  /**
+   * The release this Mac runs, for the backend to move Cloud to while it's
+   * asleep: only one that's on the public main. Said even when Cloud is on it,
+   * as another offered before may still be waiting there.
+   */
   async offer(): Promise<void> {
     const commit = this.deps.commit();
     if (!commit || !this.deps.on() || !this.deps.releases()) return;
     const { runner } = await this.cloud();
-    if (runner?.state !== 'ready' || runner.commit === commit || runner.failedCommit === commit) return;
-    if (this.onMain !== commit) {
+    if (runner?.state !== 'ready') return;
+    if (runner.commit !== commit && this.onMain !== commit) {
       // Not only that GitHub has it: it gives out a fork's commits under this repo's name too.
       const r = await (this.deps.fetch ?? fetch)(`https://api.github.com/repos/mikecann/threadbear/compare/${commit}...main?per_page=1&page=2`, { signal: AbortSignal.timeout(20_000) });
       const { status } = r.ok ? ((await r.json()) as { status?: unknown }) : {};

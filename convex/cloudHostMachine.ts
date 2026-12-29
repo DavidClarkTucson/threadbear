@@ -26,6 +26,8 @@ async function remove(ctx: MutationCtx, row: { _id: Id<'cloudHosts'>; runnerId: 
   return { kind: 'removing' as const, settledAt, retryAt: Date.now() + TRY_MS, tries: 0, ...(error ? { error } : {}) };
 }
 
+const backOff = (tries: number) => Math.min(TRY_MS * 2 ** Math.min(tries, 10), REMOVE_MAX_MS);
+
 export const cloudHost = defineMachine(
   appSchema,
   {
@@ -39,8 +41,8 @@ export const cloudHost = defineMachine(
     },
     events: {
       owner: { CREATE: {}, REMOVE: {}, FORGET: {} },
-      runner: { READY: {} },
-      server: { CREATED: { machineId: v.string() }, FAILED: { error: v.string() }, GONE: {}, REFUSED: {}, UPDATE: { commit: v.string() }, AWAKE: {}, REVERTED: {} },
+      runner: { READY: {}, BACK: {} },
+      server: { CREATED: { machineId: v.string() }, FAILED: { error: v.string() }, GONE: {}, REFUSED: {}, UPDATE: { commit: v.string() }, AWAKE: {}, STARTED: {}, REVERTED: {}, STUCK: { error: v.string() } },
     },
     guards: {
       timeLeft: 'It has been tried for less than ten minutes.',
@@ -86,7 +88,8 @@ export const cloudHost = defineMachine(
         on: {
           READY: { to: 'ready', effect: 'updated', description: 'Its first heartbeat on the new release, which is now the one to go back to.' },
           AWAKE: { to: 'ready', effect: 'leftAlone', description: "Fly says it's on after all, so nothing was changed. It's updated another time." },
-          FAILED: { to: 'reverting', effect: 'revert', description: "Fly said no in a way that trying again won't change." },
+          STARTED: { effect: 'started', description: 'Fly has started it on that release. If it never checks in now, the release is why.' },
+          FAILED: { to: 'reverting', effect: 'notItsFault', description: "Fly said no (its key, the money) in a way that trying again won't change. That says nothing of the release." },
           RETRY: [
             { guard: 'timeLeft', effect: 'updateAgain', description: 'Fly is looked at again, and started if it stopped.' },
             { to: 'reverting', effect: 'revert', description: 'Ten minutes, and the new release never checked in.' },
@@ -95,12 +98,14 @@ export const cloudHost = defineMachine(
         },
       },
       reverting: {
-        description: "The new release never came up: the last one that worked, still on its disk, is being put back. That one isn't tried again.",
+        description: "The new release never came up: the last one that worked, still on its disk, is being put back. A release that was started and never checked in isn't tried again. No runner on it takes a message meanwhile.",
         timers: { RETRY: { at: 'retryAt', description: "Fly hasn't said the old release is back." } },
         on: {
           REVERTED: { to: 'ready', effect: 'reverted', description: 'Asleep on the release it had, and woken by the next message as before.' },
           READY: { to: 'ready', guard: 'betweenSteps', effect: 'updated', description: 'The new release came up late, before anything was put back, so it is kept.' },
-          RETRY: { effect: 'revertAgain', description: 'Fly is asked again.' },
+          BACK: { to: 'ready', effect: 'reverted', description: 'A heartbeat from a runner on the old release, however it was started: there is nothing to put back.' },
+          STUCK: { effect: 'stuck', description: "Fly won't let it be put back. The owner is told why, messages fail with that, and it goes on being tried." },
+          RETRY: { effect: 'revertAgain', description: 'Fly is asked again, up to an hour apart.' },
           REMOVE: { to: 'removing', effect: 'remove', description: 'The owner deletes it.' },
         },
       },
@@ -172,20 +177,28 @@ export const cloudHost = defineMachine(
       },
       revert: async (ctx, { id, state }) => {
         await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
-        return { kind: 'reverting' as const, machineId: state.machineId, commit: state.commit, retryAt: Date.now() + TRY_MS, tries: 0 };
+        return { kind: 'reverting' as const, machineId: state.machineId, commit: state.commit, retryAt: Date.now() + TRY_MS, tries: 0, blame: state.started === true };
       },
+      notItsFault: async (ctx, { id, state }) => {
+        await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
+        return { kind: 'reverting' as const, machineId: state.machineId, commit: state.commit, retryAt: Date.now() + TRY_MS, tries: 0, blame: false };
+      },
+      started: async (_ctx, { state }) => ({ ...state, started: true }),
+      stuck: async (_ctx, { state, event }) => ({ ...state, error: event.error }),
       revertAgain: async (ctx, { id, state }) => {
         await ctx.scheduler.runAfter(0, internal.cloudHost.changeRelease, { hostId: id });
-        return { ...state, tries: state.tries + 1, retryAt: Date.now() + TRY_MS };
+        // Fly not answering for minutes is as much a reason as its saying no.
+        const error = state.error ?? (state.tries >= 2 ? "Fly isn't answering, so Cloud couldn't be put back on the release that worked. It goes on trying." : undefined);
+        return { ...state, ...(error ? { error } : {}), tries: state.tries + 1, retryAt: Date.now() + backOff(state.tries) };
       },
       reverted: async (ctx, { id, row, state }) => {
-        await ctx.db.patch('cloudHosts', id, { release: { ...row.release, failed: state.commit } });
+        if (state.blame) await ctx.db.patch('cloudHosts', id, { release: { ...row.release, failed: state.commit } });
         return { kind: 'ready' as const, machineId: state.machineId, at: Date.now() };
       },
       refused: async (_ctx, { state }) => ({ ...state, refused: true }),
       removeAgain: async (ctx, { id, state }) => {
         await ctx.scheduler.runAfter(0, internal.cloudHost.destroy, { hostId: id });
-        return { ...state, tries: state.tries + 1, retryAt: Date.now() + Math.min(TRY_MS * 2 ** Math.min(state.tries, 10), REMOVE_MAX_MS) };
+        return { ...state, tries: state.tries + 1, retryAt: Date.now() + backOff(state.tries) };
       },
       gone: async (ctx, { id, state }) => {
         // Nothing left for the key to reach.

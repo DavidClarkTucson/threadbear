@@ -29,6 +29,7 @@ async function problem(ctx: QueryCtx, c: Doc<'commands'>, job: Work) {
     if (thread?.runnerId !== c.runnerId) return { type: 'THREAD_ELSEWHERE', note: thread ? 'That thread is on another runner now.' : 'That thread has gone.' } as const;
   }
   const g = await cloudPlace(ctx);
+  if (g?.problem) return { type: 'WAKE_FAILED', note: `Cloud can't be used just now. ${g.problem}` } as const;
   if (!g || g.runnerId !== c.runnerId || g.machineId !== job.machineId || g.keyId !== job.keyId || !await canWake(ctx, g)) {
     return { type: 'WAKE_FAILED', note: failed } as const;
   }

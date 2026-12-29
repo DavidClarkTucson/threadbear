@@ -181,6 +181,9 @@ pub struct CloudRunner {
     pub state: String,
     #[serde(deserialize_with = "crate::wire::field")]
     pub error: Option<String>,
+    /// Ready, and changing to another release of Threadbear.
+    #[serde(deserialize_with = "crate::wire::field")]
+    pub updating: bool,
     /// Fly won't take its key any more: only the owner can delete its app.
     #[serde(deserialize_with = "crate::wire::field")]
     pub refused: bool,
@@ -804,7 +807,11 @@ fn intro(state: &CloudState, picks: &Picks) -> Setup {
 pub fn start_card(start: &CloudStart, answer: &Answer) -> Card {
     match start.step.as_str() {
         "setup" => held_card(answer),
-        "starting" => starting(),
+        "starting" => card(
+            Mark::Spinner,
+            "Starting on Cloud",
+            start.message.clone().unwrap_or_default(),
+        ),
         "github" => github_card(start, answer.state().and_then(|s| s.github.as_ref())),
         "failed" => card(
             Mark::Trouble,
@@ -1162,7 +1169,13 @@ pub fn state_words(runner: &CloudRunner) -> String {
     match runner.state.as_str() {
         "creating" => "Being made on Fly".to_owned(),
         "booting" => "Starting for the first time".to_owned(),
-        "ready" => "Ready".to_owned(),
+        "ready" => match &runner.error {
+            Some(e) => format!("Can't be used just now. {e}"),
+            None if runner.updating => {
+                "Updating Threadbear. A message sent now waits for it.".to_owned()
+            }
+            None => "Ready".to_owned(),
+        },
         "removing" if runner.refused => refused_words(runner),
         "removing" => match &runner.error {
             Some(e) => format!("Being deleted. {e}"),
@@ -1553,6 +1566,23 @@ mod tests {
         );
         let c = start_card(&start("starting"), &Answer::Asking);
         assert_eq!((c.mark, c.buttons.len()), (Mark::Spinner, 0));
+        let mut s = start("starting");
+        s.message = Some("Cloud is updating.".into());
+        assert_eq!(start_card(&s, &Answer::Asking).text, "Cloud is updating.");
+    }
+
+    #[test]
+    fn a_change_of_release_shows_until_it_is_over() {
+        let words = |v: Value| match runner(v) {
+            Answer::Known(s) => state_words(&s.runner.unwrap()),
+            _ => unreachable!(),
+        };
+        assert_eq!(words(json!({ "state": "ready" })), "Ready");
+        assert!(words(json!({ "state": "ready", "updating": true })).starts_with("Updating"));
+        assert_eq!(
+            words(json!({ "state": "ready", "error": "No key." })),
+            "Can't be used just now. No key."
+        );
     }
 
     #[test]

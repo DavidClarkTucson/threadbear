@@ -31,7 +31,8 @@ export type CloudStartsDeps = {
   release(threadId: string): ThreadSummary;
   remove(threadId: string, movedTo: string): void;
   // Cloud, and whether it has checked in; undefined while there's none at all.
-  cloud(): Promise<{ runnerId: string; ready: boolean } | undefined>;
+  // `updating`: it's changing release. `error`: why it can't be used just now, though it's set up.
+  cloud(): Promise<{ runnerId: string; ready: boolean; updating?: true; error?: string } | undefined>;
   // GitHub's code came, or went.
   codeChanged(): void;
   // Its repo, a note for the thread about what stays here, or nothing for a folder in no repo.
@@ -54,6 +55,7 @@ export type CloudStartsDeps = {
 const AGAIN_MS = 3000;
 // Cloud not answering, before it's called a failure.
 const PATIENCE_MS = 4 * 60_000;
+const UPDATING = "Cloud is updating Threadbear. This starts there as soon as it's done, usually in a few minutes.";
 const AWAY = /can't be used yet|offline|hasn't answered yet|couldn't reach|could not be reached|fetch failed|timed? ?out|ENOTFOUND|ECONN|EAI_AGAIN/i;
 
 /** What a new thread for Cloud waits with. */
@@ -237,6 +239,14 @@ export class CloudStarts {
       if (rec.cloudStart.step === 'starting') this.save(threadId, { step: 'setup' });
       return;
     }
+    if (cloud.error) throw new Error(cloud.error);
+    if (cloud.updating) {
+      // However long that and going back from it take.
+      this.since.delete(threadId);
+      if (rec.cloudStart.step !== 'github' && rec.cloudStart.message !== UPDATING) this.save(threadId, { step: 'starting', message: UPDATING });
+      return;
+    }
+    if (rec.cloudStart.message === UPDATING) this.save(threadId, { step: 'starting' });
     const { runnerId } = cloud;
     if (rec.cloudStart.step === 'github') return this.asked(await this.deps.gitHub(runnerId, 'check'));
     if (this.stopped) return;

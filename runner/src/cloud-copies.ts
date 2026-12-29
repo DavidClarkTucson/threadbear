@@ -4,16 +4,18 @@
 // the real origin. cloud-folders.ts decides when. This is the git side, and
 // the list of which thread each folder was made for.
 //
-// A copy goes once its thread is archived or deleted, but never with work in
-// it that origin hasn't got, as origin itself says then. One brought back is
-// made again in the same place, where its session looks for it.
+// A copy goes once its thread is archived or deleted, but not with work in it
+// that origin hasn't got, as origin itself says then. What the checks can't
+// see (a commit only the reflog has) is in its `.git`, kept a while longer.
+// One brought back is made again in the same place, where its session looks
+// for it.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './fsutil.ts';
 import { untrustedGit } from './safe-git.ts';
 import { repoTop } from './move-git.ts';
-import { landedOnMain, listCheckouts, realpath, worktreeRemovable } from './worktrees.ts';
+import { commitsLanded, listCheckouts, realpath, worktreeRemovable } from './worktrees.ts';
 
 export type Copy = {
   dir: string;
@@ -28,21 +30,28 @@ export type Copy = {
   at: number;
   // The branch it was on when it went.
   left?: string;
+  // What's kept of it each time it went, and since when. `whole`: all of it,
+  // still being checked, so never deleted: it goes back (cloud-folders.ts putBack).
+  saved?: { dir: string; at: number; whole?: true }[];
 };
 
-type Fetch = (dir: string, from: string, refspecs: string[]) => Promise<{ ok: boolean; stderr: string }>;
+type Fetch = (dir: string, from: string, refspecs: string[], timeoutMs: number) => Promise<{ ok: boolean; stderr: string }>;
 
 // Origin's own branches and tags, asked for just before a copy goes. Not the
 // ones the thread's fetches left, which a branch deleted since is still in.
-const ASKED = 'refs/threadbear/origin';
+export const ASKED = 'refs/threadbear/origin';
 // Marks a copy, so none is ever taken for the one others are made from.
 const MARK = 'threadbear.copyOf';
 // A slow answer keeps the copy for now: others wait behind this.
 const ASK_MS = 60_000;
+// Looking for a repo inside one: a big node_modules is about 200,000 files.
+const LOOK_MS = 60_000;
+const LOOK_FILES = 1_000_000;
 
-export const fetchFrom: Fetch = (dir, from, refspecs) => untrustedGit(dir, ['fetch', '--quiet', '--prune', '--no-tags', from, ...refspecs], { network: 'remote', timeoutMs: ASK_MS });
+// Only what the refspecs say is changed or pruned, whatever the repo's config adds.
+export const fetchFrom: Fetch = (dir, from, refspecs, timeoutMs) => untrustedGit(dir, ['fetch', '--quiet', '--prune', '--no-prune-tags', '--no-tags', '--refmap=', from, ...refspecs], { network: 'remote', timeoutMs });
 
-const inside = (dir: string, top: string) => dir === top || dir.startsWith(top + path.sep);
+export const inside = (dir: string, top: string) => dir === top || dir.startsWith(top + path.sep);
 
 async function git(dir: string, ...args: string[]): Promise<string | undefined> {
   const r = await untrustedGit(dir, args);
@@ -58,7 +67,7 @@ export const isCopy = async (dir: string): Promise<boolean> => Boolean(await git
 
 /**
  * A clone of `base` at `dir`, as origin was when `base` last fetched it: only
- * origin's branches and tags, never `base`'s own. It starts on the first of
+ * origin's branches and tags, never ones only `base` has. It starts on the first of
  * `branches` that origin has, else its default. The branch it's on, if any.
  */
 export async function makeCopy(p: { base: string; dir: string; scratch: string; origin: string; branches: string[] }): Promise<string | undefined> {
@@ -71,7 +80,7 @@ export async function makeCopy(p: { base: string; dir: string; scratch: string; 
     // It points at one of the branches about to change, which a fetch would write through.
     if (await git(tmp, 'symbolic-ref', '--quiet', `${origins}HEAD`)) await must(tmp, ['symbolic-ref', '--delete', `${origins}HEAD`]);
     // The clone takes `base`'s own branches for origin's: those go, and the real ones come.
-    await must(tmp, ['fetch', '--quiet', '--prune', '--no-tags', p.base, `+${origins}*:${origins}*`, '+refs/tags/*:refs/tags/*'], 'remote');
+    await must(tmp, ['fetch', '--quiet', '--prune', '--no-tags', p.base, `+${origins}*:${origins}*`, `+${ASKED}/tags/*:refs/tags/*`], 'remote');
     await must(tmp, ['remote', 'set-url', 'origin', p.origin]);
     await must(tmp, ['config', '--local', '--unset-all', 'remote.origin.tagOpt']);
     await must(tmp, ['config', '--local', MARK, p.base]);
@@ -91,44 +100,86 @@ export async function makeCopy(p: { base: string; dir: string; scratch: string; 
   }
 }
 
+const UNREAD = "git couldn't read it";
+
 /** Why a copy has to stay, or undefined when origin has everything in it. */
 export async function whyKept(copy: Copy, fetch: Fetch = fetchFrom): Promise<string | undefined> {
-  const { dir } = copy;
-  const unsaved = async () => {
-    const no = await worktreeRemovable(dir);
-    return no && (/submodule/.test(no) ? 'it has submodules checked out' : /^(git )?couldn't/.test(no) ? "git couldn't read it" : "it has changes that aren't committed");
-  };
+  // First, as it needs no network.
+  const now = await unsaved(copy.dir);
+  if (now) return now;
+  const asked = await fetch(copy.dir, copy.origin, [`+refs/heads/*:${ASKED}/heads/*`, `+refs/tags/*:${ASKED}/tags/*`], ASK_MS);
+  if (!asked.ok) return "Cloud couldn't ask origin what it has";
+  // All of it from here on, as it could change during that.
+  return whyKeptHere(copy.dir, copy.branch);
+}
+
+/** The same without the network, by what origin said when last asked. */
+export async function whyKeptHere(dir: string, base: string): Promise<string | undefined> {
+  return (await unsaved(dir)) ?? (await notOnOrigin(dir, base)) ?? (await repoInside(dir)) ?? unsaved(dir);
+}
+
+async function unsaved(dir: string): Promise<string | undefined> {
   // With its `.git` gone, git would answer for a repo around it.
   const top = await repoTop(dir);
-  if (!top || realpath(top) !== dir) return "git couldn't read it";
-  // First, as it needs no network.
-  const now = await unsaved();
-  if (now) return now;
-  // `git status` leaves out changes to files an agent told it to.
+  if (!top || realpath(top) !== dir || !fs.lstatSync(path.join(dir, '.git')).isDirectory()) return UNREAD;
+  const no = await worktreeRemovable(dir);
+  if (no) return /submodule/.test(no) ? 'it has submodules checked out' : /^(git )?couldn't/.test(no) ? UNREAD : "it has changes that aren't committed";
+  // What `git status` leaves out: changes to files an agent told it to, and
+  // files in the folder of a submodule that isn't checked out.
   const files = await git(dir, 'ls-files', '-v');
-  if (files === undefined || files.split('\n').some((l) => /^[a-zS] /.test(l))) return 'git was told to overlook changes to some of its files';
-  const checkouts = await listCheckouts(dir);
-  if (checkouts?.length !== 1) return 'it has a git worktree of its own';
-  const asked = await fetch(dir, copy.origin, [`+refs/heads/*:${ASKED}/heads/*`, `+refs/tags/*:${ASKED}/tags/*`]);
-  if (!asked.ok) return "Cloud couldn't ask origin what it has";
+  const staged = await untrustedGit(dir, ['ls-files', '--stage', '-z']);
+  if (files === undefined || !staged.ok) return UNREAD;
+  if (files.split('\n').some((l) => /^[a-zS] /.test(l))) return 'git was told to overlook changes to some of its files';
+  for (const l of staged.stdout.split('\0')) {
+    if (!l.startsWith('160000 ')) continue;
+    const at = path.join(dir, l.slice(l.indexOf('\t') + 1));
+    if (fs.existsSync(at) && fs.readdirSync(at).length) return 'it has files in the folder of a submodule';
+  }
+  return (await listCheckouts(dir))?.length === 1 ? undefined : 'it has a git worktree of its own';
+}
+
+async function notOnOrigin(dir: string, base: string): Promise<string | undefined> {
   const listed = await git(dir, 'for-each-ref', '--format=%(objectname) %(refname)');
   const head = await git(dir, 'rev-parse', '--verify', '--quiet', 'HEAD');
-  if (listed === undefined || !head) return "git couldn't read it";
+  if (listed === undefined || !head) return UNREAD;
   const refs = listed.split('\n').filter(Boolean).map((l) => ({ id: l.slice(0, l.indexOf(' ')), name: l.slice(l.indexOf(' ') + 1) }));
   if (refs.some((r) => r.name === 'refs/stash')) return 'it has stashed changes';
   const theirs = new Map(refs.map((r) => [r.name, r.id]));
-  // Its own: not what a remote had, nor a tag that's on origin as it is here.
-  const own = refs.filter((r) => !r.name.startsWith('refs/remotes/') && !r.name.startsWith(`${ASKED}/`) && !(r.name.startsWith('refs/tags/') && theirs.get(`${ASKED}/${r.name.slice('refs/'.length)}`) === r.id));
+  if (refs.some((r) => r.name.startsWith('refs/tags/') && theirs.get(`${ASKED}/${r.name.slice('refs/'.length)}`) !== r.id)) return "it has a tag that isn't on origin";
+  // Its own: not what a remote had.
+  const own = refs.filter((r) => !/^refs\/(remotes|tags)\//.test(r.name) && !r.name.startsWith(`${ASKED}/`));
   for (const id of new Set([head, ...own.map((r) => r.id)])) {
-    // A tag can name something other than a commit, which rev-list passes over.
-    if (!(await git(dir, 'rev-parse', '--verify', '--quiet', `${id}^{commit}`))) return "it has a tag that isn't on origin";
-    const ahead = await git(dir, 'rev-list', '--count', '--max-count=1', id, '--not', `--glob=${ASKED}`);
+    const ahead = await git(dir, 'rev-list', '--count', '--max-count=1', `${id}^{commit}`, '--not', `--glob=${ASKED}`);
     if (ahead === '0') continue;
-    // Merged there under another id (a squash), as for a worktree (cleanUpWorktree).
-    if (ahead === undefined || !(await landedOnMain(dir, id, `${ASKED}/heads/${copy.branch}`))) return "it has commits that aren't on origin";
+    // Not one whose changes only add up to what's there (landedOnMain): what it did on the way would go.
+    if (ahead === undefined || !(await commitsLanded(dir, id, `${ASKED}/heads/${base}`))) return "it has commits that aren't on origin";
   }
-  // Again, right before it goes.
-  return unsaved();
+  return undefined;
+}
+
+// Another repo in it, whose work the one around it says nothing of: in a
+// folder git ignores, or one git made with `git init` in a tracked folder.
+async function repoInside(top: string): Promise<string | undefined> {
+  const folders = [top];
+  const until = Date.now() + LOOK_MS;
+  let seen = 0;
+  for (let dir = folders.pop(); dir; dir = folders.pop()) {
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => undefined);
+    if (!entries) return "Cloud couldn't look through it";
+    if ((seen += entries.length) > LOOK_FILES || Date.now() > until) return 'it has too many files to look through';
+    for (const e of entries) {
+      if (e.name === '.git') {
+        if (dir !== top) return 'it has another git repo inside it';
+      } else if (e.isDirectory()) folders.push(path.join(dir, e.name));
+    }
+  }
+  return undefined;
+}
+
+/** What tells a folder from another put in its place. */
+export function folderId(dir: string): string | undefined {
+  const s = fs.lstatSync(dir, { throwIfNoEntry: false });
+  return s?.isDirectory() ? `${s.dev}:${s.ino}` : undefined;
 }
 
 /** Which thread each copy was made for, kept on disk. A copy's folder may have gone: its entry stays for as long as its thread. */

@@ -124,7 +124,7 @@ export const cloud = query({
     full: v.boolean(),
     runner: v.optional(v.object({
       runnerId: v.string(), name: v.string(), org: v.string(), region: v.string(), createdAt: v.number(), keyExpiresAt: v.number(),
-      app: v.string(), size: hostSizeV, commit: v.string(), failedCommit: v.optional(v.string()), state: v.string(), error: v.optional(v.string()), refused: v.optional(v.literal(true)),
+      app: v.string(), size: hostSizeV, commit: v.string(), failedCommit: v.optional(v.string()), state: v.string(), updating: v.optional(v.literal(true)), error: v.optional(v.string()), refused: v.optional(v.literal(true)),
     })),
   }),
   handler: async (ctx, { key }) => {
@@ -133,10 +133,11 @@ export const cloud = query({
     const full = await runnerKeysFull(ctx);
     const row = await ctx.db.query('cloudHosts').first();
     if (!row) return { canSeal, full };
-    // Changing release is its own business: to the apps it's in use.
-    const kind = ['updating', 'reverting'].includes(row.hostState.kind) ? 'ready' : row.hostState.kind;
+    // Changing release: to the apps it's in use, and `updating` until it's done or `error` says why it can't be.
+    const changing = ['updating', 'reverting'].includes(row.hostState.kind);
+    const kind = changing ? 'ready' : row.hostState.kind;
     const error = 'error' in row.hostState ? row.hostState.error : undefined;
-    return { canSeal, full, runner: { runnerId: row.runnerId, name: row.name, org: row.org, region: row.region, createdAt: row.createdAt, keyExpiresAt: row.keyExpiresAt, app: row.app, size: row.size ?? 'small', commit: row.commit, ...(row.release?.failed ? { failedCommit: row.release.failed } : {}), state: kind, ...(error ? { error } : {}), ...('refused' in row.hostState && row.hostState.refused ? { refused: true as const } : {}) } };
+    return { canSeal, full, runner: { runnerId: row.runnerId, name: row.name, org: row.org, region: row.region, createdAt: row.createdAt, keyExpiresAt: row.keyExpiresAt, app: row.app, size: row.size ?? 'small', commit: row.commit, ...(row.release?.failed ? { failedCommit: row.release.failed } : {}), state: kind, ...(changing && !error ? { updating: true as const } : {}), ...(error ? { error } : {}), ...('refused' in row.hostState && row.hostState.refused ? { refused: true as const } : {}) } };
   },
 });
 
@@ -227,7 +228,7 @@ export const destroy = internalAction({
 
 // A step is over, with what came of it if that changes anything.
 export const report = machines.internalMutation({
-  args: { hostId: v.id('cloudHosts'), lease: v.number(), event: v.optional(v.union(v.object({ type: v.literal('CREATED'), machineId: v.string() }), v.object({ type: v.literal('FAILED'), error: v.string() }), v.object({ type: v.literal('GONE') }), v.object({ type: v.literal('REFUSED') }), v.object({ type: v.literal('AWAKE') }), v.object({ type: v.literal('REVERTED') }))) },
+  args: { hostId: v.id('cloudHosts'), lease: v.number(), event: v.optional(v.union(v.object({ type: v.literal('CREATED'), machineId: v.string() }), v.object({ type: v.literal('FAILED'), error: v.string() }), v.object({ type: v.literal('GONE') }), v.object({ type: v.literal('REFUSED') }), v.object({ type: v.literal('AWAKE') }), v.object({ type: v.literal('STARTED') }), v.object({ type: v.literal('REVERTED') }), v.object({ type: v.literal('STUCK'), error: v.string() }))) },
   returns: v.null(),
   handler: async (ctx, { hostId, lease, event }) => {
     const row = await ctx.db.get('cloudHosts', hostId);
@@ -306,7 +307,7 @@ export const beginRelease = internalMutation({
     await ctx.db.patch('cloudHosts', hostId, { busyUntil: lease });
     const target: CloudTarget = { app: row.app, runnerId: row.runnerId, url: row.url, disk: row.disk, keyId: row.keyId, machineId: state.machineId };
     const back = state.kind === 'reverting';
-    return { lease, sealed: row.sealed, target, back, first: state.tries === 0, to: back ? { commit: row.commit, start: false } : { commit: state.commit, previous: row.commit, start: true } };
+    return { lease, sealed: row.sealed, target, back, to: back ? { commit: row.commit, start: false } : { commit: state.commit, previous: row.commit, start: true } };
   },
 });
 
@@ -314,19 +315,20 @@ export const changeRelease = internalAction({
   args: { hostId: v.id('cloudHosts') },
   returns: v.null(),
   handler: async (ctx, { hostId }) => {
-    const s = (await ctx.runMutation(internal.cloudHost.beginRelease, { hostId })) as { lease: number; sealed: string; target: CloudTarget; back: boolean; first: boolean; to: { commit: string; previous?: string; start: boolean } } | null;
+    const s = (await ctx.runMutation(internal.cloudHost.beginRelease, { hostId })) as { lease: number; sealed: string; target: CloudTarget; back: boolean; to: { commit: string; previous?: string; start: boolean } } | null;
     if (!s) return null;
-    let event: { type: 'AWAKE' } | { type: 'REVERTED' } | { type: 'FAILED'; error: string } | undefined;
-    try {
-      const { fly } = await open(s.sealed, s.target.runnerId);
-      const went = await putOnRelease(s.target, fly, s.to);
-      if (s.back) event = { type: 'REVERTED' };
-      // Only the first look can say so: a later one may be seeing an update whose answer was lost.
-      else if (went === 'awake' && s.first) event = { type: 'AWAKE' };
-    } catch (e) {
-      // Anything passing is tried again by the machine's timer. What Fly won't
-      // hear of again can't be put back either, and waking it says why.
-      if (e instanceof FlyRefusal && !e.passing) event = s.back ? { type: 'REVERTED' } : { type: 'FAILED', error: e.message };
+    const no = (error: string) => (s.back ? { type: 'STUCK' as const, error } : { type: 'FAILED' as const, error });
+    let event: ReturnType<typeof no> | { type: 'AWAKE' } | { type: 'STARTED' } | { type: 'REVERTED' } | undefined;
+    const fly = await open(s.sealed, s.target.runnerId).then((x) => x.fly, () => undefined);
+    if (!fly) event = no("Your backend can't open the key for Cloud's Fly app: its BOX_SEAL_KEY is missing or has changed.");
+    else {
+      try {
+        const went = await putOnRelease(s.target, fly, s.to);
+        event = { type: s.back ? 'REVERTED' : went === 'awake' ? 'AWAKE' : 'STARTED' };
+      } catch (e) {
+        // Anything passing is tried again by the machine's timer.
+        if (e instanceof FlyRefusal && !e.passing) event = no(e.message);
+      }
     }
     await ctx.runMutation(internal.cloudHost.report, { hostId, lease: s.lease, ...(event ? { event } : {}) });
     return null;

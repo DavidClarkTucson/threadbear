@@ -148,8 +148,13 @@ export async function putOnRelease(g: CloudTarget, token: string, to: { commit: 
       config: { ...m.config, ...bootStep, env: { ...env, RUNNER_COMMIT: to.commit, ...(to.previous ? { RUNNER_PREVIOUS: to.previous } : {}) } },
     });
     if (!changed) throw refusal(404);
-    // Fly turns down a start while it's still changing over.
-    await ask(g, token, 'GET', `${at}/wait?state=stopped&timeout=15`, request);
+    // Fly turns down a start while it's still changing over. `instance_id` is
+    // `version`'s old name (docs.fly.io/machines/api/machines-resource).
+    const version = changed.instance_id ? `&version=${encodeURIComponent(changed.instance_id)}&instance_id=${encodeURIComponent(changed.instance_id)}` : '';
+    // However that goes, the change is made: the next try finds it, and only has it to start.
+    await ask(g, token, 'GET', `${at}/wait?state=stopped&timeout=15${version}`, request).catch((e: unknown) => {
+      throw e instanceof FlyRefusal ? new FlyRefusal(e.message, { passing: true, key: e.key }) : e;
+    });
     asleep = true;
   }
   if (to.start && asleep) await ask(g, token, 'POST', at + '/start', request, {});

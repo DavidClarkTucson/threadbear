@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CloudFolders, repoName, type CloudFoldersDeps } from '../../src/cloud-folders.ts';
+import { fetchFrom } from '../../src/cloud-copies.ts';
 import type { Account } from '../../src/protocol.ts';
 import { makeHarness } from '../helpers/fakes.ts';
 
@@ -15,15 +16,15 @@ const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-cloud-fol
 const hub = path.join(root, 'hub');
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const at = (origin: string) => path.join(hub, new URL(origin).pathname.replace(/\.git$/, ''));
-const network: Pick<CloudFoldersDeps, 'clone' | 'fetch' | 'ask'> = {
+const network: Pick<CloudFoldersDeps, 'clone' | 'fetch'> = {
   clone: async (url, to) => {
     if (!fs.existsSync(at(url))) return { ok: false, reason: `Couldn't clone ${url}: could not read Username for 'https://github.com': terminal prompts disabled` };
     git(root, 'clone', '-q', at(url), to);
     git(to, 'remote', 'set-url', 'origin', url);
     return { ok: true };
   },
-  fetch: async (top) => (git(top, 'fetch', '-q', at(git(top, 'config', 'remote.origin.url')), '+refs/heads/*:refs/remotes/origin/*'), { ok: true, stderr: '' }),
-  ask: async (dir, from, refs) => (git(dir, 'fetch', '-q', '--prune', '--no-tags', at(from), ...refs), { ok: true, stderr: '' }),
+  // The real one, from the folder that stands in for that address.
+  fetch: (dir, from, refs, ms) => fetchFrom(dir, at(from), refs, ms),
 };
 
 const ACCOUNTS = [
@@ -51,12 +52,16 @@ function make(over: Partial<CloudFoldersDeps> = {}) {
     git(mac, 'commit', '-q', '-m', file);
     git(mac, 'push', '-q', bare, `HEAD:${branch}`);
   };
+  const link = (name: string, to: string) => {
+    fs.symlinkSync(to, path.join(mac, name));
+    push(`beside-${name}`);
+  };
   push('one');
   const work = path.join(root, `${name}-work`);
-  const deps: CloudFoldersDeps = { work, scratch: path.join(root, `${name}-cloning`), now: () => Date.now(), accounts: () => ACCOUNTS, pick: (a) => a[0]?.id, folders: () => [], gitHubLogin: async () => undefined, worktrees: async () => false, file: path.join(root, `${name}-copies.json`), thread: () => 'open', ...network, ...over };
+  const deps: CloudFoldersDeps = { work, scratch: path.join(root, `${name}-cloning`), now: () => Date.now(), accounts: () => ACCOUNTS, pick: (a) => a[0]?.id, folders: () => [], gitHubLogin: async () => undefined, worktrees: async () => false, file: path.join(root, `${name}-copies.json`), saved: path.join(root, `${name}-removed`), uses: () => undefined, thread: () => 'open', ...network, ...over };
   // However slow git is on a busy machine.
   const cloud = new CloudFolders(deps, SLOW);
-  return { cloud, deps, work, push, app: path.join(work, 'app') };
+  return { cloud, deps, work, push, link, app: path.join(work, 'app') };
 }
 
 test('a repo is cloned once, and brought up to date for the next thread', async () => {
@@ -148,6 +153,7 @@ test('a slow clone answers that it is still going', async () => {
 
 const ID = '3b241101-e2bb-4255-8caf-4136c566a962';
 const OTHER = '9c858901-8a57-4791-81fe-4c455b099bc9';
+const keptBy = (left?: object) => (left && 'kept' in left ? String(left.kept) : 'it went');
 type Ready = { state: string; cwd: string; note?: string };
 const ask = async (cloud: CloudFolders, id: string, repo: Partial<typeof REPO> = {}) => (await cloud.prepare({ id, repo: { ...REPO, ...repo }, logins: LOGINS })) as Ready;
 const topOf = (r: Ready) => git(r.cwd, 'rev-parse', '--show-toplevel');
@@ -204,9 +210,10 @@ test('with no id, or a repo that gives threads worktrees, they share the one cop
 test("a copy goes when origin has everything in it, and never with anything origin hasn't got", async () => {
   const s = make();
   const pushed = (dir: string, ...what: string[]) => git(dir, 'push', '-q', at(REPO.origin), ...what);
+  const ignore = (d: string) => (fs.mkdirSync(path.join(d, '.git', 'info'), { recursive: true }), fs.writeFileSync(path.join(d, '.git', 'info', 'exclude'), 'deps\n'), fs.mkdirSync(path.join(d, 'deps')), fs.writeFileSync(path.join(d, 'deps', 'a'), 'x'));
   const cases: [string, (dir: string) => void, RegExp | undefined][] = [
     ['nothing done', () => {}, undefined],
-    ['ignored files only', (d) => (fs.mkdirSync(path.join(d, '.git', 'info'), { recursive: true }), fs.writeFileSync(path.join(d, '.git', 'info', 'exclude'), 'deps\n'), fs.writeFileSync(path.join(d, 'deps'), 'x')), undefined],
+    ['ignored files only', ignore, undefined],
     ['an edit', (d) => fs.writeFileSync(path.join(d, 'web', 'one'), 'edited'), /aren't committed/],
     ['a new file', (d) => fs.writeFileSync(path.join(d, 'new'), 'x'), /aren't committed/],
     ['a new file git was told not to show', (d) => (git(d, 'config', 'status.showUntrackedFiles', 'no'), fs.writeFileSync(path.join(d, 'new'), 'x')), /aren't committed/],
@@ -215,23 +222,32 @@ test("a copy goes when origin has everything in it, and never with anything orig
     ['a commit on another branch', (d) => (git(d, 'checkout', '-q', '-b', 'side'), commit(d, 'c2'), git(d, 'checkout', '-q', 'main')), /commits that aren't/],
     ['a commit on no branch', (d) => (git(d, 'checkout', '-q', '--detach'), commit(d, 'c3')), /commits that aren't/],
     ['a commit only its own remote branch says is pushed', (d) => (commit(d, 'c4'), git(d, 'update-ref', 'refs/remotes/origin/main', 'HEAD')), /commits that aren't/],
-    ['a commit only a tag has', (d) => (git(d, 'checkout', '-q', '--detach'), commit(d, 'c5'), git(d, 'tag', 'keep'), git(d, 'checkout', '-q', 'main')), /commits that aren't/],
+    ['a commit only a tag has, in a repo set to prune its tags', (d) => (git(d, 'config', 'fetch.pruneTags', 'true'), git(d, 'config', 'remote.origin.pruneTags', 'true'), git(d, 'config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*'), git(d, 'checkout', '-q', '--detach'), commit(d, 'c5'), git(d, 'tag', 'keep'), git(d, 'checkout', '-q', 'main')), /tag that isn't/],
+    ['a tag on a pushed commit', (d) => git(d, 'tag', '-a', 'v9', '-m', 'notes'), /tag that isn't/],
+    ['a pushed tag', (d) => (git(d, 'tag', '-a', 'v1', '-m', 'notes'), pushed(d, 'v1')), undefined],
+    ['a tag moved since', (d) => git(d, 'tag', '-f', 'v1', 'HEAD'), /tag that isn't/],
+    ['files in the folder of a submodule nobody checked out', (d) => (git(d, 'update-index', '--add', '--cacheinfo', `160000,${git(d, 'rev-parse', 'HEAD')},lib`), git(d, 'commit', '-q', '-m', 'sub'), pushed(d, 'HEAD:sub'), fs.mkdirSync(path.join(d, 'lib'), { recursive: true }), fs.writeFileSync(path.join(d, 'lib', 'mine'), 'x')), /folder of a submodule/],
+    ['a submodule nobody touched', (d) => (git(d, 'fetch', '-q', at(REPO.origin), 'sub'), git(d, 'checkout', '-q', 'FETCH_HEAD')), undefined],
+    ['a repo in a folder git ignores', (d) => (ignore(d), execFileSync('git', ['init', '-q', path.join(d, 'deps', 'theirs')])), /another git repo/],
+    ['a repo made in a tracked folder', (d) => execFileSync('git', ['init', '-q', path.join(d, 'web')]), /another git repo/],
+    ['a file added in one commit and taken out in the next', (d) => (git(d, 'checkout', '-q', '-b', 'there-and-back'), commit(d, 'secret'), git(d, 'rm', '-q', 'secret'), git(d, 'commit', '-q', '-m', 'out')), /commits that aren't/],
     ['a tag of a file', (d) => (fs.writeFileSync(path.join(d, '.git', 'x'), 'x'), git(d, 'tag', 'blob', git(d, 'hash-object', '-w', '.git/x'))), /tag that isn't/],
     ['no repo any more', (d) => fs.rmSync(path.join(d, '.git'), { recursive: true }), /couldn't read/],
     ['a stash', (d) => (fs.writeFileSync(path.join(d, 'web', 'one'), 'edited'), git(d, 'stash', '-q')), /stashed/],
     ['a worktree made from it', (d) => git(d, 'worktree', 'add', '-q', '--detach', `${d}-wt`), /worktree of its own/],
     ['a pushed branch', (d) => (git(d, 'checkout', '-q', '-b', 'done'), commit(d, 'c6'), pushed(d, 'done')), undefined],
     ['a branch pushed, then deleted there', (d) => (git(d, 'checkout', '-q', '-b', 'dropped'), commit(d, 'c7'), git(d, 'update-ref', 'refs/remotes/origin/dropped', 'HEAD')), /commits that aren't/],
-    ['a branch squashed into main', (d) => {
-      git(d, 'checkout', '-q', '-b', 'squashed');
-      commit(d, 's1');
-      commit(d, 's2');
+    ...(['one', 'two'] as const).map((n): [string, (d: string) => void, RegExp | undefined] => [`a branch of ${n} squashed into main`, (d) => {
+      git(d, 'checkout', '-q', '-b', `squashed-${n}`);
+      commit(d, `${n}1`);
+      if (n === 'two') commit(d, `${n}2`);
       git(d, 'checkout', '-q', '--detach', 'origin/main');
-      git(d, 'merge', '-q', '--squash', 'squashed');
+      git(d, 'merge', '-q', '--squash', `squashed-${n}`);
       git(d, 'commit', '-q', '-m', 'both');
       pushed(d, 'HEAD:main');
-      git(d, 'checkout', '-q', 'squashed');
-    }, undefined],
+      git(d, 'checkout', '-q', `squashed-${n}`);
+      // One is there with the same changes; two only add up to it.
+    }, n === 'one' ? undefined : /commits that aren't/]),
   ];
   let i = 0;
   for (const [what, work, why] of cases) {
@@ -239,25 +255,110 @@ test("a copy goes when origin has everything in it, and never with anything orig
     const dir = topOf(await ask(s.cloud, id));
     work(dir);
     const left = await s.cloud.leave(id, dir);
-    if (why) assert.match(left?.kept ?? 'it went', why, what);
-    else assert.deepEqual(left, { dir }, what);
+    if (why) assert.match(keptBy(left), why, what);
+    else assert.equal(keptBy(left), 'it went', what);
     assert.equal(fs.existsSync(dir), Boolean(why), what);
   }
   assert.ok(fs.existsSync(path.join(s.app, 'web', 'one')), 'the one they come from never goes');
   assert.equal(await s.cloud.leave(ID, path.join(s.app, 'web')), undefined);
 });
 
-test('a copy stays while origin cannot be asked, or another thread works in it', async () => {
+test('a copy stays while origin cannot be asked, or another thread is using it, and whatever changed as it was looked at', async () => {
   const s = make();
   const a = await ask(s.cloud, ID);
-  const leave = (over: Partial<CloudFoldersDeps>) => new CloudFolders({ ...s.deps, ...over }, SLOW).leave(ID, a.cwd);
-  assert.match((await leave({ ask: async () => ({ ok: false, stderr: 'no network' }) }))!.kept!, /couldn't ask origin/);
-  let there: { cwd: string; busy: boolean }[] = [];
-  const folders = () => there;
-  // One that starts there while origin is being asked, too.
-  assert.match((await leave({ folders, ask: async (...x) => ((there = [{ cwd: a.cwd, busy: false }]), network.ask!(...x)) }))!.kept!, /another thread/);
-  assert.match((await leave({ folders }))!.kept!, /another thread/);
+  const top = topOf(a);
+  const leave = async (over: Partial<CloudFoldersDeps>) => keptBy(await new CloudFolders({ ...s.deps, ...over }, SLOW).leave(ID, a.cwd));
+  const during = (f: () => void): Partial<CloudFoldersDeps> => ({ fetch: (...x) => (f(), network.fetch!(...x)) });
+  assert.match(await leave({ fetch: async () => ({ ok: false, code: 1, stdout: '', stderr: 'no network' }) }), /couldn't ask origin/);
+  let there: 'working' | undefined;
+  const uses = (dir: string, except?: string) => (assert.deepEqual([dir, except], [top, ID]), there);
+  assert.match(await leave({ uses, ...during(() => (there = 'working')) }), /another thread/);
+  assert.match(await leave({ uses }), /another thread/);
+  // Each check again after that: a stash, a worktree, an edit git was told to overlook.
+  const edit = () => fs.writeFileSync(path.join(a.cwd, 'one'), 'edited');
+  assert.match(await leave(during(() => (edit(), git(top, 'stash', '-q')))), /stashed/);
+  git(top, 'stash', 'drop', '-q');
+  assert.match(await leave(during(() => git(top, 'worktree', 'add', '-q', '--detach', `${top}-wt`))), /worktree/);
+  git(top, 'worktree', 'remove', `${top}-wt`);
+  assert.match(await leave(during(() => (git(top, 'update-index', '--assume-unchanged', 'web/one'), edit()))), /overlook/);
+  git(top, 'update-index', '--no-assume-unchanged', 'web/one');
+  git(top, 'checkout', '-q', '.');
+  // Another put in its place meanwhile isn't the one that was looked at.
+  assert.match(await leave(during(() => (fs.renameSync(top, `${top}-was`), fs.cpSync(`${top}-was`, top, { recursive: true })))), /changed while/);
   assert.ok(fs.existsSync(a.cwd));
+  // Written to between the last look at it and its move: seen there, and put back.
+  let looks = 0;
+  assert.match(await leave({ uses: () => { if (++looks === 2) fs.writeFileSync(path.join(top, 'late'), 'x'); return undefined; } }), /aren't committed/);
+  assert.ok(fs.existsSync(path.join(top, 'late')));
+  assert.deepEqual(fs.readdirSync(s.deps.saved), []);
+});
+
+test("a copy that went has its git history kept for 14 days, for the owner's account alone", async () => {
+  let time = 0;
+  const s = make({ now: () => time });
+  const a = await ask(s.cloud, ID);
+  const top = topOf(a);
+  git(top, 'checkout', '-q', '--detach');
+  commit(top, 'lost');
+  const lost = git(top, 'rev-parse', 'HEAD');
+  git(top, 'checkout', '-q', 'main');
+  const left = (await s.cloud.leave(ID, a.cwd)) as { saved: string };
+  assert.ok(!fs.existsSync(top));
+  assert.equal(git(left.saved, 'show', `${lost}:lost`), 'lost', 'a commit only the reflog had');
+  assert.deepEqual([fs.readdirSync(left.saved), fs.statSync(s.deps.saved).mode & 0o777], [['.git'], 0o700]);
+  // It costs what's its own: the rest is the shared copy's, by hard links.
+  await s.cloud.restore(a.cwd);
+  time += 13 * 24 * 3600_000;
+  await s.cloud.sweep();
+  assert.ok(fs.existsSync(left.saved));
+  time += 2 * 24 * 3600_000;
+  await s.cloud.sweep();
+  assert.ok(!fs.existsSync(left.saved) && fs.existsSync(a.cwd), 'its thread is open again, and keeps its copy');
+});
+
+test('one moved aside when the runner stopped is put back', async () => {
+  const s = make();
+  const a = await ask(s.cloud, ID);
+  const top = topOf(a);
+  const file = JSON.parse(fs.readFileSync(s.deps.file, 'utf8'));
+  const aside = path.join(root, 'aside');
+  const stop = () => {
+    fs.renameSync(top, aside);
+    fs.writeFileSync(s.deps.file, JSON.stringify({ [ID]: { ...file[ID], saved: [{ dir: aside, at: 0, whole: true }] } }));
+  };
+  fs.writeFileSync(path.join(top, 'mine'), 'x');
+  stop();
+  await s.cloud.sweep();
+  assert.ok(fs.existsSync(path.join(top, 'mine')));
+  stop();
+  await s.cloud.restore(a.cwd);
+  assert.ok(fs.existsSync(path.join(top, 'mine')));
+});
+
+test("a copy that has gone keeps its place, and none is taken for the repo's shared one", async () => {
+  const s = make();
+  const a = await ask(s.cloud, ID);
+  await s.cloud.leave(ID, a.cwd);
+  const other = path.join(hub, 'me', path.basename(`${s.app}-3b241101`));
+  git(root, 'clone', '-q', '--bare', at(REPO.origin), other);
+  const b = (await s.cloud.prepare({ repo: { ...REPO, origin: `https://github.com/me/${path.basename(other)}` }, logins: LOGINS })) as Ready;
+  assert.equal(topOf(b), `${s.app}-3b241101-2`);
+  await s.cloud.restore(a.cwd);
+  git(topOf(a), 'config', '--unset', 'threadbear.copyOf');
+  fs.rmSync(s.app, { recursive: true });
+  const c = await ask(s.cloud, OTHER);
+  assert.equal(s.cloud.copyAt(c.cwd)!.base, s.app, 'made again, not taken from the other thread');
+});
+
+test('only a folder in the repo is asked whether it gives threads worktrees', async () => {
+  const asked: string[] = [];
+  const s = make({ worktrees: async (dir) => (asked.push(dir), false) });
+  fs.mkdirSync(path.join(root, 'elsewhere'), { recursive: true });
+  s.link('out', path.join(root, 'elsewhere'));
+  const a = await ask(s.cloud, ID, { subfolder: 'out' });
+  await ask(s.cloud, OTHER, { subfolder: '../elsewhere' });
+  assert.equal(a.cwd, topOf(a));
+  assert.deepEqual(asked, [s.app, `${s.app}-3b241101`, s.app, `${s.app}-9c858901`]);
 });
 
 test('one brought back is made again in the same place, on the branch it was on', async () => {
@@ -269,14 +370,13 @@ test('one brought back is made again in the same place, on the branch it was on'
   await s.cloud.leave(ID, a.cwd);
   const again = new CloudFolders(s.deps, SLOW);
   assert.deepEqual(again.copyAt(a.cwd), { dir: `${s.app}-3b241101`, base: s.app, gone: true });
-  await assert.rejects(new CloudFolders({ ...s.deps, fetch: async () => ({ ok: false, stderr: 'no network' }) }, SLOW).restore(a.cwd), /couldn't fetch me\/app/);
+  await assert.rejects(new CloudFolders({ ...s.deps, fetch: async () => ({ ok: false, code: 1, stdout: '', stderr: 'no network' }) }, SLOW).restore(a.cwd), /couldn't fetch me\/app/);
   assert.deepEqual(await again.restore(a.cwd), { dir: `${s.app}-3b241101`, branch: 'mine' });
   assert.ok(fs.existsSync(path.join(a.cwd, 'done')));
   assert.equal(await again.restore(a.cwd), undefined, 'already there');
   // Its branch merged and deleted since: the one it began on.
   await again.leave(ID, a.cwd);
   git(at(REPO.origin), 'update-ref', '-d', 'refs/heads/mine');
-  git(s.app, 'update-ref', '-d', 'refs/remotes/origin/mine');
   assert.equal((await again.restore(a.cwd))!.branch, 'main');
 });
 
@@ -306,12 +406,31 @@ test('what a thread that never came left is cleared a day later, and so is one t
   assert.equal(s.cloud.copyAt(a.cwd)?.gone, true, 'an archived thread can still come back');
   is = undefined;
   await s.cloud.sweep();
-  assert.equal(s.cloud.copyAt(a.cwd), undefined);
+  assert.equal(s.cloud.copyAt(a.cwd)?.gone, true, 'and its history is still kept');
+  time += 14 * 24 * 60 * 60_000;
+  await s.cloud.sweep();
+  assert.deepEqual([s.cloud.copyAt(a.cwd), fs.readdirSync(s.deps.saved)], [undefined, []]);
+});
+
+test('one asked for again as others are cleared stays', async () => {
+  let time = 0;
+  const s = make({ now: () => time, thread: () => undefined });
+  const [, b] = [await ask(s.cloud, ID), await ask(s.cloud, OTHER)];
+  time += 25 * 60 * 60_000;
+  let again: Promise<Ready> | undefined;
+  const cloud: CloudFolders = new CloudFolders({ ...s.deps, fetch: (...x) => ((again ??= ask(cloud, OTHER)), network.fetch!(...x)) }, SLOW);
+  await cloud.sweep();
+  assert.equal((await again)!.cwd, b.cwd);
+  assert.deepEqual([cloud.copyAt(`${s.app}-3b241101`), fs.existsSync(b.cwd)], [{ dir: `${s.app}-3b241101`, base: s.app, gone: true }, true]);
+  // Nor does another thread's leaving take it before its own has come.
+  assert.match(keptBy(await cloud.leave('another', b.cwd)), /about to start/);
 });
 
 test("a thread's copy goes with an archive, comes back with its next message, and goes with a delete", async () => {
   const h = makeHarness();
-  const s = make({ thread: (id) => (h.runner.has(id) ? (h.runner.get(id).archivedAt ? 'archived' : 'open') : undefined), folders: () => h.runner.list(['inbox', 'snoozed']).map((t) => ({ cwd: t.cwd, busy: false })) });
+  const notices: string[] = [];
+  h.runner.onNotification((n) => void (n.method === 'runner.notice' && notices.push(n.params.message)));
+  const s = make({ thread: (id) => (h.runner.has(id) ? (h.runner.get(id).archivedAt ? 'archived' : 'open') : undefined), uses: (dir, except) => h.runner.folderUse(dir, except) });
   h.runner.ownCopies = s.cloud;
   const until = async (what: string, is: () => boolean) => {
     for (let i = 0; i < 6000 && !is(); i++) await new Promise((r) => setTimeout(r, 10));
@@ -332,11 +451,36 @@ test("a thread's copy goes with an archive, comes back with its next message, an
   await until('told', () => JSON.stringify(h.adapter.last.sent).includes('has just been made again'));
   assert.match(notes(), /again at .* on main as origin has it now/);
   h.adapter.last.result();
+  // Two threads in it, archived: it stays while a hook of either runs.
+  h.runner.update({ threadId: t.id, archived: true });
+  await until('gone again', () => !fs.existsSync(cwd) && !s.cloud.busy());
+  h.runner.send(t.id, 'once more');
+  await until('back', () => h.adapter.sessions.length === 3);
+  h.adapter.sessions.at(-1)!.result();
+  const beside = '00000000-0000-4000-8000-000000000001';
+  h.runner.create({ id: beside, text: 'go', cwd, fromMac: { messageId: 'm' } });
+  await until('started beside it', () => h.adapter.sessions.length === 4);
+  h.adapter.sessions.at(-1)!.result();
+  const rt = h.runner.threads.get(beside)!.rt;
+  rt.hooksRunning = 1;
+  h.runner.update({ threadId: beside, archived: true });
+  h.runner.update({ threadId: t.id, archived: true });
+  await until('looked at', () => notes().includes('stays: another thread is using it'));
+  assert.ok(fs.existsSync(cwd));
+  // Deleted, it waits for the same.
+  const st = h.runner.threads.get(beside)!;
+  h.runner.delete(beside);
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(fs.existsSync(cwd) && !s.cloud.busy());
+  rt.hooksRunning = 0;
+  h.runner.archiveWhenGone(st);
+  await until('gone with the last of them', () => !fs.existsSync(cwd) && !s.cloud.busy());
+
   const other = await ask(s.cloud, OTHER);
   h.runner.create({ id: OTHER, text: 'go', cwd: other.cwd, fromMac: { messageId: 'm' } });
   fs.writeFileSync(path.join(other.cwd, 'new'), 'x');
-  await until('started', () => h.adapter.sessions.length === 3);
-  for (const id of [t.id, OTHER]) h.runner.delete(id);
-  await until('gone for good', () => !fs.existsSync(cwd) && !s.cloud.busy());
+  await until('started', () => h.adapter.sessions.length === 5);
+  h.runner.delete(OTHER);
+  await until('looked at too', () => notices.some((n) => /stays: it has changes/.test(n)));
   assert.ok(fs.existsSync(other.cwd));
 });

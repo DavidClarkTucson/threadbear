@@ -2756,7 +2756,8 @@ says "Starting on Cloud" for a moment, then opens there. Each thread there
 gets its own copy of the folder's repo from GitHub (or wherever it's pushed to),
 so threads don't get in each other's way, and work you haven't pushed stays on
 your Mac. Archiving or deleting the thread removes its copy, unless it has
-changes that aren't committed and pushed: then it stays, and the thread says why.
+anything that isn't committed and pushed: then it stays, and the thread says why.
+Its git history is kept for 14 days more, and the thread says where.
 Bring an archived thread back and its copy is made again with your next
 message, without files git ignores, such as installed dependencies.
 The first time it needs a private repo, a card on the thread's message box
@@ -2766,7 +2767,8 @@ the thread here instead.
 
 Cloud keeps itself up to date with your Mac's Threadbear, at most once a day
 and only while it's asleep. That turns it on for a few minutes, which costs
-less than a cent. A message sent in the middle of one waits for it.
+less than a cent. A message sent in the middle of one waits for it. If an update
+goes wrong it goes back to the version it had.
 
 Settings > Runners says how Cloud is, who pays for it and where it is.
 Delete Cloud… there deletes the machine and everything on its disk, so push

@@ -90,20 +90,36 @@ A thread started on Cloud any other way (its sub-threads, one from the phone)
 works in the folder it's given, which can be another thread's copy.
 
 When a thread is archived or deleted its copy goes, to leave room on the
-disk, once origin itself has been asked what it has. It stays, and the thread
-says why, if there's any of:
+disk, once nothing of it is still running and origin itself has been asked what
+it has. It stays, and the thread says why, if there's any of:
 
 - a change that isn't committed, a new file, or a stash;
-- a commit on any branch or tag, or on none, that isn't on origin. One squashed or
-  rebased into the branch it started from counts as there;
-- a git worktree or submodule in it, or another open thread;
+- a commit on any branch, or on none, that isn't on origin. One cherry-picked
+  or rebased into the branch the thread started from counts as there, and so does
+  a branch of one commit squashed into it. A longer branch squashed there doesn't;
+- a tag origin hasn't got, or has on something else;
+- a git worktree or submodule in it, files in the folder of a submodule nobody
+  checked out, or another git repo anywhere inside, folders git ignores included
+  (it gives up, and the copy stays, after a million files or a minute);
+- another thread still using it, one just archived too, or one about to start in it;
 - no answer from origin within a minute.
 
+It's looked over again after origin has answered, then moved out of `~/work` in
+one step and looked over once more there. Anything new puts it back, as does the
+next wake if Cloud stopped halfway.
+
 Files git ignores (installed dependencies, builds, a local `.env`) go with it.
+Its `.git` stays for 14 days in `removed-copies` in the data folder, which only the
+runner's own account can open, for what those checks can't see: a commit only the reflog
+has, or the repo's own config. The thread says where. Its history is shared with
+`~/work/<repo>` by hard links, so it takes about 0.1 MB. If that one repacks (`git gc`), the
+old pack stays until the last copy that has it goes, once for all of them. A copy that
+repacked itself takes a whole history of its own.
+
 One that stayed is looked at again a day later, on the next wake, as is one whose
 thread never came. A thread brought back gets its copy again in the same
-place with its next message, on the branch it was on if origin still has that,
-else the one it started from, and its agent is told.
+place, which is kept for it, with its next message: on the branch it was on if origin
+still has that, else the one it started from, and its agent is told.
 
 ### Who holds what
 
@@ -201,23 +217,36 @@ it reaches a machine whose own runner knows nothing of this.
 2. The backend looks when it's offered one and 45 seconds after Cloud goes to sleep.
    It goes on only if Cloud is asleep, nothing is waiting for it, the release is
    another than it runs and not one that failed, and the last update began over
-   20 hours ago.
+   20 hours ago. A Mac that has gone back to the release Cloud is on takes the
+   newer one back.
 3. It changes the commit in the machine's settings through Fly, if Fly says
    the machine is stopped, and starts it. The boot step downloads the
    release beside the old one, as a first boot does. The disk isn't touched.
-4. The first heartbeat naming that release makes it the one Cloud is on. With
+4. The first heartbeat naming that release makes it the one Cloud is on, and
+   until then its runner is given no messages. With
    nothing to do it goes back to sleep after five minutes.
 
 If that heartbeat hasn't come in ten minutes, the old commit is put back and
-the machine left asleep. The one that failed isn't tried again; the next
-release is, a day later. The disk keeps the release it runs and the one
+the machine left asleep. A release Fly started that never checked in isn't tried again;
+the next one is, a day later. One Fly wouldn't start (its key, the money, Fly being
+down) isn't blamed for that. One that checks in late, before anything was put back,
+is kept.
+
+If the old one can't be put back, Settings > Runners says why, messages for Cloud
+fail with that reason, and it's tried again, up to an hour apart, until it can be.
+A heartbeat from the old release, however it was started, ends that too. The disk keeps the release it runs and the one
 before ([fly-runner.sh](../runner/scripts/fly-runner.sh)). A release that comes up
 and breaks later isn't gone back from: the next one replaces it.
 
 **What it costs a message.** Nothing is added to an ordinary wake, which never
 updates. One sent during an update waits for the rest of the download and
 start, a few minutes at most when it works and about 11 when the release never
-comes up. Each update is also up to ten minutes of the machine being on.
+comes up. A thread waiting to start there waits for as long, and says Cloud is
+updating. Each update is also up to ten minutes of the machine being on.
+
+**Who is trusted.** The owner key can name any commit here, as it can already run
+anything on every runner. Cloud's own key could claim a release it isn't on, but
+that machine already runs whatever it likes as itself.
 
 A schedule that keeps Cloud awake also keeps it on the release it has.
 

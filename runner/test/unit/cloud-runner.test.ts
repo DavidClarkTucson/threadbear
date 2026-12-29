@@ -151,9 +151,13 @@ test("Cloud is offered this Mac's release, only once it's on the public main, an
   s.clock.advance(3 * 3600_000);
   await tick();
   assert.equal(s.did.length, asked);
-  for (const over of [{ state: 'ready', onMain: 'diverged' }, { state: 'ready', runs: 'a'.repeat(40) }, { state: 'booting' }, {}, { on: false, state: 'ready' }]) {
+  for (const over of [{ state: 'ready', onMain: 'diverged' }, { state: 'booting' }, {}, { on: false, state: 'ready' }]) {
     const no = make(over);
     await no.cloud.offer();
     assert.equal(no.did.includes('cloudHost:offerRelease'), false);
   }
+  // Said even when Cloud is on it: it may have another waiting from before this Mac went back.
+  const back = make({ state: 'ready', runs: 'a'.repeat(40) });
+  await back.cloud.offer();
+  assert.deepEqual(back.did, ['cloudHost:cloud', 'cloudHost:offerRelease']);
 });
