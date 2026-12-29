@@ -12,7 +12,7 @@ import path from 'node:path';
 import { untrustedGit } from './safe-git.ts';
 import { changedFiles, cloneRepo, repoKey, repoTop } from './move-git.ts';
 import { realpath } from './worktrees.ts';
-import { ASKED, CopyList, defaultBranch, fetchFrom, folderId, inside, isCopy, isThere, makeCopy, whyKept, whyKeptHere, type Copy } from './cloud-copies.ts';
+import { ASKED, CopyList, defaultBranch, fetchFrom, folderId, inside, isCopy, isThere, makeCopy, programIn, whyKept, whyKeptHere, type Copy } from './cloud-copies.ts';
 import type { Account } from './protocol.ts';
 import type { Repo } from './clone-repo.ts';
 
@@ -50,6 +50,8 @@ export type CloudFoldersDeps = {
   clone?: typeof cloneRepo;
   fetch?: typeof fetchFrom;
   defaultBranch?: typeof defaultBranch;
+  // Where Linux lists what's running.
+  proc?: string;
 };
 
 // An answer goes back well inside the main Mac's wait for one.
@@ -87,6 +89,7 @@ function within(top: string, subfolder: string): string | undefined {
 
 // Its own folder, and not a link someone put in its place, which could lead anywhere.
 const isReal = (dir: string) => folderId(dir) !== undefined && realpath(dir) === dir;
+const RUNNING = 'a program is still running in it';
 const NOT_REAL = 'something else is where its folder was';
 const unlooked = (e: unknown) => `Cloud couldn't look through it (${e instanceof Error ? e.message : String(e)})`;
 
@@ -196,8 +199,8 @@ export class CloudFolders {
     return found && { dir: found.copy.dir, base: found.copy.base, gone: !found.there };
   }
 
-  /** A folder in a copy that has gone, made again as origin has it now: where, and on which branch. Throws when it can't be. */
-  async restore(dir: string): Promise<{ dir: string; branch?: string } | undefined> {
+  /** A folder in a copy that has gone, made again as origin has it now: where, on which branch, and where in it its thread works (`dir`, unless that's not a folder in it any more). Throws when it can't be. */
+  async restore(dir: string): Promise<{ dir: string; cwd: string; branch?: string } | undefined> {
     return this.inTurn(async () => {
       const found = this.copies.holding(dir);
       if (!found || found.there || this.putBack(found.threadId)) return undefined;
@@ -209,7 +212,9 @@ export class CloudFolders {
       const { left, ...again } = copy;
       const branch = (await makeCopy({ ...copy, base: base.top, scratch: this.deps.scratch, branches: [...(left ? [left] : []), copy.branch] }))?.on;
       this.copies.set(threadId, { ...again, base: base.top, at: this.deps.now() });
-      return { dir: copy.dir, ...(branch ? { branch } : {}) };
+      const at = within(copy.dir, path.relative(copy.dir, path.resolve(dir)));
+      const there = at !== undefined && fs.statSync(at, { throwIfNoEntry: false })?.isDirectory();
+      return { dir: copy.dir, cwd: there ? dir : copy.dir, ...(branch ? { branch } : {}) };
     });
   }
 
@@ -248,6 +253,7 @@ export class CloudFolders {
   private async clear(id: string, copy: Copy, leaving?: string): Promise<{ kept: string } | { saved: string }> {
     const { dir } = copy;
     const inUse = () => {
+      if (programIn(dir, this.deps.proc)) return RUNNING;
       if (this.deps.uses(dir, leaving) === 'working') return 'another thread is using it';
       // Got ready, and its thread isn't here yet.
       return !this.deps.thread(id) && this.isPromised(dir) ? 'a thread is about to start in it' : undefined;
@@ -266,7 +272,12 @@ export class CloudFolders {
     const gone = (whole: boolean): Copy => ({ ...copy, at: this.deps.now(), ...(left ? { left } : {}), saved: [...(copy.saved ?? []), { dir: saved, at: this.deps.now(), ...(whole ? { whole: true as const } : {}) }] });
     this.copies.set(id, gone(true));
     fs.renameSync(dir, saved);
-    const late = folderId(saved) === looked ? await whyKeptHere(saved, copy.branch).catch(unlooked) : 'it changed while Cloud was looking at it';
+    const look = async () => {
+      if (folderId(saved) !== looked) return 'it changed while Cloud was looking at it';
+      // One that was in it still is. With none, nothing's left to write to it after the look at its files.
+      return programIn(saved, this.deps.proc) ? RUNNING : whyKeptHere(saved, copy.branch).catch(unlooked);
+    };
+    const late = await look();
     if (late) return { kept: this.putBack(id) ? late : `${late}. It's at ${saved} now` };
     this.copies.set(id, gone(false));
     for (const name of fs.readdirSync(saved)) if (name !== '.git') await fs.promises.rm(path.join(saved, name), { recursive: true, force: true });

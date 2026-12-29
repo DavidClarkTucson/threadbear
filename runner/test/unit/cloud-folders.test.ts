@@ -3,12 +3,12 @@
 // GitHub, only for the clone and the fetch.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CloudFolders, repoName, type CloudFoldersDeps } from '../../src/cloud-folders.ts';
-import { defaultBranch, fetchFrom } from '../../src/cloud-copies.ts';
+import { defaultBranch, fetchFrom, programIn } from '../../src/cloud-copies.ts';
 import type { Account } from '../../src/protocol.ts';
 import { FakeAccounts, makeHarness, tick, withCodex } from '../helpers/fakes.ts';
 
@@ -325,6 +325,53 @@ test('a copy stays while origin cannot be asked, or another thread is using it, 
   assert.deepEqual(fs.readdirSync(s.deps.saved), []);
 });
 
+test('a copy stays while a program is running in it, but for the look the runner itself takes', async () => {
+  const proc = path.join(root, 'proc');
+  const top = path.join(root, 'copy');
+  const list = (...all: [pid: number, name: string, parent: number, cwd: string][]) => {
+    fs.rmSync(proc, { recursive: true, force: true });
+    fs.mkdirSync(path.join(proc, 'self'), { recursive: true });
+    for (const [pid, name, parent, cwd] of all) {
+      fs.mkdirSync(path.join(proc, `${pid}`));
+      fs.writeFileSync(path.join(proc, `${pid}`, 'stat'), `${pid} (${name}) S ${parent} 1 1 0`);
+      fs.symlinkSync(cwd, path.join(proc, `${pid}`, 'cwd'));
+    }
+    return programIn(top, proc);
+  };
+  const me = process.pid;
+  assert.equal(list([10, 'bash', 1, path.join(top, 'web')]), true);
+  assert.equal(list([10, 'a) S 1 (b', 1, top]), true);
+  assert.equal(list([10, 'bash', 1, `${top}-2`], [me, 'node', 1, top]), false);
+  assert.equal(list([10, 'git', me, top], [11, 'git-remote-http', 10, top]), false);
+  assert.equal(list([10, 'bash', me, root], [11, 'git', 10, top]), true, "an agent's git");
+  assert.equal(programIn(top, path.join(root, 'no-proc')), false);
+  const s = make({ proc });
+  const a = await ask(s.cloud, ID);
+  list([10, 'bash', 1, a.cwd]);
+  assert.match(keptBy(await s.cloud.leave(ID, a.cwd)), /program is still running/);
+  list();
+  assert.equal(keptBy(await s.cloud.leave(ID, a.cwd)), 'it went');
+});
+
+test('a real one is found, one that began as the copy was moved aside too', { skip: process.platform !== 'linux' && 'only Linux lists them' }, async (t) => {
+  const s = make();
+  const a = await ask(s.cloud, ID);
+  const running: ChildProcess[] = [];
+  const start = () => running.push(spawn('sleep', ['600'], { cwd: a.cwd, stdio: 'ignore' }));
+  const stop = () => Promise.all(running.splice(0).map((c) => new Promise((done) => (c.once('exit', done), c.kill()))));
+  t.after(stop);
+  start();
+  assert.match(keptBy(await s.cloud.leave(ID, a.cwd)), /program is still running/);
+  await stop();
+  // The last thing asked before the move.
+  let asked = 0;
+  const late = new CloudFolders({ ...s.deps, uses: () => (++asked === 2 && start(), undefined) }, SLOW);
+  assert.match(keptBy(await late.leave(ID, a.cwd)), /program is still running/);
+  assert.deepEqual([running.length, fs.existsSync(path.join(a.cwd, 'one')), fs.readdirSync(s.deps.saved)], [1, true, []], 'put back');
+  await stop();
+  assert.equal(keptBy(await s.cloud.leave(ID, a.cwd)), 'it went');
+});
+
 test("a copy that went has its git history kept for 14 days, for the owner's account alone", async () => {
   let time = 0;
   const s = make({ now: () => time });
@@ -449,13 +496,25 @@ test('one brought back is made again in the same place, on the branch it was on'
   const again = new CloudFolders(s.deps, SLOW);
   assert.deepEqual(again.copyAt(a.cwd), { dir: `${s.app}-3b241101`, base: s.app, gone: true });
   await assert.rejects(new CloudFolders({ ...s.deps, fetch: async () => ({ ok: false, code: 1, stdout: '', stderr: 'no network' }) }, SLOW).restore(a.cwd), /couldn't fetch me\/app/);
-  assert.deepEqual(await again.restore(a.cwd), { dir: `${s.app}-3b241101`, branch: 'mine' });
+  assert.deepEqual(await again.restore(a.cwd), { dir: `${s.app}-3b241101`, cwd: a.cwd, branch: 'mine' });
   assert.ok(fs.existsSync(path.join(a.cwd, 'done')));
   assert.equal(await again.restore(a.cwd), undefined, 'already there');
   // Its branch merged and deleted since: the one it began on.
   await again.leave(ID, a.cwd);
   git(s.bare, 'update-ref', '-d', 'refs/heads/mine');
   assert.equal((await again.restore(a.cwd))!.branch, 'main');
+  // Its part of the repo has become a link: only one that stays in the copy is worked in.
+  const top = topOf(a);
+  for (const [to, cwd] of [[root, top], ['beside', a.cwd]] as const) {
+    fs.rmSync(path.join(top, 'web'), { recursive: true });
+    fs.symlinkSync(to, path.join(top, 'web'));
+    write(top, 'beside/one');
+    git(top, 'add', '.');
+    git(top, 'commit', '-q', '-m', 'linked');
+    git(top, 'push', '-q', s.bare, 'HEAD:main');
+    assert.equal(keptBy(await again.leave(ID, top)), 'it went');
+    assert.equal((await again.restore(a.cwd))!.cwd, cwd);
+  }
 });
 
 test('what a thread that never came left is cleared a day later, and so is one that had to stay', async () => {

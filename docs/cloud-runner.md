@@ -108,6 +108,7 @@ it has. It stays, and the thread says why, if there's any of:
   files or a minute);
 - another thread still using it, one just archived too, or one about to start in it.
   One moved to another folder still is while a turn, hook or action it left there runs;
+- a program running in it, such as a shell an agent sent there;
 - something else in the folder's place, such as a link;
 - no answer from origin within a minute, or anything that stopped it looking.
 
@@ -126,7 +127,8 @@ repacked itself takes a whole history of its own.
 One that stayed is looked at again a day later, on the next wake, as is one whose
 thread never came. A thread brought back gets its copy again in the same
 place, which is kept for it, with its next message: on the branch it was on if origin
-still has that, else the one it started from, and its agent is told.
+still has that, else the one it started from, and its agent is told. If its part of
+the repo has gone, or is a link out of the copy now, it works at the top.
 
 ### Who holds what
 
@@ -238,7 +240,9 @@ the machine left asleep. A release Fly started that never checked in isn't tried
 the next one is, a day later. One Fly wouldn't start (its key, the money, Fly being
 down) isn't blamed for that. One that checks in late is kept if Fly hasn't been
 asked for the old one yet. Once it may have been, the old one is put back whatever
-answer was lost and whoever checks in.
+answer was lost and whoever checks in. Putting it back changes the machine's
+settings even if they name that release already, so an update still on its way to
+Fly is refused as out of date.
 
 If the old one can't be put back, Settings > Runners says why, messages for Cloud
 fail with that reason, and it's tried again, up to an hour apart, until it can be.

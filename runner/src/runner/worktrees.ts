@@ -176,15 +176,15 @@ export const worktreesPart = {
     const { rec, rt } = st;
     const back = await this.ownCopies?.restore(rec.cwd);
     if (!back || rt.deleted) return;
-    if (!isDirectory(rec.cwd)) {
-      // Its part of the repo isn't on that branch, and its session is kept by
-      // folder, as in leaveMissingFolder.
+    if (back.cwd !== rec.cwd) {
+      // Its part of the repo isn't on that branch, or is a link out of it now,
+      // and its session is kept by folder, as in leaveMissingFolder.
       const from = rec.cwd;
       if (rec.sessionUsed) {
         if (this.adapters[rec.provider]?.movesFolders) rec.moved ??= { fromCwd: from };
         else rec.handoff ??= { fromCwd: from, fromAccountId: rec.accountId };
       }
-      rec.cwd = back.dir;
+      rec.cwd = back.cwd;
       rec.cwdAt = rec.updatedAt = this.isoNow();
       this.tellActivity({ kind: 'moved', threadId: rec.id, from, to: rec.cwd });
     }

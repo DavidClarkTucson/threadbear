@@ -192,6 +192,38 @@ async function repoInside(top: string): Promise<string | undefined> {
   return undefined;
 }
 
+/**
+ * Whether a program is running in a folder, by its working directory: a shell
+ * an agent sent there says so nowhere else. Linux only (`proc`), and never where
+ * there's no such list. The runner's own git, which looks at the folder, isn't one.
+ */
+export function programIn(dir: string, proc = '/proc'): boolean {
+  const ours = (pid: string): boolean => {
+    try {
+      const stat = fs.readFileSync(path.join(proc, pid, 'stat'), 'utf8');
+      // `pid (name) state parent ...`, and the name can have anything in it.
+      const end = stat.lastIndexOf(')');
+      const parent = stat.slice(end + 2).split(' ')[1]!;
+      return /^git\b/.test(stat.slice(stat.indexOf('(') + 1, end)) && (parent === String(process.pid) || ours(parent));
+    } catch {
+      return false;
+    }
+  };
+  let pids: string[];
+  try {
+    pids = fs.readdirSync(proc).filter((p) => /^\d+$/.test(p) && p !== String(process.pid));
+  } catch {
+    return false;
+  }
+  return pids.some((pid) => {
+    try {
+      return inside(fs.readlinkSync(path.join(proc, pid, 'cwd')), dir) && !ours(pid);
+    } catch {
+      return false; // it has ended, or is someone else's
+    }
+  });
+}
+
 /** Anything at all by that name, a link to nowhere too. */
 export function isThere(p: string): boolean {
   try {

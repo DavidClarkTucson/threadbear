@@ -132,7 +132,10 @@ async function dropSpares(s: HostSpec, token: string, used: string, request: typ
  * leave on the disk with it. Doing it again does only what's left to do.
  *
  * `start`: it's asleep, and wakes on that release. 'awake' if it wasn't, and
- * nothing was changed. Without `start` it ends up asleep, whatever it was doing.
+ * nothing was changed. Without `start` it's being put back: it ends up asleep,
+ * whatever it was doing, and is changed even if it's on that commit already. An
+ * earlier change whose answer was lost may still be on its way to Fly, and is
+ * refused once the version it names has gone.
  */
 export async function putOnRelease(g: CloudTarget, token: string, to: { commit: string; previous?: string; start: boolean }, request: typeof fetch = fetch): Promise<'done' | 'awake'> {
   const at = '/machines/' + encodeURIComponent(g.machineId);
@@ -140,14 +143,18 @@ export async function putOnRelease(g: CloudTarget, token: string, to: { commit: 
   if (!m) throw new FlyRefusal('Its machine has gone from Fly.');
   if (!matchesMachine(g, m)) throw notAlone();
   let asleep = m.state === 'stopped';
-  if (m.config!.env!.RUNNER_COMMIT !== to.commit) {
+  const named = m.config!.env!.RUNNER_COMMIT === to.commit;
+  if (named && CHANGING.includes(m.state)) throw refusal(409); // an earlier try's change, not done yet
+  if (!named || !to.start) {
     if (to.start && !asleep) return 'awake';
-    const { RUNNER_PREVIOUS: _previous, ...env } = m.config!.env!;
+    const { RUNNER_PREVIOUS: _previous, RUNNER_PUT_BACK: _putBack, ...env } = m.config!.env!;
+    // Unlike last time's: Fly only says an update "potentially" makes a new version, so this one never leaves the settings as they were.
+    const putBack = to.start ? undefined : (m.instance_id ?? String(Date.now()));
     const changed = await ask<Machine>(g, token, 'POST', at, request, {
       // Refused if anything else has changed it since that look.
       ...(m.instance_id ? { current_version: m.instance_id } : {}),
       skip_launch: true,
-      config: { ...m.config, ...bootStep, env: { ...env, RUNNER_COMMIT: to.commit, ...(to.previous ? { RUNNER_PREVIOUS: to.previous } : {}) } },
+      config: { ...m.config, ...bootStep, env: { ...env, RUNNER_COMMIT: to.commit, ...(to.previous ? { RUNNER_PREVIOUS: to.previous } : {}), ...(putBack ? { RUNNER_PUT_BACK: putBack } : {}) } },
     });
     if (!changed) throw refusal(404);
     // Fly turns down a start while it's still changing over. `instance_id` is
@@ -159,7 +166,7 @@ export async function putOnRelease(g: CloudTarget, token: string, to: { commit: 
     });
     if (!waited) throw refusal(404);
     asleep = true;
-  } else if (CHANGING.includes(m.state)) throw refusal(409); // an earlier try's change, not done yet
+  }
   if (to.start && asleep && !(await ask(g, token, 'POST', at + '/start', request, {}))) throw refusal(404);
   return 'done';
 }

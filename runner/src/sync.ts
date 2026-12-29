@@ -298,6 +298,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 195: the heartbeat's `sendsThreads` (ARCHIVE_BY_USER_API_VERSION).
 // API 196: the owner's cloud runner keeps itself on a current release
 // (CLOUD_RELEASE_API_VERSION).
+// API 197: a cloud.prepare says which thread it's for (always sent).
 export const BACKEND_API_VERSION = 197;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide

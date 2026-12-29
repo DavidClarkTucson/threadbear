@@ -724,6 +724,33 @@ test('once Fly may have been asked for the old release, only its being back ends
   assert.deepEqual([s.state(), s.row()!.commit, (await s.seen()).failedCommit], ['ready', spec.commit, NEW]);
 });
 
+test('an update Fly has not got to by the time the old release is back is refused', async (t) => {
+  const s = await asleep(t);
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  // Each forward try times out, and Fly has them all still to do.
+  const late: [string, RequestInit][] = [];
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    if (!String(init.body ?? '').includes(NEW)) return real(url, init);
+    late.push([url, init]);
+    throw new TypeError('timed out');
+  }) as typeof fetch;
+  await s.offer();
+  const before = s.machine.instance_id;
+  await s.pass(2 * 60_000);
+  await s.pass(11 * 60_000);
+  assert.deepEqual([s.state(), s.env().RUNNER_COMMIT, late.length > 1], ['ready', spec.commit, true]);
+  assert.notEqual(s.machine.instance_id, before);
+  for (const [url, init] of late) assert.equal((await real(url, init)).status, 412);
+  assert.equal(s.env().RUNNER_COMMIT, spec.commit);
+  // Each time it's put back the settings differ from the last, and the next update leaves nothing of that.
+  const was = s.env().RUNNER_PUT_BACK;
+  assert.ok(was);
+  globalThis.fetch = real;
+  await later(30 * 3600_000, () => s.offer(NEWER));
+  assert.deepEqual([s.env().RUNNER_COMMIT, s.env().RUNNER_PUT_BACK], [NEWER, undefined]);
+});
+
 test('a step that starts late, once what it was asked for is over, does nothing', async (t) => {
   const s = await givenUp(t);
   const hostId = s.row()!._id;
