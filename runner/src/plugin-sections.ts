@@ -13,7 +13,7 @@ import type { ActivePluginUi, AgentPluginsStore } from './agent-plugins.ts';
 import type { Logger } from './log.ts';
 import { realpath } from './module-scan.ts';
 import { PluginReadError, type EngineHost, type PluginEngine } from './plugin-engine.ts';
-import { siteAnswer } from './plugin-fetch.ts';
+import { siteAnswer, type SiteSend } from './plugin-fetch.ts';
 import { runWords } from './plugin-host.ts';
 import { allowedLink, answerOf, rowOf } from './plugin-panels.ts';
 import type { PluginSignIns } from './plugin-sign-ins.ts';
@@ -43,6 +43,8 @@ type PluginSectionsDeps = {
   plugins: Pick<AgentPluginsStore, 'activeSection' | 'isAdded' | 'noteRead'>;
   engine: Pick<PluginEngine, 'read'>;
   signIns?: Pick<PluginSignIns, 'keys'>;
+  /** What asks a site, once it may be: a test's own. */
+  send?: SiteSend;
   /** Threadbear's own folder, which the empty one is made in. */
   home: string;
   log: Logger;
@@ -56,6 +58,7 @@ export class PluginSections {
   // often it does, however many versions go in by themselves meanwhile.
   private kept = new Map<string, Kept>();
   private reading = new Map<string, Going>();
+  private accounts = new Map<string, number>();
 
   constructor(deps: PluginSectionsDeps) {
     this.deps = deps;
@@ -86,6 +89,8 @@ export class PluginSections {
       if (going.stop.signal.aborted) return this.read(key, fresh && this.kept.get(key) === had);
     }
     const kept = this.kept.get(key) ?? notOn();
+    // Signed in or out while it was read.
+    if (kept.again) return this.read(key, fresh);
     return {
       // Another version's, maybe, with a page this one hasn't asked to link to.
       rows: kept.rows.map(({ url, ...r }) => (url !== undefined && allowedLink(url, ui.links) ? { ...r, url } : r)),
@@ -102,9 +107,20 @@ export class PluginSections {
     for (const [key, k] of this.kept) if (!this.deps.plugins.isAdded(k.plugin)) this.kept.delete(key);
   }
 
-  /** You signed in to something of this plugin's: whoever asks next has it read again. */
-  signedIn(id: string): void {
-    for (const k of this.kept.values()) if (k.plugin === id) k.again = true;
+  /** You signed in to something of this plugin's, or out of it: what it read before was somebody else's to see, so whoever asks next has it read again. */
+  accountChanged(id: string): void {
+    this.accounts.set(id, this.account(id) + 1);
+    for (const k of this.kept.values()) {
+      if (k.plugin !== id) continue;
+      Object.assign(k, { rows: [], fails: 0, again: true });
+      delete k.at;
+      delete k.error;
+    }
+  }
+
+  /** Goes up each time that happens, for an app that's waiting to ask again. */
+  account(id: string): number {
+    return this.accounts.get(id) ?? 0;
   }
 
   private mustBeOn(key: string, digest?: string): ActiveSection {
@@ -131,6 +147,7 @@ export class PluginSections {
 
   private async readNow(key: string, { plugin, c }: ActiveSection, still: () => boolean, stop: AbortSignal): Promise<void> {
     const had = this.kept.get(key);
+    const account = this.account(plugin.id);
     const last = { plugin: plugin.id, digest: plugin.digest, rows: had?.rows ?? [], ...(had?.at === undefined ? {} : { at: had.at }) };
     let ran = false;
     const run = sectionHost(c, [plugin.dir, ...plugin.kept], () => {
@@ -154,7 +171,7 @@ export class PluginSections {
         idleMs: IDLE_MS,
         host: async (kind, arg, signal) => {
           if (!still()) throw new Error('it was turned off');
-          const out = kind === 'fetch' ? await siteAnswer(plugin.ui, arg, keys, signal) : await run(kind, arg, signal);
+          const out = kind === 'fetch' ? await siteAnswer(plugin.ui, arg, { keys, signal, still, send: this.deps.send }) : await run(kind, arg, signal);
           if (!still()) throw new Error('it was turned off');
           return out;
         },
@@ -169,7 +186,8 @@ export class PluginSections {
       if (ran && this.deps.plugins.isAdded(plugin.id)) this.kept.set(key, { ...last, error: 'it was stopped part way, as its plugin was turned off or changed', fails: 0, triedAt: this.now() });
       return;
     }
-    this.kept.set(key, { plugin: plugin.id, digest: plugin.digest, ...got, triedAt: this.now() });
+    if (account !== this.account(plugin.id)) got = { rows: [], fails: 0 };
+    this.kept.set(key, { plugin: plugin.id, digest: plugin.digest, ...got, triedAt: this.now(), ...(account === this.account(plugin.id) ? {} : { again: true }) });
     // An agent can list the plugins, and why it failed can be anybody's words
     // (gh says what GitHub said), so there it's only where to look.
     this.deps.plugins.noteRead(plugin.id, got.error === undefined ? undefined : `“${c.title}” in your thread list couldn't be read. The mark beside it there says why.`, c.id);

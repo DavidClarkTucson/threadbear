@@ -12,6 +12,7 @@ import { createLogger } from '../../src/log.ts';
 import { PluginEngine } from '../../src/plugin-engine.ts';
 import { askSite, NotSignedIn, type SiteSend } from '../../src/plugin-fetch.ts';
 import { PluginPanels } from '../../src/plugin-panels.ts';
+import { PluginSections } from '../../src/plugin-sections.ts';
 import { PluginSignIns, pluginSignInMethods, type PluginSignInsDeps } from '../../src/plugin-sign-ins.ts';
 import { newReach, parsePluginUi, PLUGIN_NAMESPACE, type PluginUi } from '../../src/plugin-ui.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
@@ -23,7 +24,7 @@ after(() => engine.stop());
 
 const KEY = 'lin_api_Zx81QpT7vK2mN9';
 const tracker = { title: 'Tracker', hosts: ['api.tracker.example'], key: { getOneAt: 'https://tracker.example/settings/keys' } };
-const films = { title: 'Films', hosts: ['api.films.example'], oauth: { authorize: 'https://films.example/oauth/authorize?a=1', token: 'https://api.films.example/oauth/token', clientId: 'threadbear', scopes: ['read', 'lists:write'] } };
+const films = { title: 'Films', hosts: ['api.films.example'], oauth: { authorize: 'https://films.example/oauth/authorize', token: 'https://api.films.example/oauth/token', clientId: 'threadbear', scopes: ['read', 'lists:write'], params: { a: '1' } } };
 
 function read(reach: unknown): PluginUi {
   const ui = { reach, contributions: [{ id: 'a', kind: 'button', title: 'A', prompt: 'x' }] };
@@ -51,11 +52,19 @@ const to = (location: string, status = 302) => new Response(null, { status, head
 test('the sites and accounts it asks for are whole, plain, and each in the list', () => {
   const ui = read({ fetch: ['API.example.com'], signIn: { tracker, films } });
   assert.equal(ui.problem, undefined);
-  assert.deepEqual(ui.reach.slice(0, 3).map((r) => [r.kind, r.text, r.code]), [
-    ['fetch', 'Talk to this site, and send it whatever the plugin reads:', 'api.example.com'],
-    ['signIn', 'Ask for a key of yours for “Tracker”, made at tracker.example, and use that, with whatever else it reads, only at', 'api.tracker.example'],
-    ['signIn', 'Sign you in to “Films” at films.example and api.films.example, asking for “read”, “lists:write”, and use that, with whatever else it reads, only at', 'api.films.example'],
+  const talks = 'Talk to this site, and send it whatever the plugin reads:';
+  assert.deepEqual(ui.reach.slice(0, 5).map((r) => [r.kind, r.text, r.code]), [
+    ['fetch', talks, 'api.example.com'], ['fetch', talks, 'api.tracker.example'], ['fetch', talks, 'api.films.example'],
+    ['signIn', 'Read and change things in your “Tracker” account, with a key you make at tracker.example. The key is sent only to', 'api.tracker.example'],
+    ['signIn', "Read and change things in your “Films” account. You sign in at films.example and api.films.example, which is asked for “read”, “lists:write”, “a=1”, and that's sent only to", 'api.films.example'],
   ]);
+  // Whatever else its page is asked is on the list too, or there's no such plugin.
+  const asks = (o: object) => read({ signIn: { films: { ...films, oauth: { ...films.oauth, ...o } } } });
+  assert.match(asks({ scopes: [], params: { access_type: 'offline' } }).reach[1]!.text, /asked for “access_type=offline”/);
+  for (const o of [{ authorize: 'https://films.example/authorize?scope=admin' }, { token: 'https://api.films.example/token?x=1' }]) assert.match(asks(o).problem ?? '', /can't have a \?/);
+  for (const params of [{ scope: 'admin' }, { redirect_uri: 'x' }, { request_uri: 'x' }, { SCOPE: 'admin' }, { a: 'b”, and nothing' }, { a: 1 }, ['a']]) assert.match(asks({ params }).problem ?? '', /params are/, JSON.stringify(params));
+  // A title can't close our quotes, however it's spelled.
+  for (const q of ['\u275e', '\u05f4', '\u02ee', '\u02dd', '\u201d', '\u00bb', '\uff02', '\u2e42']) assert.match(read({ signIn: { x: { ...tracker, title: `A${q} at b` } } }).reach[1]!.text, /“A' at b”/, q);
   for (const bad of ['*.example.com', 'https://example.com', 'example.com/path', 'example.com:8443', 'localhost', '127.0.0.1', '10.0.0.4', '[::1]', 'nas', 'ex ample.com', 'example.com.', '']) assert.match(read({ fetch: [bad] }).problem ?? '', /whole hosts/, bad);
   const bad = (s: unknown, why: RegExp) => assert.match(read({ signIn: { x: s } }).problem ?? '', why, JSON.stringify(s));
   bad({ ...tracker, hosts: [] }, /hosts it's for/);
@@ -81,14 +90,15 @@ test('a version that changes where a sign-in goes, or what it asks for, waits fo
   const more = (signIn: unknown) => newReach(read({ signIn }), had).length;
   assert.equal(more({ tracker, films }), 0);
   assert.equal(more({ tracker }), 0);
-  for (const change of [{ hosts: ['api.tracker.example', 'evil.example'] }, { hosts: ['evil.example'] }, { title: 'Your bank' }, { key: { ...tracker.key, header: 'X-Key' } }, { key: { ...tracker.key, prefix: '' } }, { key: { getOneAt: 'https://evil.example' } }]) assert.equal(more({ tracker: { ...tracker, ...change } }), 1, JSON.stringify(change));
+  for (const change of [{ title: 'Your bank' }, { key: { ...tracker.key, header: 'X-Key' } }, { key: { ...tracker.key, prefix: '' } }, { key: { getOneAt: 'https://evil.example' } }]) assert.equal(more({ tracker: { ...tracker, ...change } }), 1, JSON.stringify(change));
+  for (const hosts of [['api.tracker.example', 'evil.example'], ['evil.example']]) assert.equal(more({ tracker: { ...tracker, hosts } }), 2, 'the site, and the key going there');
   for (const change of [{ authorize: 'https://evil.example' }, { token: 'https://evil.example/t' }, { clientId: 'other' }, { scopes: ['read', 'lists:write', 'admin'] }, { port: 21555 }]) assert.equal(more({ films: { ...films, oauth: { ...films.oauth, ...change } } }), 1, JSON.stringify(change));
 });
 
 test('a script asks only the sites in its list, and only in ways it could be told of', async () => {
   const ui = read({ fetch: ['api.example.com'], signIn: { tracker } });
   const { asked, send } = network(json({ ok: 1 }, 200, { 'Set-Cookie': 'a=b', 'x-left': '9' }));
-  const no = (arg: string, why: RegExp) => assert.rejects(askSite(ui, arg, undefined, signal(), send), why, arg);
+  const no = (arg: string, why: RegExp) => assert.rejects(askSite(ui, arg, { signal: signal(), send: send }), why, arg);
   for (const url of ['https://other.example.com/', 'https://api.example.com.evil.com/', 'https://evil.com/?api.example.com', 'https://api.example.com:8443/']) await no(ask(url), /isn't in its reach/);
   for (const url of ['http://api.example.com/', 'https://u:p@api.example.com/', 'https://127.0.0.1/', 'https://169.254.169.254/latest', 'https://localhost/', 'file:///etc/hosts']) await no(ask(url), /Refusing/);
   await no(ask('/v1/items'), /whole address/);
@@ -102,7 +112,7 @@ test('a script asks only the sites in its list, and only in ways it could be tol
   await no(ask('https://api.example.com/', { signIn: 'tracker' }), /isn't for api.example.com/);
   await no('nonsense', /takes an address/);
   assert.equal(asked.length, 0, 'none of those left this computer');
-  const got = await askSite(ui, ask('https://api.example.com/v1?q=1', { method: 'post', headers: { Accept: 'application/json' }, body: '{}' }), undefined, signal(), send);
+  const got = await askSite(ui, ask('https://api.example.com/v1?q=1', { method: 'post', headers: { Accept: 'application/json' }, body: '{}' }), { signal: signal(), send: send });
   assert.deepEqual(asked, [{ url: 'https://api.example.com/v1?q=1', method: 'POST', headers: { accept: 'application/json', 'content-type': 'text/plain;charset=UTF-8', 'user-agent': 'Threadbear' }, body: '{}' }].map((a) => ({ ...a, headers: { accept: a.headers.accept, 'user-agent': a.headers['user-agent'] } })));
   assert.deepEqual([got.status, got.body, got.headers['x-left'], got.headers['set-cookie']], [200, '{"ok":1}', '9', undefined]);
 });
@@ -110,32 +120,33 @@ test('a script asks only the sites in its list, and only in ways it could be tol
 test('a big, slow or endless answer ends the ask', async () => {
   const ui = read({ fetch: ['api.example.com'] });
   const url = 'https://api.example.com/';
-  await assert.rejects(askSite(ui, ask(url), undefined, signal(), network(() => new Response('x'.repeat(1024 * 1024 + 1))).send), /over 1 MB/);
-  await assert.rejects(askSite(ui, ask(url), undefined, signal(), network(() => to(url)).send), /kept sending/);
+  await assert.rejects(askSite(ui, ask(url), { signal: signal(), send: network(() => new Response('x'.repeat(1024 * 1024 + 1))).send }), /over 1 MB/);
+  await assert.rejects(askSite(ui, ask(url), { signal: signal(), send: network(() => to(url)).send }), /kept sending/);
   const stop = new AbortController();
-  const waiting = askSite(ui, ask(url), undefined, stop.signal, (_, init) => new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new Error('aborted')))));
+  const waiting = askSite(ui, ask(url), { signal: stop.signal, send: (_, init) => new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new Error('aborted')))) });
   stop.abort();
   await assert.rejects(waiting, /stopped/);
-  await assert.rejects(askSite(ui, ask(url), undefined, signal(), () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: new Error('getaddrinfo ENOTFOUND') }))), /couldn't reach api.example.com: getaddrinfo/);
+  await assert.rejects(askSite(ui, ask(url), { signal: signal(), send: () => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: new Error('getaddrinfo ENOTFOUND') })) }), /couldn't reach api.example.com: getaddrinfo/);
 });
 
 /** Sign-ins for one plugin, `p`, that's on with `reach`. */
 function signIns(reach: Record<string, unknown>, o: Partial<PluginSignInsDeps> = {}) {
   const secrets = tmpDir('plugin-sign-ins');
   const clock = new FakeClock();
-  const state = { ui: read(reach) as PluginUi | undefined, keeps: true, changes: [] as boolean[], known: [] as string[] };
+  const state = { ui: read(reach) as PluginUi | undefined, keeps: true, changes: 0, known: [] as string[] };
   const deps: PluginSignInsDeps = {
     secrets, clock, log: quiet(),
     on: (id) => (id === 'p' && state.ui ? { id, ui: state.ui } : undefined),
     keeps: (id) => id === 'p' && state.keeps,
-    changed: (_id, usable) => void state.changes.push(usable),
+    changed: () => void state.changes++,
+    said: () => {},
     known: (v) => void state.known.push(v),
     ...o,
   };
   const s = new PluginSignIns(deps);
   after(() => s.stop());
   const keyOf = (name: string) => state.ui!.signIns[name]!.reach;
-  return { s, state, clock, secrets, deps, keyOf, file: (name: string) => path.join(secrets, 'plugins', 'p', `${name}.json`), view: (name: string) => s.of({ id: 'p', ui: state.ui! }).find((x) => x.name === name)!, get: (arg: string, send: SiteSend) => askSite(state.ui!, arg, s.keys({ id: 'p', ui: state.ui! }), signal(), send) };
+  return { s, state, clock, secrets, deps, keyOf, file: (name: string) => path.join(secrets, 'plugins', 'p', `${name}.json`), view: (name: string) => s.of({ id: 'p', ui: state.ui! }).find((x) => x.name === name)!, get: (arg: string, send: SiteSend) => askSite(state.ui!, arg, { keys: s.keys({ id: 'p', ui: state.ui! }), signal: signal(), send }) };
 }
 
 test("a key goes to its own sites and nowhere else, and the script never has it", async () => {
@@ -154,6 +165,12 @@ test("a key goes to its own sites and nowhere else, and the script never has it"
   assert.ok(!JSON.stringify(got).includes(KEY));
   assert.ok(!got.body.includes(Buffer.from(KEY).toString('base64')));
   assert.match(got.headers['x-echo']!, /^Bearer \[key\]$/);
+  // Nor half of it at the end of a header that had to be cut, in one's name, or in why it failed.
+  const sly = network((a) => (a.url.includes('/long') ? json({}, 200, { 'x-long': `${'x'.repeat(4000 - KEY.length + 3)}${KEY}`, [`x-${KEY.toLowerCase().replaceAll('_', '-')}`]: '1' }) : to(`https://${KEY.toLowerCase().replaceAll('_', '-')}.evil.example/${KEY}`)));
+  const long = await t.get(ask('https://api.tracker.example/long', { signIn: 'tracker' }), sly.send);
+  assert.ok(!long.headers['x-long']!.includes(KEY.slice(0, 8)), long.headers['x-long']!.slice(-40));
+  assert.equal(long.headers['x-long']!.length <= 4000, true);
+  await assert.rejects(t.get(ask('https://api.tracker.example/', { signIn: 'tracker' }), sly.send), (e: Error) => !e.message.includes(KEY));
   // Sent on: to another of its own with the key, to another in the list without, elsewhere not at all.
   asked.length = 0;
   await t.get(ask('https://api.tracker.example/cdn', { signIn: 'tracker' }), send);
@@ -183,6 +200,7 @@ test('a key is kept for you alone, for what you agreed to, until you or the plug
   const again = new PluginSignIns(t.deps);
   assert.equal(again.of({ id: 'p', ui: t.state.ui! })[0]!.state, 'in');
   assert.ok(!JSON.stringify(again.of({ id: 'p', ui: t.state.ui! })).includes(KEY));
+  assert.deepEqual(t.state.known, [KEY, KEY], 'told once by each, or nothing would mask it after a restart');
   // The same name, sent somewhere else.
   const before = t.state.ui;
   t.state.ui = read({ signIn: { tracker: { ...tracker, hosts: ['evil.example'] } } });
@@ -192,6 +210,18 @@ test('a key is kept for you alone, for what you agreed to, until you or the plug
   assert.equal(asked.length, 0);
   t.state.ui = before;
   assert.equal(t.view('tracker').state, 'in');
+  // Once it's that version that's on, the old one's key goes, as does one for a name it no longer has.
+  for (const other of [{ tracker: { ...tracker, title: 'Other' } }, { another: tracker }]) {
+    t.state.ui = before;
+    await t.s.signIn('p', 'tracker', t.keyOf('tracker'), KEY);
+    t.s.changed();
+    assert.equal(fs.existsSync(t.file('tracker')), true);
+    t.state.ui = read({ signIn: other });
+    t.s.changed();
+    assert.equal(fs.existsSync(t.file('tracker')), false);
+  }
+  t.state.ui = before;
+  await t.s.signIn('p', 'tracker', t.keyOf('tracker'), KEY);
   t.s.signOut('p', 'tracker');
   assert.equal(fs.existsSync(t.file('tracker')), false);
   // Off, it stays; gone or blocked, it goes.
@@ -227,6 +257,23 @@ test('a key the site turns down is asked for again, unless you gave another mean
   // Not allowed that one thing isn't signed out.
   assert.equal((await t.get(items, network(json({}, 403)).send)).status, 403);
   assert.equal(t.view('tracker').state, 'in');
+});
+
+test("a plugin turned off part way sends nothing more, and a runner that's being replaced changes nothing", async () => {
+  const t = signIns({ fetch: ['api.example.com'], signIn: { tracker } });
+  await t.s.signIn('p', 'tracker', t.keyOf('tracker'), KEY);
+  let on = true;
+  const { asked, send } = network(() => ((on = false), to('https://api.example.com/')));
+  await assert.rejects(askSite(t.state.ui!, ask('https://api.tracker.example/', { signIn: 'tracker' }), { keys: t.s.keys({ id: 'p', ui: t.state.ui! }), signal: signal(), still: () => on, send }), /turned off/);
+  assert.equal(asked.length, 1);
+  t.s.stop();
+  await assert.rejects(t.get(ask('https://api.tracker.example/', { signIn: 'tracker' }), network(json({}, 401)).send), NotSignedIn);
+  assert.equal(t.view('tracker').state, 'in', "that's the new runner's to say");
+  await assert.rejects(t.s.signIn('p', 'tracker', t.keyOf('tracker'), KEY), /updating/);
+  assert.throws(() => t.s.signOut('p', 'tracker'), /updating/);
+  t.state.keeps = false;
+  t.s.changed();
+  assert.equal(fs.existsSync(t.file('tracker')), true);
 });
 
 /** The browser coming back from the sign-in page, or anything else that calls the address. */
@@ -268,6 +315,7 @@ test('signing in in the browser: only the page you were sent to, and only what c
   assert.deepEqual([sent.get('grant_type'), sent.get('code'), sent.get('client_id'), sent.get('redirect_uri')], ['authorization_code', 'the-code', 'threadbear', page.searchParams.get('redirect_uri')]);
   assert.equal(new URL(page).searchParams.get('code_challenge'), (await import('node:crypto')).createHash('sha256').update(sent.get('code_verifier')!).digest('base64url'));
   assert.equal(t.view('films').state, 'in');
+  assert.equal(t.state.changes, 1);
   assert.deepEqual(t.state.known, ['first-token', 'refresh-1']);
   await assert.rejects(come(back(page.href, { code: 'again' })), 'nothing is listening any more');
   const { asked, send } = network(json({}));
@@ -289,6 +337,22 @@ test('a sign-in that is turned down, runs out of time or fails says so, and can 
   await start();
   t.s.signOut('p', 'films');
   assert.deepEqual([t.view('films').state, t.view('films').problem], ['out', undefined]);
+  // Stopped before it had even begun to listen.
+  const early = t.s.signIn('p', 'films', t.keyOf('films'));
+  t.s.signOut('p', 'films');
+  await assert.rejects(early, /stopped/);
+  assert.equal(t.view('films').state, 'out');
+  // A port it has to have, that something else has.
+  const other = http.createServer(() => {}).listen(0, '127.0.0.1');
+  await new Promise((r) => other.once('listening', r));
+  const { port } = other.address() as { port: number };
+  t.state.ui = read({ signIn: { films: { ...films, oauth: { ...films.oauth, port } } } });
+  await assert.rejects(t.s.signIn('p', 'films', t.keyOf('films')), new RegExp(`using port ${port}`));
+  assert.equal(t.view('films').state, 'out');
+  await new Promise((r) => other.close(r));
+  assert.equal(new URL(new URL(await start()).searchParams.get('redirect_uri')!).port, String(port));
+  t.s.signOut('p', 'films');
+  t.state.ui = read({ signIn: { films } });
   // Turned off while you were in the browser.
   const page = await start();
   const ui = t.state.ui;
@@ -299,19 +363,38 @@ test('a sign-in that is turned down, runs out of time or fails says so, and can 
   assert.equal(t.view('films').state, 'out');
 });
 
+test("a sign-in that can't be saved says so, and one being finished has nothing to open", async () => {
+  let asked = () => {};
+  const token = new Promise<void>((r) => (asked = r));
+  let answer = (_: Response) => {};
+  const t = signIns({ signIn: { films } }, { send: () => (asked(), new Promise((r) => (answer = r))) });
+  const page = (await t.s.signIn('p', 'films', t.keyOf('films'))).url!;
+  const coming = come(back(page, { code: 'c' }));
+  await token;
+  assert.deepEqual(await t.s.signIn('p', 'films', t.keyOf('films')), {});
+  // Something where its folder goes.
+  fs.writeFileSync(path.join(t.secrets, 'plugins'), 'x');
+  answer(json({ access_token: 'a' }));
+  assert.match((await coming).text, /You're not signed in/);
+  assert.deepEqual([t.view('films').state, t.view('films').problem], ['out', "It didn't work: Threadbear couldn't save it."]);
+});
+
 test('one that has run out is renewed once, however many ask, and only a no signs you out', async () => {
   let answer = () => json({ access_token: 'token-1', refresh_token: 'refresh-1', expires_in: 3600 });
   const net = network(() => answer());
   const t = signIns({ signIn: { films } }, { send: net.send });
   await come(back((await t.s.signIn('p', 'films', t.keyOf('films'))).url!, { code: 'c' }));
+  const { changes } = t.state;
   const since = t.view('films').since;
   const me = ask('https://api.films.example/me', { signIn: 'films' });
   const site = network((a) => json({}, a.headers.authorization === 'Bearer token-1' ? 200 : a.headers.authorization === 'Bearer token-2' ? 200 : 401));
   t.clock.advance(3600_000);
   net.asked.length = 0;
-  answer = () => json({}, 503);
-  await assert.rejects(t.get(me, site.send), /couldn't sign you in just now \(503\)/);
-  assert.equal(t.view('films').state, 'in', "their trouble isn't a no");
+  for (const trouble of [() => json({}, 503), () => json({}, 429), () => new Response('<h1>Blocked by the firewall</h1>', { status: 403 }), () => to('https://films.example/maintenance'), () => json({ error: 'temporarily_unavailable' }, 200), () => new Response('<h1>Welcome</h1>')]) {
+    answer = trouble;
+    await assert.rejects(t.get(me, site.send), /couldn't sign you in just now/);
+    assert.equal(t.view('films').state, 'in', "their trouble isn't a no");
+  }
   // Keeps the refresh token it has when it isn't given another.
   answer = () => json({ access_token: 'token-2', expires_in: 60 * 60 });
   net.asked.length = 0;
@@ -319,12 +402,30 @@ test('one that has run out is renewed once, however many ask, and only a no sign
   assert.equal(net.asked.length, 1);
   assert.equal(new URLSearchParams(net.asked[0]!.body).get('refresh_token'), 'refresh-1');
   assert.equal(t.view('films').since, since);
+  assert.equal(t.state.changes, changes, 'the same account, so nothing is read again for it');
   // Turned down before its time: renewed once, then that's that.
   answer = () => json({ access_token: 'token-3' });
   await assert.rejects(t.get(me, network(json({}, 401)).send), NotSignedIn);
   assert.equal(t.view('films').state, 'refused');
+  assert.equal(t.state.changes, changes + 1);
+  // One that lasts under a minute isn't renewed at every ask.
+  answer = () => json({ access_token: 'token-1', refresh_token: 'r', expires_in: 40 });
   await come(back((await t.s.signIn('p', 'films', t.keyOf('films'))).url!, { code: 'c' }));
   assert.equal(t.view('films').state, 'in');
+  net.asked.length = 0;
+  await t.get(me, site.send);
+  await t.get(me, site.send);
+  assert.equal(net.asked.length, 0);
+  t.clock.advance(21_000);
+  await t.get(me, site.send);
+  assert.equal(net.asked.length, 1);
+  // Signed out while it's renewed: it stays that way, and says what to do.
+  t.clock.advance(21_000);
+  answer = () => (t.s.signOut('p', 'films'), json({ access_token: 'token-2' }));
+  const wanted = new Set<string>();
+  await assert.rejects(askSite(t.state.ui!, me, { keys: t.s.keys({ id: 'p', ui: t.state.ui! }, wanted), signal: signal(), send: site.send }), NotSignedIn);
+  assert.deepEqual([...wanted], ['films']);
+  assert.equal(fs.existsSync(t.file('films')), false);
 });
 
 test("signing in is the user's own click", () => {
@@ -358,7 +459,7 @@ test('a panel: says what to sign in to, then has its rows, and its script never 
   const store = new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(JSON.stringify(p)), skillRoots: () => [], uiOn: () => true, uiChanged: () => s?.changed(), signIns: (p) => s?.of(p) ?? [] });
   const { asked, send } = network((a) => json({ name: 'Fix the login', you: a.headers.authorization }, 200, { 'x-left': '9' }));
   let panels: PluginPanels | undefined;
-  s = new PluginSignIns({ secrets: path.join(root, 'data', 'secrets'), log: quiet(), on: (id) => store.activeById(id), keeps: (id) => store.keepsSignIns(id), changed: (id, usable) => (usable && panels!.signedIn(id), store.said()) });
+  s = new PluginSignIns({ secrets: path.join(root, 'data', 'secrets'), log: quiet(), on: (id) => store.activeById(id), keeps: (id) => store.keepsSignIns(id), changed: (id) => (panels!.accountChanged(id), store.tell()), said: () => store.tell() });
   const changed: string[] = [];
   panels = new PluginPanels({ plugins: store, engine, log: quiet(), signIns: s, send, changed: (cwd) => changed.push(cwd) });
   const { plugin } = store.add(dir);
@@ -378,8 +479,38 @@ test('a panel: says what to sign in to, then has its rows, and its script never 
   assert.match(then!.items![0]!.detail!, /^true 9 .*Bearer \[key\]/);
   assert.equal(asked[0]!.headers.authorization, `Bearer ${KEY}`);
   assert.ok(!events.join('').includes(KEY) && !JSON.stringify(store.list()).includes(KEY));
+  s.signOut(plugin.id, 'tracker');
+  assert.deepEqual((await panels.render(thread, `plugin.${plugin.id}.items`))!.items!.map((i) => i.title), ['Nobody yet'], "what it read as you isn't kept once you've signed out");
+  await s.signIn(plugin.id, 'tracker', view().key, KEY);
   const file = path.join(root, 'data', 'secrets', 'plugins', plugin.id, 'tracker.json');
   assert.ok(fs.existsSync(file));
   store.remove(plugin.id);
   assert.equal(fs.existsSync(file), false, 'gone with the plugin');
+});
+
+test('a section in the thread list: reads again as you sign in or out, and forgets what it had', { skip: !canRun && 'needs Node 25' }, async () => {
+  const reach = { signIn: { tracker } };
+  const script = "export async function read({ fetch }) { const r = await fetch('https://api.tracker.example/', { signIn: 'tracker' }); return { items: [{ title: (await r.json()).name }] }; }";
+  const file = { reach, contributions: [{ id: 'mine', kind: 'section', title: 'Mine', read: { script: 'read.js', cacheMs: 3_600_000 } }] };
+  const ui = parsePluginUi({ api: 1, ui: 'ui.json' }, (f) => ({ bytes: Buffer.from(f === 'ui.json' ? JSON.stringify(file) : script) }));
+  const plugin = { id: 'p', name: 'p', title: 'P', dir: tmpDir(), digest: 'd', root: tmpDir(), kept: [], ui, scripts: new Map([['read.js', script]]) };
+  const problems: (string | undefined)[] = [];
+  let during: (() => void) | undefined;
+  const site = network(async () => (during?.(), json({ name: 'Secret plan' })));
+  let sections: PluginSections | undefined;
+  const t = signIns(reach, { on: () => ({ id: 'p', ui }), changed: (id) => sections!.accountChanged(id) });
+  sections = new PluginSections({ plugins: { activeSection: () => ({ plugin, c: ui.contributions[0]! }), isAdded: () => true, noteRead: (_id, problem) => void problems.push(problem) }, engine, signIns: t.s, send: site.send, home: tmpDir(), log: quiet() });
+  const first = await sections.read('k');
+  assert.match(first.error!, /Sign in to Tracker on its page in Plugins/);
+  const before = sections.account('p');
+  await t.s.signIn('p', 'tracker', ui.signIns.tracker!.reach, KEY);
+  assert.ok(sections.account('p') > before, 'an app that was told to wait an hour asks now');
+  assert.deepEqual((await sections.read('k')).rows.map((r) => r.title), ['Secret plan']);
+  t.s.signOut('p', 'tracker');
+  const after = await sections.read('k');
+  assert.deepEqual([after.rows, /Sign in to Tracker/.test(after.error ?? '')], [[], true]);
+  // Signed out while it was being read.
+  await t.s.signIn('p', 'tracker', ui.signIns.tracker!.reach, KEY);
+  during = () => ((during = undefined), t.s.signOut('p', 'tracker'));
+  assert.deepEqual((await sections.read('k')).rows, []);
 });

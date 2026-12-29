@@ -99,9 +99,22 @@ export async function siteAnswer(...ask: Parameters<typeof askSite>): Promise<Si
   }
 }
 
+export type AskOptions = {
+  /** Without it, nothing is signed in to. */
+  keys?: SiteKeys;
+  signal: AbortSignal;
+  /** Whether it may still ask, looked at before each thing that's sent. */
+  still?: () => boolean;
+  send?: SiteSend;
+};
 const noKeys: SiteKeys = () => Promise.reject(new NotSignedIn('nothing is signed in to here'));
 
-export async function askSite(ui: PluginUi, arg: string, keys: SiteKeys = noKeys, signal: AbortSignal, send: SiteSend = guarded): Promise<SiteAnswer> {
+export async function askSite(ui: PluginUi, arg: string, { keys = noKeys, signal, still, send: sends = guarded }: AskOptions): Promise<SiteAnswer> {
+  const send: SiteSend = (url, init) => {
+    if (still && !still()) throw new Error('it was turned off');
+    return sends(url, init);
+  };
+
   const ask = readAsk(ui, arg);
   const until = AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)]);
   const hosts = ask.signIn === undefined ? [] : ui.signIns[ask.signIn]!.hosts;
@@ -109,11 +122,20 @@ export async function askSite(ui: PluginUi, arg: string, keys: SiteKeys = noKeys
   // `refused`: said no by a host that was sent the key, not one it was passed on to.
   const once = async (key?: HeldKey): Promise<SiteAnswer & { refused?: boolean }> => {
     const got = await follow(ui, ask, hosts, key, until, send);
-    return key ? { ...got, refused: got.status === 401 && hosts.includes(new URL(got.url).hostname), body: without(key, got.body), url: without(key, got.url), headers: Object.fromEntries(Object.entries(got.headers).map(([k, v]) => [k, without(key, v)])) } : got;
+    // Cut once it's cleared: half a key at the end of one wouldn't be known for it.
+    const said = (v: string) => (key ? without(key, v) : v);
+    return {
+      status: got.status,
+      url: said(got.url),
+      headers: Object.fromEntries(Object.entries(got.headers).map(([k, v]) => [said(k), said(v).slice(0, MAX_HEADER_CHARS)])),
+      body: said(got.body),
+      ...(key ? { refused: got.status === 401 && hosts.includes(new URL(got.url).hostname) } : {}),
+    };
   };
+  let key: HeldKey | undefined;
   try {
     if (ask.signIn === undefined) return await once();
-    let key = await keys(ask.signIn);
+    key = await keys(ask.signIn);
     let { refused, ...got } = await once(key);
     if (refused) {
       key = await keys(ask.signIn, key);
@@ -125,9 +147,12 @@ export async function askSite(ui: PluginUi, arg: string, keys: SiteKeys = noKeys
   } catch (e) {
     if (signal.aborted) throw new Error('stopped');
     if (until.aborted) throw new Error(`${ask.url.hostname} took over ${FETCH_MS / 1000} seconds`);
+    if (e instanceof NotSignedIn) throw e;
     // Undici's own words are "fetch failed", with why inside.
-    const why = e as Error & { cause?: Error };
-    throw why.message === 'fetch failed' ? new Error(`couldn't reach ${ask.url.hostname}${why.cause?.message ? `: ${why.cause.message.slice(0, 200)}` : ''}`) : e;
+    const { message, cause } = e as Error & { cause?: Error };
+    const why = message === 'fetch failed' ? `couldn't reach ${ask.url.hostname}${cause?.message ? `: ${cause.message}` : ''}` : message;
+    // It can name where it was sent on to, with whatever is in that.
+    throw new Error((key ? without(key, why) : why).slice(0, 500));
   }
 }
 
@@ -157,7 +182,7 @@ async function follow(ui: PluginUi, ask: Ask, hosts: string[], key: HeldKey | un
 
 function told(headers: Headers): Record<string, string> {
   const out = Object.create(null) as Record<string, string>;
-  for (const [k, v] of [...headers].slice(0, 100)) if (!/^set-cookie2?$/.test(k)) out[k] = v.slice(0, MAX_HEADER_CHARS);
+  for (const [k, v] of [...headers].slice(0, 100)) if (!/^set-cookie2?$/.test(k)) out[k] = v;
   return out;
 }
 

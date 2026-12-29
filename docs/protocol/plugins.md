@@ -205,7 +205,7 @@ yours, not a thread's or a project's, and that's what sets it apart.
   plugin is turned straight back on, it's read anew once it has, if no command had run.
 
 `PluginsListResponse.sections` is the ones on now, at the version you allowed: `{ key,
-plugin, digest, title, icon?, everyMs }[]`, with `key` `plugin.<plugin id>.<id>`. It's there, empty or
+plugin, digest, title, icon?, everyMs, account? }[]`, with `key` `plugin.<plugin id>.<id>`. It's there, empty or
 not, only from a runner that has them, while the experiment is on, and comes with every
 `plugins.updated`. One that's turned off, blocked or whose folder has gone isn't in it, and
 an app takes it down at once.
@@ -387,15 +387,24 @@ A key you paste, or a sign-in in your browser:
 - `oauth` is an authorization code with PKCE. It comes back to `http://127.0.0.1:<port>/callback`:
   any free port, or `port` (1024 to 65535) for a service that has to be told the address first.
   A `clientSecret` is for one that won't do without, and is as public as the rest of the plugin.
-  Refreshed by the runner when it's run out, one refresh at a time.
+  Neither address can have a `?`: what else its page is asked goes in `scopes` and `params`
+  (at most ten, `{ "access_type": "offline" }`, never one the runner sets), which are all in the
+  list you say yes to. Refreshed by the runner before it runs out, one refresh at a time.
+- **What the list says.** That the plugin can read and change things in that account, how you
+  sign in, what its page is asked for, and where it's sent. Each of its hosts is a `fetch` line
+  too, as the script can ask them without the key.
 - **Where it's kept.** `<home>/secrets/plugins/<plugin id>/<name>.json`, which only you can
   read and which no thread below Full access can. Never in Convex, a log or a thread, and masked from
   what's mirrored like the runner's other secrets. It's this computer's: another runner has its own.
 - **It's for exactly what you agreed to.** It's kept with the sign-in's key in `reach`, which
-  is made of its title, its hosts, its header and its addresses. A version that changes any of those waits
-  for your yes, and then has no key till you sign in again.
-- **It goes** when you sign out, or the plugin is removed or blocked. Turned off, it's kept and
+  is made of its title, its hosts, its header, its addresses and what its page is asked for. A version that changes
+  any of those waits for your yes, and then has no key till you sign in again.
+- **It goes** when you sign out, the plugin is removed or blocked, or the version that's running
+  no longer asks for it, or not the same way. So do the rows it was used for. Turned off, it's kept and
   not used. Signing out only forgets it here: the service still has it till you revoke it there.
+- **What signs you out.** A site answering 401, or the service saying no to a refresh (400, 401, or
+  an OAuth `error`). Anything else (a 403, a 500, a redirect, a firewall's page) is only a failed read.
+- While one runner hands over to the next, the old one changes nothing here, and refuses both methods below as `busy`.
 - An answer is cleared of the key before the script has it, however it's usually written, and a
   redirect to a host that isn't the sign-in's goes without it. A site you gave a key to can
   still do as it likes with it.
@@ -419,11 +428,14 @@ type PluginSignIn = {
 
 A `PluginView` has `signIns: PluginSignIn[]` for the version that's running, and the answer of
 `panels.render` has the ones that read wanted and couldn't have (`signIn`), for a button above
-its rows. Both come from the runner, so a script can neither draw one nor hide it.
+its rows. Both come from the runner, so a script can neither draw one nor hide it. A
+section in `plugins.list` has `account`, a number that goes up as you sign in or out of
+something its plugin uses: ask for the section again then, whatever `nextMs` said.
 
 - **`plugins.signIn`** `{ id, name, key, secret? }` -> `{ url? }`. With `secret`, one that's
   pasted. Without, one in the browser: `url` is the page to open, which is only ever its `authorize`. Asked again
-  while one is going, it's the same page. It's over after ten minutes, and `plugins.updated` says how it went.
+  while one is going, it's the same page, and once you've been to it there's no `url`, as it's being
+  finished. It's over after ten minutes, and `plugins.updated` says how it went.
 - **`plugins.signOut`** `{ id, name }` -> `{}`. Ends one that's going too.
 
 Both are the user's own click, refused to threads at any access. `tb plugin preview` asks the

@@ -516,6 +516,7 @@ async function main(): Promise<void> {
       pluginSignIns?.changed();
     },
     signIns: (plugin) => pluginSignIns?.of(plugin) ?? [],
+    account: (id) => pluginSections?.account(id) ?? 0,
     handedOver: () => draining,
     // Made just below; asked for only once there's a list to say anything.
     directory: {
@@ -991,17 +992,15 @@ async function main(): Promise<void> {
     secrets: paths.secrets(cfg.home),
     on: (id) => agentPlugins.activeById(id),
     keeps: (id) => agentPlugins.keepsSignIns(id),
-    changed: (id, usable) => {
-      if (usable) {
-        runner.pluginPanels?.signedIn(id);
-        pluginSections?.signedIn(id);
-      }
-      agentPlugins.said();
+    changed: (id) => {
+      runner.pluginPanels?.accountChanged(id);
+      pluginSections?.accountChanged(id);
+      agentPlugins.tell();
     },
+    said: () => agentPlugins.tell(),
     known: (value) => scrubber.known.add(value),
     log,
   });
-  pluginSignIns.changed();
   pluginSections = new PluginSections({ plugins: agentPlugins, engine: pluginEngine, signIns: pluginSignIns, home: cfg.home, log });
   pluginServers = new PluginServers({ home: cfg.home, log, changed: (top) => runner.rereadPluginServer(top) });
   runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, servers: pluginServers, signIns: pluginSignIns, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
@@ -3337,6 +3336,8 @@ async function main(): Promise<void> {
       clockJumps.stop();
       // The new runner sends shared logins from here on, from the same file.
       loginSharer.stop();
+      // Nor do two renew one sign-in, or wait on one port for the browser.
+      pluginSignIns?.stop();
       cloudStarts.stop();
       cloudRunner.stopOffers();
       cloudCodex.stop();

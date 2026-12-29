@@ -121,7 +121,7 @@ export type SignInAsk = {
   title: string;
   hosts: string[];
   key?: { header: string; prefix: string; getOneAt?: string };
-  oauth?: { authorize: string; token: string; clientId: string; clientSecret?: string; scopes: string[]; port?: number };
+  oauth?: { authorize: string; token: string; clientId: string; clientSecret?: string; scopes: string[]; params?: Record<string, string>; port?: number };
   /** Its key in `reach`: what a yes to it was a yes to. */
   reach: string;
 };
@@ -358,18 +358,23 @@ function parse(section: unknown, readFile: ReadFile, repoOwn: boolean): PluginUi
   return ui;
 }
 
+// What Threadbear says for itself as it signs you in, and other ways of saying the same.
+const OUR_PARAMS = new Set(['response_type', 'response_mode', 'client_id', 'client_secret', 'redirect_uri', 'state', 'scope', 'code_challenge', 'code_challenge_method', 'request', 'request_uri', 'registration']);
+
 // Hosts alone: https at its usual port is all there is, so there's nothing else to say.
 function readSites(v: unknown, what: string, max: number): string[] {
-  const hosts = readStrings(v, what, max).map((h) => h.toLowerCase());
+  const hosts = [...new Set(readStrings(v, what, max).map((h) => h.toLowerCase()))];
   if (!hosts.every((h) => HOST_RE.test(h))) throw new BadPluginUi(`${what} is a list of whole hosts, like "api.example.com"`);
   return hosts;
 }
 
 /** A page or an address of a sign-in's: https, and shown by its host, so that has to be all there is to where it goes. */
-function readSignInPage(v: unknown, what: string): string {
+function readSignInPage(v: unknown, what: string, query = false): string {
   if (typeof v !== 'string' || v.length > 2000 || !PRINTABLE_RE.test(v) || v.includes('\\') || !URL.canParse(v)) throw new BadPluginUi(`${what} needs a page's address`);
   const u = new URL(v);
   if (!v.startsWith(`https://${u.hostname}`) || u.protocol !== 'https:' || u.port || u.username || u.password || u.hash || !HOST_RE.test(u.hostname)) throw new BadPluginUi(`${what} needs a whole https address, with no port`);
+  // A scope in it would be asked for without being on the list.
+  if (!query && u.search) throw new BadPluginUi(`${what} can't have a ? in it. What it asks for goes in scopes, or params`);
   return v;
 }
 
@@ -409,18 +414,20 @@ function readKey(v: unknown, what: string): NonNullable<SignInAsk['key']> {
   if (typeof header !== 'string' || !HEADER_RE.test(header) || NOT_THEIR_HEADER.test(header)) throw new BadPluginUi(`${what}'s header isn't one a key can go in`);
   const prefix = v.prefix ?? (header.toLowerCase() === 'authorization' ? 'Bearer ' : '');
   if (typeof prefix !== 'string' || !/^[\x20-\x7e]{0,40}$/.test(prefix)) throw new BadPluginUi(`${what}'s prefix is a few plain characters, like "Bearer "`);
-  return { header, prefix, ...(v.getOneAt === undefined ? {} : { getOneAt: readSignInPage(v.getOneAt, `${what}'s getOneAt`) }) };
+  return { header, prefix, ...(v.getOneAt === undefined ? {} : { getOneAt: readSignInPage(v.getOneAt, `${what}'s getOneAt`, true) }) };
 }
 
 function readOauth(v: unknown, what: string): NonNullable<SignInAsk['oauth']> {
   if (!isObject(v)) throw new BadPluginUi(`${what}'s oauth is an object`);
-  knownKeys(v, ['authorize', 'token', 'clientId', 'clientSecret', 'scopes', 'port'], what);
+  knownKeys(v, ['authorize', 'token', 'clientId', 'clientSecret', 'scopes', 'params', 'port'], what);
   const plain = (x: unknown, its: string) => {
     if (typeof x !== 'string' || x.length > 500 || !PRINTABLE_RE.test(x)) throw new BadPluginUi(`${what} needs a ${its}`);
     return x;
   };
   const scopes = readStrings(v.scopes, `${what}'s scopes`, 30);
   if (!scopes.every((x) => SCOPE_RE.test(x))) throw new BadPluginUi(`${what}'s scopes are names like "read" or "issues:write"`);
+  const params = v.params === undefined ? [] : isObject(v.params) ? Object.entries(v.params) : undefined;
+  if (!params || params.length > 10 || !params.every(([k, x]) => /^[a-z][a-z0-9_]{0,39}$/.test(k) && !OUR_PARAMS.has(k) && typeof x === 'string' && SCOPE_RE.test(x))) throw new BadPluginUi(`${what}'s params are up to 10 plain names and values its page takes, like { "access_type": "offline" }`);
   if (v.port !== undefined && !(Number.isInteger(v.port) && (v.port as number) >= 1024 && (v.port as number) <= 65535)) throw new BadPluginUi(`${what}'s port is from 1024 to 65535`);
   return {
     authorize: readSignInPage(v.authorize, `${what}'s authorize`),
@@ -428,6 +435,7 @@ function readOauth(v: unknown, what: string): NonNullable<SignInAsk['oauth']> {
     clientId: plain(v.clientId, 'clientId'),
     ...(v.clientSecret === undefined ? {} : { clientSecret: plain(v.clientSecret, 'clientSecret that is text') }),
     scopes,
+    ...(params.length ? { params: Object.fromEntries(params) as Record<string, string> } : {}),
     ...(v.port === undefined ? {} : { port: v.port as number }),
   };
 }
@@ -575,7 +583,7 @@ function plainHttp(link: string): boolean {
 
 // A plugin's own word goes between our quotes, so it can't close them and carry
 // on as if the rest were ours.
-const quoted = (own: string) => own.replace(/["\u201c-\u201f\u00ab\u00bb\u2039\u203a\u2033\u2036\u300c-\u300f\u301d-\u301f\uff02]/g, "'");
+const quoted = (own: string) => own.replace(/["\p{Pi}\p{Pf}\u201a\u201e\u02ba\u02dd\u02ee\u05f4\u2e42\u2033\u2036\u2057\u275b-\u275e\u2760\u276e\u276f\u3003\u300c-\u300f\u301d-\u301f\ufe41-\ufe44\uff02\uff62\uff63\u{1f676}-\u{1f678}]/gu, "'");
 
 function reachOf(ui: PluginUi): PluginReach[] {
   const out = new Map<string, PluginReach>();
@@ -587,14 +595,15 @@ function reachOf(ui: PluginUi): PluginReach[] {
   if (ui.git) add('git', true, 'Read git branches, history and worktrees, and which files have changed');
   for (const f of ui.thread) add('thread', f, THREAD_FIELDS[f]!);
   for (const h of ui.links) add('links', h, 'Show links to', h);
-  for (const h of ui.fetch) add('fetch', h, 'Talk to this site, and send it whatever the plugin reads:', h);
+  // Its sign-ins' too: a site you sign in to hears whatever else it reads, like any other.
+  for (const h of sitesOf(ui)) add('fetch', h, 'Talk to this site, and send it whatever the plugin reads:', h);
   for (const s of Object.values(ui.signIns)) {
-    const hosts = s.hosts.join(', ');
     const at = s.oauth && [...new Set([s.oauth.authorize, s.oauth.token].map((u) => new URL(u).hostname))].join(' and ');
-    const text = s.oauth
-      ? `Sign you in to “${quoted(s.title)}” at ${at}${s.oauth.scopes.length ? `, asking for ${s.oauth.scopes.map((x) => `“${x}”`).join(', ')}` : ''}, and use that, with whatever else it reads, only at`
-      : `Ask for a key of yours for “${quoted(s.title)}”${s.key?.getOneAt ? `, made at ${new URL(s.key.getOneAt).hostname}` : ''}, and use that, with whatever else it reads, only at`;
-    out.set(s.reach, { key: s.reach, kind: 'signIn', text, code: hosts });
+    const asks = s.oauth && [...s.oauth.scopes, ...Object.entries(s.oauth.params ?? {}).map(([k, v]) => `${k}=${v}`)].map((x) => `“${x}”`).join(', ');
+    const how = s.oauth
+      ? `. You sign in at ${at}${asks ? `, which is asked for ${asks}` : ''}, and that's sent only to`
+      : `, with a key${s.key?.getOneAt ? ` you make at ${new URL(s.key.getOneAt).hostname}` : ' of yours'}. The key is sent only to`;
+    out.set(s.reach, { key: s.reach, kind: 'signIn', text: `Read and change things in your “${quoted(s.title)}” account${how}`, code: s.hosts.join(', ') });
   }
   for (const c of ui.contributions) {
     if (c.off) continue;

@@ -2029,7 +2029,7 @@ starts (`runner/src/plugin-servers.ts`) is written down in `<home>/plugin-server
 prints, and is left running when Threadbear restarts or quits, until you press Stop, turn the
 plugin off or archive the last thread that has it. A key you give one, or a sign-in you make for
 it in your browser (`runner/src/plugin-sign-ins.ts`), is kept in `secrets/plugins/<plugin>/<name>.json` (0600), sent only to the
-hosts you agreed to, never shown to the plugin's script, and deleted when you sign out or remove the plugin. While
+hosts you agreed to, never shown to the plugin's script, and deleted when you sign out, remove the plugin, or take a version of it that doesn't ask for that. While
 you're signing in, the runner listens on 127.0.0.1 for the browser to come back, for ten minutes at most. The runner reads
 `.threadbear/plugins.json` at the top of the repos your threads are in and your
 projects have, and in your home folder, and the folders of the plugins it suggests, to list them. It

@@ -204,7 +204,7 @@ export type PluginView = {
   from?: { listing: string; by: string; url: string; withdrawn?: string; blocked?: string; moved?: true };
 };
 
-export type PluginSection = { key: string; plugin: string; digest: string; title: string; icon?: string; everyMs: number };
+export type PluginSection = { key: string; plugin: string; digest: string; title: string; icon?: string; everyMs: number; account?: number };
 
 export type PluginsListResponse = {
   enabled: boolean;
@@ -1249,6 +1249,8 @@ export type AgentPluginsDeps = {
   };
   /** What one that's on signs in to (plugin-sign-ins.ts). */
   signIns?: (plugin: ActivePluginUi) => PluginSignIn[];
+  /** Goes up as you sign in to something of a plugin's, or out of it (plugin-sections.ts). */
+  account?: (id: string) => number;
   now?: () => number;
 };
 
@@ -1805,7 +1807,7 @@ export class AgentPluginsStore {
   }
 
   /** Something the list says of a plugin changed, that isn't kept here. */
-  said(): void {
+  tell(): void {
     this.deps.publish?.(this.list());
   }
 
@@ -1820,7 +1822,7 @@ export class AgentPluginsStore {
   }
 
   private sections(): PluginSection[] {
-    return this.onSections().map(({ key, plugin, c }) => ({ key, plugin: plugin.id, digest: plugin.digest, title: c.title, ...(c.icon ? { icon: c.icon } : {}), everyMs: c.read!.cacheMs }));
+    return this.onSections().map(({ key, plugin, c }) => ({ key, plugin: plugin.id, digest: plugin.digest, title: c.title, ...(c.icon ? { icon: c.icon } : {}), everyMs: c.read!.cacheMs, ...(this.deps.account?.(plugin.id) ? { account: this.deps.account(plugin.id) } : {}) }));
   }
 
   /** The section with this key, if it's on now: asked again before each thing of it runs. */

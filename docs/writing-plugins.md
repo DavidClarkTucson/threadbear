@@ -138,8 +138,9 @@ export async function read({ fetch }) {
 - `key` is for a service that gives people a key to paste. It's sent as `Authorization: Bearer
   <key>` unless you say another `header` or `prefix`.
 - `oauth` is for one people sign in to in their browser: its `authorize` and `token` addresses,
-  the `clientId` you registered, and `scopes`. The address it comes back to is
-  `http://127.0.0.1:<port>/callback`. Ask for the fewest scopes that will do: they're on the list
+  the `clientId` you registered, and `scopes`. Anything else its page needs goes in `params`, not
+  after a `?` (Google only lets you be signed in for longer than an hour with `{ "access_type":
+  "offline" }`). The address it comes back to is `http://127.0.0.1:<port>/callback`. Ask for the fewest scopes that will do: they're on the list
   the user says yes to, and one more later asks again.
 - Don't catch `NotSignedIn` unless your panel has something to show without it. Threadbear puts
   the button there either way.

@@ -531,13 +531,18 @@ export class PluginPanels {
     return { items: a.items, ...(a.items.length ? {} : { note: 'Nothing to show just now.' }), ...wants };
   }
 
-  /** You signed in to something of this plugin's, or out of it: whatever it read is from before that, wherever it was. */
-  signedIn(id: string): void {
-    const cwds = new Set([...this.answers.keys(), ...this.reading.keys()].map((k) => JSON.parse(k) as string[]).filter(([of]) => of === id).map(([, cwd]) => cwd!));
-    for (const cwd of cwds) {
-      this.pressed(`plugin:${id}`, cwd);
-      this.deps.changed(cwd);
+  /** You signed in to something of this plugin's, or out of it: what it read before, or is reading, was somebody else's to see. */
+  accountChanged(id: string): void {
+    const cwds = new Set<string>();
+    for (const kept of [this.answers, this.reading]) {
+      for (const k of kept.keys()) {
+        const [of, cwd] = JSON.parse(k) as [string, string];
+        if (of !== id) continue;
+        cwds.add(cwd);
+        kept.delete(k);
+      }
     }
+    for (const cwd of cwds) this.deps.changed(cwd);
   }
 
   /** A command of this plugin's was pressed here: what it said before may not hold, so it's read again. */
@@ -629,7 +634,7 @@ export class PluginPanels {
       if (!p.ui.git) throw new Error("reading git isn't in its reach");
       return gitAnswer(arg, { cwd, signal });
     }
-    if (kind === 'fetch') return siteAnswer(p.ui, arg, this.deps.signIns?.keys(p, o.wanted), signal, this.deps.send);
+    if (kind === 'fetch') return siteAnswer(p.ui, arg, { keys: this.deps.signIns?.keys(p, o.wanted), signal, still: o.still, send: this.deps.send });
     const words = Object.hasOwn(p.ui.run, arg) ? p.ui.run[arg] : undefined;
     if (!words) throw new Error(`"${shownLine(arg, 40) ?? ''}" isn't a command in its reach`);
     const own = this.ownFile(p, words, cwd);
