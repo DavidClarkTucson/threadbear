@@ -74,6 +74,7 @@ your settings and other plugins may refer to it.
 | `panel` with `url` | A web page beside the thread | No |
 | `panel` with `read` | Rows, a badge and a summary from the plugin's script | Yes, held to its list |
 | `afterTurn` | A command after a turn that changed matching files | Yes, by itself, where the agent has Full access |
+| `section` | A section of its own in the thread list, with rows | Yes, by itself, held to its list, in no project |
 
 ```json
 {
@@ -476,12 +477,45 @@ Later, with no change to the design: row toggles, app-wide pages (a
 contribution with no thread), background checks (a `read` on a timer), and
 panels on the phone and website.
 
-Mike also wants a plugin to add a section of its own to the thread list, beside
-Inbox and Running (23 Dec 2026). That's a new kind of contribution with no
-thread: read like a panel, listed in the menu that ticks sections on and off. An
-older Threadbear leaves out a kind it doesn't know, so it needs no new API
-number. To settle first: a plugin that runs commands by itself waits for Start in
-each project, in that project's folder, and a section has none.
+## Sections in the thread list
+
+Mike asked on 23 Dec 2026 for a plugin to add a section of its own beside Inbox and
+Running, and said yes to building it on 29 Dec 2026, so that an idea like
+[PR #176](https://github.com/mikecann/threadbear/pull/176) ("Review requests" above the
+Inbox) is a plugin and not built in for everyone. Under the Plugins experiment, with no switch
+of its own. An older Threadbear leaves out a kind it doesn't know, so it needed no new API
+number. How it works is docs/protocol/plugins.md, "A section in the thread list". What was
+open, and what was settled:
+
+- **Which project does it run in?** None. A plugin that runs commands by itself otherwise waits
+  for Start in each project, because a repo you've just cloned can decide what a command there
+  does (its config, its `package.json`). A section is yours, not a project's, so its commands
+  run in one empty, read-only folder, with git kept from looking above it.
+- **Then where is it on?** In your thread list, when its plugin is. There's no Start: with no
+  project's files near it, the yes you gave as you turned it on, with each command in it, is the
+  whole of it.
+- **Not from a repo's own plugin.** One in a repo's `.threadbear` folder is on only in that repo, and
+  a section would be there whichever thread you're in. So that one part is off, and says why.
+- **Its commands are written inside it**, as `afterTurn.run` and `server.run` are, not in
+  `reach.run`. A plugin can have both a panel and a section, and what you allowed the
+  panel to do in a project isn't what you allowed to run by itself in the background. So they're
+  asked for apart, checked apart at each read, and run in processes of their own. How often is
+  part of what you say yes to.
+- **A command names the program that does the work.** `npx thing` in a project runs the copy that
+  project pinned. In an empty folder it downloads whatever is newest, every few minutes, with
+  nobody looking. Refusing the ways to write that one by one kept missing some (`sh +e -c`,
+  `python3 -mpip`, `xcrun npx`: Codex's and Gemini's reviews, 29 Dec 2026), so nothing that only
+  runs what comes after it may start one: no shell, interpreter, package runner or wrapper.
+- **The app asks, the runner never starts one.** Only the app knows whether you can see the
+  list, so a hidden window or a hidden section costs nothing. "Background checks" above
+  would be the other way round, and still isn't built.
+- **Rows aren't threads.** They don't count in the badge, and a thread never moves into one.
+  A row can open a thread, but nothing about the thread changes for it. Hiding threads from the Inbox
+  because a plugin lists them was left out on purpose: a thread that needs you would go missing.
+- **Text in it is a stranger's** (a pull request's title), so no agent is given it.
+
+Not built: the phone and website (a section would have to go through the mirror, sealed), another
+computer's sections, moving or hiding threads, buttons on a row.
 
 ## What Mike's patches showed
 

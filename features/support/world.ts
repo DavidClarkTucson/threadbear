@@ -211,6 +211,10 @@ Before(async function (this: ThreadbearWorld, { pickle }) {
   if (pickle.tags.some((t) => t.name === '@plugins')) process.env.TB_MOCK_PLUGINS = '1';
   else if (pickle.tags.some((t) => t.name === '@plugins-off')) process.env.TB_MOCK_PLUGINS = 'off';
   else delete process.env.TB_MOCK_PLUGINS;
+  // With @plugins: one that's on with two sections in the thread list, and
+  // one of your own to turn on.
+  if (pickle.tags.some((t) => t.name === '@plugin-sections')) process.env.TB_MOCK_PLUGIN_SECTIONS = '1';
+  else delete process.env.TB_MOCK_PLUGIN_SECTIONS;
   // The projectTasks experiment, on in the mock unless @project-tasks-off.
   if (pickle.tags.some((t) => t.name === '@task-workspace')) process.env.TB_MOCK_TASK_WORKSPACE = '1';
   else delete process.env.TB_MOCK_TASK_WORKSPACE;

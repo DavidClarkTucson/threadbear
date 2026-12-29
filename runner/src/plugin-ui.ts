@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { realpath, repoTop } from './module-scan.ts';
 import { clicksOnly, isLocalPath } from './platform.ts';
 import type { Hook } from './protocol.ts';
-import { eitherOf, shellWord } from './plugin-words.ts';
+import { cutWhole } from './safe-cut.ts';
+import { eitherOf, runsAnother, sameLetters, shellWord } from './plugin-words.ts';
 
 export const PLUGIN_NAMESPACE = 'app.mikecann.threadbear';
 export const PLUGIN_SCHEMA_V1 = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
@@ -32,12 +33,13 @@ const MAX_PICTURE_BYTES = 256 * 1024;
 const MAX_PICTURE_SIDE = 1024;
 /** A live panel is read by itself no more often than this. */
 export const LIVE_MIN_MS = 20_000;
+const MINUTE = 60_000;
 
 /** What a contribution's `needs` and `uses` can name, and a script's `features`. */
 export const PLUGIN_FEATURES: readonly string[] = [
   'button', 'button.prompt', 'button.url', 'button.run', 'button.read',
   'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'panel.server', 'where.path', 'picture', 'badge', 'summary', 'show', 'sections',
-  'afterTurn', 'replaces',
+  'afterTurn', 'threadSection', 'replaces',
   'reach.run', 'reach.git', 'reach.thread', 'reach.links',
 ];
 
@@ -60,22 +62,25 @@ const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][
 
 // Characters that hide, reorder or break up what the approval shows: C0 and
 // C1 controls, zero-width, direction marks and overrides, line separators,
-// tags, variation selectors past the emoji one, fillers. A tab and a line
+// tags, variation selectors past the emoji one, fillers, half an emoji. A tab and a line
 // break are fine in a message, never in a command.
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/u;
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\ud800-\udfff\u{e0000}-\u{e0fff}]/u;
 const HIDDEN_ALL = new RegExp(HIDDEN.source, 'gu');
 // A stretch of nothing, which would push what comes after it out of sight on
 // the sheet you approve. Fewer of the wide spaces make one (Japanese has a
 // single one between words, which is fine), and a tab is drawn as four.
 const GAP = /[^\S\n]{20}|(?:\t *){8}|[^\S \t\r\n]{5}|(?:[^\S\n]*\n){5}/u;
 
-type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn';
+// The thread list's own sections, which one from a plugin can't pass for.
+const OWN_SECTIONS = new Set(['starred', 'inbox', 'running', 'hibernating', 'archived']);
+
+type ReachKind = 'run' | 'git' | 'thread' | 'links' | 'prompt' | 'open' | 'page' | 'press' | 'serve' | 'turn' | 'section' | 'sectionRun';
 export type PluginReach = { key: string; kind: ReachKind; text: string; code?: string };
 
 type PluginRead = { script: string; cacheMs: number; live: boolean };
 export type PluginContribution = {
   id: string;
-  kind: 'button' | 'panel' | 'afterTurn' | 'other';
+  kind: 'button' | 'panel' | 'afterTurn' | 'section' | 'other';
   title: string;
   icon?: string;
   /** A PNG in the plugin, drawn in place of the icon. */
@@ -86,6 +91,8 @@ export type PluginContribution = {
   run?: string[];
   /** panel: `run` is the server its page comes from, which the runner starts and ends (plugin-servers.ts). */
   server?: boolean;
+  /** section: what its script can run, by name. Its own, never `reach.run`'s: they run by themselves, in no project. */
+  commands?: Record<string, string[]>;
   read?: PluginRead;
   /** afterTurn: only after a turn that changed a file one of these matches. */
   edited?: string[];
@@ -127,7 +134,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 export function shownLine(v: unknown, max: number): string | undefined {
   if (typeof v !== 'string') return undefined;
   const s = v.replace(HIDDEN_ALL, '').replace(/\s+/g, ' ').trim();
-  return s ? s.slice(0, max) : undefined;
+  return s ? cutWhole(s, max) : undefined;
 }
 
 /** What a panel's script is called: it's how the runner knows which of a plugin's files to keep as they're hashed. */
@@ -181,6 +188,20 @@ function readWords(v: unknown, what: string): string[] {
   const inline = inlineCode(words);
   if (inline) throw new BadPluginUi(`${what} gives ${inline} code to run, which can't be checked for the plugin's own files. Put it in a script in the project and run that`);
   return words;
+}
+
+function readCommands(v: unknown, where: string, what: (name: string) => string): Record<string, string[]> {
+  // No prototype: a command named "constructor" is a name like any other.
+  const run = Object.create(null) as Record<string, string[]>;
+  if (v === undefined) return run;
+  if (!isObject(v)) throw new BadPluginUi(`${where} gives each command a name`);
+  const entries = Object.entries(v);
+  if (entries.length > MAX_COMMANDS) throw new BadPluginUi(`${where} has over ${MAX_COMMANDS} commands`);
+  for (const [name, words] of entries) {
+    if (!RUN_NAME_RE.test(name)) throw new BadPluginUi(`A command in ${where} has a name that is not plain letters and numbers`);
+    run[name] = readWords(words, what(name));
+  }
+  return run;
 }
 
 /** Whether its port is for its read to say. Only ever this computer's: any other host is written out. */
@@ -240,16 +261,17 @@ export const commandLine = (words: string[]) =>
 /**
  * Parses `ui.json`. Never throws: a file that can't be used says why in
  * `problem`, and one contribution that can't be used says why in its `off`.
+ * `repoOwn` is whether it's a repo's own (loadAgentPlugin).
  */
-export function parsePluginUi(section: unknown, readFile: ReadFile): PluginUi {
+export function parsePluginUi(section: unknown, readFile: ReadFile, repoOwn = false): PluginUi {
   try {
-    return parse(section, readFile);
+    return parse(section, readFile, repoOwn);
   } catch (e) {
     return EMPTY(e instanceof BadPluginUi ? `${e.message}.` : `ui.json couldn't be read: ${(e as Error).message}`);
   }
 }
 
-function parse(section: unknown, readFile: ReadFile): PluginUi {
+function parse(section: unknown, readFile: ReadFile, repoOwn: boolean): PluginUi {
   if (!isObject(section)) throw new BadPluginUi(`plugin.json's "${PLUGIN_NAMESPACE}" section isn't an object`);
   if (section.api !== PLUGIN_API) {
     throw new BadPluginUi(typeof section.api === 'number' && section.api > PLUGIN_API ? `It needs a newer Threadbear (plugin API ${section.api}, and this one has ${PLUGIN_API})` : `Its api should be ${PLUGIN_API}`);
@@ -272,17 +294,7 @@ function parse(section: unknown, readFile: ReadFile): PluginUi {
   // rather than all but that.
   const unknown = Object.keys(asks).filter((k) => !['run', 'git', 'thread', 'links'].includes(k));
   if (unknown.length) throw new BadPluginUi(`It needs a newer Threadbear, one with ${unknown.map((k) => shownLine(k, 40) ?? '?').join(', ')} in reach`);
-  // No prototype: a command named "constructor" is a name like any other.
-  const run = Object.create(null) as Record<string, string[]>;
-  if (asks.run !== undefined) {
-    if (!isObject(asks.run)) throw new BadPluginUi('reach.run gives each command a name');
-    const entries = Object.entries(asks.run);
-    if (entries.length > MAX_COMMANDS) throw new BadPluginUi(`reach.run has over ${MAX_COMMANDS} commands`);
-    for (const [name, words] of entries) {
-      if (!RUN_NAME_RE.test(name)) throw new BadPluginUi('A command in reach.run has a name that is not plain letters and numbers');
-      run[name] = readWords(words, `The command "${name}"`);
-    }
-  }
+  const run = readCommands(asks.run, 'reach.run', (name) => `The command "${name}"`);
   if (asks.git !== undefined && typeof asks.git !== 'boolean') throw new BadPluginUi('reach.git is true or false');
   const git = asks.git === true;
   const thread = readStrings(asks.thread, 'reach.thread', 20);
@@ -302,12 +314,16 @@ function parse(section: unknown, readFile: ReadFile): PluginUi {
     if (seen.has(id)) throw new BadPluginUi(`Two contributions are called "${id}"`);
     seen.add(id);
     const title = shownLine(c.title, 60) ?? id;
-    const kind = c.kind === 'button' || c.kind === 'panel' || c.kind === 'afterTurn' ? c.kind : 'other';
+    const kind = c.kind === 'button' || c.kind === 'panel' || c.kind === 'afterTurn' || c.kind === 'section' ? c.kind : 'other';
     const icon = typeof c.icon === 'string' && ICON_RE.test(c.icon) ? c.icon : undefined;
     const note = shownLine(c.note, 200);
     const base = { id, kind, title, ...(icon ? { icon } : {}), ...(note ? { note } : {}) } satisfies PluginContribution;
     try {
-      return { ...base, ...readContribution(c, kind, `"${title}"`, readFile) };
+      const read = readContribution(c, kind, `"${title}"`, readFile);
+      // Nobody but you decides what's in your thread list and runs by itself in
+      // no project: a repo you've cloned has its say only about its own threads.
+      if (kind === 'section' && repoOwn) throw new BadPluginUi("A repo's own plugin is on only in that repo, and a section in the thread list isn't in any. Keep the plugin in ~/.threadbear/plugins instead");
+      return { ...base, ...read };
     } catch (e) {
       if (!(e instanceof BadPluginUi)) throw e;
       return { ...base, off: `${e.message}.` };
@@ -342,6 +358,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     if (platform.some((p) => !PLATFORMS.has(p))) throw new BadPluginUi(`${what}'s where.platform is darwin, win32 or linux`);
     if (platform.length) out.platform = platform;
   }
+  if (kind === 'section') return { ...out, ...readSection(c, what, out.files !== undefined, readFile) };
   // Asks for nothing: whoever can change the plugin can change that patch.
   const replaces = readStrings(typeof c.replaces === 'string' ? [c.replaces] : c.replaces, `${what}'s replaces`, 20);
   if (replaces.some((r) => !PATCH_ITEM_RE.test(r))) throw new BadPluginUi(`${what}'s replaces is what it takes over from a patch, like "checks.worktrees": the patch file's name, then the title in small letters with hyphens`);
@@ -397,6 +414,25 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
   return out;
 }
 
+// Yours, not a thread's or a project's, and read by itself. What a panel or a
+// button could have besides would be left undone, so it's refused.
+function readSection(c: Record<string, unknown>, what: string, files: boolean, readFile: ReadFile): Partial<PluginContribution> {
+  const odd = files ? 'where.files' : ['replaces', 'picture', 'url', 'prompt', 'server', 'edited', 'tell'].find((k) => c[k] !== undefined);
+  if (odd) throw new BadPluginUi(`${what} is a section in the thread list, which can't have ${odd}`);
+  if (OWN_SECTIONS.has(sameLetters(shownLine(c.title, 60) ?? ''))) throw new BadPluginUi(`${what} is one of Threadbear's own sections, so this one needs another title`);
+  const commands = readCommands(c.run, `${what}'s run`, (name) => `${what}'s command "${name}"`);
+  for (const [name, words] of Object.entries(commands)) {
+    const its = `${what}'s command "${name}"`;
+    // Nothing after one of these is what does the work, so it could change with
+    // nothing here for anyone to say yes to: a script, or a package's last version.
+    if (runsAnother(words[0]!)) throw new BadPluginUi(`${its} starts with ${words[0]}, and what a shell, an interpreter or a program that starts others is given can change without you being asked. A section's command names the program that does the work`);
+    if (/[\\/]/.test(words[0]!) && !path.isAbsolute(words[0]!)) throw new BadPluginUi(`${its} runs ${words[0]}, and a section has no project for that to be in. Use a program's name or its whole path`);
+  }
+  const read = readRead(c.read, what, readFile);
+  // In whole minutes, so how often it says it runs is how often it does.
+  return { ...(Object.keys(commands).length ? { commands } : {}), read: { ...read, cacheMs: Math.max(1, Math.ceil(read.cacheMs / MINUTE)) * MINUTE } };
+}
+
 function readRead(v: unknown, what: string, readFile: ReadFile): PluginRead {
   if (!isObject(v) || typeof v.script !== 'string') throw new BadPluginUi(`${what}'s read needs a script`);
   if (!SCRIPT_RE.test(v.script)) throw new BadPluginUi(`${what}'s script needs a name ending in .js or .mjs`);
@@ -410,6 +446,14 @@ function readRead(v: unknown, what: string, readFile: ReadFile): PluginRead {
 
 /** A panel's server as it's shown: its port is ours to fill in, so it isn't a word to quote. */
 export const serverLine = (words: string[]) => commandLine(words).replaceAll("'{port}'", '{port}');
+
+/** "every 5 minutes", without the "every". */
+export function every(ms: number): string {
+  const secs = Math.round(ms / 1000);
+  if (secs < 60) return `${secs} seconds`;
+  const mins = Math.round(secs / 60);
+  return mins === 1 ? 'minute' : mins === 60 ? 'hour' : `${mins} minutes`;
+}
 
 /** When an afterTurn runs. */
 export function afterWhat(c: Pick<PluginContribution, 'edited'>): string {
@@ -441,7 +485,13 @@ function reachOf(ui: PluginUi): PluginReach[] {
     const name = c.title.replace(/["\u201c-\u201f\u00ab\u00bb\u2039\u203a\u2033\u2036\u300c-\u300f\u301d-\u301f\uff02]/g, "'");
     // By which button it is and what it says too, or "Deploy" could become
     // "Refresh", or two of them swap under a press already on its way.
-    if (c.kind === 'afterTurn') {
+    if (c.kind === 'section') {
+      // Apart from `run`, so a yes to a command in a project you picked is
+      // never one to it running in none, nor the other way round. By its name
+      // too, or “Review requests” could become your bank's.
+      add('section', [c.id, c.title], `Add “${name}” to your thread list`);
+      for (const words of Object.values(c.commands ?? {})) add('sectionRun', [c.id, c.read!.cacheMs, ...words], `Run by itself every ${every(c.read!.cacheMs)} while Threadbear is open, in no project,`, commandLine(words));
+    } else if (c.kind === 'afterTurn') {
       const told = c.tell === 'always' ? ', and tell the agent what it says' : c.tell === 'failures' ? ', and tell the agent if it fails' : '';
       add('turn', [c.id, c.title, c.edited ?? [], c.tell, ...c.run!], `Run “${name}” ${afterWhat(c)}${told}:`, commandLine(c.run!));
     } else if (c.prompt !== undefined) add('prompt', [c.id, c.title, c.prompt], `Send this message when you press “${name}”:`, c.prompt);
@@ -465,7 +515,27 @@ function reachOf(ui: PluginUi): PluginReach[] {
 /** What `ui` can reach that `allowed` (keys) doesn't have. */
 export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[] {
   const has = new Set(allowed);
-  return ui.reach.filter((r) => !has.has(r.key));
+  return ui.reach.filter((r) => !has.has(r.key) && !(r.kind === 'sectionRun' && lessOften(r.key, has)));
+}
+
+// Whether a section's command was allowed as it is, but at least as often: a
+// yes to every five minutes is one to every hour.
+function lessOften(key: string, allowed: Set<string>): boolean {
+  const { of, ms } = sectionRun(key)!;
+  return [...allowed].some((k) => {
+    const had = sectionRun(k);
+    return had?.of === of && had.ms <= ms;
+  });
+}
+
+function sectionRun(key: string): { of: string; ms: number } | undefined {
+  if (!key.startsWith('sectionRun:')) return undefined;
+  try {
+    const [id, ms, ...words] = JSON.parse(key.slice('sectionRun:'.length)) as unknown[];
+    return typeof ms === 'number' && ms >= MINUTE ? { of: JSON.stringify([id, ...words]), ms } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -496,7 +566,7 @@ export function checkWaits(c: PluginContribution, platform: NodeJS.Platform): bo
 
 /** Every command it holds, for checkOwnFiles. */
 export function commandsOf(ui: PluginUi): string[][] {
-  return [...Object.values(ui.run), ...ui.contributions.flatMap((c) => (c.run && !c.off ? [c.run] : []))];
+  return [...Object.values(ui.run), ...ui.contributions.flatMap((c) => (c.off ? [] : [...(c.run ? [c.run] : []), ...Object.values(c.commands ?? {})]))];
 }
 
 /** `where.files` in words, or nothing when one could end the sentence it's in and carry on as ours. */

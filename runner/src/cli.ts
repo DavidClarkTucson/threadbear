@@ -99,6 +99,8 @@ const OPTIONS = {
   // tb plugin preview
   panel: { type: 'string' },
   in: { type: 'string' },
+  // tb plugin new
+  section: { type: 'boolean' },
   // tb archive search (since: tb activity's)
   exact: { type: 'boolean' },
   until: { type: 'string' },
@@ -175,7 +177,7 @@ const HELP = `tb: talk to the Threadbear runner
   tb pools [--json]               the pools, their logins and room (* new threads start on it)
   tb actions <threadId> [--json]  the thread's actions, panels and patches (from its folder)
   tb patch-check <file.ts>... [--json]  loads patch files now: each one's load error, or the ids it gives
-  tb plugin new <folder>          starts a plugin there from a working example (docs/writing-plugins.md)
+  tb plugin new <folder> [--section]  starts a plugin there from a working example (docs/writing-plugins.md): a panel, or a section in the thread list
   tb plugin check <folder> [--json]  what it adds, what it can reach and what's wrong with it. Runs none of it
   tb plugin preview <folder> [--panel ID] [--in FOLDER] [--out FILE] [--json]
                                   runs a panel's script as Threadbear would, here, and draws its rows on a page
@@ -287,7 +289,7 @@ const COMMAND_FLAGS: Record<string, Flag[]> = {
   delete: [],
   accounts: ['json'],
   'patch-check': ['json'],
-  plugin: ['json', 'panel', 'in', 'out'],
+  plugin: ['json', 'panel', 'in', 'out', 'section'],
   'untrust-patches': [],
   pools: ['json'],
   schedule: ['at', 'cron', 'tz', 'title', 'thread', 'cwd', 'account', 'pool', 'model', 'effort', 'ask', 'auto', 'full', 'json'],

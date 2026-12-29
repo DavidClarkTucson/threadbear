@@ -334,6 +334,11 @@ pub(super) fn sketch(of: &Sketch, tile: &Tile, cx: &App) -> AnyElement {
                 .border_1()
                 .border_color(line),
         );
+    let side = |in_list: bool| {
+        (of.panel.as_ref())
+            .filter(|p| p.in_list == in_list)
+            .map(|p| sketch_panel(p, tile, cx))
+    };
     h_flex()
         .w_full()
         .h(px(SKETCH_HEIGHT))
@@ -342,17 +347,26 @@ pub(super) fn sketch(of: &Sketch, tile: &Tile, cx: &App) -> AnyElement {
         .overflow_hidden()
         .border_1()
         .border_color(line)
+        .children(side(true))
         .child(thread)
-        .children(of.panel.as_ref().map(|p| sketch_panel(p, tile, cx)))
+        .children(side(false))
         .into_any_element()
 }
 
+/// Beside the thread, or left of it for what's in the thread list.
 fn sketch_panel(of: &SketchPanel, tile: &Tile, cx: &App) -> Div {
     panel_inside(of, tile, cx)
         .flex_none()
         .w(relative(0.38))
         .h_full()
-        .border_l_1()
+        .map(|s| {
+            // Its own corners: the sketch's don't clip what's in it.
+            if of.in_list {
+                s.border_r_1().rounded_l(px(11.))
+            } else {
+                s.border_l_1().rounded_r(px(11.))
+            }
+        })
         .border_color(style::card_border(cx))
         .bg(style::card_background(cx))
 }

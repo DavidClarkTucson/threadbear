@@ -23,7 +23,7 @@ pub const TITLE: &str = "Plugins";
 /// The list with nothing on it.
 pub const NONE_YET: &str = "No plugins yet. A repo in one of your projects, or that you have a thread in, can suggest its own, and they show up here. Or add a folder with a plugin in it. Nothing runs until you turn it on.";
 /// Under the page's name while nothing is picked.
-pub const ABOUT: &str = "Plugins add buttons and side panels to your threads. Pick one on the left to see what it's for.";
+pub const ABOUT: &str = "Plugins add buttons and side panels to your threads, and sections to the list of them. Pick one on the left to see what it's for.";
 /// The warning over a Full access plugin.
 pub const FULL_ACCESS: &str = "Full access. It can do anything you can do on this computer.";
 /// A plugin that doesn't say what it looks like.
@@ -178,6 +178,8 @@ impl Access {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReachKind {
+    /// A command for a section in the thread list: by itself, in no project.
+    SectionRun,
     Run,
     /// A command after a turn.
     Turn,
@@ -188,6 +190,7 @@ pub enum ReachKind {
     Open,
     Page,
     Press,
+    Section,
     /// One a newer runner knows: its words are shown, and nothing is
     /// promised about what it leaves out.
     Other,
@@ -214,6 +217,8 @@ impl Reach {
             "open" => ReachKind::Open,
             "page" => ReachKind::Page,
             "press" => ReachKind::Press,
+            "section" => ReachKind::Section,
+            "sectionRun" => ReachKind::SectionRun,
             _ => ReachKind::Other,
         };
         let code = string(v, "code").map(|c| match kind {
@@ -248,7 +253,10 @@ impl Reach {
         Line {
             new,
             icon: Some(match self.kind {
-                ReachKind::Run | ReachKind::Turn | ReachKind::Press => "terminal",
+                ReachKind::SectionRun | ReachKind::Run | ReachKind::Turn | ReachKind::Press => {
+                    "terminal"
+                }
+                ReachKind::Section => "list.bullet",
                 ReachKind::Git => "arrow.triangle.branch",
                 ReachKind::Thread => "bubble.left",
                 ReachKind::Links => "link",
@@ -284,6 +292,8 @@ pub enum AddsKind {
     Button,
     Panel,
     AfterTurn,
+    /// In the thread list, and no thread or project's (plugin_sections.rs).
+    Section,
     Other,
 }
 
@@ -293,6 +303,7 @@ impl Adds {
             Some("button") => AddsKind::Button,
             Some("panel") => AddsKind::Panel,
             Some("afterTurn") => AddsKind::AfterTurn,
+            Some("section") => AddsKind::Section,
             _ => AddsKind::Other,
         };
         Some(Self {
@@ -315,6 +326,7 @@ impl Adds {
             AddsKind::Button => ("A button,", "cursorarrow.click"),
             AddsKind::Panel => ("A side panel,", "sidebar.right"),
             AddsKind::AfterTurn => ("A command,", "terminal"),
+            AddsKind::Section => ("A section in your thread list,", "list.bullet"),
             AddsKind::Other => (
                 "Something this Threadbear doesn't know,",
                 "questionmark.circle",
@@ -676,6 +688,21 @@ impl Installed {
         self.wants_more() && self.running.is_none()
     }
 
+    /// What it adds is in the thread list, and none of it in a thread.
+    fn only_sections(&self) -> bool {
+        let mut works = self.adds.iter().filter(|a| a.off.is_none()).peekable();
+        works.peek().is_some() && works.all(|a| a.kind == AddsKind::Section)
+    }
+
+    /// Where what it adds is, for a sentence.
+    fn adds_to(&self) -> &'static str {
+        if self.only_sections() {
+            "your thread list"
+        } else {
+            "your threads"
+        }
+    }
+
     /// The version it's on, as the row and the page say it.
     fn version_now(&self) -> Option<&str> {
         self.running
@@ -719,7 +746,9 @@ impl Installed {
     /// The row's second line: what's worth knowing, else what it's for.
     pub fn row_line(&self) -> String {
         let said = if self.needs_you() {
-            Some(if self.unseen() {
+            Some(if self.unseen() && self.only_sections() {
+                "Wants to add to your thread list"
+            } else if self.unseen() {
                 "Wants to add to your threads"
             } else if self.full() {
                 "Changed, and waits for your OK"
@@ -1184,6 +1213,8 @@ pub struct SketchPanel {
     pub items: Vec<PanelItem>,
     /// What it shows, for one with no made-up rows: "shows localhost:6006".
     pub shows: Option<String>,
+    /// It's a section in the thread list, so left of the thread.
+    pub in_list: bool,
 }
 
 pub(crate) fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
@@ -1197,7 +1228,11 @@ pub(crate) fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
     };
     let buttons = named(AddsKind::Button, 3);
     let checks = named(AddsKind::AfterTurn, 3);
-    let panels = || there().filter(|a| a.kind == AddsKind::Panel);
+    // A section only where there's no panel: one picture has room for one.
+    let panels = || {
+        let of = |kind| there().filter(move |a| a.kind == kind);
+        of(AddsKind::Panel).chain(of(AddsKind::Section))
+    };
     let sampled = panels().find_map(|a| {
         let s = page.samples.iter().find(|s| s.panel == a.id)?;
         Some(SketchPanel {
@@ -1205,6 +1240,7 @@ pub(crate) fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
             summary: s.summary.clone(),
             items: s.items.clone(),
             shows: None,
+            in_list: a.kind == AddsKind::Section,
         })
     });
     let panel = sampled.or_else(|| {
@@ -1213,6 +1249,7 @@ pub(crate) fn sketch(adds: &[Adds], page: &Page) -> Option<Sketch> {
             summary: None,
             items: Vec::new(),
             shows: (!a.detail.is_empty()).then(|| a.detail.clone()),
+            in_list: a.kind == AddsKind::Section,
         })
     });
     (panel.is_some() || !buttons.is_empty() || !checks.is_empty()).then_some(Sketch {
@@ -1348,15 +1385,17 @@ fn by_risk<'a>(reach: impl IntoIterator<Item = &'a Reach>, new: bool) -> Vec<Lin
     let mut of: Vec<&Reach> = reach.into_iter().collect();
     of.sort_by_key(|r| match r.kind {
         ReachKind::Other => 0,
-        ReachKind::Run => 1,
-        ReachKind::Turn => 2,
-        ReachKind::Press => 3,
-        ReachKind::Prompt => 4,
-        ReachKind::Page => 5,
-        ReachKind::Open => 6,
-        ReachKind::Links => 7,
-        ReachKind::Git => 8,
-        ReachKind::Thread => 9,
+        ReachKind::SectionRun => 1,
+        ReachKind::Run => 2,
+        ReachKind::Turn => 3,
+        ReachKind::Press => 4,
+        ReachKind::Prompt => 5,
+        ReachKind::Page => 6,
+        ReachKind::Open => 7,
+        ReachKind::Links => 8,
+        ReachKind::Git => 9,
+        ReachKind::Thread => 10,
+        ReachKind::Section => 11,
     });
     of.into_iter().map(|r| r.shown(new)).collect()
 }
@@ -1387,7 +1426,12 @@ fn able_to(lines: Vec<Line>) -> Section {
 }
 
 /// The ways it runs a command.
-const COMMANDS: [ReachKind; 3] = [ReachKind::Run, ReachKind::Turn, ReachKind::Press];
+const COMMANDS: [ReachKind; 4] = [
+    ReachKind::SectionRun,
+    ReachKind::Run,
+    ReachKind::Turn,
+    ReachKind::Press,
+];
 
 /// What a Limited plugin can't do, given what it can, and what's worth
 /// knowing about the rest. A command it runs can read files and go online
@@ -1402,6 +1446,9 @@ fn limits(reach: &[Reach]) -> ((&'static str, &'static str), Vec<&'static str>) 
     let has = |kinds: &[ReachKind]| reach.iter().any(|r| kinds.contains(&r.kind));
     let runs = has(&COMMANDS);
     let mut notes = Vec::new();
+    if has(&[ReachKind::SectionRun]) {
+        notes.push("A section in your thread list has no Start to press: its commands run by themselves from the moment it's on.");
+    }
     if has(&[ReachKind::Run]) {
         notes.push("A command that keeps a plugin up to date waits, in each project, until you press Start there once.");
     }
@@ -1649,9 +1696,9 @@ fn installed_sheet(p: &Installed, home: &str) -> Option<Sheet> {
             format!("Turn on {}", p.name),
         ),
         (_, _, true) if p.unseen() => (
-            format!("Let {} add to your threads?", p.name),
+            format!("Let {} add to {}?", p.name, p.adds_to()),
             "Allow",
-            format!("Let {} add this to your threads", p.name),
+            format!("Let {} add this to {}", p.name, p.adds_to()),
         ),
         (false, _, true) if p.more.is_empty() => (
             format!("Update {}?", p.name),
@@ -1711,7 +1758,9 @@ fn waits_for(p: &Installed) -> Option<String> {
     }
     let to = p.waiting.as_ref().and_then(|w| w.version.as_deref());
     let what = to.map_or_else(|| "A new version".to_owned(), |v| format!("Version {v}"));
-    let wants = if p.unseen() {
+    let wants = if p.unseen() && p.only_sections() {
+        "It wants to add a section to your thread list.".to_owned()
+    } else if p.unseen() {
         "It wants to add buttons and panels to your threads.".to_owned()
     } else if full {
         "It has changed.".to_owned()
@@ -1728,7 +1777,7 @@ fn waits_for(p: &Installed) -> Option<String> {
         _ if p.unseen() => "None of them are on yet.".to_owned(),
         // Those stop as soon as its files change. What it adds to threads
         // stays at the version allowed.
-        _ if full => "Its skills and servers are stopped until you trust it again. Its buttons and panels are still the ones you had.".to_owned(),
+        _ if full => "Its skills and servers are stopped until you trust it again. What it adds to Threadbear is still what you had.".to_owned(),
         Some(v) if Some(v) != to && p.enabled => format!("You still have {v}, and it works."),
         Some(v) if Some(v) != to => format!("You still have {v}, and it's off."),
         _ if p.enabled => "You still have the one you allowed, and it works.".to_owned(),
@@ -2658,6 +2707,72 @@ mod tests {
         assert!(detail(&unread).sheet.is_none());
     }
 
+    fn reviews(over: Value) -> Installed {
+        let base = json!({
+            "adds": [{ "id": "waiting", "kind": "section", "title": "Review requests", "detail": "runs a command by itself every 5 minutes, in no project" }],
+            "reach": [
+                reach("section", "Add “Review requests” to your thread list", None),
+                reach("sectionRun", "Run by itself every 5 minutes while Threadbear is open, in no project,", Some("gh search prs")),
+            ],
+        });
+        plugin(with(with(fresh(), base), over))
+    }
+
+    #[test]
+    fn a_sections_command_is_named_before_its_on() {
+        let sheet = detail(&reviews(json!({}))).sheet.unwrap();
+        // First, and in the words of what it does by itself.
+        let first = &sheet.sections[0].lines[0];
+        assert!(first
+            .text
+            .starts_with("Run by itself every 5 minutes while Threadbear is open"));
+        assert_eq!(first.code.as_deref(), Some("gh search prs"));
+        // Nothing says it can't run a command, or waits for a Start.
+        assert!(sheet
+            .cannot
+            .unwrap()
+            .starts_with("It can't run anything else"));
+        assert!(sheet.notes[0].contains("no Start to press"));
+        assert!(!sheet.notes.iter().any(|n| n.contains("until you press")));
+
+        // As much of one a repo suggests, or that's one of your own.
+        let base = json!({ "own": true, "digest": "d", "reach": [reach("sectionRun", "Run by itself every hour,", Some("gh status"))] });
+        let s = Suggested::decode(&with(stats(), base)).unwrap();
+        let sheet = suggested_detail(&s).sheet.unwrap();
+        assert_eq!(
+            sheet.sections[0].lines[0].code.as_deref(),
+            Some("gh status")
+        );
+
+        // One that comes to want another is asked about it apart from what it has.
+        let more = reach(
+            "sectionRun",
+            "Run by itself every 5 minutes,",
+            Some("gh status"),
+        );
+        let on = json!({
+            "enabled": true, "trustState": "trusted", "running": { "digest": "f0", "version": "0.1.0" },
+            "waiting": { "digest": "f1", "version": "0.2.0" }, "more": [&more], "reach": [&more],
+        });
+        let p = reviews(on);
+        assert!(p.needs_you());
+        let sheet = detail(&p).sheet.unwrap();
+        assert_eq!(sheet.title, "Let new do more?");
+        assert_eq!(
+            sheet.sections[0].lines[0].code.as_deref(),
+            Some("gh status")
+        );
+    }
+
+    #[test]
+    fn a_sections_picture_is_left_of_the_thread() {
+        let d = detail(&reviews(
+            json!({ "page": { "sample": [{ "panel": "waiting", "items": [{ "title": "Pricing page copy", "thread": "t" }] }] } }),
+        ));
+        let panel = d.sketch.unwrap().panel.unwrap();
+        assert!(panel.in_list && panel.items.len() == 1);
+    }
+
     #[test]
     fn wanting_more_shows_whats_new_and_keeps_what_you_have() {
         let p = plugin(wants_more());
@@ -2737,7 +2852,7 @@ mod tests {
         let d = detail(&p);
         assert_eq!(
             d.waits.as_deref(),
-            Some("It has changed. Its skills and servers are stopped until you trust it again. Its buttons and panels are still the ones you had.")
+            Some("It has changed. Its skills and servers are stopped until you trust it again. What it adds to Threadbear is still what you had.")
         );
         assert_eq!(
             d.sheet.as_ref().unwrap().title,

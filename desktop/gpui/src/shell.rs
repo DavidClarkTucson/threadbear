@@ -3012,6 +3012,10 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // A scripted window often can't be seen, and has only made-up rows.
+        if self.mode == SidebarMode::Inbox && (window.is_visible() || crate::scripted::scripted()) {
+            self.ask_plugin_sections(cx);
+        }
         let view = match self.mode {
             SidebarMode::Inbox => self.render_sidebar(cx).into_any_element(),
             SidebarMode::Scheduled => self.render_scheduled_list(cx),

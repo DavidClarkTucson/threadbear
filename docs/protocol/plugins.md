@@ -5,8 +5,8 @@ Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules fo
 ## Plugins that add things you see
 
 The `plugins` experiment, stage 1 of docs/plugins-plan.md: an Agent Plugins folder
-(docs/protocol/tools.md, "Agent plugins") can add buttons and side panels. With
-the experiment off the section below is ignored, as before, and none of the
+(docs/protocol/tools.md, "Agent plugins") can add buttons, side panels, checks after a turn
+and sections in the thread list. With the experiment off the section below is ignored, as before, and none of the
 fields or requests here do anything.
 
 ### The package
@@ -46,7 +46,10 @@ for clients. `ui` is a path inside the plugin folder:
     { "id": "stats", "kind": "panel", "title": "Stats", "icon": "gauge.with.dots.needle.33percent",
       "read": { "script": "app.mikecann.threadbear/stats.js", "cacheMs": 60000, "live": true } },
     { "id": "types", "kind": "afterTurn", "title": "Typecheck", "run": ["npx", "tsc", "--noEmit"],
-      "edited": "src/**/*.ts", "tell": "failures" }
+      "edited": "src/**/*.ts", "tell": "failures" },
+    { "id": "reviews", "kind": "section", "title": "Review requests", "icon": "arrow.triangle.pull",
+      "run": { "waiting": ["gh", "search", "prs", "--review-requested=@me", "--state=open", "--json", "number,title,url"] },
+      "read": { "script": "app.mikecann.threadbear/reviews.js", "cacheMs": 300000 }, "needs": ["threadSection"] }
   ]
 }
 ```
@@ -63,7 +66,7 @@ for clients. `ui` is a path inside the plugin folder:
   off and `off` says why. `uses` lists ones it can. The features here:
   `button`, `button.prompt`, `button.url`, `button.run`, `button.read`, `panel.url`,
   `panel.read`, `panel.url.read`, `panel.url.port`, `panel.server`, `where.path`, `picture`, `badge`, `summary`, `show`, `sections`,
-  `afterTurn`, `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
+  `afterTurn`, `threadSection`, `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
   kind this Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
   the plugin adds, with the reason in `uiProblem`.
@@ -141,6 +144,78 @@ words like any command's, with `{port}` where it's told its port, and the panel'
 - It runs only when you press Start. What you allow is the whole command, by its panel's id
   and title (`serve`).
 - Not on Windows yet, and the page is this computer's: nothing on the phone or the website.
+
+### A section in the thread list
+
+A `section` (29 Dec 2026) is a heading of its own in the thread list, beside the Inbox and
+Running, with rows from its script: the pull requests waiting on your review, say. It's
+yours, not a thread's or a project's, and that's what sets it apart.
+
+- **What it has.** `id`, `title`, `icon`, `where.platform`, and a `read`, whose `cacheMs` is
+  a minute to an hour and rounded up to whole minutes. Its commands are its own, by name in
+  `run` (as `afterTurn.run` and `server.run` are), and never `reach.run`'s. It can't have
+  `where.files`, `replaces` or `picture`, nor the title of one of Threadbear's own sections,
+  whatever its case or width and whatever in it can't be seen.
+- **What its script gets.** `run(name)` for those commands, and `features`. No `git()`, no
+  `thread` and no project, whatever the plugin's `reach` says for its panels: each ask is
+  looked up in the section it came from. In one read each command runs once at most: asked for
+  again, by that name or another, it's the same answer. Its script never shares a process with
+  the plugin's panels, or another of its sections.
+- **Where its commands run.** In `<home>/plugin-empty`, a read-only folder of Threadbear's that only you
+  can open, with nothing in it. `PWD` says so too, and git is told not to look above it. One that's a
+  link, or has something in it, runs nothing.
+- **A command names the program that does the work.** One that starts with a shell, an interpreter
+  (`node`, `python3.13`, `osascript`), a package runner (`npx`, `uvx`) or what starts another
+  program (`env`, `sudo`, `xcrun`, `find`, `ssh`) is refused, by the last part of its path and
+  whatever its flags: anything after one of those can change without you being asked. So is one
+  that starts with a path that isn't whole. Panels, buttons and checks run in a project you
+  picked and keep the rules above.
+- **What that doesn't cover.** A yes is to the words of a command, not to what's in the program.
+  One on your Mac that you allowed can itself change later: a script of a repo's outside the
+  plugin's folder, or a tool you update. And some programs look for a config in the folders
+  above the one they start in, which for this one are Threadbear's own and your home folder.
+- **Its rows** are a panel's, less `path`, `section` and `toggle`, plus `thread`, a thread's id, which opens
+  that thread. A row has `url` or `thread`: one with both goes nowhere. At most 50, each
+  field one line with no hidden characters. They come from outside (a pull request's title),
+  so they go to the app and never to an agent; nor does why a read failed.
+- **It's on when its plugin is.** There's no project it's for and no Start to press ("Where
+  it's on"): what it runs by itself is in the list you say yes to as you turn the plugin on.
+- **A repo's own plugin can't add one** (`only`). That plugin is on in its repo alone, and a
+  section isn't in any. The section is `off`, with why, and asks for nothing; the rest of the
+  plugin works. Yours go in `~/.threadbear/plugins`, or a repo of their own.
+- **It's asked for apart.** `reach` has `section` for each (by its id and title) and `sectionRun` for
+  each of its commands, by the section's id, how often and the words. So allowing a command for a panel
+  never covers it for a section, nor the other way round, and a changed command, one run more
+  often, another title or a new section waits for you. One run less often doesn't.
+- **It stops when its plugin does.** Turning the plugin off, removing it or a new version going in
+  ends a read there and then, with the command it's running and all that started.
+
+`PluginsListResponse.sections` is the ones on now, at the version you allowed: `{ key,
+plugin, digest, title, icon?, everyMs }[]`, with `key` `plugin.<plugin id>.<id>`. It's there, empty or
+not, only from a runner that has them, while the experiment is on, and comes with every
+`plugins.updated`. One that's turned off, blocked or whose folder has gone isn't in it, and
+an app takes it down at once.
+
+- **`plugins.readSection`** `{ key, fresh? }` -> `{ rows, ageMs?, error?, nextMs }`. The app
+  asks when it's about to show the section, and again after `nextMs`: not while its window
+  is out of sight, another page than Threads is up, a search is typed or the section is
+  hidden. The runner never reads one by itself. It keeps an answer for `cacheMs`, and callers
+  meanwhile share a read that's going; `fresh` (the heading's Refresh) reads now. The
+  time is the section's, not the version's: a new version has the last one's rows until it's
+  up (without a `url` it doesn't ask to link to), as has one turned off and on again. It's
+  only in memory, so once the runner has restarted the next ask reads.
+  - `rows`: `{ title, detail?, trailing?, icon?, tone?, url?, thread? }[]`. None (or `show:
+    false`) is no section.
+  - `error` says why the last read failed. `rows` are then the last there were, `ageMs` old;
+    without `ageMs` it has never worked. After a failure the wait doubles each time, up to
+    half an hour (or `cacheMs`, if that's longer); a new version waits `cacheMs`. A read that
+    was stopped part way counts as one, if a command had run.
+  - Refused for one that isn't on, also when that happened while it was read.
+
+An older app shows such a plugin with no word of its section, and an older runner says it
+needs a newer Threadbear. It's only in the desktop app: not on the phone or the website, and
+a section on another computer's runner isn't shown here. Commands don't run on Windows yet,
+so there it says so.
 
 ### The page
 
@@ -262,7 +337,8 @@ is a list, each `{ key, kind, text, code? }`: the app shows `text`, then `code` 
 command, a message, a page or a host, whole and as written), and `key`
 identifies it. Kinds: `run` (each command, by its words), `serve` (each panel's server, by its
 id, title and words), `turn` (each `afterTurn`, by its id,
-title, `edited`, `tell` and words, as the agent is told its title), `git`, `thread` (each
+title, `edited`, `tell` and words, as the agent is told its title), `section` and `sectionRun` ("A
+section in the thread list"), `git`, `thread` (each
 field), `links` (each host), `page` (a web panel's page), and for a button, each with
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
 command). A version whose
@@ -296,6 +372,12 @@ thread's own.
 One kept in a repo's own `.threadbear` folder is that repo's, and is on only there (its main
 checkout and worktrees): `only`, the repo's folder. It's by where the folder is, so there's
 nothing to choose. One anywhere else in a repo, or a repo of its own, is on everywhere.
+
+A `section` is in the thread list, not in a thread, so none of the rest of this is about it.
+It has no thread, folder or project; its commands run in an empty, read-only folder of
+Threadbear's; and Start is never for one, neither asking about it nor letting it do more. A
+plugin with a panel too has a Start for the panel alone. A repo's own plugin can't add one ("A
+section in the thread list").
 
 **It runs nothing of a project's by itself until you've pressed Start there.** A command
 (`reach.run`, or an `afterTurn` without `edited`) runs whatever the project's files say, and a
@@ -472,7 +554,7 @@ so those can change without a version you allowed no longer being it.
 ```ts
 access?: 'limited' | 'full';
 fullWhy?: string[];
-adds?: { id: string; kind: 'button' | 'panel' | 'afterTurn' | 'other'; title: string; detail: string; off?: string }[];
+adds?: { id: string; kind: 'button' | 'panel' | 'afterTurn' | 'section' | 'other'; title: string; detail: string; off?: string }[];
 title?: string;               // what to call it: its own word, so untrusted; without one, `name`
 uiProblem?: string;           // why the folder's version isn't used: it can't be, or something you have wouldn't work in it. With `running`, that one still does, and nothing is `waiting`
 reach?: PluginReach[];        // what the folder's version can reach
@@ -537,4 +619,4 @@ them (docs/protocol/trust.md).
 `tb plugin new <folder>`, `tb plugin check <folder>` and `tb plugin preview <folder>
 [--panel ID] [--in FOLDER] [--out FILE]` work without the runner. `check` runs none of the
 plugin. `preview` runs a panel's script in the same engine, held to its own
-`reach`, in the folder it's run from, and writes a page showing the rows.
+`reach`, in the folder it's run from (a section's in an empty one), and writes a page showing the rows.

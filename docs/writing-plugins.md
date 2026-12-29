@@ -1,7 +1,7 @@
 # Writing a plugin
 
 How to make a Threadbear plugin that adds buttons above the message box, panels beside a
-thread, or a check that runs after an agent's turn. Written for agents as much as people. Every field is in
+thread, a section in the thread list, or a check that runs after an agent's turn. Written for agents as much as people. Every field is in
 [protocol/plugins.md](protocol/plugins.md); this is how to get one working. It needs the
 **Plugins** experiment (Settings > Advanced > Experiments).
 
@@ -9,6 +9,7 @@ thread, or a check that runs after an agent's turn. Written for agents as much a
 
 ```sh
 tb plugin new .threadbear/plugins/build-times   # a working example, in the repo it's for
+tb plugin new ~/.threadbear/plugins/reviews --section   # or one that adds a section to the thread list
 tb plugin check .threadbear/plugins/build-times    # what it adds, what it can reach, what's wrong. Runs nothing
 tb plugin preview .threadbear/plugins/build-times  # runs the panel's script here and draws its rows on a page
 ```
@@ -30,6 +31,9 @@ project, until the user presses **Start <your plugin>** above the message box th
 it runs whatever that project's files say. Read git with `git` rather than a command, and say
 which files a check is about, and there's nothing to press.
 
+A [section in the thread list](#a-section-in-the-thread-list) isn't in a thread, so none of that is
+for it: it's there while the plugin is on, with no `where` but `platform` and no Start.
+
 ## Where to put it
 
 - **For one repo:** in the repo, at `.threadbear/plugins/<name>/`, with a line in
@@ -39,7 +43,7 @@ which files a check is about, and there's nothing to press.
   { "suggests": [{ "path": "./.threadbear/plugins/build-times", "why": "How long each build took" }] }
   ```
 
-  It's on only in that repo, being in its `.threadbear` folder. Threadbear reads the main checkout's copy. Written in a worktree, it shows up once it lands
+  It's on only in that repo, being in its `.threadbear` folder, so it can't add a section to the thread list. Threadbear reads the main checkout's copy. Written in a worktree, it shows up once it lands
   on main, so use `preview` until then.
 - **For only you:** in your home folder, at `~/.threadbear/plugins/<name>/`, with a line in
   `~/.threadbear/plugins.json`. It's suggested to you and nobody else. If it's about one
@@ -156,6 +160,91 @@ export async function read({ panel, run }) {
 - A panel with a `url` can have a `read` beside it too, for a count and a summary
   (`"needs": ["panel.url.read"]`).
 
+## A section in the thread list
+
+A heading of its own beside Inbox and Running, for things that aren't a thread's or a
+project's. This is the whole `ui.json` of one with two: pull requests waiting on your review,
+and yours that have been reviewed.
+
+```json
+{
+  "reach": { "links": ["github.com"] },
+  "contributions": [
+    { "id": "waiting", "kind": "section", "title": "Review requests", "icon": "arrow.triangle.pull", "needs": ["threadSection"],
+      "run": { "waiting": ["gh", "search", "prs", "--review-requested=@me", "--state=open", "--limit=50",
+        "--json", "number,title,url,repository,author,createdAt"] },
+      "read": { "script": "app.mikecann.threadbear/reviews.js", "cacheMs": 300000 } },
+    { "id": "mine", "kind": "section", "title": "Your reviewed PRs", "icon": "checkmark.circle", "needs": ["threadSection"],
+      "run": {
+        "changes": ["gh", "search", "prs", "--author=@me", "--state=open", "--review=changes_requested", "--limit=25",
+          "--json", "number,title,url,repository,updatedAt"],
+        "approved": ["gh", "search", "prs", "--author=@me", "--state=open", "--review=approved", "--limit=25",
+          "--json", "number,title,url,repository,updatedAt"]
+      },
+      "read": { "script": "app.mikecann.threadbear/reviews.js", "cacheMs": 300000 } }
+  ]
+}
+```
+
+```js
+const hours = (at) => Math.floor((Date.now() - Date.parse(at)) / 3600000);
+const row = (p, at, more) => ({
+  title: p.title,
+  trailing: hours(at) < 24 ? `${hours(at)}h` : `${Math.floor(hours(at) / 24)}d`,
+  url: p.url,
+  ...more,
+});
+const name = (p) => `${p.repository.nameWithOwner} #${p.number}`;
+
+export async function read({ panel, run }) {
+  if (panel === "waiting") {
+    const prs = JSON.parse(await run("waiting"));
+    return {
+      items: prs.map((p) => row(p, p.createdAt, {
+        detail: `${name(p)} \u00b7 ${p.author.login}`,
+        icon: "arrow.triangle.pull",
+        tone: hours(p.createdAt) >= 72 ? "attention" : undefined,
+      })),
+    };
+  }
+  const [changes, approved] = await Promise.all([run("changes"), run("approved")]);
+  return {
+    items: [
+      ...JSON.parse(changes).map((p) => row(p, p.updatedAt, { detail: `${name(p)} \u00b7 Changes requested`, icon: "pencil", tone: "attention" })),
+      ...JSON.parse(approved).map((p) => row(p, p.updatedAt, { detail: `${name(p)} \u00b7 Approved`, icon: "arrow.triangle.merge" })),
+    ],
+  };
+}
+```
+
+- Its commands go in its own `run`, by name, and it can't use `reach.run`. They run by
+  themselves every `cacheMs` (a minute at least) while the threads are on screen, with no Start to
+  press, so keep it as long as you can bear: the user sees "every 5 minutes" when asked.
+- It's in the list whenever its plugin is on. A plugin kept in a repo's `.threadbear` folder is on only
+  in that repo, so it can't add one: put it in `~/.threadbear/plugins`, or a repo of its own to share.
+- Its commands run in an empty folder, in no project: no `git()`, no `thread`, no files to find.
+  Name what you want in the command (`--repo acme/app`).
+- A command names the program that does the work: `gh`, or a script of your own by its whole path.
+  It can't start with a shell, an interpreter (`node`, `python3`), `npx`, or a program that starts
+  another (`env`, `sudo`, `xcrun`), as anything after one of those can change without the user
+  being asked. Panels, buttons and checks can still use them.
+- The yes is to those words, not to what's in the program. One on the user's Mac that they allowed
+  can itself change later (a script in a repo, a tool they update), and some programs look for a
+  config in the folders above the one they start in. So name one that does a single thing.
+- Each command runs once in a read, however often the script asks for it.
+- A new version shows the last one's rows until the next read is due. **Refresh**, on the
+  heading's right-click menu, reads now.
+- A row has `title` and any of `detail`, `trailing`, `icon`, `tone`, and one of `url` (its host in
+  `reach.links`) or `thread`, a thread's id, which opens it.
+- Fifty rows at most, one line each, best first: only five show until **Show more**. With none
+  there's no section, so don't add a row to say so.
+- `panel` is the section's id, so two can share a script. They don't share what a
+  command printed.
+- If a command fails, let it throw. The last rows stay with a small warning that
+  says why, and it's tried less and less often.
+- `tb plugin preview` runs one in an empty folder too, and says where each row would go. Name it with `--panel`.
+- It's only in the desktop app, for a plugin on the computer it's running on.
+
 ## A check after each turn
 
 ```json
@@ -217,7 +306,7 @@ The user decides from its page, so write that too. `tb plugin new` makes one to 
   starting with where to find it ("Open **Worktrees** on the right of a thread"). `how` is how
   it works, in up to three short paragraphs: what it runs or reads, when, and when it stops.
   In all three, `` `code` `` and `**bold**` are the only markup.
-- `sample` is made-up rows for the drawing of it in a thread, which is there until it has
+- `sample` is made-up rows for the drawing of it in a thread or the list, which is there until it has
   pictures. Make them look real, but never copy real ones: names, numbers and paths there are
   public if the repo is. The same goes for the pictures.
 - `icon` and `color` are its tile. Pick a symbol for what it's about. One this app doesn't

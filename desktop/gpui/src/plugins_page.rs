@@ -38,6 +38,7 @@ use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use threadbear_core::panel_requests::{RequestedPanel, RequestedPlace};
+use threadbear_core::plugin_sections::PluginSection;
 use threadbear_core::plugins_page::{
     self as rules, Access, Act, Detail, Group, MainButton, Pick, Snapshot, Tile, VersionLine,
 };
@@ -258,9 +259,9 @@ impl Threadbear {
                     return;
                 }
                 match answer {
-                    Ok(v) => this.set_plugins(Snapshot::decode(&v), cx),
+                    Ok(v) => this.set_plugins(&v, cx),
                     // A runner from before plugins.
-                    Err(e) if e.code == -32601 => this.set_plugins(Snapshot::default(), cx),
+                    Err(e) if e.code == -32601 => this.set_plugins(&Value::Null, cx),
                     // Not connected, say: what's shown stays until it is.
                     Err(_) => {}
                 }
@@ -270,7 +271,11 @@ impl Threadbear {
         .detach();
     }
 
-    fn set_plugins(&mut self, list: Snapshot, cx: &mut Context<Self>) {
+    /// The runner's list, from `plugins.list` or an answer that has it: what's
+    /// on the page, and the sections in the Threads list with it.
+    fn set_plugins(&mut self, list: &Value, cx: &mut Context<Self>) {
+        self.set_plugin_sections(PluginSection::decode(list));
+        let list = Snapshot::decode(list);
         let state = &mut self.plugins_page;
         state.on = list.ui;
         state.loaded = true;
@@ -376,10 +381,9 @@ impl Threadbear {
                 let on_show = this.plugins_page.picked.as_ref() == Some(&pick);
                 match answer {
                     Ok(v) => {
-                        let list = Snapshot::decode(&v);
-                        if list.ui {
+                        if v["ui"] == true {
                             this.plugins_page.asked += 1;
-                            this.set_plugins(list, cx);
+                            this.set_plugins(&v, cx);
                         } else {
                             this.load_plugins_page(cx);
                         }
@@ -513,7 +517,7 @@ impl Threadbear {
                                 state.list.installed.iter().map(|p| p.id.clone()).collect();
                             let on_show = state.picked.as_ref() == Some(&pick);
                             state.asked += 1;
-                            this.set_plugins(Snapshot::decode(&v), cx);
+                            this.set_plugins(&v, cx);
                             if on_show {
                                 this.show_added_plugin(&dir, &had, cx);
                             }
@@ -665,10 +669,9 @@ impl Threadbear {
                 this.plugins_page.adding = false;
                 match answer {
                     Ok(v) => {
-                        let list = Snapshot::decode(&v["list"]);
-                        if list.ui {
+                        if v["list"]["ui"] == true {
                             this.plugins_page.asked += 1;
-                            this.set_plugins(list, cx);
+                            this.set_plugins(&v["list"], cx);
                         } else {
                             this.load_plugins_page(cx);
                         }

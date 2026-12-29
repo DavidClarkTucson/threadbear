@@ -463,6 +463,13 @@ output cannot renew image work. Rejected oversized output imports no images.
   `worktree list` and the like). A panel is read when you open it. One marked
   live is also read by itself, at most every 20 seconds, for threads in your
   inbox.
+  A plugin's section in the thread list (`runner/src/plugin-sections.ts`) is read by
+  itself too, as often as you allowed (once a minute at most), but only while a
+  Threadbear window is showing your threads and the section isn't hidden. Its commands
+  run as you, so they can go online (`gh` asks GitHub, say), in `<home>/plugin-empty`:
+  a read-only folder Threadbear makes with nothing in it, that only you can
+  open, never one of your projects. Turning the plugin off stops one that's
+  running. Its rows are kept in memory only, and no agent is given them.
   For the Plugins page the runner reads each plugin's own folder, and the
   `.git/config` of the clone it's in, for the GitHub repo it came from
   (`runner/src/plugin-repo.ts`), to link to it. Nothing is asked of GitHub.
@@ -1987,7 +1994,7 @@ and pass trusted `mcp.json` servers into new threads. Turning a plugin off or
 removing it removes its Threadbear-managed skill symlinks and stops injecting
 its MCP servers.
 
-With the **Plugins** experiment on, a plugin can add buttons and panels too
+With the **Plugins** experiment on, a plugin can add buttons, panels and sections in the thread list too
 (docs/protocol/plugins.md). `agent-plugins.json` then also holds what you allowed
 each to reach, the projects you've pressed its Start in and its last ten versions, with a
 read-only copy of each version in `agent-plugins-snapshots/`. A server a panel's Start button

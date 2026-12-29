@@ -30,7 +30,7 @@ export type PluginHit = Ref & { sure: boolean };
 type Candidate = { ref: Ref; title: string; does: string };
 
 export const FIND_SYSTEM = [
-  'You match what someone would like their app to do with the plugins there are for it. The app runs coding agents in threads. A plugin adds buttons above the message box, panels beside a thread, or a check that runs after an agent\'s turn.',
+  'You match what someone would like their app to do with the plugins there are for it. The app runs coding agents in threads. A plugin adds buttons above the message box, panels beside a thread, a check that runs after an agent\'s turn, or a section of its own in the list of threads.',
   'The message gives what they would like, then the plugins, one per line: number | name | what it does.',
   'Pick the plugins that would do it, best first, at most 4. Match on what the plugin does, not on shared words. One that is only about the same subject does not count.',
   'Answer with JSON only, nothing before or after it: {"hits":[{"n":3,"sure":true}]}',
@@ -167,7 +167,7 @@ export class PluginFinder {
       text: [
         `Make me a Threadbear plugin: ${wish}`,
         '',
-        `It's for ${every ? 'every project' : cwd}, and just for me, so keep it out of any repo: put it in ${path.join(own, 'plugins', '<name>')}, with a line in the "suggests" list of ${path.join(own, 'plugins.json')}: \`${line}\`.${every ? '' : ' It shows wherever it can work, so give what it adds a `where` naming files only that project has at its top.'}`,
+        `It's for ${every ? 'every project' : cwd}, and just for me, so keep it out of any repo: put it in ${path.join(own, 'plugins', '<name>')}, with a line in the "suggests" list of ${path.join(own, 'plugins.json')}: \`${line}\`.${every ? '' : " It shows wherever it can work, so give what it adds a `where` naming files only that project has at its top. A section in the thread list is in no project, so it can't have one."}`,
         '',
         `${guide ? `${guide} says how to make one.` : '`tb plugin new <folder>` starts one from a working example.'} Look at what \`tb plugin preview\` draws and show me. Then tell me what it adds and what it can do, so I can turn it on in Plugins.`,
       ].join('\n'),

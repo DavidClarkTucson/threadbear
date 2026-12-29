@@ -180,7 +180,8 @@ export class PluginPanels {
       const on = places.filter((cwd) => !plugin.only || projectHas([plugin.only], cwd));
       if (!on.length) continue;
       for (const c of plugin.ui.contributions) {
-        if (c.off || (c.platform && !c.platform.includes(this.platform))) continue;
+        // A section is in the thread list, not a thread (plugin-sections.ts).
+        if (c.off || c.kind === 'section' || (c.platform && !c.platform.includes(this.platform))) continue;
         // A turn's changes are to the thread's own checkout.
         const works = (at: string) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || c.files.some((f) => hasFile(at, f)));
         const needs = this.needsStart(plugin, c);
@@ -723,27 +724,41 @@ function stillThere(item: PanelItem): PanelItem {
   return rest;
 }
 
-/** A script's answer, held to what a panel can have: every part of it is a stranger's. */
-export async function readAnswer(value: unknown, links: string[], cwd: string): Promise<Omit<Answer, 'at'>> {
+/** A script's answer as it came, once it's the right shape. */
+export function answerOf(value: unknown): Record<string, unknown> & { items: unknown[] } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PluginReadError("its answer isn't an object with items");
   const v = value as Record<string, unknown>;
   if (v.items !== undefined && !Array.isArray(v.items)) throw new PluginReadError("its items aren't a list");
+  return { ...v, items: (v.items as unknown[] | undefined) ?? [] };
+}
+
+/** One row of it, each part one clean line, and the file it names as it said it. */
+export function rowOf(raw: unknown, links: string[]): { item: PanelItem; file?: string } | undefined {
+  const read = panelItem(raw);
+  if (!read) return undefined;
+  const { toggle: _toggle, url, path: file, icon, ...rest } = read;
+  const item: PanelItem = { ...rest, title: shownLine(rest.title, 300) ?? '' };
+  if (!item.title) return undefined;
+  for (const [k, max] of [['detail', 2000], ['section', 80], ['trailing', 24]] as const) {
+    const s = shownLine(item[k], max);
+    if (s) item[k] = s;
+    else delete item[k];
+  }
+  if (icon && /^[a-z0-9][a-z0-9.]{0,79}$/i.test(icon)) item.icon = icon;
+  const page = url && allowedLink(url, links);
+  if (page) item.url = page;
+  return { item, ...(file ? { file } : {}) };
+}
+
+/** A script's answer, held to what a panel can have: every part of it is a stranger's. */
+export async function readAnswer(value: unknown, links: string[], cwd: string): Promise<Omit<Answer, 'at'>> {
+  const v = answerOf(value);
   let folders: string[] | undefined;
   const items: PanelItem[] = [];
-  for (const raw of ((v.items as unknown[] | undefined) ?? []).slice(0, ITEMS_KEPT)) {
-    const read = panelItem(raw);
-    if (!read) continue;
-    const { toggle: _toggle, url, path: file, icon, ...rest } = read;
-    const item: PanelItem = { ...rest, title: shownLine(rest.title, 300) ?? '' };
-    if (!item.title) continue;
-    for (const [k, max] of [['detail', 2000], ['section', 80], ['trailing', 24]] as const) {
-      const s = shownLine(item[k], max);
-      if (s) item[k] = s;
-      else delete item[k];
-    }
-    if (icon && /^[a-z0-9][a-z0-9.]{0,79}$/i.test(icon)) item.icon = icon;
-    const page = url && allowedLink(url, links);
-    if (page) item.url = page;
+  for (const raw of v.items.slice(0, ITEMS_KEPT)) {
+    const row = rowOf(raw, links);
+    if (!row) continue;
+    const { item, file } = row;
     // One that isn't whole is from the folder its commands run in, as they print them.
     const at = file ? path.resolve(cwd, file) : undefined;
     // On Windows only looking at a network path sends that computer your login.

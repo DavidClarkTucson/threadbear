@@ -48,6 +48,41 @@ test('the example it starts from passes its own check and draws a page', { skip:
   assert.doesNotMatch(page, /<b>one/);
 });
 
+test('a section starts from a working example too, and is read in an empty folder', { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const root = fs.realpathSync(tmpDir());
+  const dir = path.join(root, 'reviews');
+  assert.equal((await run(['new', dir], { section: true })).code, 0);
+  const checked = await run(['check', dir]);
+  assert.equal(checked.code, 0, checked.out);
+  assert.match(checked.out, /section "Review requests" \(reviews\)/);
+  assert.match(checked.out, /every 5 minutes while Threadbear is open, in no project, gh search prs --review-requested=@me/);
+  assert.match(checked.out, /in your thread list, not in a project: .*no Start to press/);
+  assert.doesNotMatch(checked.out, /waits until you press Start/);
+  // The same script, told by something that isn't GitHub.
+  const written = JSON.parse(fs.readFileSync(ui(dir), 'utf8')) as { contributions: { run: Record<string, string[]>; needs?: string[] }[] };
+  const pr = (n: number, title: string, url: string) => ({ number: n, title, url, repository: { nameWithOwner: 'acme/app' }, author: { login: 'ian' }, createdAt: '2020-01-01T00:00:00Z' });
+  written.contributions[0]!.run = { waiting: ['printf', '%s', JSON.stringify([pr(72, 'Keep the <draft>', 'https://github.com/acme/app/pull/72'), pr(9, 'Elsewhere', 'https://evil.example/9')])] };
+  delete written.contributions[0]!.needs;
+  fs.writeFileSync(ui(dir), JSON.stringify(written));
+  assert.match((await run(['check', dir])).out, /list "threadSection" in its needs/);
+  const out = path.join(root, 'page.html');
+  const shown = await run(['preview', dir], { out });
+  assert.equal(shown.code, 0, shown.err);
+  assert.match(shown.out, /Keep the <draft>: acme\/app #72 \u00b7 ian \(\d+d\) -> github\.com/);
+  assert.match(shown.out, /Elsewhere.* -> nowhere/);
+  assert.match(fs.readFileSync(out, 'utf8'), /Review requests \u00b7 2.*Keep the &#60;draft/s);
+  // A repo's own can't have one: none is started there, and one moved there is told.
+  const repo = path.join(root, 'repo');
+  execFileSync('git', ['init', '-q', repo]);
+  const its = path.join(repo, '.threadbear', 'plugins', 'reviews');
+  const refused = await run(['new', its], { section: true });
+  assert.deepEqual([refused.code, fs.existsSync(its)], [1, false]);
+  assert.match(refused.err, /~\/\.threadbear\/plugins\/reviews instead/);
+  fs.cpSync(dir, its, { recursive: true });
+  const moved = await run(['check', its]);
+  assert.deepEqual([moved.code, /Review requests: A repo's own plugin is on only in that repo/.test(moved.out)], [1, true]);
+});
+
 test("new and check say when a plugin is where the Plugins page won't list it", { skip: process.platform === 'win32' }, async () => {
   const root = fs.realpathSync(tmpDir());
   const dir = path.join(root, 'notes', '.threadbear', 'plugins', 'p');

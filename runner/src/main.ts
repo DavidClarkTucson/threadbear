@@ -63,6 +63,7 @@ import { PluginEngine } from './plugin-engine.ts';
 import { PluginDirectory, directoryBase, listedPlugin, pluginDirectoryMethods } from './plugin-directory.ts';
 import { PluginFinder, pluginFinderMethods } from './plugin-finder.ts';
 import { PluginPanels } from './plugin-panels.ts';
+import { PluginSections, pluginSectionMethods } from './plugin-sections.ts';
 import { PluginServers } from './plugin-servers.ts';
 import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
@@ -486,6 +487,7 @@ async function main(): Promise<void> {
   // Agent Archive's own MCP server and trusted Agent Plugins (agent-plugins.ts),
   // read at each session's start.
   let pluginServers: PluginServers | undefined;
+  let pluginSections: PluginSections | undefined;
   // Ends a plugin's server once its plugin is off or its last open thread is
   // archived. While another runner is finishing its threads' turns they aren't
   // here to say they have the panel open, so then only its plugin counts.
@@ -505,6 +507,7 @@ async function main(): Promise<void> {
     uiChanged: () => {
       runner?.rereadAllPatches();
       sweepServers();
+      pluginSections?.changed();
     },
     handedOver: () => draining,
     // Made just below; asked for only once there's a list to say anything.
@@ -973,6 +976,7 @@ async function main(): Promise<void> {
   runner.modeElsewhere = (id) => peers.find(id)?.permissionMode;
   // Before start, which finishes cleaning up worktrees a plugin's server may still be running in.
   const pluginEngine = new PluginEngine({ log });
+  pluginSections = new PluginSections({ plugins: agentPlugins, engine: pluginEngine, home: cfg.home, log });
   pluginServers = new PluginServers({ home: cfg.home, log, changed: (top) => runner.rereadPluginServer(top) });
   runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, servers: pluginServers, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
   // Load shared project memory before recovery can dispatch a turn.
@@ -2099,6 +2103,7 @@ async function main(): Promise<void> {
     }),
     ...connectorsMethods(connectors),
     ...agentPluginMethods(agentPlugins),
+    ...pluginSectionMethods(pluginSections),
     ...pluginFinderMethods(pluginFinder),
     ...pluginDirectoryMethods(pluginDirectory),
     ...recipeMethods(recipes),

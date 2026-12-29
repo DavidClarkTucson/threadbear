@@ -8,6 +8,7 @@ import { realpath, repoTop } from './module-scan.ts';
 import { worktreeOf } from './patch-trust.ts';
 import { isInside } from './patches.ts';
 import { isLocalPath } from './platform.ts';
+import { trueName } from './plugin-suggestions.ts';
 import { parseCheckouts, type Checkout } from './worktrees.ts';
 
 // Where `folder` is as if it were in the main checkout. A worktree counts only
@@ -44,12 +45,19 @@ export function mainProject(folder: string): string {
  * repo of its own wherever it was cloned.
  */
 export function repoOfPlugin(dir: string, home: string): string | undefined {
-  const inIts = ({ top, at }: { top: string; at: string }) => path.relative(top, at).split(path.sep)[0] === '.threadbear';
-  const it = inMain(dir);
-  if (!inIts(it) || !fs.existsSync(path.join(it.top, '.git'))) return undefined;
+  const it = inItsOwn(dir);
+  if (!it || !fs.existsSync(path.join(it.top, '.git'))) return undefined;
   // A whole repo linked there is yours, but not what's in its own `.threadbear`.
-  const isYours = yours(home).map(inMain).some((of) => inIts(of) && isInside(it.at, of.at));
+  const isYours = yours(home).map(inItsOwn).some((of) => of && isInside(it.at, of.at));
   return isYours ? undefined : it.top;
+}
+
+// Where a folder that's in its repo's own `.threadbear` is. As the disk has
+// both, not as they're spelled: a Mac's finds a `.Threadbear` by that name too,
+// and the repo can make `.threadbear` a link to another of its folders.
+function inItsOwn(folder: string): { top: string; at: string } | undefined {
+  const real = trueName(path.resolve(folder));
+  return isInside(real, trueName(path.join(repoTop(real), '.threadbear'))) ? inMain(real) : undefined;
 }
 
 // Where your own plugins are, any of which can be a link.

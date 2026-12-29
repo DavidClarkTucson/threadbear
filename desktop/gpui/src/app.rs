@@ -233,6 +233,8 @@ pub struct Threadbear {
     pub(crate) memory_vault: crate::memory_vault::MemoryVaultState,
     /// Bumped on every `plugins.updated` notification so Settings › Plugins refreshes.
     pub(crate) agent_plugins_rev: u64,
+    /// The sections plugins add to the Threads list, and their rows (plugin_sections.rs).
+    pub(crate) plugin_sections: threadbear_core::plugin_sections::PluginSections,
     /// What the Librarian page's picture says when it's poked.
     pub(crate) librarian_pokes: crate::home_page::Pokes,
     /// What the Tasks page's picture says when it's poked.
@@ -652,9 +654,9 @@ impl Threadbear {
         );
         let folded: HashSet<&'static str> = match &settings.saved.collapsed_sections {
             // The section keys are the Swift enum's raw values.
-            Some(saved) => threadbear_core::section_drag::DEFAULT_SECTION_ORDER
-                .into_iter()
-                .filter(|k| saved.iter().any(|s| s == k))
+            Some(saved) => saved
+                .iter()
+                .filter_map(|k| threadbear_core::section_drag::section_key(k))
                 .collect(),
             None => HashSet::from(["hibernating", "archived"]),
         };
@@ -763,6 +765,7 @@ impl Threadbear {
             plugins_page: Default::default(),
             memory_vault: crate::memory_vault::MemoryVaultState::new(),
             agent_plugins_rev: 0,
+            plugin_sections: Default::default(),
             librarian_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Librarian),
             tasks_pokes: crate::home_page::Pokes::new(crate::home_page::Art::Tasks),
             usage,
@@ -3110,6 +3113,7 @@ impl Threadbear {
                 && c.order == self.sidebar.order
                 && c.group == self.sidebar.group
                 && c.section_order == self.sidebar.section_order
+                && c.plugins == self.plugin_sections.changes()
                 && c.wakes == wakes
                 && c.nested == nested
                 && c.from <= now
@@ -3140,7 +3144,7 @@ impl Threadbear {
         let shown = all().filter(|t| query.is_empty() || inbox::matches(t, &query));
         let no_tiers = HashMap::new();
         let tiers = priority.as_ref().map(|i| &*i.tiers).unwrap_or(&no_tiers);
-        let sections = inbox::sections_prioritized(
+        let mut sections = inbox::sections_prioritized(
             shown,
             now,
             self.sidebar.order,
@@ -3148,6 +3152,16 @@ impl Threadbear {
             nesting.as_deref(),
             tiers,
         );
+        // A plugin's are among them with no threads in them: its rows are its
+        // own (plugin_sections.rs), so nothing that counts, walks or picks
+        // threads takes one for one. A search finds threads.
+        if query.is_empty() {
+            sections.extend(self.plugin_sections.on().iter().map(|s| inbox::Section {
+                key: s.key,
+                title: s.title,
+                rows: Vec::new(),
+            }));
+        }
         let mut sections =
             threadbear_core::section_drag::reorder_sections(sections, &self.sidebar.section_order);
         // The Inbox's rows gathered into groups (not while searching: a search
@@ -3207,6 +3221,7 @@ impl Threadbear {
             group: self.sidebar.group,
             groups: Rc::new(groups),
             section_order: self.sidebar.section_order.clone(),
+            plugins: self.plugin_sections.changes(),
             wakes,
             nested,
             from: now,
@@ -3657,6 +3672,8 @@ struct SectionsCache {
     /// The Inbox's groups over its rows, in `sections`.
     groups: Rc<Vec<inbox::GroupSpan>>,
     section_order: Vec<&'static str>,
+    /// `PluginSections::changes` then: which of those are among them.
+    plugins: u64,
     wakes: HashMap<String, inbox::Wake>,
     /// The clock it was worked out at, and when it next needs to be again.
     from: i64,

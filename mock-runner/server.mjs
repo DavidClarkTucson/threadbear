@@ -1129,6 +1129,8 @@ function manageLivePage(p) {
 // ones without `ui`, as a runner with the experiment off does. Other people
 // share five more (`listed`), of which one can't be fetched. Without the
 // switch there's no `plugins.list` at all, as on a runner from before it.
+// TB_MOCK_PLUGIN_SECTIONS as well: PR reviews, on already with two sections in
+// the thread list, and Handoffs, one of your own to turn on.
 const pluginDigest = (name, version) => crypto.createHash('sha256').update(`${name} ${version}`).digest('hex');
 const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
 function pluginsDemo() {
@@ -1268,6 +1270,21 @@ function pluginsDemo() {
       page: { icon: 'textformat', color: 'green' },
     },
   };
+  const sections = Boolean(process.env.TB_MOCK_PLUGIN_SECTIONS);
+  if (sections) {
+    const section = (name) => reach('section', `Add “${name}” to your thread list`);
+    const by = (command) => reach('sectionRun', 'Run by itself every 5 minutes while Threadbear is open, in no project,', command);
+    files.reviews = {
+      name: 'pr-reviews', title: 'PR reviews', version: '1.0.0', description: 'Pull requests waiting on you, and yours that were reviewed',
+      adds: [{ id: 'waiting', kind: 'section', title: 'Review requests', icon: 'arrow.triangle.pull', detail: 'runs a command by itself every 5 minutes, in no project' }, { id: 'mine', kind: 'section', title: 'Your reviewed PRs', icon: 'arrow.triangle.pull', detail: 'runs a command by itself every 5 minutes, in no project' }],
+      reach: [section('Review requests'), section('Your reviewed PRs'), by('gh search prs --review-requested=@me --state=open'), by('gh search prs --author=@me --state=open'), links('github.com')],
+      page: { icon: 'arrow.triangle.pull', color: 'purple', about: 'The pull requests waiting on your review, over the threads you work in.', sample: [{ panel: 'waiting', items: [{ title: 'Fewer approvals when a fork updates', detail: 'acme/app #72 · ian', trailing: '3d', icon: 'arrow.triangle.pull', tone: 'attention' }] }] },
+    };
+    files.handoffs = {
+      name: 'handoffs', title: 'Handoffs', version: '1.0.0', description: 'Threads your team left for you',
+      adds: [{ id: 'left', kind: 'section', title: 'Left for you', icon: 'person.2', detail: 'runs a command by itself every 5 minutes, in no project' }], reach: [section('Left for you'), by('handoffs list --mine')],
+    };
+  }
   for (const f of [...Object.values(files), ...Object.values(listed)]) f.digest = pluginDigest(f.name, f.version);
   const allowed = (file, { without = [], versions }) => ({
     allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), versions, runs: versions[0].digest,
@@ -1282,7 +1299,21 @@ function pluginsDemo() {
       { repo: walkies, repoName: 'Walkies', path: '.threadbear/plugins/walkies-stats', only: walkies, why: 'How many walks are on right now', file: files.stats },
       { repo: threadbear, repoName: 'Threadbear', path: 'tools/storybook', why: 'Our component gallery', file: files.storybook },
       { repo: threadbear, repoName: 'Threadbear', path: 'tools/release', why: 'How we cut a release', file: files.release },
+      ...(sections ? [{ repo: '/Users/alex', repoName: '', path: 'plugins/handoffs', own: true, file: files.handoffs }] : []),
     ],
+    // What each section's next read says, and how many times each was read.
+    reads: {
+      waiting: { rows: [
+        { title: 'Fewer approvals when a fork updates', detail: 'acme/app #72 · ian', trailing: '3d', icon: 'arrow.triangle.pull', tone: 'attention', url: 'https://github.com/acme/app/pull/72' },
+        { title: 'Pricing page copy', detail: 'acme/site #31 · ann', trailing: '2h', icon: 'arrow.triangle.pull', url: 'https://github.com/acme/site/pull/31' },
+      ] },
+      mine: { rows: [
+        { title: 'Faster uploads on slow wifi', detail: 'Changes requested by ian', trailing: '1d', icon: 'pencil', url: 'https://github.com/acme/app/pull/70' },
+        { title: 'Remember the last tab', detail: 'Approved by ann', trailing: '4h', icon: 'arrow.triangle.merge', url: 'https://github.com/acme/app/pull/69' },
+      ] },
+      left: { rows: [{ title: 'Pick up the dark mode work', detail: 'from ann', trailing: '1h', thread: 'demo_dark_mode' }] },
+    },
+    readCounts: {},
     added: [
       { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
         mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], versions: [version('rust-checks', '1.3.0', 13, 'you')] }) },
@@ -1291,6 +1322,7 @@ function pluginsDemo() {
       { id: 'tandem', dir: '/Users/alex/plugins/tandem', enabled: true, file: files.tandem,
         mine: { ...allowed(files.tandem, { versions: [version('tandem', '3.1.0', 20, 'you')] }), full: true } },
       { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
+      ...(sections ? [{ id: 'pr-reviews', dir: '/Users/alex/plugins/pr-reviews', enabled: true, file: files.reviews, mine: allowed(files.reviews, { versions: [version('pr-reviews', '1.0.0', 4, 'you')] }) }] : []),
     ],
   };
 }
@@ -1333,7 +1365,11 @@ function pluginsNow() {
     access: file.access ?? 'limited', ...(file.fullWhy ? { fullWhy: file.fullWhy, skills: file.skills ?? [], mcpCommands: file.mcpCommands ?? [] } : {}),
     adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}), digest: file.digest,
   }));
-  return { enabled: true, plugins, ui: true, find: true, suggested };
+  return { enabled: true, plugins, ui: true, find: true, suggested, sections: sectionsNow() };
+}
+// The sections in the thread list now: those of a plugin that's on.
+function sectionsNow() {
+  return mockPlugins.added.filter((a) => a.enabled && a.mine && !a.from?.blocked).flatMap((a) => a.file.adds.filter((x) => x.kind === 'section').map((x) => ({ key: `plugin.${a.id}.${x.id}`, plugin: a.id, digest: a.mine.runs, title: x.title, icon: x.icon, everyMs: 5 * 60_000 })));
 }
 function pluginsChanged() {
   broadcast('plugins.updated', {});
@@ -1476,6 +1512,22 @@ async function pluginsRequest(method, p) {
       mockPlugins.added.push(entry);
       return pluginsChanged();
     }
+    case 'plugins.readSection': {
+      const on = sectionsNow().find((s) => s.key === p.key);
+      if (!on) throw bad("That section isn't on now.");
+      const id = p.key.split('.').at(-1);
+      mockPlugins.readCounts[id] = (mockPlugins.readCounts[id] ?? 0) + 1;
+      return { ageMs: 0, nextMs: on.everyMs, ...mockPlugins.reads[id] };
+    }
+    // Specs only: what a section's next read says (`count` made-up rows), and
+    // how many times it's been read.
+    case 'mock.sectionSays':
+      // One that failed has the rows it had, as the runner keeps them.
+      mockPlugins.reads[p.id] = p.error ? { ...mockPlugins.reads[p.id], ageMs: 12 * 60_000, error: p.error } : p.never ? { rows: [], ageMs: undefined, error: p.never }
+        : { rows: Array.from({ length: p.count }, (_, i) => ({ title: `Pull request ${i + 1}`, detail: `acme/app #${i + 1}`, url: `https://github.com/acme/app/pull/${i + 1}` })) };
+      return {};
+    case 'mock.sectionReads':
+      return { count: mockPlugins.readCounts[p.id] ?? 0 };
     // Specs only: the list says the version you have is blocked.
     case 'mock.pluginBlocked': {
       const entry = mustGet();
@@ -1873,6 +1925,9 @@ async function dispatch(client, method, p) {
     case 'plugins.directory':
     case 'plugins.look':
     case 'plugins.addListed':
+    case 'plugins.readSection':
+    case 'mock.sectionSays':
+    case 'mock.sectionReads':
     case 'mock.pluginBlocked':
     case 'mock.pluginFilesChanged':
     case 'mock.pluginUnseen':

@@ -106,6 +106,7 @@ test('a thread that makes one is told where it goes, for every project or for on
   assert.equal(one.cwd, shop);
   assert.ok(one.text.includes(`"for": ${JSON.stringify(shop)}`));
   assert.match(one.text, /`where` naming files only that project has/);
+  assert.match(one.text, /A section in the thread list is in no project/);
   assert.match(finder(() => '', home).f.brief('x').text, /tb plugin new/);
   assert.throws(() => f.brief(' '), /Say what you would like/);
   assert.throws(() => f.brief('x', path.join(home, 'gone')), /isn't on this computer/);

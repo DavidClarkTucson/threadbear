@@ -2587,17 +2587,11 @@ impl Threadbear {
         } else {
             let visible_count = sections
                 .iter()
-                .filter(|s| !(s.rows.is_empty() && (s.key != "inbox" || searching)))
-                .filter(|s| searching || self.section_shows(s.key))
+                .filter(|s| self.section_drawn(s, searching))
                 .count();
             let draggable = !searching && visible_count > 1;
             for section in sections.iter() {
-                // Empty sections other than Inbox are left out, and Inbox too
-                // while searching (`ThreadSection`).
-                if section.rows.is_empty() && (section.key != "inbox" || searching) {
-                    continue;
-                }
-                if !searching && !self.section_shows(section.key) {
+                if !self.section_drawn(section, searching) {
                     continue;
                 }
                 let folded = !searching && (self.folded.contains(section.key) || drag_active);
@@ -2621,7 +2615,9 @@ impl Threadbear {
                     self.render_heading(
                         section.key,
                         section.title,
-                        total + tasks.len(),
+                        self.plugin_sections
+                            .count(section.key)
+                            .unwrap_or(total + tasks.len()),
                         folded,
                         searching,
                         draggable,
@@ -2652,6 +2648,9 @@ impl Threadbear {
                     body.child(glided)
                 };
                 for (key, row) in self.render_inbox_tasks(tasks, &p, cx) {
+                    body = place(key, row, body);
+                }
+                for (key, row) in self.render_plugin_rows(section.key, &p, cx) {
                     body = place(key, row, body);
                 }
                 let groups = (section.key == "inbox").then(|| self.shown_inbox_groups(cx, now));
@@ -3206,7 +3205,7 @@ impl Threadbear {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let symbol = section_symbol(sticky.key);
+        let symbol = self.symbol_of_section(sticky.key);
         let title = SharedString::from(sticky.title);
         let key = sticky.key;
         let (fg, secondary, faint) = (p.fg, p.secondary, p.faint);
@@ -3344,16 +3343,22 @@ impl Threadbear {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let symbol = section_symbol(key);
-        let trailing = (key == "inbox" && !drag_active).then(|| {
-            h_flex()
-                .flex_none()
-                .items_start()
-                .gap(px(6.))
-                .child(self.render_group_button(p, cx))
-                .child(self.render_sort_button(p, cx))
-                .into_any_element()
-        });
+        let symbol = self.symbol_of_section(key);
+        let trailing = if drag_active {
+            None
+        } else if key == "inbox" {
+            Some(
+                h_flex()
+                    .flex_none()
+                    .items_start()
+                    .gap(px(6.))
+                    .child(self.render_group_button(p, cx))
+                    .child(self.render_sort_button(p, cx))
+                    .into_any_element(),
+            )
+        } else {
+            self.render_section_mark(key, p, cx)
+        };
         let drag = draggable.then_some(HeadingDrag {
             surface: DragSurface::Threads,
             key,
@@ -3467,9 +3472,10 @@ impl Threadbear {
         let hover_group = group.clone();
         let title = SharedString::from(title.to_owned());
         // Inbox keeps its count beside the title. Other sections show it
-        // at the far end of the divider only while folded.
+        // at the far end of the divider only while folded, a plugin's always.
+        let always = crate::plugin_sections::always_counts(key);
         let count_line = style::natural_line(style::size::SIDEBAR_META);
-        let count_el = (key != "inbox" && folded && count > 0).then(|| {
+        let count_el = (key != "inbox" && (folded || always) && count > 0).then(|| {
             crate::row_motion::rolling(
                 &format!("heading-{key}"),
                 count,
@@ -3516,7 +3522,14 @@ impl Threadbear {
                 style::group_hover_text(
                     div()
                         .id(SharedString::from(format!("heading-title-{key}")))
-                        .flex_none()
+                        // A plugin's title is as long as it likes.
+                        .map(|d| {
+                            if always {
+                                d.min_w_0().truncate()
+                            } else {
+                                d.flex_none()
+                            }
+                        })
                         .text_size(px(style::size::SIDEBAR_HEADING))
                         .line_height(px(16.))
                         .font_semibold()
@@ -4725,8 +4738,7 @@ impl Threadbear {
         let searching = !self.search.read(cx).value().trim().is_empty();
         let mut heading_order: Vec<(&'static str, &'static str, bool)> = shown
             .iter()
-            .filter(|s| !(s.rows.is_empty() && (s.key != "inbox" || searching)))
-            .filter(|s| searching || self.section_shows(s.key))
+            .filter(|s| self.section_drawn(s, searching))
             .map(|s| {
                 let rendered_folded = !searching && (self.folded.contains(s.key) || drag_active);
                 (s.key, s.title, rendered_folded)
@@ -4854,10 +4866,17 @@ impl Threadbear {
         let sections: Vec<Value> = shown
             .iter()
             .filter(|s| searching || self.section_shows(s.key))
+            // The others are here empty too, a plugin's only where it's drawn.
+            .filter(|s| self.plugin_sections.get(s.key).is_none() || self.section_drawn(s, searching))
             .map(|s| {
                 let tasks: &[Value] = if s.key == "inbox" { &tasks } else { &[] };
                 let folded = self.folded.contains(s.key) || (!searching && drag_active);
-                let count = (s.key == "inbox" || (!searching && folded && !s.rows.is_empty())).then_some(s.rows.len() + tasks.len());
+                let plugin = self.plugin_section_dump(s.key);
+                let count = if plugin.is_some() {
+                    self.plugin_sections.count(s.key).filter(|n| *n > 0)
+                } else {
+                    (s.key == "inbox" || (!searching && folded && !s.rows.is_empty())).then_some(s.rows.len() + tasks.len())
+                };
                 let drawn = (s.key == "archived")
                     .then(|| rows::archive_rows(s.rows.len(), self.sidebar.archive_limit, searching).0);
                 let threads: Vec<Value> = s
@@ -4875,7 +4894,7 @@ impl Threadbear {
                         v
                     })
                     .collect();
-                json!({ "name": s.title, "collapsed": folded, "count": count, "shown": drawn, "threads": threads, "tasks": tasks })
+                json!({ "name": s.title, "collapsed": folded, "count": count, "shown": drawn, "threads": threads, "tasks": tasks, "plugin": plugin })
             })
             .collect();
         let sticky_section = sticky.map(|s| s.title);
@@ -5888,7 +5907,7 @@ pub(crate) fn automation(
             // An inbox heading, as clicking it does. The Rust app's section keys
             // are the Swift enum's raw values.
             let section = cmd["section"].as_str().unwrap_or("");
-            let key: &'static str = ["starred", "inbox", "running", "hibernating", "archived"].into_iter().find(|k| *k == section).ok_or_else(|| format!("section must be one of starred, inbox, running, hibernating, archived, not {section:?}"))?;
+            let key = app.read(cx).section_named(section).ok_or_else(|| format!("section must be starred, inbox, running, hibernating, archived or a plugin's title, not {section:?}"))?;
             app.update(cx, |t, cx| {
                 t.set_section_folded(key, name == "collapse", false, cx);
                 cx.notify();

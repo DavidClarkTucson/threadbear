@@ -65,6 +65,8 @@ impl Listed {
             ("sidebar.right", "A panel")
         } else if kinds().any(|k| k == AddsKind::Button) {
             ("cursorarrow.click", "A button")
+        } else if kinds().any(|k| k == AddsKind::Section) {
+            ("list.bullet", "A section in the thread list")
         } else {
             ("terminal", "A check after each turn")
         };

@@ -1,6 +1,7 @@
-// tb plugin new, check and preview: for writing a plugin that adds buttons
-// or panels (docs/writing-plugins.md). No runner needed, and nothing here
-// adds or allows one: that's the user's click on the Plugins page.
+// tb plugin new, check and preview: for writing a plugin that adds buttons,
+// panels or sections in the thread list (docs/writing-plugins.md). No runner
+// needed, and nothing here adds or allows one: that's the user's click on the
+// Plugins page.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,8 @@ import { loadAgentPlugin, readPluginFile, PLUGIN_SCHEMA_V1, type LoadedPlugin } 
 import { PluginEngine, PluginReadError } from './plugin-engine.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
 import { readAnswer } from './plugin-panels.ts';
+import { repoOfPlugin } from './plugin-projects.ts';
+import { emptyFolder, readSectionRows, sectionHost, type SectionRow } from './plugin-sections.ts';
 import { commandsOf, namesOwnFile, PLUGIN_API, PLUGIN_FEATURES, PLUGIN_NAMESPACE, waitsForStart, whereAdded } from './plugin-ui.ts';
 import type { PanelItem } from './protocol.ts';
 
@@ -21,14 +24,19 @@ export async function pluginCommand(args: string[], flags: Flags): Promise<numbe
     return 1;
   }
   const dir = path.resolve(folder);
-  if (what === 'new') return newPlugin(dir);
+  if (what === 'new') return newPlugin(dir, Boolean(flags.section));
   if (what === 'check') return checkPlugin(dir, Boolean(flags.json));
   return previewPlugin(dir, flags);
 }
 
-function newPlugin(dir: string): number {
+function newPlugin(dir: string, section: boolean): number {
   if (fs.existsSync(dir) && fs.readdirSync(dir).length) {
     console.error(`${dir} already has files in it. Pick a new folder.`);
+    return 1;
+  }
+  const repo = section && repoOfPlugin(dir, os.homedir());
+  if (repo) {
+    console.error(`A section in the thread list isn't any repo's, so a plugin in ${repo}'s own .threadbear folder can't add one. Make it in ~/.threadbear/plugins/${path.basename(dir)} instead.`);
     return 1;
   }
   const name = path.basename(dir).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'my-plugin';
@@ -38,6 +46,7 @@ function newPlugin(dir: string): number {
   fs.mkdirSync(ours, { recursive: true });
   const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
   fs.writeFileSync(path.join(dir, 'plugin.json'), json({ $schema: PLUGIN_SCHEMA_V1, name, version: '0.1.0', description: 'What it shows, in one line.', extensions: { [PLUGIN_NAMESPACE]: { api: PLUGIN_API, title: title.slice(0, 60), ui: `${PLUGIN_NAMESPACE}/ui.json`, page: `${PLUGIN_NAMESPACE}/page.json` } } }));
+  if (section) return newSection(dir, name, ours, json);
   fs.writeFileSync(
     path.join(ours, 'ui.json'),
     json({
@@ -76,9 +85,64 @@ export async function read({ git }) {
       sample: { recent: { summary: 'Fix the login button', items: [{ title: 'Fix the login button', detail: '3f9a1c22', trailing: '2026-12-21' }, { title: 'Add dark mode', detail: '88d0be41', trailing: '2026-12-20' }] } },
     }),
   );
+  return made(dir, name);
+}
+
+function made(dir: string, name: string): number {
   fs.writeFileSync(path.join(dir, 'README.md'), `# ${name}\n\nWhat it's for, how to set it up, and what it reads.\n`);
   console.log(`Made ${dir}. Try it: tb plugin preview ${JSON.stringify(dir)}\n${neverSuggested(dir) ?? "Then list it in the .threadbear/plugins.json beside it, or add the folder on Threadbear's Plugins page."}`);
   return 0;
+}
+
+// `--section`: the pull requests waiting on you, as docs/writing-plugins.md has it.
+function newSection(dir: string, name: string, ours: string, json: (v: unknown) => string): number {
+  fs.writeFileSync(
+    path.join(ours, 'ui.json'),
+    json({
+      reach: { links: ['github.com'] },
+      contributions: [
+        {
+          id: 'reviews', kind: 'section', title: 'Review requests', icon: 'arrow.triangle.pull', needs: ['threadSection'],
+          run: { waiting: ['gh', 'search', 'prs', '--review-requested=@me', '--state=open', '--limit=50', '--json', 'number,title,url,repository,author,createdAt'] },
+          read: { script: `${PLUGIN_NAMESPACE}/reviews.js`, cacheMs: 300_000 },
+        },
+      ],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(ours, 'reviews.js'),
+    `// Gives the section its rows. No imports, files or network: only what's handed
+// in, and only the commands beside it in ui.json.
+export async function read({ run }) {
+  const prs = JSON.parse(await run("waiting"));
+  return {
+    items: prs.map((p) => {
+      const days = Math.floor((Date.now() - Date.parse(p.createdAt)) / 86400000);
+      return {
+        title: p.title,
+        detail: \`\${p.repository.nameWithOwner} #\${p.number} \\u00b7 \${p.author.login}\`,
+        trailing: days ? \`\${days}d\` : "today",
+        icon: "arrow.triangle.pull",
+        tone: days > 2 ? "attention" : undefined,
+        url: p.url,
+      };
+    }),
+  };
+}
+`,
+  );
+  fs.writeFileSync(
+    path.join(ours, 'page.json'),
+    json({
+      icon: 'arrow.triangle.pull',
+      color: 'purple',
+      about: 'Say what it is for in two or three sentences: what you see, and when you would want it.',
+      use: [{ text: 'Look under **Review requests** in your thread list' }, { text: 'Click one to open it on GitHub' }],
+      how: ['Say what it runs, how often, and what it needs (here `gh`, signed in to GitHub).'],
+      sample: { reviews: { items: [{ title: 'Keep the draft when you switch threads', detail: 'acme/app #72 \u00b7 ian', trailing: '3d', icon: 'arrow.triangle.pull', tone: 'attention' }] } },
+    }),
+  );
+  return made(dir, name);
 }
 
 /**
@@ -96,12 +160,12 @@ function neverSuggested(dir: string): string | undefined {
 
 function problemsOf(p: LoadedPlugin, dir: string): string[] {
   const out = [...p.errors, ...p.warnings];
-  if (p.valid && !p.ui) out.push(`plugin.json has no "${PLUGIN_NAMESPACE}" section, so it adds no buttons or panels.`);
+  if (p.valid && !p.ui) out.push(`plugin.json has no "${PLUGIN_NAMESPACE}" section, so it adds nothing you can see.`);
   if (p.ui?.problem) out.push(p.ui.problem);
   for (const c of p.ui?.contributions ?? []) if (c.off) out.push(`${c.title}: ${c.off}`);
   // One from before these would show the button all the time, or not the panel, and say nothing of why.
   for (const c of p.ui?.contributions ?? []) {
-    const needs = c.off || !c.read ? undefined : c.kind === 'button' ? 'button.read' : c.url !== undefined ? 'panel.url.read' : undefined;
+    const needs = c.off || !c.read ? undefined : c.kind === 'section' ? 'threadSection' : c.kind === 'button' ? 'button.read' : c.url !== undefined ? 'panel.url.read' : undefined;
     if (c.server && !c.needs?.includes('panel.server')) out.push(`${c.title}: list "panel.server" in its needs, for a Threadbear from before that.`);
     if (needs && !c.needs?.includes(needs)) out.push(`${c.title}: list "${needs}" in its needs, for a Threadbear from before that.`);
   }
@@ -119,12 +183,16 @@ function pageAdvice(p: LoadedPlugin): string[] {
   if (!p.page?.about) out.push('Say what it is for: "about" in its page file.');
   if (!p.page?.use) out.push('Say how it is used: "use" in its page file.');
   if (!p.page?.pictures) out.push('Show it: "pictures" in its page file, one to four screenshots with what each shows.');
-  if (p.ui.contributions.some((c) => c.kind === 'panel' && c.read && c.url === undefined && !c.off) && !p.page?.sample) out.push('Give its panel made-up rows to be drawn with: "sample" in its page file.');
+  const rows = p.ui.contributions.find((c) => ((c.kind === 'panel' && c.read && c.url === undefined) || c.kind === 'section') && !c.off);
+  if (rows && !p.page?.sample) out.push(`Give its ${rows.kind} made-up rows to be drawn with: "sample" in its page file.`);
   return out;
 }
 
+// As the runner would, wherever it is.
+const loadHere = (dir: string) => loadAgentPlugin(dir, path.join(os.tmpdir(), 'plugin-data'), { repoOwn: repoOfPlugin(dir, os.homedir()) !== undefined });
+
 function checkPlugin(dir: string, json: boolean): number {
-  const p = loadAgentPlugin(dir, path.join(os.tmpdir(), 'plugin-data'));
+  const p = loadHere(dir);
   const problems = [...problemsOf(p, dir), ...(p.pageProblems ?? [])];
   const advice = pageAdvice(p);
   if (json) {
@@ -134,6 +202,7 @@ function checkPlugin(dir: string, json: boolean): number {
     if (p.ui && !p.ui.problem) {
       console.log(`\nAdds:\n${p.ui.contributions.filter((c) => !c.off).map((c) => `  ${c.kind} "${c.title}" (${c.id})`).join('\n') || '  nothing'}`);
       console.log(`\nCan reach:\n${p.ui.reach.map((r) => `  ${r.text}${r.code === undefined ? '' : ` ${r.code}`}`).join('\n') || '  nothing'}`);
+      if (p.ui.contributions.some((c) => c.kind === 'section' && !c.off)) console.log('\nA section is in your thread list, not in a project: it is read by itself while the plugin is on, with no Start to press.');
       if (waitsForStart(p.ui, process.platform)) console.log('\nIt runs commands by itself, so in each project it waits until you press Start there, once.');
       if (!p.uiOnly) console.log('\nIt has skills or MCP servers too, so it needs Full access: every change to it waits for a click.');
     }
@@ -148,15 +217,18 @@ function checkPlugin(dir: string, json: boolean): number {
 // Runs the panel's script in the real engine, held to the plugin's own reach,
 // with this command's own access (nobody has approved the plugin).
 async function previewPlugin(dir: string, flags: Flags): Promise<number> {
-  const p = loadAgentPlugin(dir, path.join(os.tmpdir(), 'plugin-data'));
+  const p = loadHere(dir);
   const problems = problemsOf(p, dir);
   const reads = (p.ui?.contributions ?? []).filter((c) => c.read && !c.off);
-  const panel = typeof flags.panel === 'string' ? reads.find((c) => c.id === flags.panel) : (reads.find((c) => c.kind === 'panel') ?? reads[0]);
+  const panel = typeof flags.panel === 'string' ? reads.find((c) => c.id === flags.panel) : (reads.find((c) => c.kind !== 'button') ?? reads[0]);
   if (!panel?.read || !p.ui || !p.rootReal) {
-    console.error(problems.join('\n') || (typeof flags.panel === 'string' ? `It has no panel or button with a script called ${flags.panel}.` : 'It has no panel or button with a script.'));
+    console.error(problems.join('\n') || (typeof flags.panel === 'string' ? `It has nothing with a script called ${flags.panel}.` : 'It has nothing with a script.'));
     return 1;
   }
-  const cwd = path.resolve(typeof flags.in === 'string' ? flags.in : '.');
+  const section = panel.kind === 'section';
+  // As it'll be: a section's commands have an empty folder to run in, and no project.
+  const alone = section ? fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-preview-')) : undefined;
+  const cwd = alone ? emptyFolder(alone) : path.resolve(typeof flags.in === 'string' ? flags.in : '.');
   const ui = p.ui;
   const script = readPluginFile(p.rootReal, panel.read.script);
   if ('error' in script) {
@@ -164,13 +236,15 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
     return 1;
   }
   const engine = new PluginEngine();
+  const ofSection = section ? sectionHost(panel, [dir], () => cwd) : undefined;
   const started = Date.now();
   try {
     const { value, logs } = await engine.read({
       owner: dir,
       script: script.bytes.toString('utf8'),
-      ctx: { panel: panel.id, features: PLUGIN_FEATURES, thread: { ...(ui.thread.includes('title') ? { title: 'A thread' } : {}), ...(ui.thread.includes('projects') ? { projects: ['A project'] } : {}) } },
+      ctx: { panel: panel.id, features: PLUGIN_FEATURES, thread: section ? {} : { ...(ui.thread.includes('title') ? { title: 'A thread' } : {}), ...(ui.thread.includes('projects') ? { projects: ['A project'] } : {}) } },
       host: async (kind, arg, signal) => {
+        if (ofSection) return ofSection(kind, arg, signal);
         if (kind === 'git') {
           if (!ui.git) throw new Error('"git" isn\'t in its reach');
           return gitAnswer(arg, { cwd, signal });
@@ -183,7 +257,7 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
       },
     });
     for (const l of logs) console.error(`log: ${l}`);
-    const answer = await readAnswer(value, ui.links, cwd);
+    const answer: Previewed = section ? { items: readSectionRows(value, ui.links), show: true } : await readAnswer(value, ui.links, cwd);
     if (flags.json) {
       console.log(JSON.stringify(answer, null, 2));
       return 0;
@@ -194,10 +268,10 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
       return 0;
     }
     const out = typeof flags.out === 'string' ? path.resolve(flags.out) : path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-preview-')), `${panel.id}.html`);
-    fs.writeFileSync(out, previewPage(panel.title, answer));
+    fs.writeFileSync(out, previewPage(panel.title, answer, section));
     console.log(`${panel.title}${answer.badge ? ` (${answer.badge})` : ''}${answer.show ? '' : ' (hidden just now)'}, read in ${Date.now() - started} ms`);
     if (answer.summary) console.log(answer.summary);
-    for (const i of answer.items) console.log(`  ${i.section ? `[${i.section}] ` : ''}${i.title}${i.detail ? `: ${i.detail}` : ''}${i.trailing ? ` (${i.trailing})` : ''}`);
+    for (const i of answer.items) console.log(`  ${i.section ? `[${i.section}] ` : ''}${i.title}${i.detail ? `: ${i.detail}` : ''}${i.trailing ? ` (${i.trailing})` : ''}${section ? ` -> ${goesTo(i)}` : ''}`);
     console.log(`Page: ${out}`);
     return 0;
   } catch (e) {
@@ -206,11 +280,17 @@ async function previewPlugin(dir: string, flags: Flags): Promise<number> {
     return 1;
   } finally {
     engine.stop();
+    if (alone) fs.rmSync(alone, { recursive: true, force: true });
   }
 }
 
-/** The rows on a page of their own, near enough to the panel to judge the words by. */
-export function previewPage(title: string, a: { items: PanelItem[]; badge?: number; summary?: string }): string {
+type Previewed = { items: (PanelItem & { thread?: string })[]; badge?: number; summary?: string; show: boolean };
+
+// One that goes nowhere had a host that isn't in its reach, or both a page and a thread.
+const goesTo = (i: SectionRow) => (i.url ? new URL(i.url).host : i.thread ? `the thread ${i.thread}` : 'nowhere');
+
+/** The rows on a page of their own, near enough to the panel, or the section in the thread list, to judge the words by. */
+export function previewPage(title: string, a: { items: PanelItem[]; badge?: number; summary?: string }, list = false): string {
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   const tone: Record<string, string> = { attention: '#6cb0ff', failed: '#ff7b72', warning: '#e8b45a', working: '#b8a1ff', done: '#7bc77b' };
   let section: string | undefined;
@@ -220,7 +300,7 @@ export function previewPage(title: string, a: { items: PanelItem[]; badge?: numb
     return `${head}<div class="row"><i style="background:${tone[i.tone ?? ''] ?? '#555'}"></i><div><b>${esc(i.title)}</b>${i.detail ? `<p>${esc(i.detail)}</p>` : ''}</div>${i.trailing ? `<span>${esc(i.trailing)}</span>` : ''}</div>`;
   });
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${esc(title)}</title>
-<style>body{background:#1c1c1c;color:#ddd;font:13px -apple-system,"Segoe UI",sans-serif;margin:0;padding:16px;max-width:440px}h1{font-size:15px;margin:0 0 4px}h2{font-size:12px;color:#999;margin:14px 0 6px}.sum{color:#999;margin:0 0 12px;white-space:pre-line}.row{display:flex;gap:9px;align-items:flex-start;background:#262626;border-radius:8px;padding:9px 11px;margin-bottom:6px}.row div{flex:1;min-width:0;overflow-wrap:anywhere}.row i{width:7px;height:7px;border-radius:50%;margin-top:5px}.row p{color:#999;font-size:12px;margin:3px 0 0}.row span{color:#888;font-size:12px}</style>
-<h1>${esc(title)}${a.badge ? ` · ${a.badge}` : ''}</h1>${a.summary ? `<p class="sum">${esc(a.summary)}</p>` : ''}${rows.join('') || '<p class="sum">Nothing to show just now.</p>'}
+<style>body{background:#1c1c1c;color:#ddd;font:13px -apple-system,"Segoe UI",sans-serif;margin:0;padding:16px;max-width:${list ? 300 : 440}px}h1{font-size:15px;margin:0 0 4px}h2{font-size:12px;color:#999;margin:14px 0 6px}.sum{color:#999;margin:0 0 12px;white-space:pre-line}.row{display:flex;gap:9px;align-items:flex-start;background:#262626;border-radius:8px;padding:9px 11px;margin-bottom:6px}.row div{flex:1;min-width:0;overflow-wrap:anywhere}.row i{width:7px;height:7px;border-radius:50%;margin-top:5px}.row p{color:#999;font-size:12px;margin:3px 0 0}.row span{color:#888;font-size:12px}${list ? '.row{background:none;padding:5px 4px;margin:0}.row b,.row p{display:block;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}h1{font-size:13px}' : ''}</style>
+<h1>${esc(title)}${list ? ` · ${a.items.length}` : a.badge ? ` · ${a.badge}` : ''}</h1>${a.summary ? `<p class="sum">${esc(a.summary)}</p>` : ''}${rows.join('') || '<p class="sum">Nothing to show just now.</p>'}
 `;
 }

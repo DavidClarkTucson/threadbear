@@ -13,10 +13,13 @@ import { isLocalPath } from '../../src/platform.ts';
 import { engineProblem, PluginEngine } from '../../src/plugin-engine.ts';
 import { gitAnswer, runWords } from '../../src/plugin-host.ts';
 import { pluginRepo } from '../../src/plugin-repo.ts';
+import { panelItem, summaryText } from '../../src/patches.ts';
+import { emptyFolder, PluginSections, pluginSectionMethods, readSectionRows } from '../../src/plugin-sections.ts';
 import { PluginServers } from '../../src/plugin-servers.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
 import { Projects } from '../../src/projects.ts';
-import { projectHas, repoCheckouts } from '../../src/plugin-projects.ts';
+import { groupAlive } from '../../src/proc.ts';
+import { projectHas, repoCheckouts, repoOfPlugin } from '../../src/plugin-projects.ts';
 import { commandLine, namesOwnFile, waitsForStart, newReach, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
 import { globMatch, pathMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
@@ -65,8 +68,9 @@ function setup(name: string, opts: { on?: boolean; handedOver?: () => boolean } 
   const folders: string[] = [];
   const events: PluginsListResponse[] = [];
   let changes = 0;
+  const hear: (() => void)[] = [];
   const store = () =>
-    new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(p), skillRoots: () => [], uiOn: () => opts.on ?? true, suggestingFolders: () => folders, uiChanged: () => changes++, now: () => clock.now, handedOver: opts.handedOver });
+    new AgentPluginsStore({ dataDir: path.join(root, 'data'), homeDir: path.join(root, 'home'), log: quiet(), publish: (p) => events.push(p), skillRoots: () => [], uiOn: () => opts.on ?? true, suggestingFolders: () => folders, uiChanged: () => (changes++, hear.forEach((h) => h())), now: () => clock.now, handedOver: opts.handedOver });
   const s = store();
   // Long enough for a folder that's been still, looked at twice.
   const settle = () => {
@@ -78,7 +82,7 @@ function setup(name: string, opts: { on?: boolean; handedOver?: () => boolean } 
   const view = () => s.list().plugins[0]!;
   // As the folder is now, for the click that's shown it.
   const digest = () => s.reload().plugins[0]!.digest!;
-  return { root, clock, folders, events, s, store, settle, view, digest, dir: path.join(root, 'plugin'), changes: () => changes };
+  return { root, clock, folders, events, hear, s, store, settle, view, digest, dir: path.join(root, 'plugin'), changes: () => changes };
 }
 
 test("a web panel's page can have the thread's id in its path, never its host", () => {
@@ -1397,7 +1401,7 @@ test('with the experiment off none of it is there, and a plugin with only this s
 
 test('no thread, at any access, can add, allow or go back', async () => {
   const gate = new CallerGate({ runner: { has: () => true, get: () => ({ permissionMode: 'full', title: 'x' }), accessOf: () => 'full' } } as never);
-  for (const method of ['plugins.addSuggested', 'plugins.setProjects', 'plugins.goBack', 'plugins.later', 'plugins.trust', 'plugins.add', 'plugins.setEnabled', 'plugins.remove', 'plugins.reload']) {
+  for (const method of ['plugins.addSuggested', 'plugins.setProjects', 'plugins.goBack', 'plugins.later', 'plugins.trust', 'plugins.add', 'plugins.setEnabled', 'plugins.remove', 'plugins.reload', 'plugins.readSection']) {
     await assert.rejects(async () => gate.check('t', method, {}), /user's to do/, method);
   }
 });
@@ -2511,4 +2515,495 @@ test('the requests take what the app sends, and what an older one did', () => {
     assert.equal(t.s.startedIn('stats', project), false, "picking a project then isn't pressing Start");
   }
   assert.throws(() => m['plugins.setProjects']!({ id: 'stats', projects: [project] }), /on wherever it works/);
+});
+
+// ---- A section in the thread list ("A section in the thread list") ----
+
+const section = (over: Record<string, unknown> = {}) => ({ id: 'reviews', kind: 'section', title: 'Review requests', run: { waiting: ['gh', 'search', 'prs'] }, read: { script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs: 300_000 }, needs: ['threadSection'], ...over });
+const adds = (id = 'reviews', title = 'Review requests') => `section:${JSON.stringify([id, title])}`;
+const everyMinutes = (n: number, words = ['gh', 'search', 'prs'], id = 'reviews') => `sectionRun:${JSON.stringify([id, n * 60_000, ...words])}`;
+
+test("a section's reach is its own: by itself, how often, and in no project", () => {
+  const t = setup('section-reach');
+  const load = (...contributions: unknown[]) => {
+    plugin(t.dir, { reach: { run: { waiting: ['gh', 'search', 'prs'] }, links: ['github.com'] }, contributions });
+    return loadAgentPlugin(t.dir, t.root).ui!;
+  };
+  const ui = load(section(), panel());
+  assert.equal(ui.problem, undefined);
+  assert.deepEqual(ui.reach.map((r) => [r.key, r.text, r.code]), [
+    ['run:["gh","search","prs"]', 'Run, by itself,', 'gh search prs'],
+    ['links:"github.com"', 'Show links to', 'github.com'],
+    [adds(), 'Add “Review requests” to your thread list', undefined],
+    [everyMinutes(5), 'Run by itself every 5 minutes while Threadbear is open, in no project,', 'gh search prs'],
+  ]);
+  // The very words a panel was allowed, or the other way round: still asked for.
+  const keys = (u: typeof ui, allowed: string[]) => newReach(u, allowed).map((r) => r.key);
+  const panels = load(panel()).reach.map((r) => r.key);
+  assert.deepEqual(keys(ui, panels), [adds(), everyMinutes(5)]);
+  assert.deepEqual(keys(load(panel()), [adds(), everyMinutes(5), 'links:"github.com"']), ['run:["gh","search","prs"]']);
+
+  // Less often is nothing new. More often, other words or another section are.
+  const had = [...panels, adds(), everyMinutes(5)];
+  const read = (cacheMs?: number) => ({ script: `${PLUGIN_NAMESPACE}/read.js`, ...(cacheMs === undefined ? {} : { cacheMs }) });
+  assert.deepEqual(keys(load(section({ read: read(3_600_000), })), had), []);
+  assert.deepEqual(keys(load(section({ title: 'PRs' })), had), [adds('reviews', 'PRs')], 'nor another name for it');
+  assert.deepEqual(keys(load(section({ read: read(240_000) })), had), [everyMinutes(4)]);
+  assert.deepEqual(keys(load(section({ run: { waiting: ['gh', 'search', 'prs', '--draft'] } })), had), [everyMinutes(5, ['gh', 'search', 'prs', '--draft'])]);
+  assert.deepEqual(keys(load(section(), section({ id: 'mine' })), had), [adds('mine'), everyMinutes(5, undefined, 'mine')]);
+  for (const odd of ['sectionRun:', 'sectionRun:7', 'sectionRun:["reviews","1","gh","search","prs"]', 'sectionRun:["reviews",null,"gh","search","prs"]', `sectionRun:["reviews",1,"gh search prs"]`]) assert.deepEqual(keys(load(section()), [...panels, adds(), odd]), [everyMinutes(5)], odd);
+  // Never more often than what's said: a minute at least, in whole minutes.
+  for (const [ms, minutes] of [[undefined, 1], [1, 1], [60_001, 2], [90_000, 2], [86_400_000, 60]] as const) assert.equal(load(section({ read: read(ms) })).contributions[0]!.read!.cacheMs, minutes * 60_000);
+  assert.match(load(section({ read: read() })).reach.at(-1)!.text, /every minute while/);
+  assert.match(load(section({ read: read(3_600_000) })).reach.at(-1)!.text, /every hour while/);
+});
+
+test("a section takes nothing that's a panel's, and says so", () => {
+  const t = setup('section-off');
+  const off = (over: Record<string, unknown>) => {
+    plugin(t.dir, { contributions: [section(over)] });
+    const ui = loadAgentPlugin(t.dir, t.root).ui!;
+    assert.deepEqual([ui.problem, ui.contributions[0]!.off === undefined ? 'on' : ui.reach.length], [undefined, ui.contributions[0]!.off === undefined ? 'on' : 0]);
+    return ui.contributions[0]!.off;
+  };
+  assert.equal(off({}), undefined);
+  assert.equal(off({ run: undefined }), undefined);
+  assert.equal(off({ where: { platform: ['darwin'] } }), undefined);
+  for (const over of [{ where: { files: ['*.ts'] } }, { replaces: 'checks.reviews' }, { picture: 'a.png' }, { url: 'https://a.com' }, { prompt: 'x' }, { server: { run: ['a'] } }, { edited: '*' }, { tell: 'never' }]) assert.match(off(over) ?? '', new RegExp(`can't have ${Object.keys(over)[0]}`), JSON.stringify(over));
+  assert.match(off({ read: undefined }) ?? '', /needs a script/);
+  assert.match(off({ run: ['gh'] }) ?? '', /gives each command a name/);
+  assert.match(off({ run: { 'a b': ['gh'] } }) ?? '', /plain letters and numbers/);
+  assert.match(off({ run: { a: ['gh', 'sh', '-c', 'x'] } }) ?? '', /gives sh code to run/);
+  for (const title of ['Inbox', ' running ', 'ARCHIVED', 'Inbox\ufe0f', '\ufe0fIn\ufe0fbox', '\uff29nbox', '\u{1d408}nbox', 'In\u200abox', 'Inbox\u{e0100}', 'Inbo\u200bx']) assert.match(off({ title }) ?? '', /one of Threadbear's own/, title);
+  // What comes after any of these can change with nothing for you to say yes to,
+  // so the program itself is named: whatever flags it has, and however it's spelled.
+  const whole = ['sh +e -c', 'bash x', '/bin/zsh x', 'dash x', 'fish x', 'pwsh-preview x', 'node --no-warnings /opt/lib/npm/bin/npx-cli.js x', 'node22 x', '/usr/local/bin/node x', 'bun x', 'deno run x', 'tsx x',
+    'python3 -mpip', 'python3.13 x', 'python3.13t x', 'python3.13-intel64 x', 'PYTHON x', 'pypy3.10-v7.3 x', 'ruby3.2 x', 'perl5.34 x', 'php8.3 x', 'php-cgi x', 'osascript x', 'lua5.4 x', 'Rscript x', 'gawk x', 'java x',
+    'xcrun npx', '/usr/bin/xcrun npx', 'env gh', '/usr/bin/env gh', 'sudo gh', 'nice gh', 'nohup gh', 'time gh', 'xargs gh', 'caffeinate gh', 'arch gh', 'command gh', 'exec gh', 'timeout 5 gh', 'script x', 'find . -exec', 'make x', 'ssh a npx',
+    'npx x', '/opt/homebrew/bin/npx x', 'npx.cmd x', 'npm run x', 'uvx x', 'go run x', '/bin/\u017fh x', '\uff4epx x'];
+  for (const words of whole) assert.match(off({ run: { a: words.split(' ') } }) ?? '', /starts with .*the program that does the work/, words);
+  // One whose name only begins the same way does its own work, and what it's told is its own.
+  for (const words of ['gh search prs npm', 'gh search prs --repo nodejs/node', 'nodemon-status', 'shasum x', 'go2rtc x', 'shellcheck x', '/Users/alex/bin/python-news x', 'pwd']) assert.equal(off({ run: { a: words.split(' ') } }), undefined, words);
+  for (const words of [['./x'], ['bin/x', 'y']]) assert.match(off({ run: { a: words } }) ?? '', /no project/, words.join(' '));
+  assert.match(loadAgentPlugin(plugin(t.dir, { contributions: [section({ needs: ['threadSection', 'moon'] })] }), t.root).ui!.contributions[0]!.off!, /newer Threadbear, one with moon/);
+  // Its own file is found in a section's command as in any other.
+  plugin(t.dir, { contributions: [section({ run: { a: [path.join(t.dir, 'x')] } })] });
+  assert.throws(() => t.s.trust(t.s.add(t.dir).plugin.id, true, t.digest()), /one of its own files/);
+});
+
+test('a section is on when its plugin is, and what it runs by itself is asked for first', () => {
+  const t = setup('section-on');
+  const sections = () => t.s.list().sections!.map((s) => s.key);
+  plugin(t.dir, { contributions: [section()] });
+  t.s.add(t.dir);
+  const code = (more: { code?: string }[] | undefined) => more?.map((r) => r.code);
+  // Off, it says that it runs commands by itself, and which, and does nothing yet.
+  const asks = t.view().reach!;
+  assert.deepEqual([t.view().enabled, sections()], [false, []]);
+  assert.deepEqual(asks.map((r) => [r.text, r.code]), [['Add “Review requests” to your thread list', undefined], ['Run by itself every 5 minutes while Threadbear is open, in no project,', 'gh search prs']]);
+  assert.match(t.view().adds![0]!.detail, /^runs a command by itself every 5 minutes/);
+  // A yes with that not on the screen isn't one.
+  assert.throws(() => t.s.trust('stats', true, t.digest(), asks.slice(0, 1).map((r) => r.key)), /not on the screen/);
+  assert.deepEqual(sections(), []);
+  t.s.trust('stats', true, t.digest(), asks.map((r) => r.key));
+  assert.deepEqual(t.s.list().sections, [{ key: 'plugin.stats.reviews', plugin: 'stats', digest: t.view().running!.digest, title: 'Review requests', everyMs: 300_000 }]);
+
+  // Each of these in a newer version waits for you, and the one you have carries on.
+  const every = (cacheMs: number) => ({ script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs });
+  const first = t.view().running!.digest;
+  const newer: [string, Record<string, unknown>[], (string | undefined)[]][] = [
+    ['other words', [section({ run: { waiting: ['gh', 'search', 'prs', '--draft'] } })], ['gh search prs --draft']],
+    ['a command more', [section({ run: { waiting: ['gh', 'search', 'prs'], more: ['gh', 'status'] } })], ['gh status']],
+    ['more often', [section({ read: every(60_000) })], ['gh search prs']],
+    ['another title', [section({ title: 'Your bank' })], [undefined]],
+    ['another section', [section(), section({ id: 'mine', title: 'Mine', run: { mine: ['gh', 'status'] } })], [undefined, 'gh status']],
+  ];
+  for (const [i, [what, contributions, more]] of newer.entries()) {
+    plugin(t.dir, { contributions }, { version: `2.0.${i}` });
+    t.settle();
+    assert.deepEqual([t.view().waiting?.version, code(t.view().more), t.view().running!.digest], [`2.0.${i}`, more, first], what);
+    assert.deepEqual([sections(), t.s.activeSection('plugin.stats.reviews')!.c.commands!.waiting], [['plugin.stats.reviews'], ['gh', 'search', 'prs']], what);
+  }
+  // Less often, and other rows from the same command, need no yes.
+  plugin(t.dir, { contributions: [section({ read: every(3_600_000) })] }, { version: '3.0.0', scripts: { 'read.js': `${SCRIPT}\n` } });
+  t.settle();
+  assert.deepEqual([t.view().waiting, t.view().running!.version, t.s.list().sections![0]!.everyMs], [undefined, '3.0.0', 3_600_000]);
+});
+
+test("a press of Start is never a section's, nor a section a thread's", () => {
+  const t = setup('section-start');
+  const project = repo(path.join(t.root, 'project'));
+  plugin(t.dir, { contributions: [section()] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  const panels = new PluginPanels({ plugins: t.s, engine: { read: async () => assert.fail('nothing is read'), stop: () => {} }, log: quiet(), changed: () => {} });
+  const thread = { id: 't1', cwd: project, title: 'T', projects: [], live: true, full: () => true };
+  // Alone it has no Start, and nothing in a thread.
+  assert.equal(waitsForStart(loadAgentPlugin(t.dir, t.root).ui!, 'darwin'), false);
+  assert.deepEqual(panels.forThread(thread), { panels: [], actions: [], live: false });
+  // Beside a panel that waits for one, Start names only the panel's command.
+  plugin(t.dir, { reach: { run: { a: ['make', 'stats'] } }, contributions: [section(), panel()] }, { version: '2.0.0' });
+  t.settle();
+  assert.deepEqual([t.view().waiting?.version, t.view().more!.map((r) => r.key)], ['2.0.0', ['run:["make","stats"]']]);
+  t.s.trust('stats', true, t.digest());
+  const given = () => {
+    const { panels: p, actions } = panels.forThread(thread);
+    return [p.map((x) => x.id), actions.map((a) => [a.title, a.command])];
+  };
+  assert.deepEqual(given(), [['plugin.stats.p'], [['Start stats', 'make stats']]]);
+  assert.equal(panels.runsCommands(thread, 'plugin.stats.reviews'), false);
+  // On with no Start pressed, and no different once it is.
+  const on = t.s.list().sections;
+  assert.equal(on!.length, 1);
+  begin(t, project);
+  assert.deepEqual(t.s.list().sections, on);
+  assert.deepEqual(given(), [['plugin.stats.p'], []]);
+});
+
+test("a repo's own plugin can't add a section, and says why", () => {
+  const t = setup('section-repo');
+  const home = path.join(t.root, 'home');
+  const cloned = repo(path.join(t.root, 'cloned'));
+  const at = '.threadbear/plugins/reviews';
+  for (const top of [home, cloned]) {
+    plugin(path.join(top, at), { contributions: [section(), panel()] });
+    write(path.join(top, '.threadbear', 'plugins.json'), JSON.stringify({ suggests: [{ path: at }] }));
+  }
+  t.folders.push(cloned);
+  const suggested = (repo: string) => {
+    t.clock.now += 60_000;
+    return t.s.list().suggested!.find((s) => s.repo === repo)!;
+  };
+  const off = (adds: { id: string; off?: string }[]) => adds.map((a) => [a.id, a.off?.slice(0, 18)]);
+  const why = "A repo's own plugin";
+  const theirs = suggested(cloned);
+  assert.deepEqual([theirs.only, theirs.reach, off(theirs.adds)], [cloned, [], [['reviews', why.slice(0, 18)], ['p', undefined]]]);
+  assert.match(theirs.adds[0]!.off!, /in ~\/\.threadbear\/plugins instead\.$/);
+  // The rest of it works, there.
+  t.s.addSuggested(theirs.dir, theirs.digest!, theirs.repo);
+  assert.deepEqual([t.view().enabled, t.view().only, t.s.list().sections, t.s.activeSection('plugin.stats.reviews')], [true, cloned, [], undefined]);
+  assert.deepEqual(off(t.view().adds!), [['reviews', why.slice(0, 18)], ['p', undefined]]);
+  // The very same files among your own are another matter, whichever was looked at first.
+  const mine = suggested(home);
+  assert.equal(mine.digest, theirs.digest);
+  assert.deepEqual([mine.only, mine.reach.map((r) => r.kind), off(mine.adds)], [undefined, ['section', 'sectionRun'], [['reviews', undefined], ['p', undefined]]]);
+  t.s.addSuggested(mine.dir, mine.digest!, mine.repo, mine.reach.map((r) => r.key));
+  assert.deepEqual(t.s.list().sections!.map((s) => s.key), ['plugin.stats-2.reviews']);
+  // Put in a repo later, it stops there and then.
+  assert.deepEqual(t.store().list().sections!.map((s) => s.key), ['plugin.stats-2.reviews']);
+  const moved = setup('section-moved');
+  const project = path.join(moved.root, 'project');
+  plugin(path.join(project, at), { contributions: [section()] });
+  moved.s.add(path.join(project, at));
+  moved.s.trust('stats', true, moved.digest());
+  assert.equal(moved.s.list().sections!.length, 1);
+  repo(project);
+  assert.deepEqual(moved.s.list().sections, []);
+});
+
+test("a repo's own plugin is its own however its folder is spelled or reached", () => {
+  const root = fs.realpathSync(tmpDir('section-spelled'));
+  const home = path.join(root, 'home');
+  // A Mac's disk finds a `.Threadbear` that a repo brought by `.threadbear`.
+  const mindsCase = (dir: string) => !fs.existsSync(path.join(dir, '.THREADBEAR'));
+  const own = (name: string, threadbear: string, link?: string) => {
+    const top = repo(path.join(root, name));
+    plugin(path.join(top, threadbear, 'plugins', 'reviews'), { contributions: [section()] });
+    if (link) fs.symlinkSync(link, path.join(top, '.threadbear'));
+    return { top, dir: path.join(top, threadbear, 'plugins', 'reviews') };
+  };
+  const plain = own('plain', '.threadbear');
+  assert.equal(repoOfPlugin(plain.dir, home), plain.top);
+  const linked = own('linked', 'tools', './tools');
+  assert.equal(repoOfPlugin(linked.dir, home), linked.top);
+  assert.equal(repoOfPlugin(path.join(linked.top, '.threadbear', 'plugins', 'reviews'), home), linked.top);
+  // A folder beside it is as it was: the repo's, but not in its `.threadbear`.
+  assert.equal(repoOfPlugin(own('beside', 'plugins').dir, home), undefined);
+  if (mindsCase(plain.top)) return;
+  assert.equal(repoOfPlugin(plain.dir.replace('.threadbear', '.ThreadBear'), home), plain.top);
+  const cased = own('cased', '.Threadbear');
+  assert.equal(repoOfPlugin(cased.dir, home), cased.top);
+  assert.equal(repoOfPlugin(cased.dir.replace('.Threadbear', '.threadbear'), home), cased.top);
+  // Yours are yours in any spelling, in a home folder that's in git.
+  repo(home);
+  plugin(path.join(home, '.threadbear', 'plugins', 'mine'), { contributions: [section()] });
+  assert.equal(repoOfPlugin(path.join(home, '.ThreadBear', 'plugins', 'mine'), home), undefined);
+});
+
+test('a section is gone at once when it is turned off, its folder goes or the experiment does', () => {
+  const opts = { on: true };
+  const t = setup('section-gone', opts);
+  plugin(t.dir, { contributions: [section(), section({ id: 'windows', where: { platform: ['win32'] } }), section({ id: 'odd', needs: ['moon'] })] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  const here = () => t.s.list().sections?.map((s) => s.key);
+  const said = () => t.events.at(-1)!.sections?.map((s) => s.key);
+  const mine = ['plugin.stats.reviews', ...(process.platform === 'win32' ? ['plugin.stats.windows'] : [])];
+  assert.deepEqual(here(), mine);
+  t.s.setEnabled('stats', false);
+  assert.deepEqual(said(), []);
+  t.s.setEnabled('stats', true);
+  assert.deepEqual(said(), mine);
+  // Nothing else says so: the list goes out by itself.
+  fs.renameSync(t.dir, `${t.dir}-away`);
+  t.settle();
+  assert.deepEqual(said(), []);
+  fs.renameSync(`${t.dir}-away`, t.dir);
+  t.settle();
+  assert.deepEqual(said(), mine);
+  opts.on = false;
+  assert.equal(t.s.list().sections, undefined);
+});
+
+test("a section's commands run in an empty folder of Threadbear's, out of any repo", { skip: process.platform === 'win32' }, async () => {
+  const root = fs.realpathSync(tmpDir('section-folder'));
+  // As when your home folder is in git.
+  repo(root);
+  const home = path.join(root, 'data');
+  fs.mkdirSync(home);
+  const at = emptyFolder(home);
+  assert.equal(at, path.join(home, 'plugin-empty'));
+  assert.equal(emptyFolder(home), at, 'the same one again');
+  assert.deepEqual([fs.readdirSync(at), fs.statSync(at).mode & 0o777], [[], 0o500], 'nobody else can look in it, nor anyone write');
+  const run = (words: string[], alone: boolean) => runWords(words, { cwd: at, alone });
+  assert.equal((await run(['pwd'], true)).trim(), at);
+  assert.equal((await run(['git', 'rev-parse', '--show-toplevel'], false)).trim(), root, 'which it would find');
+  await assert.rejects(run(['git', 'rev-parse', '--show-toplevel'], true), /not a git repository/);
+  await assert.rejects(run(['touch', 'x'], true), /touch failed/);
+  // Where a program is told it is, too: not where Threadbear was started.
+  const before = { PWD: process.env.PWD, OLDPWD: process.env.OLDPWD };
+  Object.assign(process.env, { PWD: root, OLDPWD: root });
+  const told = (await run(['env'], true)).split('\n').filter((l) => /^(?:OLD)?PWD=/.test(l));
+  for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  assert.deepEqual(told, [`PWD=${at}`]);
+  // Git splits the folders it's told not to look above at a colon.
+  const odd = path.join(root, 'a:b');
+  fs.mkdirSync(odd);
+  await assert.rejects(runWords(['git', 'rev-parse', '--show-toplevel'], { cwd: emptyFolder(odd), alone: true }), /not a git repository/);
+  // Never one that isn't ours any more.
+  fs.chmodSync(at, 0o755);
+  write(path.join(at, 'package.json'), '{}');
+  assert.throws(() => emptyFolder(home), /should be empty/);
+  fs.chmodSync(at, 0o755);
+  fs.rmSync(at, { recursive: true });
+  fs.symlinkSync(root, at);
+  assert.throws(() => emptyFolder(home), /isn't a folder/);
+});
+
+test('rows go to a page that was allowed or to a thread, never both', () => {
+  const rows = (items: unknown[], more: object = {}) => readSectionRows({ items, ...more }, ['github.com']);
+  const url = 'https://github.com/acme/app/pull/72';
+  assert.deepEqual(rows([
+    { title: 'Fix\u202e it\n now', detail: 'acme/app #72 \u00b7 ian', trailing: '3d', icon: 'arrow.triangle.pull', tone: 'attention', url, section: 'x', path: '/etc/hosts', toggle: { id: 'a', on: true } },
+    { title: 'A thread', thread: 'demo_upload' },
+    { title: 'Both', url, thread: 'demo_upload' },
+    { title: 'Elsewhere', url: 'https://evil.example/' },
+    { title: 'Odd', thread: '../../etc', icon: '../x', tone: 'loud' },
+    { title: '\u200b' }, 7, null,
+  ]), [
+    { title: 'Fix it now', detail: 'acme/app #72 \u00b7 ian', trailing: '3d', icon: 'arrow.triangle.pull', tone: 'attention', url },
+    { title: 'A thread', thread: 'demo_upload' },
+    { title: 'Both' }, { title: 'Elsewhere' }, { title: 'Odd' },
+  ]);
+  assert.equal(rows(Array.from({ length: 80 }, (_, i) => ({ title: `${i}` }))).length, 50);
+  assert.deepEqual(rows([{ title: 'a' }], { show: false }), []);
+  assert.throws(() => readSectionRows([], []), /isn't an object/);
+  assert.throws(() => readSectionRows({ items: 'x' }, []), /aren't a list/);
+});
+
+test("a section's script gets its own commands and nothing of its plugin's panels", { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const t = setup('section-leak');
+  const marker = path.join(t.root, 'ran');
+  const script = `export async function read({ run, git, thread, panel }) {
+    const tried = [];
+    for (const f of [() => run('waiting'), () => run('panels'), () => run('constructor'), () => git('branch'), () => run('mine')]) { try { tried.push((await f()).trim()); } catch (e) { tried.push(e.message); } }
+    return { items: [...tried, Object.keys(thread).length, panel].map((x) => ({ title: String(x) })) };
+  }`;
+  const project = repo(path.join(t.root, 'project'));
+  plugin(t.dir, { reach: { run: { panels: ['touch', marker] }, git: true, thread: ['title'] }, contributions: [panel(), section({ run: { waiting: ['pwd'] } }), section({ id: 'mine', title: 'Mine', run: { mine: ['echo', 'mine'] } })] }, { scripts: { 'read.js': script } });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  begin(t, project);
+  const sections = new PluginSections({ plugins: t.s, engine, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
+  const titles = async (key: string) => (await sections.read(key)).rows.map((r) => r.title);
+  const empty = path.join(t.root, 'data', 'plugin-empty');
+  const no = (name: string) => `"${name}" isn't one of this section's commands`;
+  assert.deepEqual(await titles('plugin.stats.reviews'), [empty, no('panels'), no('constructor'), "a section is in no project, so there's no git to ask", no('mine'), '0', 'reviews']);
+  assert.equal((await titles('plugin.stats.mine'))[4], 'mine');
+  assert.equal(fs.existsSync(marker), false);
+  // Nor the other way round.
+  const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {}, now: () => t.clock.now });
+  const got = (await panels.render({ id: 't1', cwd: project, title: 'T', projects: [] }, 'plugin.stats.p'))!.items!.map((i) => i.title);
+  assert.match(got[0]!, /isn't a command in its reach/);
+  assert.ok(got.some((x) => /"mine" isn't a command in its reach/.test(x)));
+  assert.ok(!got.some((x) => /in no project/.test(x)));
+  assert.ok(fs.existsSync(marker));
+  await assert.rejects(sections.read('plugin.stats.p'), /isn't on/);
+  await assert.rejects(sections.read('plugin.stats.reviews.x'), /isn't on/);
+});
+
+test('a section is read once for everyone who asks, kept, and waits longer each time it fails', async () => {
+  const t = setup('section-read');
+  plugin(t.dir, { contributions: [section(), section({ id: 'mine', title: 'Mine' })] });
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  let reads = 0;
+  let next: () => Promise<{ value: unknown; logs: string[] }> = async () => ({ value: { items: [{ title: `read ${reads}` }] }, logs: [] });
+  const owners = new Set<string>();
+  const sections = new PluginSections({ plugins: t.s, engine: { read: (r) => (reads++, owners.add(r.owner), next()) }, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
+  const ask = (more: object = {}) => pluginSectionMethods(sections)['plugins.readSection']!({ key: 'plugin.stats.reviews', ...more }) as Promise<Record<string, unknown>>;
+  const min = 60_000;
+  assert.deepEqual(await Promise.all([ask(), ask(), ask({ fresh: true })]), Array.from({ length: 3 }, () => ({ rows: [{ title: 'read 1' }], ageMs: 0, nextMs: 5 * min })));
+  assert.equal(reads, 1);
+  t.clock.now += 4 * min;
+  assert.deepEqual(await ask(), { rows: [{ title: 'read 1' }], ageMs: 4 * min, nextMs: min });
+  assert.deepEqual(await ask({ fresh: true }), { rows: [{ title: 'read 2' }], ageMs: 0, nextMs: 5 * min });
+  // Its last rows stay, with why, and it's left alone for longer each time.
+  next = async () => Promise.reject(new Error('gh failed (1):\n not\u202e signed in'));
+  for (const wait of [5, 10, 20, 30, 30]) {
+    t.clock.now += 30 * min;
+    const got = await ask();
+    assert.deepEqual([got.rows, got.error, got.nextMs], [[{ title: 'read 2' }], 'gh failed (1): not signed in', wait * min]);
+    const before: number = reads;
+    t.clock.now += (wait - 1) * min;
+    await ask();
+    assert.equal(reads, before);
+    t.clock.now -= (wait - 1) * min;
+  }
+  // An agent can list the plugins, so why it failed isn't there: those are other people's words.
+  assert.match(t.view().readProblem ?? '', /Review requests.*beside it/);
+  assert.doesNotMatch(JSON.stringify(t.s.list()), /signed in/);
+  next = async () => ({ value: { items: [] }, logs: [] });
+  assert.deepEqual(await ask({ fresh: true }), { rows: [], ageMs: 0, nextMs: 5 * min });
+  assert.equal(t.view().readProblem, undefined);
+  assert.equal([...owners].some((o) => o === `stats@${t.view().running!.digest}`), false, "never its panels' process");
+  assert.equal(owners.size, 1);
+  await pluginSectionMethods(sections)['plugins.readSection']!({ key: 'plugin.stats.mine' });
+  assert.equal(owners.size, 2, 'nor another of its sections');
+  // One that has never worked has nothing to be old.
+  const fresh = new PluginSections({ plugins: t.s, engine: { read: async () => Promise.reject(new Error('no')) }, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
+  assert.deepEqual(await fresh.read('plugin.stats.reviews'), { rows: [], error: 'no', nextMs: 5 * min });
+  // Turned off while it was read: refused, and nothing kept of it.
+  let done = () => {};
+  next = () => new Promise((r) => (done = () => r({ value: { items: [{ title: 'late' }] }, logs: [] })));
+  const late = ask({ fresh: true });
+  await tick();
+  t.s.setEnabled('stats', false);
+  done();
+  await assert.rejects(late, /isn't on/);
+  await assert.rejects(ask(), /isn't on/);
+  assert.throws(() => pluginSectionMethods(sections)['plugins.readSection']!({}), /key is required/);
+});
+
+// A program of yours that says each time it's run, what with and as which process, then does `then`.
+function programOf(root: string, name: string, then = ''): { at: string; ran: () => string[] } {
+  const [at, log] = [path.join(root, 'bin', name), path.join(root, `${name}.log`)];
+  write(at, `#!/bin/sh\necho "$$ $*" >> '${log}'\n${then}\n`);
+  fs.chmodSync(at, 0o755);
+  return { at, ran: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []) };
+}
+
+test("each of a section's commands runs once a read, and a new version waits as long as the last", { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const t = setup('section-often');
+  const hour = 3_600_000;
+  const { at, ran } = programOf(t.root, 'count', 'echo row');
+  const asks = "const [a, b] = await Promise.all([run('waiting'), run('waiting')]); const c = await run('waiting'); const d = await run('same'); await run('more');";
+  const version = (n: number, over: Record<string, unknown> = {}) => plugin(t.dir, { reach: { links: ['github.com'] }, contributions: [section({ run: { waiting: [at], same: [at], more: [at, 'more'] }, read: { script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs: hour }, ...over })] }, { version: `${n}.0.0`, scripts: { 'read.js': `export async function read({ run }) { ${asks} return { items: [{ title: [a, b, c, d].join('').replace(/\\n/g, ' ') + '${n}', url: 'https://github.com/acme/app' }] }; }` } });
+  version(1);
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  const sections = new PluginSections({ plugins: t.s, engine, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
+  t.hear.push(() => sections.changed());
+  const ask = (fresh = false) => sections.read('plugin.stats.reviews', fresh);
+  const row = (n: number) => [{ title: `row row row row ${n}`, url: 'https://github.com/acme/app' }];
+  assert.deepEqual(await ask(), { rows: row(1), ageMs: 0, nextMs: hour });
+  // Two lines on the sheet, so two that ran, however often and by whatever name it asked.
+  assert.deepEqual(ran().map((l) => l.replace(/^\d+ ?/, '')).sort(), ['', 'more']);
+  // Whatever goes in by itself, its rows are the last there were, with their age.
+  const start = t.clock.now;
+  for (const n of [2, 3, 4]) {
+    version(n);
+    t.settle();
+    assert.equal(t.view().running!.version, `${n}.0.0`);
+    const age = t.clock.now - start;
+    assert.deepEqual(await ask(), { rows: row(1), ageMs: age, nextMs: hour - age });
+  }
+  t.s.setEnabled('stats', false);
+  t.s.setEnabled('stats', true);
+  assert.deepEqual((await ask()).rows, row(1));
+  assert.equal(ran().length, 2);
+  // You can always ask, and it's read once the time is up.
+  assert.deepEqual(await ask(true), { rows: row(4), ageMs: 0, nextMs: hour });
+  assert.equal(ran().length, 4);
+  t.clock.now += hour;
+  assert.equal((await ask()).ageMs, 0);
+  assert.equal(ran().length, 6);
+  // A link the new version doesn't ask for goes from a row of the last one's.
+  plugin(t.dir, { contributions: [section({ run: { waiting: [at] }, read: { script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs: hour } })] }, { version: '5.0.0', scripts: { 'read.js': 'export async function read({ run }) { await run("waiting"); throw new Error("no"); }' } });
+  t.settle();
+  assert.deepEqual((await ask()).rows, [{ title: 'row row row row 4' }]);
+  assert.deepEqual([(await ask(true)).error, (await ask()).rows], ['no', [{ title: 'row row row row 4' }]]);
+  plugin(t.dir, { contributions: [section({ run: { waiting: [at] } })] }, { version: '6.0.0' });
+  // Taken off, it's forgotten: put back, it's another you've said yes to.
+  t.s.remove('stats');
+  t.s.add(t.dir);
+  t.s.trust('stats', true, t.digest());
+  assert.deepEqual((await ask()).rows, [{ title: 'row' }]);
+});
+
+test("turning a plugin off, taking it off or a new version stops its section's command, and starts no more", { skip: process.platform === 'win32' || engineProblem() }, async () => {
+  const ways: [string, (t: ReturnType<typeof setup>, next: () => void) => void][] = [
+    ['off', (t) => t.s.setEnabled('stats', false)],
+    ['removed', (t) => t.s.remove('stats')],
+    ['a new version', (_t, next) => next()],
+  ];
+  for (const [i, [what, change]] of ways.entries()) {
+    const t = setup(`section-stops-${i}`);
+    const [slow, after] = [programOf(t.root, 'slow', 'sleep 60 & sleep 60'), programOf(t.root, 'after')];
+    const script = "export async function read({ run }) { const a = run('slow').catch(() => {}); await a; await run('after').catch(() => {}); await run('after').catch(() => {}); return { items: [{ title: 'late' }] }; }";
+    const version = (n: number) => plugin(t.dir, { contributions: [section({ run: { slow: [slow.at], after: [after.at] } })] }, { version: `${n}.0.0`, scripts: { 'read.js': `${script} // ${n}` } });
+    version(1);
+    t.s.add(t.dir);
+    t.s.trust('stats', true, t.digest());
+    const sections = new PluginSections({ plugins: t.s, engine, home: path.join(t.root, 'data'), log: quiet(), now: () => t.clock.now });
+    t.hear.push(() => sections.changed());
+    const going = assert.rejects(sections.read('plugin.stats.reviews'), /isn't on/, what);
+    await until(() => slow.ran().length === 1);
+    const pid = Number.parseInt(slow.ran()[0]!, 10);
+    assert.ok(groupAlive(pid));
+    const at = Date.now();
+    change(t, () => (version(2), t.settle()));
+    await going;
+    await until(() => !groupAlive(pid));
+    assert.ok(Date.now() - at < 10_000, what);
+    if (what === 'a new version') {
+      // What it ran counts, so the new one waits, and says why there's nothing.
+      const { rows, error, nextMs } = await sections.read('plugin.stats.reviews');
+      assert.deepEqual([rows, nextMs], [[], 5 * 60_000]);
+      assert.match(error ?? '', /stopped part way/);
+    }
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual([slow.ran().length, after.ran()], [1, []], what);
+  }
+});
+
+test('text cut to a length never keeps part of an emoji', () => {
+  for (const [emoji, units] of [['\u{1f9f5}', 2], ['\u{1f468}\u200d\u{1f469}\u200d\u{1f467}', 8], ['\u{1f44d}\u{1f3fd}', 4], ['\u2764\ufe0f', 2], ['\u{1f1e6}\u{1f1fa}', 4], ['e\u0301', 2]] as const) {
+    assert.equal(emoji.length, units);
+    // Wherever in it the cut would be, a whole row of them before it or none.
+    for (let over = 0; over <= units; over++) {
+      const at = (max: number) => ({ text: `${'x'.repeat(max - units + over)}${emoji}${emoji}`, cut: `${'x'.repeat(max - units + over)}${over ? '' : emoji}` });
+      const row = panelItem({ title: at(300).text, detail: at(2000).text, section: at(80).text, trailing: at(24).text, toggle: { id: 'a', on: true, title: at(80).text } })!;
+      assert.deepEqual([row.title, row.detail, row.section, row.trailing, row.toggle!.title], [300, 2000, 80, 24, 80].map((n) => at(n).cut), `${emoji} ${over}`);
+      assert.deepEqual([panelItem(at(300).text)!.title, summaryText([at(120).text])], [at(300).cut, at(120).cut]);
+      // What joins a family is among what's hidden there, so it's shown as the people in it.
+      if (!emoji.includes('\u200d')) assert.equal(shownLine(at(60).text, 60), at(60).cut);
+    }
+    assert.equal(shownLine(emoji.repeat(100), 60)!.isWellFormed(), true);
+  }
+  // A half that came as one is nothing that can be shown, nor a word that can be agreed to.
+  assert.equal(shownLine('a\ud83e b\udd16', 60), 'a b');
+  const t = setup('half');
+  plugin(t.dir, { contributions: [{ id: 'go', kind: 'button', title: 'Go', run: ['echo', '\ud83e'] }] });
+  assert.match(loadAgentPlugin(t.dir, t.root).ui!.contributions[0]!.off!, /hidden characters/);
 });

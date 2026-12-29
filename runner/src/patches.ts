@@ -69,7 +69,7 @@ import { digestOf } from './trusted-fs.ts';
 import { patchUrl } from './patch-imports.ts';
 import { sealStartupEnv } from './startup-env.ts';
 import { inBackground } from './background.ts';
-import { CUT_LOOKAHEAD, safeEnd, safeEndOfPartial } from './safe-cut.ts';
+import { CUT_LOOKAHEAD, cutWhole, safeEnd, safeEndOfPartial } from './safe-cut.ts';
 import { groupAlive, killGroup } from './proc.ts';
 
 export const CONVEX_DASHBOARD = 'https://dashboard.convex.dev';
@@ -918,7 +918,7 @@ const ERROR_LINE_CHARS = 500;
 function firstLine(e: unknown): string {
   const text = String((e as Error)?.message ?? e);
   const line = text.split('\n').find((l) => l.trim()) ?? 'Unknown error';
-  return line.length > ERROR_LINE_CHARS ? `${line.slice(0, ERROR_LINE_CHARS)}…` : line;
+  return line.length > ERROR_LINE_CHARS ? `${cutWhole(line, ERROR_LINE_CHARS)}…` : line;
 }
 
 // The built-in set alone, synchronous: what the first summary of a thread
@@ -1168,7 +1168,7 @@ export const PATCH_SH_MAX_BYTES = 16 * 1024 * 1024;
 // cause, as Tandem's did.
 function shText(command: string, out: CommandOutcome): string {
   // Only the start of its last line: the output can be megabytes now.
-  if (!out.ok) throw new Error(`${command} failed${out.exitCode !== undefined ? ` (exit ${out.exitCode})` : ''}: ${(out.text.trim().split('\n').pop() ?? '').slice(0, 1000)}`);
+  if (!out.ok) throw new Error(`${command} failed${out.exitCode !== undefined ? ` (exit ${out.exitCode})` : ''}: ${cutWhole(out.text.trim().split('\n').pop() ?? '', 1000)}`);
   if (out.truncated) throw new Error(`${command} printed more than the ${Math.round(PATCH_SH_MAX_BYTES / 1024 / 1024)} MB a patch's sh reads`);
   return out.text;
 }
@@ -1471,7 +1471,7 @@ const SUMMARY_LINES = 4;
 export function summaryText(v: unknown): string | undefined {
   const lines = (Array.isArray(v) ? v : typeof v === 'string' ? v.split('\n') : [])
     .filter((l): l is string => typeof l === 'string')
-    .map((l) => l.trim().slice(0, 120))
+    .map((l) => cutWhole(l.trim(), 120))
     .filter(Boolean)
     .slice(0, SUMMARY_LINES);
   return lines.length ? lines.join('\n') : undefined;
@@ -1482,7 +1482,7 @@ export function summaryText(v: unknown): string | undefined {
 function labelText(v: unknown): string | undefined {
   // One line: a chip is one line tall, and newlines would stack it.
   const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '';
-  return s ? s.slice(0, 60).trim() : undefined;
+  return s ? cutWhole(s, 60).trim() : undefined;
 }
 
 // A badge function's answer as a count: a number, a numeric string or a
@@ -1494,20 +1494,20 @@ export function badgeCount(v: unknown): number | undefined {
 }
 
 export function panelItem(raw: unknown): PanelItem | undefined {
-  if (typeof raw === 'string') return raw.trim() ? { title: raw.trim().slice(0, 300) } : undefined;
+  if (typeof raw === 'string') return raw.trim() ? { title: cutWhole(raw.trim(), 300) } : undefined;
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
   if (typeof r.title !== 'string' || !r.title.trim()) return undefined;
-  const item: PanelItem = { title: r.title.trim().slice(0, 300) };
-  for (const k of ['detail', 'url', 'path', 'icon'] as const) if (typeof r[k] === 'string' && (r[k] as string).trim()) item[k] = (r[k] as string).trim().slice(0, 2000);
+  const item: PanelItem = { title: cutWhole(r.title.trim(), 300) };
+  for (const k of ['detail', 'url', 'path', 'icon'] as const) if (typeof r[k] === 'string' && (r[k] as string).trim()) item[k] = cutWhole((r[k] as string).trim(), 2000);
   if (r.tone === 'attention' || r.tone === 'failed' || r.tone === 'warning' || r.tone === 'working' || r.tone === 'done') item.tone = r.tone;
-  if (typeof r.section === 'string' && r.section.trim()) item.section = r.section.trim().slice(0, 80);
-  if (typeof r.trailing === 'string' && r.trailing.trim()) item.trailing = r.trailing.trim().slice(0, 24);
+  if (typeof r.section === 'string' && r.section.trim()) item.section = cutWhole(r.section.trim(), 80);
+  if (typeof r.trailing === 'string' && r.trailing.trim()) item.trailing = cutWhole(r.trailing.trim(), 24);
   const t = r.toggle as Record<string, unknown> | undefined;
   if (t && typeof t === 'object' && typeof t.id === 'string' && t.id.trim() && typeof t.on === 'boolean') {
-    item.toggle = { id: t.id.trim().slice(0, 200), on: t.on };
-    if (typeof t.icon === 'string' && t.icon.trim()) item.toggle.icon = t.icon.trim().slice(0, 100);
-    if (typeof t.title === 'string' && t.title.trim()) item.toggle.title = t.title.trim().slice(0, 80);
+    item.toggle = { id: cutWhole(t.id.trim(), 200), on: t.on };
+    if (typeof t.icon === 'string' && t.icon.trim()) item.toggle.icon = cutWhole(t.icon.trim(), 100);
+    if (typeof t.title === 'string' && t.title.trim()) item.toggle.title = cutWhole(t.title.trim(), 80);
   }
   return item;
 }

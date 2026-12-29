@@ -13,13 +13,16 @@ import { expandHome } from './config.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { startupEnv } from './startup-env.ts';
 import type { Logger } from './log.ts';
+import { realpath } from './module-scan.ts';
 import { ErrorCode, RpcError } from './protocol.ts';
-import { LIVE_MIN_MS, PLUGIN_NAMESPACE, PLUGIN_SCHEMA_V1, SCRIPT_RE, afterWhat, commandsOf, namesOwnFile, newReach, parsePluginUi, plainNames, portIsRead, shownLine, waitsForStart, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
+import { LIVE_MIN_MS, PLUGIN_NAMESPACE, PLUGIN_SCHEMA_V1, SCRIPT_RE, afterWhat, commandsOf, every, namesOwnFile, newReach, parsePluginUi, plainNames, portIsRead, shownLine, waitsForStart, whereAdded, type PluginContribution, type PluginReach, type PluginUi } from './plugin-ui.ts';
 import { listingUrl, type Listing } from './plugin-listing.ts';
 import { readPluginPage, type PluginPage } from './plugin-page.ts';
+import { isInside } from './patches.ts';
 import { pluginRepo, type PluginRepo } from './plugin-repo.ts';
 import { projectHas, repoOfPlugin, startsIn } from './plugin-projects.ts';
 import { readSuggestions, type Suggestion } from './plugin-suggestions.ts';
+import { isPackageRunner } from './plugin-words.ts';
 
 export { PLUGIN_SCHEMA_V1 };
 export const MCP_SCHEMA_V1 = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json';
@@ -198,11 +201,18 @@ export type PluginView = {
   from?: { listing: string; by: string; url: string; withdrawn?: string; blocked?: string; moved?: true };
 };
 
+export type PluginSection = { key: string; plugin: string; digest: string; title: string; icon?: string; everyMs: number };
+
 export type PluginsListResponse = {
   enabled: boolean;
   plugins: PluginView[];
   /** The `plugins` experiment is on: the app has a Plugins page. */
   ui?: true;
+  /**
+   * The sections plugins add to the thread list that are on now
+   * (plugin-sections.ts). There while the experiment is on, even with none.
+   */
+  sections?: PluginSection[];
   /** It can look for a plugin by what you'd like (plugin-finder.ts). */
   find?: true;
   suggested?: SuggestedPlugin[];
@@ -308,32 +318,6 @@ const TREE_SKIP_LOWER = new Set(['.git', '.ds_store']);
 // Any case, as macOS and Windows disks find `.GIT` as `.git`.
 const skipped = (name: string) => TREE_SKIP_LOWER.has(name.toLowerCase());
 
-// Commands whose job is fetching code at run time: what they run isn't in the
-// folder and a version pin doesn't fix its dependencies, so a server naming
-// one is refused (bundle the package into the plugin folder instead). Also
-// wrappers that look a program up on PATH again after Threadbear has (`env`,
-// `nice`, `timeout` and the like). A list, so not every way there: what a
-// trusted program does once it runs is the program's own behaviour.
-const PACKAGE_RUNNERS = new Set([
-  'npx', 'npm', 'pnpm', 'pnpx', 'yarn', 'yarnpkg', 'bun', 'bunx', 'deno', 'corepack', 'npm-exec',
-  'uv', 'uvx', 'uv-tool', 'pip', 'pipx', 'poetry', 'pdm', 'hatch', 'rye', 'pixi', 'pkgx', 'conda', 'mamba', 'micromamba',
-  'docker', 'podman', 'nerdctl', 'go', 'cargo', 'gem', 'bundle', 'bundler', 'dotnet', 'dnx',
-  'mise', 'asdf', 'volta', 'nix', 'nix-shell', 'nix-env', 'brew',
-  'env', 'genv', 'nice', 'gnice', 'nohup', 'gnohup', 'timeout', 'gtimeout', 'stdbuf', 'gstdbuf', 'arch', 'caffeinate', 'xargs', 'gxargs',
-  'sudo', 'doas', 'su', 'runuser', 'time', 'gtime', 'command', 'exec', 'coreutils', 'busybox', 'toybox', 'script', 'sandbox-exec', 'setsid', 'flock',
-  'chrt', 'ionice', 'taskset', 'unshare', 'nsenter', 'prlimit', 'setarch', 'linux32', 'linux64', 'chroot', 'systemd-run', 'firejail', 'bwrap',
-]);
-
-function isPackageRunner(command: string): boolean {
-  const base = path
-    .basename(command)
-    .toLowerCase()
-    .replace(/[. ]+$/, '')
-    .replace(/\.(?:exe|cmd|bat|ps1|com|js|cjs|mjs)$/, '')
-    .replace(/-cli$/, '');
-  return PACKAGE_RUNNERS.has(base) || /^pip\d/.test(base);
-}
-
 export type PluginLoadOptions = {
   /** PATH that bare commands are looked up on (defaults to the runner's). */
   pathEnv?: string;
@@ -342,6 +326,8 @@ export type PluginLoadOptions = {
   platform?: NodeJS.Platform;
   /** Hold it to SMALL_TREE, looked at before anything in it is read. */
   small?: boolean;
+  /** It's a repo's own, on only there (plugin-projects.ts repoOfPlugin), so it can't add to the thread list. */
+  repoOwn?: boolean;
   /** Handed each file's bytes as they're hashed for the digest. */
   onFile?: (rel: string, bytes: Buffer) => void;
 };
@@ -876,7 +862,7 @@ export function loadAgentPlugin(dir: string, pluginDataDir: string, opts: Plugin
           const file = readPluginFile(rootReal, rel);
           uiFrom.push([rel, 'bytes' in file ? crypto.createHash('sha256').update(file.bytes).digest('hex') : 'unread']);
           return file;
-        });
+        }, opts.repoOwn);
   const { page, problems: pageProblems } = readPluginPage(section, ui, (rel) => readPluginFile(rootReal, rel), (rel) => (isPluginPath(rel) ? path.join(rootReal, ...rel.split('/')) : undefined));
   // Whether or not anything in them can be used: a server left out today (its
   // program isn't installed) could start tomorrow.
@@ -1374,6 +1360,7 @@ export class AgentPluginsStore {
   private saved: string;
   private cache = new Map<string, LoadedPlugin>();
   // Snapshots' loads for what they show, once checked to be the bytes trusted.
+  // By the version and its folder: two folders can hold the same version, and a repo's own has no section in the thread list.
   private uiRuns = new Map<string, { run: LoadedPlugin; scripts: Map<string, string> }>();
   private readonly still = new Map<string, { digest?: string; at: number }>();
   private lookedAt = -Infinity;
@@ -1401,7 +1388,12 @@ export class AgentPluginsStore {
   }
 
   private load(dir: string, id: string, sourceRoot?: string, onFile?: PluginLoadOptions['onFile']): LoadedPlugin {
-    return loadAgentPlugin(dir, this.pluginDataDir(id), { ...this.loadOpts(), ...(sourceRoot ? { sourceRoot } : {}), ...(onFile ? { onFile } : {}) });
+    return loadAgentPlugin(dir, this.pluginDataDir(id), { ...this.loadOpts(), repoOwn: this.repoOf(sourceRoot ?? dir) !== undefined, ...(sourceRoot ? { sourceRoot } : {}), ...(onFile ? { onFile } : {}) });
+  }
+
+  // The repo whose own the plugin in `dir` is. Never for a copy of ours, wherever our folder is.
+  private repoOf(dir: string): string | undefined {
+    return this.kept.some((k) => isInside(realpath(dir), realpath(k))) ? undefined : repoOfPlugin(dir, this.deps.homeDir ?? os.homedir());
   }
 
   // Whatever's in the folder, the runner starts: one it can't load is only that.
@@ -1574,7 +1566,7 @@ export class AgentPluginsStore {
       // Always true since the experiment became standard (5 Dec 2026); kept for tolerance.
       enabled: true,
       plugins: this.stored.map((e) => this.viewOf(e)),
-      ...(this.uiOn() ? { ui: true as const, find: true as const, suggested: this.suggested() } : {}),
+      ...(this.uiOn() ? { ui: true as const, find: true as const, suggested: this.suggested(), sections: this.sections() } : {}),
     };
   }
 
@@ -1624,7 +1616,7 @@ export class AgentPluginsStore {
     const uiProblem = this.unusable(entry, loaded);
     const broken = loaded.uiOnly && uiProblem !== undefined;
     const waits = !broken && (unseen || (mine && !held && (half || (differs && (!loaded.uiOnly || mine.full || !this.fits(mine, loaded))))));
-    const readProblem = this.readProblems.get(entry.id);
+    const readProblem = this.readProblem(entry.id);
     const version = loaded.version ? { version: loaded.version } : {};
     const repoAt = entry.from ? undefined : pluginRepo(entry.dir);
     const only = this.onlyIn(entry);
@@ -1667,12 +1659,21 @@ export class AgentPluginsStore {
     return entry.from && this.deps.directory?.blocked(files, entry.from.ownerId);
   }
 
-  /** A panel's last read, for the page: why it failed, or that it didn't. */
-  noteRead(id: string, problem: string | undefined): void {
-    if (this.readProblems.get(id) === problem) return;
-    if (problem) this.readProblems.set(id, problem);
-    else this.readProblems.delete(id);
+  /** A panel's last read, for the page: why it failed, or that it didn't. A `section`'s is apart, or either would clear the other's. */
+  noteRead(id: string, problem: string | undefined, section?: string): void {
+    const of = section === undefined ? id : `${id}/${section}`;
+    if (this.readProblems.get(of) === problem) return;
+    if (problem) this.readProblems.set(of, problem);
+    else this.readProblems.delete(of);
     this.deps.publish?.(this.list());
+  }
+
+  private readProblem(id: string): string | undefined {
+    return this.readProblems.get(id) ?? [...this.readProblems].find(([k]) => k.startsWith(`${id}/`))?.[1];
+  }
+
+  private forgetReads(id: string): void {
+    for (const k of this.readProblems.keys()) if (k === id || k.startsWith(`${id}/`)) this.readProblems.delete(k);
   }
 
   /** The plugins the repos of your threads and projects suggest, and your own, without the ones added. Reads only. */
@@ -1695,10 +1696,10 @@ export class AgentPluginsStore {
 
   /** What a plugin you haven't added holds, read from its folder. None of it runs. */
   describe(s: Suggestion, shared = false): SuggestedPlugin {
-    const loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), { ...this.loadOpts(), small: true });
+    const only = shared ? undefined : this.repoOf(s.dir);
+    const loaded = loadAgentPlugin(s.dir, path.join(this.dataRoot, '_probe'), { ...this.loadOpts(), small: true, repoOwn: only !== undefined });
     const ui = loaded.ui;
     const repoAt = shared ? undefined : pluginRepo(s.dir);
-    const only = shared ? undefined : repoOfPlugin(s.dir, this.deps.homeDir ?? os.homedir());
     const problem = loaded.errors[0] ?? loaded.trustError ?? ui?.problem ?? this.ownFileProblem(loaded, s.dir, shared) ?? (shared ? notShareable(loaded) : undefined);
     return {
       ...s,
@@ -1735,7 +1736,8 @@ export class AgentPluginsStore {
   private uiRun(entry: StoredPlugin): { run: LoadedPlugin; scripts: Map<string, string> } | undefined {
     const digest = entry.trustedDigest;
     if (!digest) return undefined;
-    const known = this.uiRuns.get(digest);
+    const which = `${digest} ${entry.dir}`;
+    const known = this.uiRuns.get(which);
     if (known) return known;
     const dir = this.snapshotDir(digest);
     const files = new Map<string, Buffer>();
@@ -1752,7 +1754,7 @@ export class AgentPluginsStore {
     }
     if (this.uiRuns.size > 200) this.uiRuns.clear();
     const kept = { run, scripts };
-    this.uiRuns.set(digest, kept);
+    this.uiRuns.set(which, kept);
     return kept;
   }
 
@@ -1764,6 +1766,13 @@ export class AgentPluginsStore {
   activeUi(): ActivePluginUi[] {
     if (!this.uiOn()) return [];
     this.look();
+    return this.onNow();
+  }
+
+  // The same, without looking whether a folder has changed: list() asks for
+  // what's on, and a look can end in a list.
+  private onNow(): ActivePluginUi[] {
+    if (!this.uiOn()) return [];
     const out: ActivePluginUi[] = [];
     for (const entry of this.stored) {
       if (!entry.enabled || !entry.ui || !entry.trustedDigest || this.blocked(entry) || !this.folderThere(entry)) continue;
@@ -1773,6 +1782,30 @@ export class AgentPluginsStore {
       out.push({ id: entry.id, name: kept.run.name ?? entry.id, title: kept.run.title ?? kept.run.name ?? entry.id, dir: entry.dir, digest: entry.trustedDigest, root: this.snapshotDir(entry.trustedDigest), ...(entry.from ? { shared: true as const, kept: this.kept } : { kept: [this.snapshotDir(entry.trustedDigest)] }), ui: kept.run.ui, scripts: kept.scripts, ...(only ? { only } : {}) });
     }
     return out;
+  }
+
+  // What's in the thread list: on when its plugin is, as a section is no
+  // project's. A repo's own plugin is on only there, so it has none (its
+  // `off` says so too: loadAgentPlugin's `repoOwn`).
+  private onSections(): { key: string; plugin: ActivePluginUi; c: PluginContribution }[] {
+    const platform = this.deps.platform ?? process.platform;
+    return this.onNow().filter((plugin) => !plugin.only).flatMap((plugin) =>
+      plugin.ui.contributions.filter((c) => c.kind === 'section' && !c.off && (!c.platform || c.platform.includes(platform))).map((c) => ({ key: `plugin.${plugin.id}.${c.id}`, plugin, c })),
+    );
+  }
+
+  private sections(): PluginSection[] {
+    return this.onSections().map(({ key, plugin, c }) => ({ key, plugin: plugin.id, digest: plugin.digest, title: c.title, ...(c.icon ? { icon: c.icon } : {}), everyMs: c.read!.cacheMs }));
+  }
+
+  /** The section with this key, if it's on now: asked again before each thing of it runs. */
+  activeSection(key: string): { plugin: ActivePluginUi; c: PluginContribution } | undefined {
+    return this.onSections().find((s) => s.key === key);
+  }
+
+  /** Whether it's among yours, on or off. */
+  isAdded(id: string): boolean {
+    return this.stored.some((p) => p.id === id);
   }
 
   // A plugin whose folder was deleted, or whose repo took it out, stops: the
@@ -1794,7 +1827,7 @@ export class AgentPluginsStore {
 
   // The one repo it's on in, for one that's a repo's own. Never one from the directory.
   private onlyIn(entry: StoredPlugin): string | undefined {
-    return entry.from ? undefined : repoOfPlugin(entry.dir, this.deps.homeDir ?? os.homedir());
+    return entry.from ? undefined : this.repoOf(entry.dir);
   }
 
   // It's on at `digest`, wherever that is.
@@ -1896,7 +1929,7 @@ export class AgentPluginsStore {
         this.still.clear();
         this.deps.log.warn("agent-plugins: couldn't save that a newer version went in, so it didn't", { error: (e as Error).message });
       }
-    } else if (changed) this.deps.publish?.(this.list());
+    } else if (changed || moved) this.deps.publish?.(this.list());
     // Threads hear of one that's gone or back, with nothing else to tell them.
     if (moved && !went) this.deps.uiChanged?.();
   }
@@ -1907,7 +1940,7 @@ export class AgentPluginsStore {
     delete entry.later;
     const ui = entry.ui!;
     ui.versions = [{ digest, ...(version ? { version } : {}), at: this.now(), how, ...(files ? { files } : {}) }, ...ui.versions.filter((v) => v.digest !== digest)].slice(0, VERSIONS_KEPT);
-    this.readProblems.delete(entry.id);
+    this.forgetReads(entry.id);
   }
 
   private saveUi(): PluginsListResponse {
@@ -2139,7 +2172,7 @@ export class AgentPluginsStore {
     this.pruneSnapshots();
     this.syncSkills(undefined, gone.enabled ? [gone] : []);
     this.still.delete(id);
-    this.readProblems.delete(id);
+    this.forgetReads(id);
     const list = this.list();
     this.deps.publish?.(list);
     if (gone.ui) this.deps.uiChanged?.();
@@ -2455,6 +2488,7 @@ function detailOf(c: PluginContribution): string {
 
 function whatItDoes(c: PluginContribution): string {
   if (c.kind === 'afterTurn') return c.run ? `runs ${afterWhat(c)}` : '';
+  if (c.kind === 'section') return c.read ? `${c.commands ? 'runs a command' : 'reads'} by itself every ${every(c.read.cacheMs)}, in no project` : '';
   const often = c.read?.live ? `at most every ${every(Math.max(LIVE_MIN_MS, c.read.cacheMs))}` : undefined;
   let does = '';
   if (c.server) return 'shows a page from this computer, with a button that starts and stops it';
@@ -2465,13 +2499,6 @@ function whatItDoes(c: PluginContribution): string {
   else if (c.read) return often ? `reads by itself, ${often}` : "reads while it's open";
   if (!often) return does;
   return c.kind === 'button' ? `${does}, and checks whether to show ${often}` : `${does}, and counts ${often}`;
-}
-
-function every(ms: number): string {
-  const secs = Math.round(ms / 1000);
-  if (secs < 60) return `${secs} seconds`;
-  const mins = Math.round(secs / 60);
-  return mins === 1 ? 'minute' : mins === 60 ? 'hour' : `${mins} minutes`;
 }
 
 export function addsOf(ui: PluginUi): PluginAdds[] {
