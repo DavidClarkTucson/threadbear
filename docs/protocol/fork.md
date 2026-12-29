@@ -31,6 +31,11 @@ type ThreadSummary = {
 `keepAwake` in `Settings` ([types.md](types.md)) covers one more thing
 here: the Mac also stays awake while the runner builds an update of itself.
 
+`threads.land` ([connection.md](connection.md)) also takes `here?: boolean`:
+land with the whole check on this machine (`tb land --here`, up to 3 hours).
+Without it, if no check host could be reached (exit 68), a second card,
+looked at afresh, offers the same.
+
 ## Long threads
 
 Every model call in a thread re-reads its whole conversation, so a long
