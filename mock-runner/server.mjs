@@ -1154,7 +1154,12 @@ function manageLivePage(p) {
 // switch there's no `plugins.list` at all, as on a runner from before it.
 // TB_MOCK_PLUGIN_SECTIONS as well: PR reviews, on already with two sections in
 // the thread list, and Handoffs, one of your own to turn on.
+// TB_MOCK_PLUGIN_APP_PANELS as well: two that are on with panels in no thread.
+// Channel has a list and a page for northwind, both waiting for its Start, and
+// Server health is in no project, so it needs none.
 const pluginDigest = (name, version) => crypto.createHash('sha256').update(`${name} ${version}`).digest('hex');
+// The page of the one that shows a page, tall enough to scroll.
+const appPage = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>Video numbers</title><style>body{margin:0;padding:20px;font:14px system-ui;background:#1c1c1e;color:#eee}h1{font-size:18px}section{padding:14px;margin:12px 0;border-radius:8px;background:#2c2c2e}b{display:block;font-size:24px}</style><h1>Video numbers</h1>${['Views today|4,218', 'Watch time|311 h', 'New subscribers|86', 'Comments|12', 'Likes|402', 'Shares|57', 'Average watch|4:12', 'Returning viewers|61%'].map((x) => x.split('|')).map(([name, n]) => `<section>${name}<b>${n}</b></section>`).join('')}`)}`;
 const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
 function pluginsDemo() {
   const reach = (kind, text, code) => ({ key: `${kind}:${code ?? text}`, kind, text, ...(code ? { code } : {}) });
@@ -1308,6 +1313,20 @@ function pluginsDemo() {
       adds: [{ id: 'left', kind: 'section', title: 'Left for you', icon: 'person.2', detail: 'runs a command by itself every 5 minutes, in no project' }], reach: [section('Left for you'), by('handoffs list --mine')],
     };
   }
+  const appPanels = Boolean(process.env.TB_MOCK_PLUGIN_APP_PANELS);
+  if (appPanels) {
+    const panel = (name) => reach('appPanel', `Show “${name}” on the right of every thread, and with none open`);
+    files.channel = {
+      name: 'channel', title: 'Channel', version: '1.0.0', description: 'Comments and numbers from your videos',
+      adds: [{ id: 'comments', kind: 'panel', title: 'Video comments', icon: 'bubble.left', detail: 'reads by itself, at most every 5 minutes, beside every thread, for the project with “scripts/comments.mjs”' }, { id: 'studio', kind: 'panel', title: 'Video numbers', icon: 'play', detail: 'shows localhost:6427, beside every thread, for the project with “scripts/numbers.mjs”' }],
+      reach: [panel('Video comments'), panel('Video numbers'), run('node scripts/comments.mjs --waiting'), run('node scripts/numbers.mjs'), reach('page', 'Show the page', 'http://localhost:6427')],
+    };
+    files.health = {
+      name: 'server-health', title: 'Server health', version: '1.0.0', description: 'Whether your servers are up',
+      adds: [{ id: 'servers', kind: 'panel', title: 'Server health', icon: 'cloud', detail: 'reads by itself every 5 minutes, beside every thread' }],
+      reach: [panel('Server health'), reach('appRun', 'Run by itself every 5 minutes while Threadbear is open, in no project,', 'uptime-check --json')],
+    };
+  }
   for (const f of [...Object.values(files), ...Object.values(listed)]) f.digest = pluginDigest(f.name, f.version);
   const allowed = (file, { without = [], versions }) => ({
     allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), versions, runs: versions[0].digest,
@@ -1337,6 +1356,28 @@ function pluginsDemo() {
       left: { rows: [{ title: 'Pick up the dark mode work', detail: 'from ann', trailing: '1h', thread: 'demo_dark_mode' }] },
     },
     readCounts: {},
+    // The panels in no thread, by plugin: what each has to run before it's
+    // read, what its next read says, and how many times each was read (and by
+    // your opening it).
+    appPanels: appPanels ? {
+      channel: [
+        { id: 'comments', kind: 'list', title: 'Video comments', icon: 'bubble.left', badge: 3, summary: '3 waiting for a reply', folder: '/Users/alex/dev/northwind', folderName: 'northwind', says: { items: [
+          { title: 'Which keyboard is that?', detail: 'ann, on Faster builds', trailing: '4m', icon: 'bubble.left', tone: 'attention', section: 'Waiting for a reply', url: 'https://videos.example/c/1' },
+          { title: 'Could you do one on testing?', detail: 'ian, on Faster builds', trailing: '1h', icon: 'bubble.left', tone: 'attention', section: 'Waiting for a reply', url: 'https://videos.example/c/2' },
+          { title: 'The link in the notes is broken', detail: 'mira, on Small tools', trailing: '3h', icon: 'bubble.left', tone: 'attention', section: 'Waiting for a reply', url: 'https://videos.example/c/3' },
+          { title: 'Thanks, this helped a lot', detail: 'jo, on Small tools', trailing: '1d', icon: 'bubble.left', section: 'Answered', url: 'https://videos.example/c/4' },
+        ] } },
+        { id: 'studio', kind: 'url', title: 'Video numbers', icon: 'play', badge: 12, folder: '/Users/alex/dev/northwind', folderName: 'northwind', url: appPage, says: { items: [] } },
+      ],
+      'server-health': [
+        { id: 'servers', kind: 'list', title: 'Server health', icon: 'cloud', badge: 1, summary: '1 of 4 is slow', says: { items: [
+          { title: 'api', detail: '1.9 s, usually 0.2 s', trailing: 'slow', tone: 'attention' }, { title: 'web', detail: '0.1 s', trailing: 'up', tone: 'done' },
+          { title: 'docs', detail: '0.1 s', trailing: 'up', tone: 'done' }, { title: 'mail', detail: '0.3 s', trailing: 'up', tone: 'done' },
+        ] } },
+      ],
+    } : {},
+    appStarted: [],
+    appReads: {},
     added: [
       { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
         mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], versions: [version('rust-checks', '1.3.0', 13, 'you')] }) },
@@ -1345,6 +1386,7 @@ function pluginsDemo() {
       { id: 'tandem', dir: '/Users/alex/plugins/tandem', enabled: true, file: files.tandem,
         mine: { ...allowed(files.tandem, { versions: [version('tandem', '3.1.0', 20, 'you')] }), full: true } },
       { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
+      ...(appPanels ? ['channel', 'health'].map((key) => ({ id: files[key].name, dir: `/Users/alex/plugins/${files[key].name}`, enabled: true, file: files[key], mine: allowed(files[key], { versions: [version(files[key].name, '1.0.0', 4, 'you')] }) })) : []),
       ...(sections ? [{ id: 'pr-reviews', dir: '/Users/alex/plugins/pr-reviews', enabled: true, file: files.reviews, mine: allowed(files.reviews, { versions: [version('pr-reviews', '1.0.0', 4, 'you')] }) }] : []),
     ],
     oldPatches: [
@@ -1393,7 +1435,16 @@ function pluginsNow() {
     adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}), digest: file.digest,
   }));
   const { oldPatches } = mockPlugins;
-  return { enabled: true, plugins, ui: true, find: true, suggested, sections: sectionsNow(), ...(oldPatches.length ? { oldPatches } : {}) };
+  return { enabled: true, plugins, ui: true, find: true, suggested, sections: sectionsNow(), panels: appPanelsNow(), ...(oldPatches.length ? { oldPatches } : {}) };
+}
+// The panels in no thread now: those of a plugin that's on, each with nothing
+// said till its project is started.
+const APP_COMMANDS = { channel: ['node scripts/comments.mjs --waiting', 'node scripts/numbers.mjs'] };
+function appPanelsNow() {
+  return mockPlugins.added.filter((a) => a.enabled && a.mine).flatMap((a) => (mockPlugins.appPanels[a.id] ?? []).filter((p) => !p.hidden).map(({ says: _, hidden: __, badge, summary, ...p }) => {
+    const waits = p.folder && !mockPlugins.appStarted.includes(a.id);
+    return { ...p, key: `plugin.${a.id}.${p.id}`, plugin: a.id, digest: a.mine.runs, everyMs: 5 * 60_000, ...(waits ? { start: { commands: APP_COMMANDS[a.id] } } : { ...(badge ? { badge } : {}), ...(summary ? { summary } : {}) }) };
+  }));
 }
 // The sections in the thread list now: those of a plugin that's on.
 function sectionsNow() {
@@ -1566,6 +1617,42 @@ async function pluginsRequest(method, p) {
       return {};
     case 'mock.sectionReads':
       return { count: mockPlugins.readCounts[p.id] ?? 0 };
+    case 'plugins.readPanel': {
+      const on = appPanelsNow().find((x) => x.key === p.key);
+      if (!on) throw bad("That panel isn't on now.");
+      if (on.start) return { items: [], nextMs: on.everyMs };
+      const reads = (mockPlugins.appReads[on.title] ??= { count: 0, opened: 0 });
+      reads.count += 1;
+      if (p.opened) reads.opened += 1;
+      const panel = mockPlugins.appPanels[on.plugin].find((x) => x.id === on.id);
+      const { show, ...says } = panel.says;
+      // Nothing to open after all, so it goes from the list.
+      if (show === false) {
+        panel.hidden = true;
+        broadcast('plugins.panelsUpdated', { panels: appPanelsNow() });
+        return { items: [], ageMs: 0, nextMs: on.everyMs };
+      }
+      return { ageMs: 0, nextMs: on.everyMs, ...(on.badge ? { badge: on.badge } : {}), ...(on.summary ? { summary: on.summary } : {}), ...says };
+    }
+    case 'plugins.startPanel': {
+      const on = appPanelsNow().find((x) => x.key === p.key);
+      if (!on?.start || on.digest !== p.digest || on.folder !== p.folder || JSON.stringify(on.start.commands) !== JSON.stringify(p.commands)) throw bad('It changed since it was shown. Look at it again.');
+      mockPlugins.appStarted.push(on.plugin);
+      const panels = appPanelsNow();
+      broadcast('plugins.panelsUpdated', { panels });
+      return { panels };
+    }
+    // Specs only: what a panel in no thread says next (`says` over what it
+    // said), what's new of the panel itself, and how often it's been read.
+    case 'mock.appPanelSays': {
+      const panel = Object.values(mockPlugins.appPanels).flat().find((x) => x.title === p.title);
+      Object.assign(panel.says, p.says);
+      Object.assign(panel, p.panel);
+      if (p.panel) broadcast('plugins.panelsUpdated', { panels: appPanelsNow() });
+      return {};
+    }
+    case 'mock.appPanelReads':
+      return { count: 0, opened: 0, ...mockPlugins.appReads[p.title] };
     // Specs only: the list says the version you have is blocked.
     case 'mock.pluginBlocked': {
       const entry = mustGet();
@@ -1969,9 +2056,13 @@ async function dispatch(client, method, p) {
     case 'plugins.look':
     case 'plugins.addListed':
     case 'plugins.readSection':
+    case 'plugins.readPanel':
+    case 'plugins.startPanel':
     case 'mock.sectionSays':
     case 'mock.sectionReads':
     case 'mock.keepOldPatches':
+    case 'mock.appPanelSays':
+    case 'mock.appPanelReads':
     case 'mock.pluginBlocked':
     case 'mock.pluginFilesChanged':
     case 'mock.pluginUnseen':
