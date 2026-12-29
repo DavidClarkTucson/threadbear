@@ -5,8 +5,8 @@ Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules fo
 ## Plugins that add things you see
 
 The `plugins` experiment, stage 1 of docs/plugins-plan.md: an Agent Plugins folder
-(docs/protocol/tools.md, "Agent plugins") can add buttons, side panels, checks after a turn
-and sections in the thread list. With the experiment off the section below is ignored, as before, and none of the
+(docs/protocol/tools.md, "Agent plugins") can add buttons, side panels (a thread's, or one that's
+there whichever thread is open), checks after a turn and sections in the thread list. With the experiment off the section below is ignored, as before, and none of the
 fields or requests here do anything.
 
 ### The package
@@ -68,7 +68,7 @@ for clients. `ui` is a path inside the plugin folder:
   off and `off` says why. `uses` lists ones it can. The features here:
   `button`, `button.prompt`, `button.url`, `button.run`, `button.read`, `panel.url`,
   `panel.read`, `panel.url.read`, `panel.url.port`, `panel.server`, `where.path`, `picture`, `badge`, `summary`, `show`, `sections`,
-  `afterTurn`, `threadSection`, `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`,
+  `panel.app`, `afterTurn`, `threadSection`, `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`,
   `reach.fetch`, `reach.signIn`. A contribution of a
   kind this Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
@@ -236,6 +236,98 @@ An older app shows such a plugin with no word of its section, and an older runne
 needs a newer Threadbear. It's only in the desktop app: not on the phone or the website, and
 a section on another computer's runner isn't shown here. Commands don't run on Windows yet,
 so there it says so.
+
+### A panel in no thread
+
+A panel with `"scope": "app"` (29 Dec 2026) belongs to no thread: the comments on your videos, the
+state of your servers. It's on the rail on the right whichever thread is open, and with none, and
+stays as it is as you go from one to another. `"scope": "thread"` is what a panel is without one.
+
+```json
+{ "id": "youtube", "kind": "panel", "scope": "app", "title": "YouTube comments", "url": "http://127.0.0.1:6427/",
+  "read": { "script": "app.mikecann.threadbear/comments.js", "cacheMs": 300000 },
+  "where": { "files": ["scripts/youtube-panel.mjs"] }, "needs": ["panel.app", "panel.url.read", "where.path"] }
+```
+
+- **What it has.** What a panel has, less `server` (not yet), `replaces` and `{threadId}`. Its
+  script's `thread` is `{}`, whatever `reach.thread` says. Any other `scope`, or one on anything but
+  a panel, is off as needing a newer Threadbear. An older Threadbear passes over `scope` and would
+  make it a thread's, so it lists `panel.app` in `needs`.
+- **With `where.files` it's for one project**, and nobody says which. The runner looks in the
+  folders of your Threadbear projects, then of the threads that aren't archived, oldest first, each
+  as the top of its repo's main checkout (a worktree is never one itself). The first with one of
+  those files is it, but one the plugin was started in goes before the rest, and it stays
+  where it is while that still holds. A folder with no Start to press ("Where it's on") isn't one, if
+  it needs Start. Its commands (`reach.run`) and `git()` are for that folder. Found nowhere, it isn't there.
+- **Without, it's in no project**, and what it can do is a section's: its own commands, by name in its
+  own `run`, that name the program that does the work, run in the empty folder and once each in a
+  read, `fetch()`, no `git()` and a `cacheMs` in whole minutes ("A section in the thread list"). It never
+  has `reach.run`'s, and a row's `path` is dropped.
+- **A repo's own plugin can't add one**, as it can't a section: it's on in its repo alone (`only`).
+- **It's asked for by name.** `reach` has `appPanel` for each (by its id and title), and one in no
+  project `appRun` for each of its commands, by the panel's id, whether it's `live`, how often and
+  the words. So a yes to a command for a section or a thread's panel never covers it here, and one
+  run more often, or by itself where it only ran while the panel was open, waits for you.
+
+**When it runs anything.** One in no project is on when its plugin is. For one in a project, where
+the plugin runs commands:
+
+- **Nothing before Start.** Opening it reads nothing until you've pressed Start for the plugin
+  in that project. Its panel has the Start, with the project's name and all it would run by itself, so
+  there's no thread to find: it's the same yes as **Start <title>** in one of that project's threads
+  (either stands for both), and refused in the same places.
+- **Then by itself only while every agent there has Full access.** A `live` one, and one left
+  open, is read again by itself while no thread that isn't archived is below Full access in that very checkout,
+  or in a folder that holds it. An agent that asks first could have edited the script a command runs.
+  A worktree is another checkout. While there is one, it's read only as you open it or press Refresh.
+- **An agent never opens one that runs commands below Full access** (`show_panel`), and one that an
+  agent or its button opens is not one you opened.
+
+`live` ones are read by the runner, only while the desktop app is connected, at most every 20
+seconds, and less and less often after a failure, as a section is. They count as one plugin's reads
+with its other panels in the folder: what a command printed is shared with them. One in no project has a process of its own.
+
+`PluginsListResponse.panels` is the ones there now, empty or not, only from a runner that has them,
+while the experiment is on. It comes with every `plugins.updated`:
+
+```ts
+type AppPanel = {
+  key: string;                  // plugin.<plugin id>.<id>
+  plugin: string; digest: string;
+  kind: 'url' | 'list'; title: string; icon?: string; note?: string;
+  picture?: string;             // the PNG's path
+  url?: string;                 // a page's. Without one yet, its port isn't known: open it to have it looked for
+  everyMs?: number;             // with a read: how often at most
+  badge?: number; summary?: string;
+  folder?: string; folderName?: string;    // the project it's for: none for one in no project
+  start?: { commands: string[] };          // it waits for Start there: all it would run by itself, as written. Empty: git, only to read
+  again?: true;                 // what it said may not hold (a command of its was pressed, you signed in): ask again if it's open
+};
+```
+
+One goes by the last answer it gave: not in it if that said `show: false`, nor a page's that said no
+port, and one that fails after stays as it was. Waiting for Start, or with no answer yet, it's in it, so there's
+something to open.
+
+- **`plugins.panelsUpdated`** `{ panels }`: the same list, when only that has changed (a badge, a
+  project gone), so a count doesn't send every plugin again.
+- **`plugins.readPanel`** `{ key, opened?, fresh? }` -> `{ items, badge?, summary?, ageMs?, error?, signIn?, held?, nextMs }`.
+  What there is, read first if it's old. `opened` says you've just opened it, and `fresh` that you
+  pressed Refresh, which reads now. With neither it's the app asking for one that's still open,
+  or that an agent opened, and it asks again after `nextMs`. `held` says it's old and is
+  waiting for one of those two, as an agent there asks first. `error` is why the last read failed, `items` then the last
+  there were and `ageMs` their age. Without `ageMs` it has never worked. `signIn` is the sign-ins that read
+  wanted and couldn't have, as `panels.render` has them ("Signing in"). One waiting for Start has no items.
+- **`plugins.startPanel`** `{ key, digest, folder, commands }` -> `{ panels }`: your Start, for exactly
+  what was on the screen. Refused if any of it is something else now.
+
+Both are the user's own click, refused to threads at any access. A thread asking for `plugins.list` gets no `panels`, and
+only the apps and `tb` hear of `plugins.panelsUpdated`: a summary can be anybody's words.
+
+It's never in a thread's summary and never goes to Convex. `show_panel`, and a panel button
+(`add_button`), that name `plugin.<plugin id>.<id>` or its title open it, from any thread. An
+older app shows such a plugin with no word of its panel, and an older runner says it needs a newer Threadbear.
+It's only in the desktop app, for this computer's runner. It can't be pinned: it's everywhere already.
 
 ### The page
 
@@ -461,7 +553,7 @@ command, a message, a page or a host, whole and as written), and `key`
 identifies it. Kinds: `run` (each command, by its words), `serve` (each panel's server, by its
 id, title and words), `turn` (each `afterTurn`, by its id,
 title, `edited`, `tell` and words, as the agent is told its title), `section` and `sectionRun` ("A
-section in the thread list"), `git`, `thread` (each
+section in the thread list"), `appPanel` and `appRun` ("A panel in no thread"), `git`, `thread` (each
 field), `links` (each host), `fetch` (each host), `signIn` (each, by its name, title, hosts, header or
 addresses, and scopes), `page` (a web panel's page), and for a button, each with
 its id and title, `prompt` (its message), `open` (its page) or `press` (its
@@ -501,7 +593,8 @@ A `section` is in the thread list, not in a thread, so none of the rest of this 
 It has no thread, folder or project; its commands run in an empty, read-only folder of
 Threadbear's; and Start is never for one, neither asking about it nor letting it do more. A
 plugin with a panel too has a Start for the panel alone. A repo's own plugin can't add one ("A
-section in the thread list").
+section in the thread list"). Nor is it about a panel with `"scope": "app"`, which finds its own project
+or is in none, and has its Start in the panel ("A panel in no thread").
 
 **It runs nothing of a project's by itself until you've pressed Start there.** A command
 (`reach.run`, or an `afterTurn` without `edited`) runs whatever the project's files say, and a
@@ -743,4 +836,4 @@ them (docs/protocol/trust.md).
 `tb plugin new <folder>`, `tb plugin check <folder>` and `tb plugin preview <folder>
 [--panel ID] [--in FOLDER] [--out FILE]` work without the runner. `check` runs none of the
 plugin. `preview` runs a panel's script in the same engine, held to its own
-`reach`, in the folder it's run from (a section's in an empty one), and writes a page showing the rows.
+`reach`, in the folder it's run from (in an empty one for a section, or a panel in no thread or project), and writes a page showing the rows.
