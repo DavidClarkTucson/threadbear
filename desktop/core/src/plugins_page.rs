@@ -26,13 +26,13 @@ pub const NONE_YET: &str = "No plugins yet. A repo in one of your projects, or t
 pub const ABOUT: &str = "Plugins add buttons and side panels to your threads, and sections to the list of them. Pick one on the left to see what it's for.";
 /// The warning over a Full access plugin.
 pub const FULL_ACCESS: &str = "Full access. It can do anything you can do on this computer.";
-/// A plugin that doesn't say what it looks like.
 /// The patches of before plugins that are still in your folders: their
 /// heading in the list, and the line under it.
 pub const OLD_PATCHES: &str = "Old patches";
 pub const OLD_PATCHES_LINE: &str =
     "Threadbear doesn't run these any more. A plugin can do the same.";
 
+/// A plugin that doesn't say what it looks like.
 const PLAIN_ICON: &str = "shippingbox";
 const TURN_ON_TIP: &str = "See what it can do, then turn it on";
 const UNREAD: &str = "Threadbear hasn't finished reading it. Try again in a moment";
