@@ -1377,8 +1377,11 @@ final class AppModel {
             fake.olderFails = args.contains("-ThreadbearOlderFails")
             // -ThreadbearCutOff: the phone has no connection.
             fake.isCutOff = args.contains("-ThreadbearCutOff")
-            // -ThreadbearSlowStart: a new thread takes a minute to start, so its Starting row stays.
-            if args.contains("-ThreadbearSlowStart") { fake.startDelay = .seconds(60) }
+            // -ThreadbearSlowStart [seconds]: a new thread takes that long to start, or a minute, so its Starting row stays.
+            if args.contains("-ThreadbearSlowStart") {
+                let seconds = UserDefaults.standard.double(forKey: "ThreadbearSlowStart")
+                fake.startDelay = .seconds(seconds > 0 ? seconds : 60)
+            }
             // -ThreadbearShortInbox: one thread in the inbox, one running, one of each put away.
             if args.contains("-ThreadbearShortInbox") { fake.keepOnly(["a4", "a5", "a6", "a7"]) }
             // -ThreadbearEmptyInbox: nothing in the inbox from the start, one running.
@@ -1406,9 +1409,14 @@ final class AppModel {
             if args.contains("-ThreadbearNeverTaken") { fake.holdsCommands = true }
             // -ThreadbearSlowSend <seconds>: a change to a thread takes that long to send, as with no connection.
             fake.sendDelay = .seconds(UserDefaults.standard.double(forKey: "ThreadbearSlowSend"))
+            // -ThreadbearSlowMessages <seconds>: a message takes that long to send, and with -ThreadbearRefuseMessages then doesn't go.
+            fake.messageDelay = .seconds(UserDefaults.standard.double(forKey: "ThreadbearSlowMessages"))
+            fake.messagesFail = args.contains("-ThreadbearRefuseMessages")
             if args.contains("-ThreadbearFinishSoon") { fake.finishRunningThread(after: .seconds(14)) }
             // -ThreadbearNewReply <text> -ThreadbearNewTurn <seconds>: what a new thread's first turn says and how long it works, for filming one.
             if let reply = UserDefaults.standard.string(forKey: "ThreadbearNewReply") { fake.newThreadReply = reply }
+            // -ThreadbearReply <text>: what a thread says to a message.
+            if let reply = UserDefaults.standard.string(forKey: "ThreadbearReply") { fake.reply = reply }
             // -ThreadbearRunnersAwake: with -ThreadbearRunners, the MacBook Pro's online too.
             if args.contains("-ThreadbearRunnersAwake") { fake.wakeRunners() }
             let newTurn = UserDefaults.standard.double(forKey: "ThreadbearNewTurn")

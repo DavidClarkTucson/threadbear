@@ -6,9 +6,11 @@ struct ThreadView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     let threadId: String
+    /// What's typed in its message box and not sent, which outlives the page
+    /// beside the list.
+    let draft: MessageDraft<PickedPhoto>
     @State private var detail: ThreadDetail?
     @State private var loaded = false
-    @State private var draft = ""
     /// The last command sent from here, until the runner has taken it.
     @State private var sent: (id: String, status: CommandStatus?)?
     /// From API 57: every message from the phone the runner hasn't applied
@@ -111,8 +113,9 @@ struct ThreadView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let firstPage = 80
 
-    init(threadId: String, at message: FoundMessage? = nil) {
+    init(threadId: String, at message: FoundMessage? = nil, draft: MessageDraft<PickedPhoto>) {
         self.threadId = threadId
+        self.draft = draft
         guard let message else { return }
         _found = State(initialValue: FoundPlace(message))
         _seek = State(initialValue: MessageSeek(seq: message.seq))
@@ -321,7 +324,7 @@ struct ThreadView: View {
             }
             // For sim-shots.sh: a reply box with something typed in.
             if let text = model.draftText {
-                draft = text
+                draft.text = text
                 model.draftText = nil
             }
         }
@@ -377,7 +380,7 @@ struct ThreadView: View {
             missed = nil
             history.takeLive(live)
         }
-        .onChange(of: draft) { acted() }
+        .onChange(of: draft.text) { acted() }
         .onChange(of: hasSheet) { acted() }
         .onDisappear { acted() }
     }
@@ -691,7 +694,7 @@ struct ThreadView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 let shownThread = model.shown(thread)
-                Composer(text: $draft, placeholder: composerPlaceholder(thread), links: thread.links ?? [],
+                Composer(draft: draft, placeholder: composerPlaceholder(thread), links: thread.links ?? [],
                          modelContext: model.modelPickerContext(for: shownThread),
                          modelPending: model.isChangingSettings(thread.threadId),
                          canChangeModel: model.canChangeThreadSettings,
@@ -826,7 +829,7 @@ struct ThreadView: View {
             if sent?.id != send.commandId {
                 model.report(TransportError.server("Didn't go through: \(status?.note ?? "the runner refused it")"))
             }
-            if draft.isEmpty { draft = send.text }
+            if draft.text.isEmpty { draft.text = send.text }
             return
         }
         // Done (or unreadable, pruned while the phone was away): until its
@@ -850,7 +853,7 @@ struct ThreadView: View {
                     // Taken back, so a card it answered is there again.
                     answeredAsks = nil
                     answeredDone = nil
-                    if draft.isEmpty { draft = send.text }
+                    if draft.text.isEmpty { draft.text = send.text }
                 } else {
                     model.report(TransportError.server("Too late to cancel: it's already gone to the Mac."))
                 }

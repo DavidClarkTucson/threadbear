@@ -45,10 +45,12 @@ public enum InboxLayout: Sendable, Equatable {
     }
 
     /// Whether a thread that's just been started opens. Over the list, only if
-    /// nothing has been opened since; beside it, only if what's on show is
-    /// still what was there when it was asked for.
-    public func opensStarted(nothingOpen: Bool, sameAsWhenAsked: Bool) -> Bool {
-        self == .beside ? sameAsWhenAsked : nothingOpen
+    /// nothing else is open; beside it, only if what's on show is still what was
+    /// there when it was asked for. Asked for beside it and folded since, either
+    /// will do: what's over the list now was beside it then.
+    public func opensStarted(askedIn asked: InboxLayout, nothingOpen: Bool, sameAsWhenAsked: Bool) -> Bool {
+        if self == .stacked, nothingOpen { return true }
+        return (self == .beside || asked == .beside) && sameAsWhenAsked
     }
 
     /// Whether putting a thread away from the list closes it: only the one on

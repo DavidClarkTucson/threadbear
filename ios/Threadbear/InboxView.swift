@@ -8,6 +8,9 @@ private enum InboxPage: Hashable { case settings, runnerOrder, tasks, livePages 
 /// at, from Inside threads.
 private struct OpenThread: Hashable {
     var id: String
+    /// What's in its message box (MessageDrafts), which makes each thread opened
+    /// over the list an entry of its own.
+    var draft: MessageDraft<PickedPhoto>?
     var message: FoundMessage?
     /// Goes up as the same result is tapped again beside it, to go back there.
     var again = 0
@@ -15,8 +18,9 @@ private struct OpenThread: Hashable {
     /// `InboxView.page`, SwiftUI drops the thread under it.
     var page: InboxPage?
 
-    init(id: String, message: FoundMessage? = nil, again: Int = 0) {
-        self.id = id
+    init(_ draft: MessageDraft<PickedPhoto>, message: FoundMessage? = nil, again: Int = 0) {
+        id = draft.threadId
+        self.draft = draft
         self.message = message
         self.again = again
     }
@@ -49,6 +53,9 @@ struct InboxView: View {
     @State private var projectShown: ProjectTarget?
     @State private var composeText = ""
     @State private var hibernateTarget: PhoneThread?
+    /// The same, as a Duo's folded or unfolded meanwhile. Not the new list's to
+    /// ask: that can be under a thread, where the dialog wouldn't show.
+    @State private var stillHibernating: PhoneThread?
     @State private var renameTarget: PhoneThread?
     @State private var query = ""
     /// What's been asked of phone:search, and its answer.
@@ -76,12 +83,15 @@ struct InboxView: View {
     @State private var windowWidth = InboxView.windowSize.width
     /// What the status bar takes off the top: nothing on a Duo held wide.
     @State private var topInset: CGFloat = 0
-    /// What was typed to threads swapped for another beside the list.
-    @State private var keptDrafts = KeptDrafts()
-    /// What was open as the new thread sheet came up.
+    /// What's typed to each thread and not sent.
+    @State private var drafts = MessageDrafts<PickedPhoto>()
+    /// What was open as the new thread sheet came up, and how.
     @State private var openAtCompose = OpenPlace(stack: [])
-    /// The list's top row and whether it was being searched, for the list that
-    /// takes its place as the Duo's folded or unfolded.
+    @State private var layoutAtCompose = InboxLayout.stacked
+    /// Your picture is being chosen, from its menu.
+    @State private var choosingPicture = false
+    /// What the list was showing, for the one that takes its place as the Duo's
+    /// folded or unfolded.
     @State private var listPlace: ListPlace?
 
     /// What's searched for, however it was typed: nothing for only spaces.
@@ -119,9 +129,11 @@ struct InboxView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
                 .ignoresSafeArea()
         }
+        // Over both halves: on the stack's root, neither shows with a thread open.
+        .renameDialog(for: $renameTarget)
+        .hibernateDialog(for: $stillHibernating, picked: { putAway($0) })
         .environment(\.pushThread) { open($0) }
         .environment(\.pageForward, forward.next.map { id in PageForward(threadId: id) { open(id) } })
-        .environment(\.keptDrafts, keptDrafts)
         // Beside the list there's nothing under the first thread to go back to.
         .environment(\.isFirstBesideList, beside && page == nil && path.first?.page == nil && threads(in: path).count == 1)
     }
@@ -156,9 +168,14 @@ struct InboxView: View {
         })
     }
 
+    /// The app's own, not another display's.
+    private static var scene: UIWindowScene? {
+        UIApplication.shared.connectedScenes.lazy.filter { $0.session.role == .windowApplication }.compactMap { $0 as? UIWindowScene }.first
+    }
+
     /// The window before it has been laid out, so an open Duo starts beside.
     private static var windowSize: CGSize {
-        guard let scene = UIApplication.shared.connectedScenes.lazy.compactMap({ $0 as? UIWindowScene }).first else { return .zero }
+        guard let scene else { return .zero }
         if #available(iOS 26, *) { return scene.effectiveGeometry.coordinateSpace.bounds.size }
         return scene.coordinateSpace.bounds.size
     }
@@ -167,12 +184,21 @@ struct InboxView: View {
     private func resized(to window: CGSize) {
         windowWidth = window.width
         let new = InboxLayout(window: window)
-        keptDrafts.keeps = new == .beside
         guard new != layout else { return }
         listPlace = ListPlace(row: pull.isScrolled ? model.rowFrames.topRow : nil, searching: searchFocused)
         // The old list's rows go as the new one's come, and would take their
         // frames with them.
         model.rowFrames = RowFrames()
+        if let thread = hibernateTarget ?? stillHibernating {
+            hibernateTarget = nil
+            stillHibernating = nil
+            Task {
+                // Once it's gone from where it was. Any sooner and the new one's
+                // taken to have gone with it: it stays up, and its buttons do nothing.
+                repeat { try? await Task.sleep(for: .milliseconds(100)) } while Self.scene?.keyWindow?.rootViewController?.presentedViewController != nil
+                stillHibernating = thread
+            }
+        }
         layout = new
         model.threadOpen = !path.isEmpty && !beside
     }
@@ -183,6 +209,7 @@ struct InboxView: View {
                 switch chosen {
                 case .settings: show(.settings)
                 case .runnerOrder: show(.runnerOrder)
+                case .picture: choosingPicture = true
                 }
             }
             ScrollViewReader { proxy in
@@ -323,9 +350,13 @@ struct InboxView: View {
     private func opening(_ root: some View) -> some View {
         root
         // Each its own page, though it takes another's place in the stack: kept
-        // for the next one, what's typed to one thread was in the other's box.
+        // for the next one, one thread's page had what was picked in another's.
         .navigationDestination(for: OpenThread.self) { open in
-            if let page = open.page { pageView(page) } else { ThreadView(threadId: open.id, at: open.message).id(open) }
+            if let page = open.page {
+                pageView(page)
+            } else if let draft = open.draft {
+                ThreadView(threadId: open.id, at: open.message, draft: draft).id(open)
+            }
         }
         // One destination for them all. With one `isPresented` each, a push
         // while the app was busy could have SwiftUI rebuild the new page
@@ -391,7 +422,11 @@ struct InboxView: View {
             if started.commandId == closingFor { afterCompose = started.threadId }
             else if !composing, opensStarted { choose(started.threadId) }
         }
-        .onChange(of: composing) { if composing { openAtCompose = openPlace } }
+        .onChange(of: composing) {
+            guard composing else { return }
+            openAtCompose = openPlace
+            layoutAtCompose = layout
+        }
         .onChange(of: model.retryDraft != nil) {
             guard let draft = model.retryDraft else { return }
             model.retryDraft = nil
@@ -404,7 +439,7 @@ struct InboxView: View {
             composing = true
             model.composeText = nil
         }
-        .renameDialog(for: $renameTarget)
+        .modifier(PicturePicker(choosing: $choosingPicture))
         #if DEBUG
         // `-ThreadbearOpenFound`: opens the first of Inside threads, as a tap does.
         .onChange(of: asker.ask.found != nil) { _, found in
@@ -420,6 +455,7 @@ struct InboxView: View {
         }
         .onChange(of: path.isEmpty, initial: true) { _, empty in model.threadOpen = !empty && !beside }
         .onChange(of: path) { old, new in
+            drafts.changed(from: old.compactMap(\.draft), to: new.compactMap(\.draft), in: layout)
             forward.pathChanged(from: threads(in: old), to: threads(in: new))
             // `-ThreadbearForward <threadId>`: that thread forward from the
             // first one opened, for screenshots of the swipe card.
@@ -438,8 +474,8 @@ struct InboxView: View {
                 page = nil
                 path = []
             } else {
-                if let open = threads(in: path).last, open != id { keptDrafts.hold(open) }
-                path = [OpenThread(id: id)]
+                page = nil
+                path = [OpenThread(drafts.takesOver(id, from: openDrafts))]
             }
             model.openThreadId = nil
         }
@@ -455,10 +491,11 @@ struct InboxView: View {
     }
 
     private func threads(in path: [OpenThread]) -> [String] { path.filter { $0.page == nil }.map(\.id) }
+    private var openDrafts: [MessageDraft<PickedPhoto>] { path.compactMap(\.draft) }
 
     /// Over what's open: from a link in a thread, or a page.
     private func open(_ threadId: String, at message: FoundMessage? = nil) {
-        path.append(OpenThread(id: threadId, message: message))
+        path.append(OpenThread(drafts.opens(threadId, over: openDrafts, in: layout), message: message))
     }
 
     /// From the list. Beside it, that's in place of what's open, with no slide:
@@ -467,7 +504,9 @@ struct InboxView: View {
         let next: [OpenThread]
         switch layout.step(to: threadId, atMessage: message != nil, open: path.map(\.id)) {
         case .push: return open(threadId, at: message)
-        case .swap: next = [OpenThread(id: threadId, message: message, again: (path.last?.again ?? 0) + (message == nil ? 0 : 1))]
+        case .swap:
+            next = [OpenThread(drafts.opens(threadId, over: openDrafts, in: layout), message: message,
+                               again: (path.last?.again ?? 0) + (message == nil ? 0 : 1))]
         case let .back(count): next = Array(path.prefix(count))
         case .stay: return
         }
@@ -508,7 +547,7 @@ struct InboxView: View {
     private var openPlace: OpenPlace { OpenPlace(stack: path.map(\.id), page: page) }
 
     private var opensStarted: Bool {
-        layout.opensStarted(nothingOpen: path.isEmpty, sameAsWhenAsked: openPlace == openAtCompose)
+        layout.opensStarted(askedIn: layoutAtCompose, nothingOpen: path.isEmpty, sameAsWhenAsked: openPlace == openAtCompose)
     }
 
     /// The list as it was before the Duo was folded or unfolded.
@@ -519,7 +558,8 @@ struct InboxView: View {
             // Once its rows are laid out.
             try? await Task.sleep(for: .milliseconds(50))
             if let row = place.row { proxy.scrollTo(row, anchor: .top) }
-            if place.searching { searchFocused = true }
+            // Not under an open thread, whose keyboard it would take.
+            if place.searching, beside || (path.isEmpty && page == nil) { searchFocused = true }
         }
     }
 

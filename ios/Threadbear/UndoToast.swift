@@ -45,6 +45,8 @@ struct UndoToast: View {
             }
         }
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.28), value: model.undoNotice?.id)
+        // It goes with the list as a Duo's folded, and a drag then never ends.
+        .onDisappear { if dragging { model.pauseUndoDismiss(false) } }
     }
 
     private func pill(_ notice: UndoNotice) -> some View {

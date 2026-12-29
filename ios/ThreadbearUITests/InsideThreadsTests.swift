@@ -152,6 +152,46 @@ final class InsideThreadsTests: XCTestCase {
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value == 'Only for the flags'")).firstMatch.waitForExistence(timeout: 10))
     }
 
+    /// It was opened at a message, so its notification opens it again without.
+    @MainActor func testItsOwnNotificationKeepsWhatsTyped() {
+        open("-ThreadbearHarbour", "-ThreadbearSearch", "lighthouse", "-ThreadbearOpenFound", "-ThreadbearOpenNext", "harbour", "25")
+        XCTAssertTrue(found.waitForExistence(timeout: 20))
+        let box = app.textViews.firstMatch
+        box.tap()
+        box.typeText("Lit at night")
+        XCTAssertTrue(found.waitForNonExistence(timeout: 40))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value == 'Lit at night'")).firstMatch.waitForExistence(timeout: 10))
+        // Back to the list, it goes, as it always has.
+        button("Back").tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Redesign the harbour list,'")).firstMatch.tap()
+        XCTAssertTrue(box.waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertNotEqual(box.value as? String, "Lit at night")
+    }
+
+    /// It opens in place of the page he was on, which opens again from the list.
+    @MainActor func testANotificationOverTasks() {
+        open("-ThreadbearTaskWorkspace", "-ThreadbearTasks", "-ThreadbearOpenNext", "a3", "12")
+        XCTAssertTrue(app.navigationBars["Date picker on small screens"].waitForExistence(timeout: 40))
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 10))
+        button("Back").tap()
+        XCTAssertTrue(button("New").waitForExistence(timeout: 5))
+        XCTAssertFalse(button("Back").exists)
+        button("Tasks").tap()
+        XCTAssertTrue(button("Back").waitForExistence(timeout: 5))
+    }
+
+    /// Another app's `threadbear://new?text=` link: the words are in the box,
+    /// not a sheet drawn before they came.
+    @MainActor func testALinkFillsTheNewThreadBox() throws {
+        open()
+        XCTAssertTrue(button("New").waitForExistence(timeout: 20))
+        app.open(try XCTUnwrap(URL(string: "threadbear://new?text=Water%20the%20tomatoes")))
+        let box = app.textViews.firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 10))
+        XCTAssertEqual(box.value as? String, "Water the tomatoes")
+    }
+
     @MainActor private func openAtWork() {
         open("-ThreadbearLong", "-ThreadbearLongAtWork", "-ThreadbearOpen", "long", "-ThreadbearPileUp", "30")
         XCTAssertTrue(line("Check 30:").waitForExistence(timeout: 20))

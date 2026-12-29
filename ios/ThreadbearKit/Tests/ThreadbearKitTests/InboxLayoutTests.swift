@@ -52,10 +52,19 @@ import Testing
     }
 
     @Test func aStartedThreadOpensUnlessHesMovedOn() {
-        #expect(InboxLayout.stacked.opensStarted(nothingOpen: true, sameAsWhenAsked: false))
-        #expect(!InboxLayout.stacked.opensStarted(nothingOpen: false, sameAsWhenAsked: true))
-        #expect(InboxLayout.beside.opensStarted(nothingOpen: false, sameAsWhenAsked: true))
-        #expect(!InboxLayout.beside.opensStarted(nothingOpen: true, sameAsWhenAsked: false))
+        #expect(InboxLayout.stacked.opensStarted(askedIn: .stacked, nothingOpen: true, sameAsWhenAsked: false))
+        #expect(!InboxLayout.stacked.opensStarted(askedIn: .stacked, nothingOpen: false, sameAsWhenAsked: true))
+        for asked in [InboxLayout.stacked, .beside] {
+            #expect(InboxLayout.beside.opensStarted(askedIn: asked, nothingOpen: false, sameAsWhenAsked: true))
+            #expect(!InboxLayout.beside.opensStarted(askedIn: asked, nothingOpen: true, sameAsWhenAsked: false))
+        }
+    }
+
+    /// The thread that was beside the list is over it now, and he hasn't gone anywhere.
+    @Test func aThreadAskedForUnfoldedOpensFolded() {
+        #expect(InboxLayout.stacked.opensStarted(askedIn: .beside, nothingOpen: false, sameAsWhenAsked: true))
+        #expect(InboxLayout.stacked.opensStarted(askedIn: .beside, nothingOpen: true, sameAsWhenAsked: false))
+        #expect(!InboxLayout.stacked.opensStarted(askedIn: .beside, nothingOpen: false, sameAsWhenAsked: false))
     }
 
     @Test func puttingAwayTheOneOnShowClosesIt() {
