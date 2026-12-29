@@ -4,7 +4,7 @@ import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
 import type { BackgroundTask } from './adapters/types.ts';
 import type { BackgroundState } from './protocol.ts';
-import { IS_WINDOWS } from './platform.ts';
+import { IS_WINDOWS, pathNamedIn } from './platform.ts';
 import { readLanding, type Landing } from './land-queue.ts';
 import {
   QUIET_MS,
@@ -364,8 +364,8 @@ function commonGitDir(cwd: string): string | undefined {
       if (fs.statSync(git).isDirectory()) return git;
       const own = /^gitdir: (.+)$/m.exec(fs.readFileSync(git, 'utf8'))?.[1];
       if (!own) return undefined;
-      const gitDir = path.resolve(dir, own);
-      return path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
+      const gitDir = pathNamedIn(dir, own);
+      return gitDir && pathNamedIn(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim());
     } catch {
       if (path.dirname(dir) === dir) return undefined;
     }

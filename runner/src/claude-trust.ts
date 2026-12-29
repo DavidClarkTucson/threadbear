@@ -25,7 +25,7 @@ import type { PermissionMode } from './protocol.ts';
 import { untrustedGitSync } from './safe-git.ts';
 import { dirKey, hashFileCached, inspectPathEntry, isStandardRuntimeBinary, looksRunnable, MAX_READ_BYTES, reachOf, reachOfCommand, Reads, readUpTo, trustedProgramDirs } from './script-trust.ts';
 import { allowCommand } from './shell-allowlist.ts';
-import { IS_WINDOWS, realPath } from './platform.ts';
+import { IS_WINDOWS, pathNamedIn, realPath } from './platform.ts';
 import { recording } from './look-record.ts';
 import { heldMode } from './runner/outside.ts';
 import type { OutsideMark } from './protocol.ts';
@@ -636,7 +636,7 @@ function onDisk(dir: string): { skills: Set<string>; links: Set<string>; why?: s
         if (!line.startsWith(prefix) || line.includes('\n')) return undefined;
         const v = line.slice(prefix.length);
         if (!v || v !== v.trim() || /(^|\/)(?!\.\.(\/|$))[^/]+\/(.*\/)?\.\.(\/|$)/.test(v)) return undefined;
-        return path.resolve(realpath(from), v);
+        return pathNamedIn(realpath(from), v);
       };
       let gitDir: string | undefined = dotGit;
       if (!isDir(dotGit)) {

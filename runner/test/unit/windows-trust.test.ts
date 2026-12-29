@@ -64,6 +64,14 @@ test("what a .git file names isn't followed onto another computer on Windows, ba
   assert.equal(named('\\\\nas\\code\\wt', '//host/code/main/.git/worktrees/wt'), undefined);
   assert.equal(named('\\\\nas\\code\\wt', '//nas/other/main/.git/worktrees/wt'), undefined);
   assert.equal(named('\\\\nas\\code\\wt', '//nas/code/con'), undefined);
+  // A share's own top folder, and the long way of writing either kind.
+  assert.equal(named('\\\\nas\\code', 'main/.git'), '\\\\nas\\code\\main\\.git');
+  assert.equal(named('\\\\?\\UNC\\nas\\code\\wt', '../main/.git'), '\\\\?\\UNC\\nas\\code\\main\\.git');
+  assert.equal(named('\\\\?\\UNC\\nas\\code\\wt', '\\\\nas\\code\\main\\.git'), '\\\\nas\\code\\main\\.git');
+  assert.equal(named('\\\\?\\UNC\\nas\\code\\wt', '\\\\?\\UNC\\host\\code\\main\\.git'), undefined, 'whose share it is comes after the UNC');
+  assert.equal(named('C:\\dev\\wt', '\\\\?\\D:\\main\\.git'), '\\\\?\\D:\\main\\.git');
+  assert.equal(named('\\\\?\\C:\\dev\\wt', '../main/.git'), '\\\\?\\C:\\dev\\main\\.git');
+  assert.equal(named('\\\\?\\GLOBALROOT\\Device\\wt', '\\\\?\\GLOBALROOT\\Device\\Mup\\host\\x'), undefined);
   assert.equal(pathNamedIn('/dev/wt', '//host/share/x', false), '/host/share/x');
 });
 

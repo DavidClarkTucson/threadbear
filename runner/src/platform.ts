@@ -146,11 +146,16 @@ export function isLocalPath(p: string, windows: boolean = IS_WINDOWS): boolean {
 // undefined for one isLocalPath keeps clear of: on Windows, another computer.
 // From a folder that's on a share already, the same share will do.
 export function pathNamedIn(dir: string, named: string, windows: boolean = IS_WINDOWS): string | undefined {
-  const P = windows ? path.win32 : path.posix;
-  const to = P.resolve(dir, named);
-  if (isLocalPath(to, windows)) return to;
-  const share = (p: string) => P.parse(p).root.toLowerCase();
-  return !isLocalPath(dir, windows) && share(dir) === share(to) && isLocalPath(to.slice(1), windows) ? to : undefined;
+  if (!windows) return path.posix.resolve(dir, named);
+  const to = path.win32.resolve(dir, named);
+  // \\?\C:\x is C:\x, and \\?\UNC\nas\team is \\nas\team, which Node takes for a
+  // share called UNC whoever's it is. Any other of those is a device.
+  const plain = (p: string) => p.replaceAll('/', '\\').replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '');
+  const at = plain(to);
+  if (isLocalPath(at, true)) return to;
+  const from = plain(dir);
+  const share = (p: string) => path.win32.parse(`${p}\\`).root.toLowerCase();
+  return !/^\\\\[?.]\\/.test(at) && !isLocalPath(from, true) && share(from) === share(at) && isLocalPath(at.slice(1), true) ? to : undefined;
 }
 
 // npm beside a Node: its `npm` link elsewhere, and on Windows its script,
