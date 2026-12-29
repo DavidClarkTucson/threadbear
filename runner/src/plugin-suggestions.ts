@@ -48,7 +48,8 @@ function ownIn(home: string): Suggestion[] {
     if (out.some((o) => o.dir === e.dir)) continue;
     const about = (Array.isArray(at) ? (at as unknown[]).slice(0, MAX_PROJECTS) : [at]).flatMap((x) => {
       const folder = typeof x === 'string' ? expandHome(x.trim(), home) : '';
-      return path.isAbsolute(folder) && isLocalPath(folder) ? [folder] : [];
+      // Resolved, as on Windows a path like /w/b has no drive yet.
+      return path.isAbsolute(folder) && isLocalPath(folder) ? [path.resolve(folder)] : [];
     });
     out.push({ repo: home, repoName: path.basename(home), ...e, own: true, ...(about.length ? { for: about } : {}) });
   }
