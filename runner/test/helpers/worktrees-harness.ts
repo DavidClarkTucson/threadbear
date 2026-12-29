@@ -173,7 +173,9 @@ function repoWithPlugin(script: string, contribution: object, timeoutMs = 10_000
   // A check runs at the top of the checkout, a button in the thread's folder.
   commit(main, { 'own.sh': `${script}\n`, 'runner/own.sh': `${script}\n` }, 'script');
   const h = makeHarness(undefined, {}, { actionShell: ['/bin/sh', '-c'], actionTimeoutMs: timeoutMs });
-  const plugins = pluginsFor(h);
+  // A thread that's just moved to its worktree takes no press for 5 s, so each look is later than the last.
+  let looks = 0;
+  const plugins = pluginsFor(h, undefined, () => Date.now() + looks++ * 6_000);
   plugins.start(plugins.turnOn('tools', { contributions: [{ run: ['sh', 'own.sh'], ...contribution }] }), main);
   return { main, h };
 }

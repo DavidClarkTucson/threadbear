@@ -525,7 +525,10 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     Object.assign(out, readOwnCommands(c.run, what, 'panel'));
   }
   // What the list says of how often is what it does.
-  if (out.read && out.app) out.read = inWhole(out.read, inNoProject({ kind, ...out }) || out.read.cacheMs > MINUTE ? MINUTE : 1000);
+  if (out.read && out.app) {
+    const cacheMs = Math.max(LIVE_MIN_MS, out.read.cacheMs);
+    out.read = inWhole({ ...out.read, cacheMs }, inNoProject({ kind, ...out }) || cacheMs > MINUTE ? MINUTE : 1000);
+  }
   if (c.server !== undefined) {
     if (!isObject(c.server)) throw new BadPluginUi(`${what}'s server is an object with a run`);
     // Anything it asks for that we'd leave undone would be shown as nothing.
@@ -651,7 +654,7 @@ function reachOf(ui: PluginUi): PluginReach[] {
       const as = yours.length ? `, signed in to your ${yours.map((t) => `“${quoted(t)}”`).join(' or ')} account` : '';
       const nowhere = inNoProject(c);
       const prints = nowhere ? c.commands !== undefined : runs;
-      add(kind, [c.id, ...how, prints, h, ...yours], `Talk to this site ${when}${as}, and send it whatever “${quoted(c.title)}” reads${nowhere ? '' : " in the project it's for"}${printed(prints)}:`, h);
+      add(kind, [c.id, ...how, prints, h, ...yours], `Talk to this site ${when}${as}, and send it whatever “${quoted(c.title)}” reads${nowhere ? '' : ' in any of your projects'}${printed(prints)}:`, h);
     }
   };
   for (const c of on) {
@@ -659,9 +662,9 @@ function reachOf(ui: PluginUi): PluginReach[] {
     if (c.app) {
       add('appPanel', [c.id, c.title], `Show “${name}” on the right of every thread, and with none open`);
       if (c.read) {
-        const ms = Math.max(LIVE_MIN_MS, c.read.cacheMs);
-        const how = [c.read.live, ms];
-        const when = c.read.live ? `by itself every ${every(ms)} while Threadbear is open` : `when you open “${name}”, and at most every ${every(ms)} while it's open`;
+        const { live, cacheMs } = c.read;
+        const how = [live, cacheMs];
+        const when = live ? `by itself every ${every(cacheMs)} while Threadbear is open` : `when you open “${name}”, and at most every ${every(cacheMs)} while it's open`;
         // As a section's are, below. Apart from those too: this one can be only
         // while you have it open. One in a project has none of its own.
         for (const words of Object.values(c.commands ?? {})) add('appRun', [c.id, ...how, ...words], `Run ${when}, in no project,`, commandLine(words));
@@ -710,7 +713,9 @@ export function newReach(ui: PluginUi, allowed: Iterable<string>): PluginReach[]
 // Whether what something in no thread does was allowed as it is, but at least as
 // often: a yes to every five minutes is one to every hour, and one to it running
 // by itself is one to it running while you have the panel open. For a site, one
-// with an account of yours, or with what a command prints, is one to it without.
+// with an account of yours is one to it without, and so is one with what a command
+// prints for something in no project. In one, having commands is what makes it
+// wait for your Start, so there a yes to it with them isn't one to it with none.
 function lessOften(key: string, allowed: Set<string>): boolean {
   const asks = terms(key);
   return asks !== undefined && [...allowed].some((k) => {
@@ -723,19 +728,18 @@ type Terms = { of: string; ms: number; itself: boolean; prints: boolean; as: unk
 function terms(key: string): Terms | undefined {
   const kind = key.slice(0, key.indexOf(':'));
   const app = kind === 'appRun' || kind === 'appFetch';
-  if (!app && kind !== 'sectionRun' && kind !== 'sectionFetch' && kind !== 'fetch') return undefined;
+  if (!app && kind !== 'sectionRun' && kind !== 'sectionFetch') return undefined;
   try {
-    const said = [JSON.parse(key.slice(kind.length + 1)) as unknown].flat();
-    if (kind === 'fetch') return { of: JSON.stringify([kind, said[0]]), ms: 0, itself: true, prints: said[1] === true, as: [] };
+    const said = JSON.parse(key.slice(kind.length + 1)) as unknown[];
     const id = said.shift();
     const itself = !app || said.shift();
     const ms = said.shift();
-    const inProject = kind === 'appFetch' ? [said.shift()] : [];
+    const inProject = kind === 'appFetch' && said.shift() === true;
     // Every word of a command is what it runs. After a site come the accounts it's asked with.
     const site = kind.endsWith('Fetch');
     const prints = site && said.shift() === true;
     const as = site ? said.splice(1) : [];
-    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= LIVE_MIN_MS ? { of: JSON.stringify([kind, id, ...inProject, ...said]), ms, itself, prints, as } : undefined;
+    return typeof itself === 'boolean' && typeof ms === 'number' && ms >= LIVE_MIN_MS ? { of: JSON.stringify([kind, id, inProject && ['project', prints], ...said]), ms, itself, prints, as } : undefined;
   } catch {
     return undefined;
   }

@@ -3194,7 +3194,7 @@ test("a panel in no thread is asked for by name, and one in no project by what i
   }
   // What it said of itself in the list is what it does: whole minutes, like a section.
   assert.equal(load(alone({ read: read(true, 61_000) })).contributions[0]!.read!.cacheMs, 120_000);
-  assert.deepEqual([30_000, 30_400, 60_000, 90_000].map((ms) => load(appPanel({ read: read(true, ms) })).contributions[0]!.read!.cacheMs), [30_000, 31_000, 60_000, 120_000]);
+  assert.deepEqual([5_000, 30_000, 30_400, 60_000, 90_000].map((ms) => load(appPanel({ read: read(true, ms) })).contributions[0]!.read!.cacheMs), [20_000, 30_000, 31_000, 60_000, 120_000]);
 });
 
 test('what something in no project asks a site is said of it: by itself, how often, and as whom', () => {
@@ -3223,7 +3223,7 @@ test('what something in no project asks a site is said of it: by itself, how oft
   assert.deepEqual(talks(load({ fetch: [site], run: { a: ['gh', 'status'] } }, panel())), [[printed, 'Talk to this site by itself, and send it whatever the plugin reads, what its commands print too:', site]]);
   assert.deepEqual(talks(load({ fetch: [site] }, panel(), section(quietly), appPanel())).map(([k]) => k), [everywhere, sectionFetch(5, false), inProject(true, 1, false)]);
   // One in a project says it too, though nothing of a section's or in no project does: it's read by itself as well, with no Start if it only asks a site.
-  assert.deepEqual(talks(load({ fetch: [site] }, appPanel({ read: read(5_000, true) }))), [[inProject(true, 1 / 3, false), 'Talk to this site by itself every 20 seconds while Threadbear is open, and send it whatever “YouTube comments” reads in the project it\'s for:', site]]);
+  assert.deepEqual(talks(load({ fetch: [site] }, appPanel({ read: read(5_000, true) }))), [[inProject(true, 1 / 3, false), 'Talk to this site by itself every 20 seconds while Threadbear is open, and send it whatever “YouTube comments” reads in any of your projects:', site]]);
   assert.deepEqual(talks(load({ fetch: [site], run: { a: ['gh', 'status'] } }, appPanel({ read: read(300_000, true) }))).map(([k]) => k), [inProject(true, 5, true)]);
   assert.deepEqual(talks(load({ fetch: [site] }, { id: 'b', kind: 'button', title: 'B', prompt: 'x' })).map(([k]) => k), [everywhere]);
 
@@ -3242,9 +3242,13 @@ test('what something in no project asks a site is said of it: by itself, how oft
     const [prints, itself] = ['run' in reach, none.reach.filter((r) => r.kind === 'appRun').map((r) => r.key)];
     assert.deepEqual([keys(one, none), keys(none, one)], [[inProject(true, 5, prints)], [...itself, appFetch(true, 5, prints)]]);
   }
-  // One that comes to have a command has what it prints to send, which the list says beside the site. One that had it needs no yes to send less.
+  // One that comes to have a command has what it prints to send, which the list says beside the site.
   const runs = { fetch: [site], run: { a: ['gh', 'status'] } };
-  assert.deepEqual([keys(load(runs, panel()), load({ fetch: [site] }, panel())), keys(load({ fetch: [site] }, panel()), load(runs, panel()))], [['run:["gh","status"]', printed], []]);
+  assert.deepEqual([keys(load(runs, panel()), load({ fetch: [site] }, panel())), keys(load({ fetch: [site] }, panel()), load(runs, panel()))], [['run:["gh","status"]', printed], [everywhere]]);
+  // And one that no longer has any no longer waits for Start, so where it reads a project it's asked about too. In none there's no Start.
+  const logs = { ...runs, git: true };
+  assert.deepEqual(keys(load({ git: true, fetch: [site] }, appPanel(everyFive)), load(logs, appPanel(everyFive))), [inProject(true, 5, false)]);
+  assert.deepEqual(keys(load({ fetch: [site] }, alone(everyFive)), load({ fetch: [site] }, alone({ read: everyFive.read }))), []);
   assert.deepEqual([keys(load({ fetch: [site] }, section()), load({ fetch: [site] }, section(quietly))), keys(load({ fetch: [site] }, section(quietly)), load({ fetch: [site] }, section()))], [[everyMinutes(5), sectionFetch(5, true)], []]);
   // Less often, only while it's open, or no longer as you, is within what it had.
   const every = (min: number, reach: Record<string, unknown> = { fetch: [site] }) => load(reach, section({ ...quietly, read: read(min * 60_000) }));

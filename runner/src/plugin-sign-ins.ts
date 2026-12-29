@@ -125,8 +125,8 @@ export class PluginSignIns {
    * the next runner. Nothing if it's to none.
    */
   account({ id, ui }: Plugin): number | undefined {
-    const since = Object.entries(ui.signIns).flatMap(([name, ask]) => {
-      const kept = this.kept(id, name, ask);
+    const since = Object.keys(ui.signIns).sort().flatMap((name) => {
+      const kept = this.kept(id, name, ui.signIns[name]!);
       return kept ? [[name, kept.at]] : [];
     });
     // Six bytes of it, which a number holds exactly.

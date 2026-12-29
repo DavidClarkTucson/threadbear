@@ -16,7 +16,7 @@ import { allowedLink, readAnswer, stillThere, type PanelAnswer, type PluginPanel
 import { whereFinder, worksIn } from './plugin-projects.ts';
 import { emptyFolder, IDLE_MS, sectionHost, untilNext } from './plugin-sections.ts';
 import type { PluginSignIn, PluginSignIns } from './plugin-sign-ins.ts';
-import { LIVE_MIN_MS, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, shownLine, sitesOf, type PluginContribution } from './plugin-ui.ts';
+import { PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, shownLine, sitesOf, type PluginContribution } from './plugin-ui.ts';
 import { ErrorCode, RpcError, type PanelItem } from './protocol.ts';
 
 // One that waits for you to open it may be free to go on by itself any moment:
@@ -49,7 +49,7 @@ export type AppPanel = {
   start?: { commands: string[] };
   /** What it said may not hold now (one of its commands was pressed, you signed in): one that's open is asked for again. */
   again?: true;
-  /** Goes up each time you sign in or out: anything from before was somebody else's to see. */
+  /** Changes each time you sign in or out: anything from before was somebody else's to see. */
   account?: number;
 };
 type AppPanelAnswer = { items: PanelItem[]; badge?: number; summary?: string; ageMs?: number; error?: string; signIn?: PluginSignIn[]; held?: true; nextMs: number };
@@ -325,7 +325,7 @@ export class PluginAppPanels {
   }
 
   private every(c: PluginContribution): number {
-    return Math.max(LIVE_MIN_MS, c.read!.cacheMs);
+    return c.read!.cacheMs;
   }
 
   // How long until it may be read by itself again. A clock put back doesn't add to it.

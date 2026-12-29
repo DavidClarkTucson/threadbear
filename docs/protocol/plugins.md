@@ -272,8 +272,10 @@ stays as it is as you go from one to another. `"scope": "thread"` is what a pane
 - **It's asked for by name.** `reach` has `appPanel` for each (by its id and title), and `appFetch` for
   each site any of them can ask, for a project or not, as `sectionFetch` is but for whether the panel is
   `live`, and whether it's for a project, too: one that only asks a site has no Start to wait for, and one
-  in a project has that project's git and what its commands print to send. One in a project has its
-  `cacheMs` rounded up as well, to whole minutes once it's over one, so what's asked for is what it does. One in no
+  in a project has that project's git and what its commands print to send. The line says any of your
+  projects, as which one it's for is the plugin's to say (`where.files`). With commands it waits for Start, so a
+  version with none any more asks too, there and for a thread's panels (`fetch`). Its `cacheMs` is rounded up as well (20 seconds at
+  least, whole minutes once it's over one), so what's asked for is what it does. One in no
   project has `appRun` for each of its commands, by the panel's id, whether it's `live`, how often and
   the words. So a yes to a command or a site for a section or a thread's panel never covers it here, and one
   run or asked more often, by itself where it only was while the panel was open, or in a project where it was in none

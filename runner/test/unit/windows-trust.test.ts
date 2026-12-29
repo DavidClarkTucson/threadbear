@@ -73,6 +73,7 @@ test("what a .git file names isn't followed onto another computer on Windows, ba
   assert.equal(named('\\\\?\\C:\\dev\\wt', '../main/.git'), '\\\\?\\C:\\dev\\main\\.git');
   assert.equal(named('\\\\?\\GLOBALROOT\\Device\\wt', '\\\\?\\GLOBALROOT\\Device\\Mup\\host\\x'), undefined);
   assert.equal(pathNamedIn('/dev/wt', '//host/share/x', false), '/host/share/x');
+  for (const to of ['\\\\host', '//host', '\\\\host\\', '//host/']) assert.equal(named('C:\\dev\\wt', to), undefined, 'a computer with no share');
 });
 
 test('a folder is the same real path by its short name and its long one, which fs.realpathSync leaves apart', { skip: IS_WINDOWS ? false : 'Needs Windows' }, (t) => {

@@ -340,7 +340,7 @@ test('a runner that has been taken over from hears of a sign-in or out on the ne
 });
 
 test("an app can tell whose account it is by a number that's the same from the next runner", async () => {
-  const t = signIns({ signIn: { tracker, films } });
+  const t = signIns({ signIn: { tracker, films } }, { send: network(json({ access_token: 'token-1', expires_in: 3600 })).send });
   const next = () => new PluginSignIns(t.deps);
   const now = () => {
     const n = t.s.account({ id: 'p', ui: t.state.ui! });
@@ -364,6 +364,11 @@ test("an app can tell whose account it is by a number that's the same from the n
   assert.equal(now(), undefined);
   await signIn(KEY);
   assert.equal(new Set([undefined, first, second, now()]).size, 4);
+  // A version that only says them in another order is no change of whose they are.
+  await come(back((await t.s.signIn('p', 'films', t.keyOf('films'))).url!, { code: 'c' }));
+  const both = now();
+  t.state.ui = read({ signIn: { films, tracker } });
+  assert.deepEqual([t.view('films').state, now()], ['in', both]);
 });
 
 /** The browser coming back from the sign-in page, or anything else that calls the address. */
