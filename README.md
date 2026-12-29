@@ -72,11 +72,11 @@ It all syncs through your own Convex deployment, so your phone keeps working whe
   <img src="site/public/screens/phone-approval.webp" width="260" alt="Approving a command from the iPhone">
 </p>
 
-### Patches
+### Plugins
 
-A patch is a little TypeScript file that adds panels and buttons, and your agent can write one for you.
+A plugin adds panels and buttons to your threads, and your agent can write one for you. Turning one on shows you everything it can do first.
 
-<p align="center"><img src="docs/readme/patches.gif" width="880" alt="Patch panels beside a thread: the Convex dashboard, a project's stats panel, then one of its buttons run from above the message box"></p>
+<p align="center"><img src="docs/readme/plugins.gif" width="880" alt="Panels beside a thread: the Convex dashboard, a plugin's stats panel, then one of its buttons run from above the message box"></p>
 
 ### Your own fork
 
