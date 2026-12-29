@@ -1572,9 +1572,9 @@ impl Threadbear {
                 right.push(json!({ "title": threadbear_core::highlights::setup_hooks::TITLE, "dot": setup_hooks.iter().any(|p| p.can_trust()), "active": showing(shell::SETUP_HOOKS) }));
             }
         }
-        // As it's drawn: over Patches, which is at the foot. `tip` is what it's
-        // called, `says` all its tooltip has.
-        let foot = right.pop_if(|b| b["title"] == "Patches");
+        // As it's drawn: over Setup and hooks, which is at the foot. `tip` is
+        // what it's called, `says` all its tooltip has.
+        let foot = right.pop_if(|b| b["title"] == threadbear_core::highlights::setup_hooks::TITLE);
         for p in self.app_panels.on() {
             right.push(json!({
                 "title": p.title,

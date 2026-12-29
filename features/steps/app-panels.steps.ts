@@ -22,8 +22,8 @@ const shown = (world: ThreadbearWorld, title: string, what: string, test: (p: Ap
 const next = (world: ThreadbearWorld, title: string, says: object) => world.app.do({ cmd: 'mock', method: 'appPanelSays', params: { title, says } });
 
 Then('the right rail ends with {string}', async function (this: ThreadbearWorld, titles: string) {
-  // Less Patches, which is at the foot.
-  await this.until(`the right rail ending ${titles}`, (d) => right(d).map((b) => b.title).filter((t) => t !== 'Patches').slice(-titles.split(' | ').length).join(' | ') === titles);
+  // Less Setup and hooks, which is at the foot.
+  await this.until(`the right rail ending ${titles}`, (d) => right(d).map((b) => b.title).filter((t) => t !== 'Setup and hooks').slice(-titles.split(' | ').length).join(' | ') === titles);
 });
 
 Then('the right rail has only {string}', async function (this: ThreadbearWorld, titles: string) {
