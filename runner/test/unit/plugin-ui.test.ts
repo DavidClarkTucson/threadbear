@@ -200,6 +200,31 @@ test('nothing shows until you allow it, and then it shows wherever it works', ()
   assert.equal(t.store().activeUi()[0]!.id, 'stats');
 });
 
+test('where can name a file in a folder of the project, not one through a link or outside it', () => {
+  const t = setup('ui-where-path');
+  const [has, hasnt, linked] = ['has', 'has not', 'linked'].map((n) => repo(path.join(t.root, n))) as [string, string, string];
+  fs.mkdirSync(path.join(has, 'tools', 'web'), { recursive: true });
+  fs.writeFileSync(path.join(has, 'tools', 'report.mjs'), '');
+  fs.writeFileSync(path.join(has, 'tools', 'web', 'site.config.ts'), '');
+  fs.mkdirSync(path.join(hasnt, 'tools'));
+  fs.writeFileSync(path.join(hasnt, 'report.mjs'), '');
+  fs.symlinkSync(path.join(has, 'tools'), path.join(linked, 'tools'), 'junction');
+  const button = (id: string, files: string[]) => ({ id, kind: 'button', title: id, prompt: 'x', where: { files }, needs: ['where.path'] });
+  plugin(t.dir, { contributions: [button('report', ['tools/report.mjs']), button('site', ['nope/x', 'tools/web/site.config.*']), button('file', ['tools/report.mjs/x'])] });
+  const { plugin: added } = t.s.add(t.dir);
+  assert.equal(added.uiProblem, undefined);
+  t.s.trust('stats', true, added.digest);
+  const panels = new PluginPanels({ plugins: t.s, engine, log: quiet(), changed: () => {} });
+  const shows = (cwd: string) => panels.forThread({ id: 't1', cwd, title: 'x', projects: [], live: false, full: () => false }).actions.map((x) => x.title);
+  assert.deepEqual(shows(has), ['report', 'site']);
+  assert.deepEqual(shows(path.join(has, 'tools', 'web')), ['report', 'site'], 'from a folder inside it');
+  assert.deepEqual(shows(hasnt), [], 'the same name somewhere else in it');
+  assert.deepEqual(shows(linked), [], 'through a link');
+  const off = (file: string) => parsePluginUi({ api: 1, ui: 'ui.json' }, () => ({ bytes: Buffer.from(JSON.stringify({ contributions: [{ id: 'a', kind: 'button', title: 'A', prompt: 'x', where: { files: [file] } }] })) })).contributions[0]!.off;
+  for (const good of ['x', '*.toml', '.storybook', 'a/b/c/d/e/x*']) assert.equal(off(good), undefined, good);
+  for (const bad of ['../x', 'a/../../x', '/etc/hosts', './x', 'a//b', 'a/', '..', 'a\\b', 'C:\\x', '*/x', 'a/**/x', 'a/b/c/d/e/f/x']) assert.match(off(bad)!, /paths from there/, bad);
+});
+
 test("one kept in a repo's .threadbear folder is that repo's own, and on only there", () => {
   const t = setup('ui-only');
   const home = path.join(t.root, 'home');

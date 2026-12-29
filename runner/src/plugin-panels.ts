@@ -106,6 +106,14 @@ function once<T>(had: Map<string, T>, key: string, get: () => T): T {
   if (!had.has(key)) had.set(key, get());
   return had.get(key)!;
 }
+// A real one, not a link to one.
+function isFolder(at: string): boolean {
+  try {
+    return fs.lstatSync(at).isDirectory();
+  } catch {
+    return false;
+  }
+}
 const same = (a: PluginCheck | undefined, b: PluginCheck | undefined) => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
 
 export class PluginPanels {
@@ -144,13 +152,26 @@ export class PluginPanels {
     if (!active.length) return [];
     // Each looked for once: this is asked of every thread, again and again.
     const names = new Map<string, string[]>();
-    const atTop = (cwd: string) => once(names, cwd, () => {
+    const inFolder = (folder: string) => once(names, folder, () => {
       try {
-        return fs.readdirSync(repoTop(realpath(cwd)));
+        return fs.readdirSync(folder);
       } catch {
         return [];
       }
     });
+    const tops = new Map<string, string>();
+    const hasFile = (cwd: string, file: string) => {
+      const parts = file.split('/');
+      const name = parts.pop()!;
+      let folder = once(tops, cwd, () => repoTop(realpath(cwd)));
+      for (const part of parts) {
+        // By its own name, so in the same capitals on every computer, and not through a link to somewhere else.
+        if (!inFolder(folder).includes(part)) return false;
+        folder = path.join(folder, part);
+        if (!isFolder(folder)) return false;
+      }
+      return inFolder(folder).some((n) => globMatch(name, n));
+    };
     const can = new Map<string, boolean>();
     const has = new Map<string, boolean>();
     const places = this.places(t);
@@ -161,7 +182,7 @@ export class PluginPanels {
       for (const c of plugin.ui.contributions) {
         if (c.off || (c.platform && !c.platform.includes(this.platform))) continue;
         // A turn's changes are to the thread's own checkout.
-        const works = (at: string) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || atTop(at).some((n) => c.files!.some((g) => globMatch(g, n))));
+        const works = (at: string) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || c.files.some((f) => hasFile(at, f)));
         const needs = this.needsStart(plugin, c);
         // A check runs at the top of its checkout, whichever folder of it the thread is in.
         const runsAt = (at: string) => (c.kind === 'afterTurn' ? repoTop(realpath(at)) : at);

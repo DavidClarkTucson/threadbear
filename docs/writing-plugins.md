@@ -43,7 +43,9 @@ which files a check is about, and there's nothing to press.
   on main, so use `preview` until then.
 - **For only you:** in your home folder, at `~/.threadbear/plugins/<name>/`, with a line in
   `~/.threadbear/plugins.json`. It's suggested to you and nobody else. If it's about one
-  project, give what it adds a `where` that names a file only that project has:
+  project, give what it adds a `where` that names a file only that project has
+  (`"where": { "files": ["tools/report.mjs"] }`, and with a folder in it like that one,
+  `"needs": ["where.path"]`):
 
   ```json
   { "suggests": [{ "path": "./.threadbear/plugins/app-store", "why": "Where it stands with Apple" }] }

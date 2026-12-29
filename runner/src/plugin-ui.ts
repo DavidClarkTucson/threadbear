@@ -36,7 +36,7 @@ export const LIVE_MIN_MS = 20_000;
 /** What a contribution's `needs` and `uses` can name, and a script's `features`. */
 export const PLUGIN_FEATURES: readonly string[] = [
   'button', 'button.prompt', 'button.url', 'button.run', 'button.read',
-  'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'panel.server', 'picture', 'badge', 'summary', 'show', 'sections',
+  'panel.url', 'panel.read', 'panel.url.read', 'panel.url.port', 'panel.server', 'where.path', 'picture', 'badge', 'summary', 'show', 'sections',
   'afterTurn', 'replaces',
   'reach.run', 'reach.git', 'reach.thread', 'reach.links',
 ];
@@ -45,6 +45,8 @@ const THREAD_FIELDS: Record<string, string> = {
   title: "See the thread's title",
   projects: 'See which of your projects the thread is in',
 };
+// How many folders down `where.files` can look.
+const WHERE_FOLDERS = 5;
 const PLATFORMS = new Set(['darwin', 'win32', 'linux']);
 const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 const RUN_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
@@ -316,6 +318,13 @@ function parse(section: unknown, readFile: ReadFile): PluginUi {
   return ui;
 }
 
+// A name, or a path down from the top of a project. Its folders are names
+// alone, so that looking for it is one folder read, however big the project.
+function isWhereFile(file: string): boolean {
+  const parts = file.split('/');
+  return file.length <= 100 && !file.includes('\\') && parts.length <= WHERE_FOLDERS + 1 && parts.every((p, i) => p !== '' && p !== '.' && p !== '..' && (i === parts.length - 1 || !/[*?]/.test(p)));
+}
+
 function readContribution(c: Record<string, unknown>, kind: PluginContribution['kind'], what: string, readFile: ReadFile): Partial<PluginContribution> {
   const needs = readStrings(c.needs, `${what}'s needs`, 30);
   const missing = needs.filter((f) => !PLUGIN_FEATURES.includes(f));
@@ -327,7 +336,7 @@ function readContribution(c: Record<string, unknown>, kind: PluginContribution['
     const known = new Set(['files', 'platform']);
     if (Object.keys(c.where).some((k) => !known.has(k))) throw new BadPluginUi(`Needs a newer Threadbear, one that knows what ${what}'s where asks`);
     const files = readStrings(c.where.files, `${what}'s where.files`, 10);
-    if (files.some((f) => !f || f.length > 100 || /[/\\]/.test(f))) throw new BadPluginUi(`${what}'s where.files are names, not paths`);
+    if (!files.every(isWhereFile)) throw new BadPluginUi(`${what}'s where.files are names at the top of a project, or paths from there like "tools/report.mjs", with * and ? only in the last part`);
     if (files.length) out.files = files;
     const platform = readStrings(c.where.platform, `${what}'s where.platform`, 3);
     if (platform.some((p) => !PLATFORMS.has(p))) throw new BadPluginUi(`${what}'s where.platform is darwin, win32 or linux`);

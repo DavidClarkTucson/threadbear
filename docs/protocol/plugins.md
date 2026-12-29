@@ -56,12 +56,14 @@ for clients. `ui` is a path inside the plugin folder:
 - `title` at most 60 characters. Optional `icon` (an SF Symbol name), `picture` (a PNG in
   the plugin, at most 256 KB and 1024 pixels a side, drawn on its button or panel in place
   of the icon by an app that can: never on the Plugins page), `note`, and `where`: `files` (name globs, one of which must match at the top of the
-  project) and `platform` (`darwin`, `win32`, `linux`).
+  project) and `platform` (`darwin`, `win32`, `linux`). A file further down is written from
+  the top, `tools/report.mjs`: the folders by name, at most five of them and none a link, with
+  a glob only in the last part. It needs `where.path`.
 - `needs` lists features the contribution can't do without: without one it's
   off and `off` says why. `uses` lists ones it can. The features here:
   `button`, `button.prompt`, `button.url`, `button.run`, `button.read`, `panel.url`,
-  `panel.read`, `panel.url.read`, `panel.url.port`, `panel.server`, `picture`, `badge`, `summary`, `show`, `sections`, `afterTurn`,
-  `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
+  `panel.read`, `panel.url.read`, `panel.url.port`, `panel.server`, `where.path`, `picture`, `badge`, `summary`, `show`, `sections`,
+  `afterTurn`, `replaces`, `reach.run`, `reach.git`, `reach.thread`, `reach.links`. A contribution of a
   kind this Threadbear doesn't know is off the same way; the rest works.
 - An `api` other than 1, or a `reach` key it doesn't know, turns off everything
   the plugin adds, with the reason in `uiProblem`.
