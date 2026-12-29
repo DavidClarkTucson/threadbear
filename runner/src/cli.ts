@@ -20,7 +20,7 @@ import { findWorktreePatch, isInside } from './patches.ts';
 import { patchCheckCommand } from './patch-check.ts';
 import { pluginCommand } from './plugin-cli.ts';
 import { TRUST_ALL } from './patch-trust.ts';
-import { checkHostSet, checkoutTop, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
+import { checkHostNames, checkHostSet, checkoutTop, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
 import { isInsideMacSandbox } from './sandbox-ready.ts';
 import { landRefusal, pushAfterLanding } from './follow-origin.ts';
 import { refreshMainInstalls } from './main-installs.ts';
@@ -28,6 +28,7 @@ import { refreshMainHooks } from './main-hooks.ts';
 import { gateCacheDir, gh } from './land-gate.ts';
 import { sayRedOnLanding, sendParams, watchRed, type FixThreads } from './red-watch.ts';
 import { WORKER_ENV, detachable, landInBackground, landWorker } from './land-detach.ts';
+import { askHere, landOffering, OFFER_ENV, setLandWhere } from './land-here.ts';
 import { activityCommand } from './activity.ts';
 import { runnerKeysCommand } from './runner-keys.ts';
 import { pickRunner } from './moves.ts';
@@ -89,6 +90,7 @@ const OPTIONS = {
   'despite-red': { type: 'boolean' },
   quiet: { type: 'boolean' },
   'allow-format': { type: 'string' },
+  here: { type: 'boolean' },
   'expect-commit': { type: 'string' },
   'expect-base': { type: 'string' },
   // tb-dev.ts
@@ -208,7 +210,7 @@ const HELP = `tb: talk to the Threadbear runner
   tb models try <job> "text" [--labels a,b] [--field name=description]... [--system S] [--cwd DIR]
                                   one call by hand: classify (--labels), extract (--field),
                                   summarize or generate. It spends like any other
-  tb land [--dry-run] [--again] [--allow-format <id>] [--full]
+  tb land [--dry-run] [--again] [--allow-format <id>] [--full] [--here]
                                   in a thread's own worktree: rebase its branch on main, run
                                   the repo's check, then move main to it (and push it, only in a
                                   repo listed in runner.json's pushAfterLanding);
@@ -219,7 +221,10 @@ const HELP = `tb: talk to the Threadbear runner
                                   only with the --allow-format id it shows for exactly those.
                                   --full runs every step, even those that passed before with
                                   the same files. A commit that already failed its check isn't
-                                  checked again unchanged; --again does (a flaky test)
+                                  checked again unchanged; --again does (a flaky test).
+                                  With no check host in reach it asks, in a terminal or on a card,
+                                  whether to check on this machine; --here does that from the
+                                  start (slow: only when the machine's owner says so)
   tb red-watch [--quiet]          in a checkout: starts a thread to fix each workflow marked
                                   "# tb land: hold while red" gone red on main, and tells it
                                   when it fails again or passes (a schedule's check runs it
@@ -308,7 +313,7 @@ const COMMAND_FLAGS: Record<string, Flag[]> = {
   activity: ['since', 'thread', 'summary', 'json'],
   export: ['out'],
   rpc: [],
-  land: ['dry-run', 'again', 'despite-red', 'allow-format', 'full', 'expect-commit', 'expect-base'],
+  land: ['dry-run', 'again', 'despite-red', 'allow-format', 'full', 'here', 'expect-commit', 'expect-base'],
   'red-watch': ['quiet'],
   runner: ['ssh', 'out', 'id', 'json', 'finish', 'replace', 'drop', 'snapshot', 'keys-checked', 'lock-out', 'purge', 'yes'],
 };
@@ -400,12 +405,17 @@ async function main(argv: string[]): Promise<number> {
     const full = Boolean(values.full);
     const expectCommit = typeof values['expect-commit'] === 'string' ? values['expect-commit'] : undefined;
     const expectBase = typeof values['expect-base'] === 'string' ? values['expect-base'] : undefined;
+    const here = Boolean(values.here);
     const worker = landWorker();
     if (!worker || isInsideMacSandbox() || Boolean(process.env.THREADBEAR_THREAD_KEY)) {
-      const gated = await restrictedLand(cfg, dryRun, allowFormat, full);
+      const gated = await restrictedLand(cfg, dryRun, allowFormat, full, here);
       if (gated !== undefined) return gated;
     }
-    if (!worker && detachable()) return landInBackground(argv);
+    if (!worker && detachable()) {
+      const ask = process.stdin.isTTY && !here ? () => askHere(checkHostNames(peekRunnerJson(cfg.home))) : undefined;
+      return landOffering((again) => landInBackground(again ? [...argv, '--here'] : argv, undefined, ask && !again ? { [OFFER_ENV]: '1' } : {}), ask);
+    }
+    setLandWhere(here);
     return landCommand(cfg, dryRun, worker?.onLocked, allowFormat, full, expectCommit, expectBase, Boolean(values.again));
   }
   // Checks GitHub first and only connects to the runner when a workflow
@@ -527,7 +537,7 @@ async function resolveLandTarget(
 // worktree, rebase/preflight locally and ask the runner via a commit-pinned
 // approval card (`threads.land`) to land it. Returns an exit code when
 // handled, or undefined to continue with an ordinary landing.
-async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, allowFormat?: string, full = false): Promise<number | undefined> {
+async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, allowFormat?: string, full = false, here = false): Promise<number | undefined> {
   const threadId = process.env.THREADBEAR_THREAD_ID;
   const hasThreadKey = Boolean(process.env.THREADBEAR_THREAD_KEY);
   const sandboxed = isInsideMacSandbox();
@@ -603,6 +613,7 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
         threadId: callerId,
         commit: prep.commit,
         ...(full ? { full: true } : {}),
+        ...(here ? { here: true } : {}),
         ...(allowFormat ? { allowFormat } : {}),
       });
       if (res.text) {

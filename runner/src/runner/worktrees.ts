@@ -8,7 +8,8 @@ import type { Action, EventBody } from '../protocol.ts';
 import { ErrorCode, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { threadBinDir, threadEnv } from '../restart.ts';
-import { cleanUpWorktree, clearBuildCaches, git, mainCheckoutOf, makeWorktree, type MadeWorktree, previewFormatChanges, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
+import { peekRunnerJson } from '../config.ts';
+import { CHECK_HOSTS_OFFLINE, checkHostNames, cleanUpWorktree, clearBuildCaches, git, mainCheckoutOf, makeWorktree, type MadeWorktree, previewFormatChanges, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
 import { untrustedGit } from '../safe-git.ts';
 import { isMainVouched } from '../main-vouch.ts';
 import { landRefusal } from '../follow-origin.ts';
@@ -731,8 +732,10 @@ export const worktreesPart = {
   async requestLand(
     this: Runner,
     threadId: string,
-    params: { commit: string; full?: boolean; allowFormat?: string },
+    params: { commit: string; full?: boolean; here?: boolean; allowFormat?: string },
     signal?: AbortSignal,
+    // The hosts the landing before this one couldn't reach: why it asks again.
+    away?: string,
   ): Promise<{ ok: boolean; exitCode?: number; text: string; truncated?: boolean; durationMs?: number; denied?: boolean }> {
     const st = this.mustGet(threadId);
     const w = st.rec.worktree;
@@ -888,7 +891,7 @@ export const worktreesPart = {
       if (modifiedCheckFiles.length) flags.push(`modifies ${modifiedCheckFiles.slice(0, 2).join(', ')}`);
       if (modifiedHooks.length) flags.push('changes git hooks');
       if (params.allowFormat) flags.push('--allow-format');
-      const title = `Land ${w.branch} (${short}) onto main${flags.length ? ` (${flags.join(', ')})` : ''}`;
+      const title = `${away ? `${away} can't be reached. ` : ''}Land ${w.branch} (${short}) onto main${flags.length ? ` (${flags.join(', ')})` : ''}${params.here ? ', running the whole check on this machine' : ''}${away ? '?' : ''}`;
       const input: Record<string, unknown> = {
         branch: w.branch,
         commit: short,
@@ -898,6 +901,7 @@ export const worktreesPart = {
         ...(check ? { check } : {}),
         ...(setup ? { setup } : {}),
         ...(params.full ? { full: true } : {}),
+        ...(params.here ? { here: 'The whole check runs on this machine, not on a check host. It can take an hour or more, so keep it plugged in.' } : {}),
         ...(formatDetails?.length ? { formatChanges: formatDetails.join('\n') } : {}),
         ...(modifiedCheckFiles.length || modifiedHooks.length
           ? {
@@ -951,6 +955,7 @@ export const worktreesPart = {
     const quoted = /^[\w./-]+$/.test(tb) ? tb : `'${tb.replace(/'/g, `'\\''`)}'`;
     const parts = [quoted, 'land', '--expect-commit', params.commit, '--expect-base', approvedMainSha];
     if (params.full) parts.push('--full');
+    if (params.here) parts.push('--here');
     if (params.allowFormat) parts.push('--allow-format', params.allowFormat);
     const command = parts.join(' ');
     const env = {
@@ -959,11 +964,14 @@ export const worktreesPart = {
       ...(resolvedCheckFrom ? { THREADBEAR_LAND_CHECK_FROM: resolvedCheckFrom } : {}),
     };
 
+    // Its check alone may take two hours here (CHECK_HERE_MAX_MS).
+    const timeoutMs = params.here ? 3 * 60 * 60_000 : 60 * 60_000;
+    let offline = false;
     running.add('worktree.land');
     try {
       const outcome = await (this.landRun
-        ? this.landRun(command, { cwd: w.path, env, timeoutMs: 60 * 60_000 })
-        : runCommand(command, { cwd: w.path, env, shell: this.actionShell, timeoutMs: 60 * 60_000 }));
+        ? this.landRun(command, { cwd: w.path, env, timeoutMs })
+        : runCommand(command, { cwd: w.path, env, shell: this.actionShell, timeoutMs }));
       if (st.rt.deleted) {
         return { ok: outcome.ok, exitCode: outcome.exitCode, text: outcome.text, truncated: outcome.truncated, durationMs: outcome.durationMs };
       }
@@ -987,11 +995,16 @@ export const worktreesPart = {
         this.dropFinishedLiveRuns();
         this.rereadPatches(st);
       }
-      return { ok: outcome.ok, exitCode: outcome.exitCode, text: outcome.text, truncated: outcome.truncated, durationMs: outcome.durationMs };
+      offline = !outcome.ok && outcome.exitCode === CHECK_HOSTS_OFFLINE && !params.here && !signal?.aborted;
+      if (!offline) return { ok: outcome.ok, exitCode: outcome.exitCode, text: outcome.text, truncated: outcome.truncated, durationMs: outcome.durationMs };
     } finally {
       running.delete('worktree.land');
       if (running.size === 0) this.archiveWhenGone(st);
     }
+    // No check host in reach: a card of its own offers to check here. All of
+    // it is looked at again, as main or the branch may have moved meanwhile.
+    const hosts = checkHostNames(peekRunnerJson(this.cfg.home)).join(', ') || 'The check host';
+    return this.requestLand(threadId, { ...params, here: true }, signal, hosts);
   },
 
   // At start (and when a thread is handed over): an archived thread whose

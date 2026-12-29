@@ -99,6 +99,9 @@ export const CARRIED_MAX_FAILS = 2;
 
 // Explicit timeouts for every active landing phase.
 export const CHECK_MAX_MS = 45 * 60_000;
+// `tb land --here`: the whole check on a machine that usually sends it away,
+// so slower than any host (53 min for the unit tests alone on an Intel Mac).
+export const CHECK_HERE_MAX_MS = 2 * 3600_000;
 export const CHECK_WALL_MAX_MS = 4 * 3600_000;
 export const WAIT_LOCK_MAX_MS = 3 * 3600_000;
 export const WAIT_LOCK_WALL_MAX_MS = 12 * 3600_000;

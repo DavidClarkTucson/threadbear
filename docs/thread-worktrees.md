@@ -269,7 +269,13 @@ History: "Red on GitHub", 10 to 25 Nov.
 - With a check host set but none reachable (travelling, just woken),
   `check.sh` exits `CHECK_HOSTS_OFFLINE` (68) and `tb land` waits for a
   host, backing off up to 15 minutes of awake time. It never runs the check
-  on this machine instead. The runner's self-update does the
+  on this machine by itself; it offers to (`runner/src/land-here.ts`). In a
+  terminal it asks after about 45 seconds, and a thread below Full access
+  puts up a second approval card as soon as its landing finds no host. A yes
+  is `tb land --here`: no check host, two hours for the check rather than 45
+  minutes. A Full access thread or the Land chip gets no question, only the
+  line naming `--here` once the wait is over, and an agent runs that only
+  when the user says so. The runner's self-update does the
   same: it tries again later rather than running its checks here.
 - With no check host (a fork that set none), `tb land` checks each
   landing by itself on this machine at the runner's `jobPriority`, never
@@ -281,7 +287,7 @@ History: "Red on GitHub", 10 to 25 Nov.
   step fails; if it passes then, the times log says `secondRun`. A runner
   unit-test run that fails without saying which file failed gets one more
   run of that step before the check fails.
-- Every wait has a limit: an active check 45 minutes (`checkMaxMs`), the
+- Every wait has a limit: an active check 45 minutes (`checkMaxMs`; two hours with `--here`), the
   wait for the lock 3 hours of awake time (`waitMaxMs`), and 12 rounds of
   checks (`maxRounds`).
 

@@ -4554,6 +4554,14 @@ that it is taking longer than usual.
 If the group has landed and the command is still waiting for the landing
 lock, the message says it has already landed.
 
+If your checks run on another computer (`checkHosts` in runner.json) and it
+can't be reached, nothing runs on this one by itself. `tb land` in a terminal
+asks whether to run the whole check here instead, and a thread below Full
+access puts up a card asking the same. It can take an hour or more, so plug
+a laptop in first. With Full access, or from the Land chip, the landing says
+what it couldn't reach and stops; tell the thread to land it on this computer
+(`tb land --here`) if that's what you want.
+
 If a check of several landings fails, the command that ran it shows the end
 of its output straight away, then runs only what failed on each landing by
 itself to find the one that broke it. That one is told at once and left out,

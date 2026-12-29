@@ -1242,13 +1242,16 @@ async function landPinned(
         ...(intact ? { intact: true } : {}),
       });
       if (!r.ok && (r.code === CHECK_HOSTS_UNAVAILABLE || r.code === CHECK_HOSTS_OFFLINE)) {
-        return fail(
+        fail(
           `No check host could run the check, so ${MAIN} wasn't touched. That's the hosts' trouble, not this landing. The last lines of its output:`,
           '',
           ...r.text.trimEnd().split('\n').slice(-CHECK_TAIL_LINES),
           '',
-          'Run tb land again: the lines above say which host and why.',
+          r.code === CHECK_HOSTS_OFFLINE ? OFFLINE_ADVICE : 'Run tb land again: the lines above say which host and why.',
         );
+        // Said by its exit, so the card or terminal that ran it can offer to
+        // run the check here (requestLand, land-here.ts).
+        return r.code === CHECK_HOSTS_OFFLINE ? CHECK_HOSTS_OFFLINE : 1;
       }
       if (!r.ok) {
         return fail(
@@ -1376,6 +1379,11 @@ export function checkHostSet(env: NodeJS.ProcessEnv, json: { checkHost?: unknown
   }
   const h = Array.isArray(json.checkHosts) ? json.checkHosts : [json.checkHost];
   return h.some((x) => typeof x === 'string' && x !== THIS_MAC && HOST_NAME.test(x));
+}
+// The ssh hosts runner.json sends checks to, for saying which one is away.
+export function checkHostNames(json: { checkHost?: unknown; checkHosts?: unknown }): string[] {
+  const h = Array.isArray(json.checkHosts) ? json.checkHosts : [json.checkHost];
+  return h.filter((x): x is string => typeof x === 'string' && x !== THIS_MAC && HOST_NAME.test(x));
 }
 // Where a check ran, as its "Checking on" line says: a host, or a split
 // check's <linux>+<mac> pair (scripts/check-remote.sh, split_run), which
@@ -3720,13 +3728,14 @@ async function landLocked(
         }
         clearOfflineClock();
         offlineClock = undefined;
-        return fail(
+        fail(
           `No check host could be reached after retrying${group.length ? ` (${group.length + 1} landings)` : ''}, so ${MAIN} wasn't touched. That's the network or hosts, not ${group.length ? 'any landing in it' : 'this landing'}. The last lines of its output:`,
           '',
           ...r.text.trimEnd().split('\n').slice(-CHECK_TAIL_LINES),
           '',
-          'Run tb land again once a check host is reachable (or pass THREADBEAR_CHECK_HOST="" to check locally).',
+          OFFLINE_ADVICE,
         );
+        return CHECK_HOSTS_OFFLINE;
       }
       // Connectivity worked for this check: reset any prior offline budget.
       clearOfflineClock();
@@ -4297,6 +4306,10 @@ export const CHECK_HOSTS_UNAVAILABLE = 69;
 // from laptop sleep), rather than falling back to run the full suite on this
 // Mac. EX_NOHOST.
 export const CHECK_HOSTS_OFFLINE = 68;
+
+// Never here without the owner's yes: a whole check keeps a laptop busy for
+// an hour or more.
+const OFFLINE_ADVICE = "Run tb land again once a check host is reachable. Or, if this machine's owner says yes, tb land --here runs the whole check on this machine instead: slow, and hard on a laptop's battery.";
 
 // What a check prints when a step failed for the host's sake, not the
 // change's: over the check's time limit or a step's (limit-step.mjs), out of

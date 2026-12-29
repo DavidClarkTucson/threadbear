@@ -1291,7 +1291,7 @@ export class RpcServer {
         const ac = new AbortController();
         const onClose = () => ac.abort();
         conn.ws.once('close', onClose);
-        return r.requestLand(threadId, { commit, full: p.full === true, ...(allowFormat ? { allowFormat } : {}) }, ac.signal)
+        return r.requestLand(threadId, { commit, full: p.full === true, here: p.here === true, ...(allowFormat ? { allowFormat } : {}) }, ac.signal)
           .finally(() => conn.ws.off('close', onClose));
       }
       // Mike's click on the limit box, a Usage row or a login list; never a

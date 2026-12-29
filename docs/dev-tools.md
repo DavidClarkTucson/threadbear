@@ -413,7 +413,8 @@ rest, and `tb <command> --help` explains one.
   anyway), so build into those only through `desktop/scripts/remote.sh`.
   A host that stops answering partway is dropped for the
   next one. If none can be reached, `tb land`'s check and the runner's
-  self-update wait and try again later, never running here; a bare
+  self-update wait and try again later, never running here unless you say
+  yes when `tb land` offers it (`tb land --here`); a bare
   `./check.sh` you run yourself falls back to running here at low
   priority. With no check host set at all, `tb land` checks each landing by
   itself here, never in a group. `--e2e`
