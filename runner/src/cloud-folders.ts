@@ -19,7 +19,8 @@ import type { Repo } from './clone-repo.ts';
 export type Prepared =
   | { state: 'ready'; cwd: string; accountId: string; note?: string }
   | { state: 'working' }
-  | { state: 'noLogin' }
+  // `other`: the email of a login it does have with that provider, the one a new thread there would start on.
+  | { state: 'noLogin'; other?: string }
   | { state: 'github'; repo: string }
   | { state: 'failed'; message: string };
 type Folder = { top: string; note?: string } | { github: true } | { failed: string };
@@ -127,9 +128,13 @@ export class CloudFolders {
   /** `id`: the thread's. Asked again with it, the answer is the same folder. */
   async prepare(p: { id?: unknown; repo?: Repo; logins: { provider: string; email: string }[] }): Promise<Prepared> {
     const wanted = new Set(p.logins.map((l) => `${l.provider}:${l.email.toLowerCase()}`));
-    const logins = this.deps.accounts().filter((a) => a.email && !a.signedOut && !a.planEnded && wanted.has(`${a.provider}:${a.email.toLowerCase()}`));
-    const accountId = logins.length > 1 ? (this.deps.pick(logins) ?? logins[0]!.id) : logins[0]?.id;
-    if (!accountId) return { state: 'noLogin' };
+    const usable = this.deps.accounts().filter((a) => a.email && !a.signedOut && !a.planEnded);
+    const first = (of: Account[]) => (of.length > 1 ? of.find((a) => a.id === this.deps.pick(of)) : undefined) ?? of[0];
+    const accountId = first(usable.filter((a) => wanted.has(`${a.provider}:${a.email!.toLowerCase()}`)))?.id;
+    if (!accountId) {
+      const other = first(usable.filter((a) => a.provider === p.logins[0]?.provider))?.email;
+      return { state: 'noLogin', ...(other ? { other } : {}) };
+    }
     if (!p.repo) return { state: 'ready', cwd: this.deps.work, accountId };
     const { repo } = p;
     const id = typeof p.id === 'string' && UUID.test(p.id) ? p.id : undefined;

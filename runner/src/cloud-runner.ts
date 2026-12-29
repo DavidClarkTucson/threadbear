@@ -14,11 +14,12 @@ import { convexEnv, prodArgs, readConvexAdmin } from './convex-admin.ts';
 import { CONVEX_BIN } from './convex-keys.ts';
 import { convexScratchDir } from './runner-keys.ts';
 import type { Clock, TimerHandle } from './clock.ts';
+import type { CloudCodexState } from './cloud-codex.ts';
 
 type Cloud = { runnerId: string; name: string; org: string; region: string; createdAt: number; keyExpiresAt: number; app: string; size?: string; commit?: string; updating?: true; state: string; error?: string; refused?: true };
 const SIZES: readonly unknown[] = ['small', 'medium', 'large'];
 /** `sizes`: how big it is can be chosen. `logins`: this Mac's Claude logins it would get; `sharing`: whether it does (login-share.ts). */
-export type CloudRunnerState = { fly: FlyState; runner?: Cloud; sizes?: true; logins: string[]; sharing: boolean; github?: { code: string; url: string } };
+export type CloudRunnerState = { fly: FlyState; runner?: Cloud; sizes?: true; logins: string[]; sharing: boolean; github?: { code: string; url: string }; codex?: CloudCodexState };
 
 export type CloudRunnerDeps = {
   // The experiment on, the owner key and a backend that has cloudHost.ts.
@@ -39,6 +40,8 @@ export type CloudRunnerDeps = {
   changed(state: CloudRunnerState): void;
   // What to enter on GitHub so Cloud can fetch a repo (cloud-starts.ts).
   code(): { code: string; url: string } | undefined;
+  // How signing Cloud in to Codex is going (cloud-codex.ts).
+  codex(runnerId: string | undefined): CloudCodexState | undefined;
   clock: Clock;
   fetch?: typeof fetch;
 };
@@ -110,7 +113,8 @@ export class CloudRunner {
     // It never got as far as having logins to keep: the next one is asked about them again.
     if (runner?.state === 'failed' && logins.on(runner.runnerId)) logins.forget(runner.runnerId);
     const github = this.deps.code();
-    const state = { fly: this.deps.fly.state(), ...(runner ? { runner } : {}), ...(this.deps.sizes() ? { sizes: true as const } : {}), logins: logins.emails(), sharing: Boolean(runner && logins.on(runner.runnerId)), ...(github ? { github } : {}) };
+    const codex = this.deps.codex(runner?.runnerId);
+    const state = { fly: this.deps.fly.state(), ...(runner ? { runner } : {}), ...(this.deps.sizes() ? { sizes: true as const } : {}), logins: logins.emails(), sharing: Boolean(runner && logins.on(runner.runnerId)), ...(github ? { github } : {}), ...(codex ? { codex } : {}) };
     // Being made, updated or deleted, which the backend does by itself.
     if (runner && (runner.updating || (runner.state !== 'ready' && runner.state !== 'failed'))) this.again();
     const said = JSON.stringify(state);

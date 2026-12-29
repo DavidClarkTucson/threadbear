@@ -2762,7 +2762,14 @@ Bring an archived thread back and its copy is made again with your next
 message, without files git ignores, such as installed dependencies.
 The first time it needs a private repo, a card on the thread's message box
 shows a code: Copy code and open GitHub takes you to the page to type it on.
-Run on this Mac, on that card and while a thread waits for the setup, starts
+A Codex thread needs Cloud signed in to Codex, once for each ChatGPT account.
+Its card has Sign in to Codex, which shows a code to type on ChatGPT's page,
+and the thread starts by itself once you've approved it. If ChatGPT says
+device code sign-in is off, ChatGPT security settings on the card opens where
+to turn it on, then get a new code. If Cloud has another account's Codex, the
+card says whose and you can use that instead. Cancel stops a sign-in. Gemini, Grok and OpenCode can't
+run on Cloud, which the line under the message box says when you pick one.
+Run on this Mac, on those cards and while a thread waits for the setup, starts
 the thread here instead.
 
 Cloud keeps itself up to date with your Mac's Threadbear, at most once a day
@@ -2770,7 +2777,9 @@ and only while it's asleep. That turns it on for a few minutes, which costs
 less than a cent. A message sent in the middle of one waits for it. If an update
 goes wrong it goes back to the version it had.
 
-Settings > Runners says how Cloud is, who pays for it and where it is.
+Settings > Runners says how Cloud is, who pays for it, where it is and which
+Codex logins it has. Sign in to Codex there does so before any thread needs
+it, and its models then show in the model picker of threads on Cloud.
 Delete Cloud… there deletes the machine and everything on its disk, so push
 work you want to keep first. If Fly stops taking Threadbear's key, it names
 the app to delete on fly.io yourself.
@@ -2937,7 +2946,7 @@ fail overnight. Once it's signed back in, confetti pops from its row
 
 If a thread's login is missing, Threadbear names the runner that needs it.
 For example, if your thread runs on Cloud, sign in to Codex on Cloud
-and send your message again. Signing in on your Mac only changes the
+(Settings > Runners) and send your message again. Signing in on your Mac only changes the
 logins available on your Mac.
 
 To stop signing in every month, a Claude login's row in Usage has

@@ -293,7 +293,7 @@ export type CouncilProgress = {
 // which goes between `sitting` and `talking`.
 type CouncilPose = 'writing' | 'sitting' | 'arguing' | 'holding' | 'measuring' | 'judging' | 'asleep';
 
-export type CloudStartStep = 'setup' | 'starting' | 'github' | 'failed';
+export type CloudStartStep = 'setup' | 'starting' | 'github' | 'codex' | 'failed';
 export type ThreadSummary = {
   id: string;
   title: string;
@@ -309,7 +309,7 @@ export type ThreadSummary = {
   // the runner reaches it again (Runner.onNetworkLost).
   waitingForNetwork?: { since: string };
   // Waiting here to start on Cloud (docs/protocol/cloud-start.md).
-  cloudStart?: { step: CloudStartStep; message?: string; repo?: string };
+  cloudStart?: { step: CloudStartStep; message?: string; repo?: string; login?: string; other?: string; signIn?: { message: string; setting?: true } };
   provider: Provider;
   model?: string;
   effort?: EffortLevel;

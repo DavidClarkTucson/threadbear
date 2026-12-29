@@ -30,7 +30,11 @@ export type ReviewVerdict = { findings: Pick<LedgerFinding, 'severity' | 'claim'
 
 // `notOwner`: sent with a key or by an agent, not written by Mike
 // (runner/messages.ts fromMike), kept so it still isn't his once queued.
-export type CloudStart = { newId: string; step: CloudStartStep; message?: string; repo?: string; at?: string };
+// `login`, `other`: whose Codex login Cloud needs, and one it has instead.
+// `signIn`: why the last sign-in there didn't work, for the threads that
+// waited for it. `as`: the login the user said to use there, in place of
+// `login`, for as long as that's what the thread is on here.
+export type CloudStart = { newId: string; step: CloudStartStep; message?: string; repo?: string; at?: string; login?: string; other?: string; signIn?: { message: string; setting?: true }; as?: { login: string; email: string } };
 export type QueuedSend = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; reply?: MailReply; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true; notOwner?: true };
 
 // What thread.json holds: the public summary fields plus a few internal ones.

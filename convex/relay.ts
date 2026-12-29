@@ -324,8 +324,9 @@ type Kind = (typeof KINDS)[number];
 // cloud.prepare, cloud.thread and github.signIn (API 176) are for starting a
 // thread on the owner's cloud runner (docs/protocol/cloud-start.md): its repo
 // and login found there, whether it has started one, or its word that it won't, and GitHub's own sign-in run there. The code GitHub gives is for the
-// person; the token it makes never leaves that machine.
-export const CALLS = new Set(['files.list', 'moves.describe', 'moves.preview', 'requests.confirmStart', 'accounts.yearToken', 'accounts.useReset', 'logins.sealKey', 'logins.share', 'cloud.prepare', 'cloud.thread', 'github.signIn']);
+// person; the token it makes never leaves that machine. codex.signIn (API 198) is
+// ChatGPT's in the same way, for the Codex models there.
+export const CALLS = new Set(['files.list', 'moves.describe', 'moves.preview', 'requests.confirmStart', 'accounts.yearToken', 'accounts.useReset', 'logins.sealKey', 'logins.share', 'cloud.prepare', 'cloud.thread', 'github.signIn', 'codex.signIn']);
 // A logins.share's shape: an email and a sealed box (base64) each.
 const SHARED_LOGINS_MAX = 20;
 const SHARED_BOX_MAX = 2800;
@@ -577,10 +578,13 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
         const { id, refuse } = (a.params ?? {}) as { id?: unknown; refuse?: unknown };
         if (typeof id !== 'string' || !UUID.test(id)) throw bad('cloud.thread needs an id');
         out = { method: a.method, params: { id, ...(refuse === true ? { refuse: true } : {}) } };
-      } else if (a.method === 'github.signIn') {
+      } else if (a.method === 'github.signIn' || a.method === 'codex.signIn') {
         const action = (a.params as { action?: unknown } | null | undefined)?.action;
-        if (action !== 'start' && action !== 'check' && action !== 'cancel') throw bad('github.signIn is start, check or cancel');
-        out = { method: a.method, params: { action } };
+        if (action !== 'start' && action !== 'check' && action !== 'cancel') throw bad(`${a.method} is start, check or cancel`);
+        // Codex's says which go it's about (codex-sign-in.ts).
+        const { attempt, replaces } = a.params as { attempt?: unknown; replaces?: unknown };
+        const go = (name: string, id: unknown) => (a.method === 'codex.signIn' && typeof id === 'string' && UUID.test(id) ? { [name]: id } : {});
+        out = { method: a.method, params: { action, ...go('attempt', attempt), ...go('replaces', replaces) } };
       } else if (a.method === 'logins.sealKey') {
         out = { method: a.method, params: {} };
       } else if (a.method === 'logins.share') {
@@ -678,6 +682,9 @@ export function commandArgs(kind: Kind, raw: unknown): Record<string, unknown> {
  * has the thread, never one the caller names, so it can't be aimed at a
  * runner that would take it for one of its own.
  */
+// A sign-in's call is only any use while the Mac waits for its answer (relay.ts REPLY_BUDGET_MS).
+const SIGN_IN_MS = 2 * 60_000;
+
 export const queueCommand = mutation({
   args: { key: v.string(), runnerId: v.string(), threadId: v.optional(v.string()), kind: v.union(...KINDS.map((k) => v.literal(k))), args: v.any() },
   returns: v.id('commands'),
@@ -709,6 +716,7 @@ export const queueCommand = mutation({
     // On their way, so nothing deletes them before that runner has fetched
     // them; sync:finishCommand deletes them once it has (as a phone's photos).
     for (const image of images) await ctx.db.insert('commandFiles', { storageId: image.storageId, commandId });
+    if (checkedArgs.method === 'github.signIn' || checkedArgs.method === 'codex.signIn') await ctx.scheduler.runAfter(SIGN_IN_MS, internal.cloudRunner.tidySignIn, { commandId });
     return commandId;
   },
 });

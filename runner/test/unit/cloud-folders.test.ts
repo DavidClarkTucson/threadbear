@@ -136,7 +136,8 @@ test('a repo GitHub will not show asks for a sign-in, or says who cannot see it'
 test('only a login named that works here, and no repo starts in the work folder', async () => {
   const s = make();
   assert.deepEqual(await s.cloud.prepare({ logins: LOGINS }), { state: 'ready', cwd: s.work, accountId: 'claude-main' });
-  for (const logins of [[], [{ provider: 'claude', email: 'two@example.com' }], [{ provider: 'codex', email: 'me@example.com' }]]) assert.deepEqual(await s.cloud.prepare({ logins }), { state: 'noLogin' });
+  for (const logins of [[], [{ provider: 'codex', email: 'me@example.com' }]]) assert.deepEqual(await s.cloud.prepare({ logins }), { state: 'noLogin' });
+  assert.deepEqual(await s.cloud.prepare({ logins: [{ provider: 'claude', email: 'two@example.com' }] }), { state: 'noLogin', other: 'Me@example.com' }, 'and the one it has with that provider');
 });
 
 test('a slow clone answers that it is still going', async () => {

@@ -930,6 +930,7 @@ function setupFull(opts: { cloudMachineId?: string; threadIsPrivate?: (threadId:
         cloud: {
           prepare: async (p) => (applied.push(`prepare ${JSON.stringify(p)}`), { state: 'working' }),
           gitHub: async (action) => (applied.push(`github ${action}`), { state: 'idle' }),
+          codex: async (ask) => (applied.push(`codex ${JSON.stringify(ask)}`), { state: 'idle' }),
           ...((a) => ({ take: a.take.bind(a), thread: a.thread.bind(a) }))(new CloudArrivals({ file: path.join(h.home, 'refused.json'), has: (id) => h.runner.has(id), had: (id, m) => h.runner.hadFromMac(id, m), now: () => 1 })),
           send: (id, text, images, m) => h.runner.sendFromMac(id, text, images, m),
         },
@@ -1541,10 +1542,12 @@ test('commands: a create under an id the main Mac chose makes one thread however
   cloud.push([create('a4', { from: undefined }, { id: '3b241101-e2bb-4255-8caf-4136c566a963' }), create('a5', {}, { id: '3b241101-e2bb-4255-8caf-4136c566a964', ceiling: 'new' }),
     { commandId: 'c1', kind: 'call', args: { method: 'cloud.prepare', params: { logins: [] }, from: 'mac' }, createdAt: 2 },
     { commandId: 'c2', kind: 'call', args: { method: 'github.signIn', params: { action: 'start' }, from: 'mac' }, createdAt: 3 },
-    { commandId: 'c3', kind: 'call', args: { method: 'github.signIn', params: { action: 'start' } }, createdAt: 4 }]);
+    { commandId: 'c3', kind: 'call', args: { method: 'github.signIn', params: { action: 'start' } }, createdAt: 4 },
+    { commandId: 'c4', kind: 'call', args: { method: 'codex.signIn', params: { action: 'start', replaces: id, attempt: 'x' }, from: 'mac' }, createdAt: 5 },
+    { commandId: 'c5', kind: 'call', args: { method: 'codex.signIn', params: { action: 'check' } }, createdAt: 6 }]);
   await tick(10);
   assert.equal(cloud.h.runner.list().length, 1, "a phone can't choose an id, and nothing it can't read is run");
-  assert.deepEqual(cloud.applied.filter((a) => /^(prepare|github)/.test(a)), ['prepare {"logins":[]}', 'github start']);
+  assert.deepEqual(cloud.applied.filter((a) => /^(prepare|github|codex)/.test(a)), ['prepare {"logins":[]}', 'github start', `codex {"action":"start","replaces":"${id}"}`]);
 
   const plain = setupFull();
   plain.sync.start();

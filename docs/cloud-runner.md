@@ -15,7 +15,8 @@ volume has automatic backups turned off, so push work you want to keep.
 
 The main Mac's runner does this for the person at the app
 (`cloudRunner.*` in [the protocol](protocol/connection.md)). A thread's key
-is refused, as someone pays for it.
+is refused, as someone pays for it, and so are the runner's own jobs, which a
+thread can write ([cloud-methods.ts](../runner/src/cloud-methods.ts)).
 
 The window says what a cloud runner is, then where it runs, before any of
 this. Fly is the only provider. Request a provider opens a GitHub issue for
@@ -63,7 +64,17 @@ Later threads go the same way, in seconds when it's awake.
 
 - **Logins.** With "Use this Mac's Claude logins", each login with a year-long
   token goes to the machine sealed to its own key, as in
-  [settings.md](protocol/settings.md). Codex isn't covered: sign in there.
+  [settings.md](protocol/settings.md).
+- **Codex.** OpenAI wants a sign-in for each machine, so your Mac's never goes.
+  The first Codex thread sent there shows a code on its card, which you type on
+  ChatGPT's page. Settings > Runners does the same, and adds more accounts. It's
+  Codex's own sign-in ([codex-sign-in.ts](../runner/src/codex-sign-in.ts)), so it
+  needs device code sign-in turned on in ChatGPT's security settings.
+  Your Mac opens only OpenAI's own page for it. It can't tell whether the code
+  is the one Codex got there: someone who had taken the machine over could show
+  you one of their own, and approving it would sign them in. They would have
+  every login on that machine by then anyway.
+- **Gemini, Grok and OpenCode** can't run there yet.
 - **Repos.** Each thread gets a copy of its own, `~/work/<repo>-<start of its
   id>`, on the branch the Mac was on as origin has it. See
   [A copy for each thread](#a-copy-for-each-thread).
@@ -137,7 +148,7 @@ the repo has gone, or is a link out of the copy now, it works at the top.
 | Your Fly sign-in | the Mac runner's memory, until the app's key is made | your whole Fly account |
 | The app's Fly key | your Convex deployment, sealed | makes, wakes and deletes machines in that one app |
 | The boot token | the machine's settings | says which key is the runner's, once, before it first checks in |
-| Claude logins you share, and GitHub's | the machine's disk | those accounts, for every agent on the machine |
+| Claude logins you share, and its own to Codex and GitHub | the machine's disk | those accounts, for every agent on the machine |
 | The runner key | the machine's disk, where it's made | that runner's own threads and commands |
 
 Convex can wake the machine for a year without your Mac. The price is that
@@ -195,7 +206,7 @@ and that the message is still waiting, right before it starts it.
 
 The machine shuts down after five minutes with all its threads
 idle. A turn, command, background job, hook or move keeps it up. So does
-an active schedule assigned to this runner, since a stopped runner cannot
+a sign-in to GitHub or Codex while its code is out, and an active schedule assigned to this runner, since a stopped runner cannot
 fire a local timer. Pause those schedules to let it sleep. For a short
 test set `CLOUD_RUNNER_IDLE_SECONDS` on the deployment to an integer from
 10 to 7200. The runner picks it up on its next heartbeat.
@@ -261,7 +272,10 @@ updating. Each update is also up to ten minutes of the machine being on.
 anything on every runner. Cloud's own key could claim a release it isn't on, but
 that machine already runs whatever it likes as itself.
 
-A schedule that keeps Cloud awake also keeps it on the release it has.
+A schedule that keeps Cloud awake also keeps it on the release it has. A sign-in
+to Codex or GitHub does so only until its code is entered or runs out, so an
+update never stops one. Logins, copies and threads are all on the disk
+(`/data`), which an update leaves alone.
 
 ## Private usage estimate
 
@@ -291,7 +305,5 @@ backups and discounts. Fly's invoice is authoritative.
 
 ## Not built yet
 
-- The buttons in the app, signing in to Claude, Codex and GitHub on the
-  machine.
 - Renewing the app's Fly key before its year is up.
 - Its threads stay listed after it's deleted, on a runner that's offline.

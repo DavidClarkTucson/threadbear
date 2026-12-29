@@ -84,14 +84,33 @@ const DISK: &str = "US$1.50 a month for its disk";
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CloudStart {
-    /// setup, starting, github or failed. One this app doesn't know still
-    /// says it's waiting, with the way out.
+    /// setup, starting, github, codex or failed. One this app doesn't know
+    /// still says it's waiting, with the way out.
     #[serde(deserialize_with = "crate::wire::field")]
     pub step: String,
     #[serde(deserialize_with = "crate::wire::field")]
     pub message: Option<String>,
     #[serde(deserialize_with = "crate::wire::field")]
     pub repo: Option<String>,
+    /// codex: the email it's to run as, or `a@x or b@x` for a pool's.
+    #[serde(deserialize_with = "crate::wire::field")]
+    pub login: Option<String>,
+    /// codex: the login Cloud has instead, which it could run on.
+    #[serde(deserialize_with = "crate::wire::field")]
+    pub other: Option<String>,
+    /// codex: why the sign-in this thread waited for didn't work.
+    #[serde(deserialize_with = "crate::wire::field")]
+    pub sign_in: Option<SignInFailed>,
+}
+
+/// `setting`: it can be ChatGPT's own switch for device codes.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SignInFailed {
+    #[serde(deserialize_with = "crate::wire::field")]
+    pub message: String,
+    #[serde(deserialize_with = "crate::wire::field")]
+    pub setting: bool,
 }
 
 /// What to type on GitHub's page to sign Cloud in. Only in Cloud's state,
@@ -118,6 +137,39 @@ pub struct CloudState {
     pub sharing: bool,
     /// GitHub's code, once asked for: one for every waiting thread.
     pub github: Option<GitHubCode>,
+    /// How signing it in to Codex is going, once asked for: one for every
+    /// waiting thread and Settings.
+    pub codex: Option<CodexSignIn>,
+}
+
+/// Cloud's own sign-in to Codex. Its code is only here, as GitHub's is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CodexSignIn {
+    Starting,
+    Code { code: String, url: String },
+    Failed(SignInFailed),
+    SignedIn { email: String },
+}
+
+impl CodexSignIn {
+    fn decode(v: &Value) -> Option<CodexSignIn> {
+        let text = |key: &str| v[key].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+        match v["step"].as_str()? {
+            "starting" => Some(CodexSignIn::Starting),
+            "code" => Some(CodexSignIn::Code {
+                code: text("code")?,
+                url: text("url")?,
+            }),
+            "failed" => Some(CodexSignIn::Failed(SignInFailed {
+                message: why(text("message").as_deref()),
+                setting: v["setting"] == true,
+            })),
+            "signedIn" => Some(CodexSignIn::SignedIn {
+                email: text("email").filter(|e| plain_email(e))?,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -251,6 +303,7 @@ impl CloudState {
             sharing: v["sharing"] == true,
             github: crate::wire::read::<GitHubCode>(v["github"].clone())
                 .filter(|g| !g.code.is_empty()),
+            codex: CodexSignIn::decode(&v["codex"]),
         })
     }
 
@@ -273,8 +326,16 @@ impl CloudState {
     }
 }
 
-/// The line under the new-thread box with Cloud picked.
-pub fn hint(folder: &str, state: Option<&CloudState>) -> String {
+/// The line under the new-thread box with Cloud picked, and a login of
+/// `provider`'s.
+pub fn hint(folder: &str, provider: &str, state: Option<&CloudState>) -> String {
+    if !matches!(provider, "claude" | "codex" | "") {
+        // The thread says so too, if it's sent (runner/src/cloud-starts.ts).
+        return format!(
+            "{} can't run on Cloud. Pick Claude or Codex, or run this here.",
+            crate::logins::provider_title(provider)
+        );
+    }
     if state.is_some_and(CloudState::being_made) {
         return "Creating Cloud. Your message goes when it's ready.".to_owned();
     }
@@ -429,11 +490,18 @@ pub enum Press {
     Remove(String),
     /// `cloudRunner.remove` with `gone`.
     Gone(String),
-    /// `threads.cloudStart`: here, retry or github.
+    /// `threads.cloudStart`: here, retry, github or other.
     Here,
     Retry,
     GitHub,
-    /// Copies the code and opens GitHub's page.
+    /// With the login the card showed: refused if that has changed since.
+    UseOther(String),
+    /// `threads.cloudStart` codex, or from Settings `cloudRunner.codex` start.
+    /// With a code out already it's for another.
+    Codex,
+    /// `cloudRunner.codex` cancel.
+    StopCodex,
+    /// Copies the code and opens the page for it.
     CopyCode {
         code: String,
         url: String,
@@ -475,7 +543,7 @@ pub struct Card {
     pub title: String,
     pub text: String,
     pub orgs: Vec<OrgRow>,
-    /// GitHub's one-time code, shown large.
+    /// GitHub's or ChatGPT's one-time code, shown large.
     pub code: Option<String>,
     pub buttons: Vec<CardButton>,
 }
@@ -813,6 +881,7 @@ pub fn start_card(start: &CloudStart, answer: &Answer) -> Card {
             start.message.clone().unwrap_or_default(),
         ),
         "github" => github_card(start, answer.state().and_then(|s| s.github.as_ref())),
+        "codex" => codex_card(start, answer.state().and_then(|s| s.codex.as_ref())),
         "failed" => card(
             Mark::Trouble,
             "This didn't start on Cloud",
@@ -875,6 +944,192 @@ fn github_card(start: &CloudStart, code: Option<&GitHubCode>) -> Card {
             here(),
         ]),
     }
+}
+
+/// Where ChatGPT's switch for device codes is.
+pub const CHATGPT_SECURITY: &str = "https://chatgpt.com/#settings/Security";
+
+/// Codex and the CLI aren't told when ChatGPT refuses a code because its
+/// switch is off: only the page says so. So the code always comes with this.
+const IF_OFF: &str = "If the page says device code sign-in is off, turn it on in ChatGPT's security settings, then get a new code.";
+
+fn sign_in_to_codex() -> CardButton {
+    lead(
+        "Sign in to Codex",
+        "Get a code to sign Cloud in to Codex with",
+        Press::Codex,
+    )
+}
+
+fn chatgpt_security() -> CardButton {
+    button(
+        "ChatGPT security settings",
+        "Open ChatGPT's settings in your browser, where device code sign-in is turned on",
+        Press::Page(CHATGPT_SECURITY.to_owned()),
+    )
+}
+
+fn code_buttons(code: &str, url: &str) -> [CardButton; 3] {
+    [
+        lead(
+            "Copy code and open ChatGPT",
+            "Copy the code and open ChatGPT's page for it in your browser",
+            Press::CopyCode {
+                code: code.to_owned(),
+                url: url.to_owned(),
+            },
+        ),
+        button(
+            "New code",
+            "Get another code. This one stops working",
+            Press::Codex,
+        ),
+        chatgpt_security(),
+    ]
+}
+
+/// What to do about a sign-in that didn't finish.
+fn codex_again(setting: bool) -> Vec<CardButton> {
+    if setting {
+        vec![
+            lead(
+                "Get a new code",
+                "Get another code to sign Cloud in to Codex with",
+                Press::Codex,
+            ),
+            chatgpt_security(),
+        ]
+    } else {
+        vec![lead(
+            "Try again",
+            "Ask Cloud for a code again",
+            Press::Codex,
+        )]
+    }
+}
+
+/// A Codex thread whose login Cloud doesn't have. Its logins are its own:
+/// OpenAI says not to share one between machines.
+fn codex_card(start: &CloudStart, sign_in: Option<&CodexSignIn>) -> Card {
+    let said = |v: &Option<String>| v.clone().filter(|e| !e.is_empty());
+    let (login, other) = (said(&start.login), said(&start.other));
+    let title = match &login {
+        Some(login) => format!("Cloud needs Codex signed in as {login}"),
+        None => "Cloud needs signing in to Codex".to_owned(),
+    };
+    let use_other = other.as_ref().map(|other| {
+        button(
+            format!("Use {other}"),
+            "Run this thread on the Codex login Cloud has",
+            Press::UseOther(other.clone()),
+        )
+    });
+    match (sign_in, &start.sign_in) {
+        (Some(CodexSignIn::Starting), _) => {
+            card(Mark::Spinner, title, "Getting a code from ChatGPT.").with([stop_codex("Cancel")])
+        }
+        (Some(CodexSignIn::Code { code, url }), _) => Card {
+            code: Some(code.clone()),
+            ..card(
+                Mark::Cloud,
+                title,
+                format!(
+                    "Type this code on ChatGPT's page{}. The thread starts by itself once you've approved it. {IF_OFF}",
+                    login.map_or_else(String::new, |l| format!(", signed in there as {l}"))
+                ),
+            )
+        }
+        .with(code_buttons(code, url))
+        .with([stop_codex("Cancel")]),
+        // The one this thread waited for: Cloud's own word (`Failed`) can be
+        // of one from before, and is for Settings.
+        (_, Some(failed)) => card(Mark::Trouble, title, why(Some(&failed.message)))
+            .with(codex_again(failed.setting))
+            .with(use_other),
+        _ => card(
+            Mark::Cloud,
+            title,
+            match &other {
+                Some(other) => format!(
+                    "Cloud's Codex is signed in as {other}. Sign it in to this account too, or run this thread as {other}."
+                ),
+                None => "You sign in on ChatGPT's page once. The sign-in is kept on Cloud's disk, for the agents there.".to_owned(),
+            },
+        )
+        .with([sign_in_to_codex()])
+        .with(use_other),
+    }
+    .with([here()])
+}
+
+/// An email as OpenAI has them, in what Cloud says of its own logins. Agents
+/// work there, and one with other letters in it could pass for another.
+pub fn plain_email(email: &str) -> bool {
+    email.len() <= 201
+        && email.bytes().all(|b| b.is_ascii_graphic())
+        && matches!(email.split_once('@'), Some((name, at)) if !name.is_empty() && !at.is_empty() && !at.contains('@'))
+}
+
+/// Whether that login is one of them, however either writes it.
+pub fn has_email(logins: &[String], email: &str) -> bool {
+    logins.iter().any(|l| l.eq_ignore_ascii_case(email))
+}
+
+/// Codex's row in Settings > Runners' Cloud, once it's ready. `logins`: the
+/// emails of the Codex logins it has, None when that's not known.
+pub fn codex_settings(sign_in: Option<&CodexSignIn>, logins: Option<&[String]>) -> Card {
+    let title = "Codex";
+    match sign_in {
+        Some(CodexSignIn::Starting) => {
+            card(Mark::Spinner, title, "Getting a code from ChatGPT.").with([stop_codex("Cancel")])
+        }
+        Some(CodexSignIn::Code { code, url }) => Card {
+            code: Some(code.clone()),
+            ..card(
+                Mark::Cloud,
+                title,
+                format!("Type this code on ChatGPT's page, signed in there as the account Cloud should use. {IF_OFF}"),
+            )
+        }
+        .with(code_buttons(code, url))
+        .with([stop_codex("Cancel")]),
+        Some(CodexSignIn::Failed(failed)) => {
+            card(Mark::Trouble, title, failed.message.clone())
+                .with(codex_again(failed.setting))
+                .with([stop_codex("Dismiss")])
+        }
+        Some(CodexSignIn::SignedIn { .. }) | None => {
+            // One just signed in is there before Cloud's list has it.
+            let mut has = logins.unwrap_or_default().to_vec();
+            if let Some(CodexSignIn::SignedIn { email }) = sign_in {
+                if !has_email(&has, email) {
+                    has.push(email.clone());
+                }
+            }
+            if has.is_empty() {
+                let text = if logins.is_some() {
+                    "Not signed in. Sign in once for threads there to use Codex."
+                } else {
+                    "Threads there use a Codex login of Cloud's own."
+                };
+                card(Mark::Cloud, title, text).with([button(
+                    "Sign in to Codex",
+                    "Get a code to sign Cloud in to Codex with",
+                    Press::Codex,
+                )])
+            } else {
+                card(Mark::Cloud, title, format!("Signed in as {}.", listed(&has))).with([button(
+                    "Add another login",
+                    "Get a code to sign Cloud in to another ChatGPT account",
+                    Press::Codex,
+                )])
+            }
+        }
+    }
+}
+
+fn stop_codex(label: &str) -> CardButton {
+    button(label, "Stop this sign-in to Codex", Press::StopCodex)
 }
 
 /// A thread waiting for Cloud to be set up: one line, with the way to the
@@ -1632,7 +1887,7 @@ mod tests {
 
     #[test]
     fn the_hint_says_when_it_starts_and_leads_to_the_window() {
-        let of = |a: &Answer| (hint("website", a.state()), hint_link(a.state()));
+        let of = |a: &Answer| (hint("website", "claude", a.state()), hint_link(a.state()));
         let not_yet = "Starts in website on Cloud once it's set up.".to_owned();
         assert_eq!(of(&idle()), (not_yet.clone(), Some("Set up…")));
         assert_eq!(
@@ -1653,6 +1908,159 @@ mod tests {
     }
 
     #[test]
+    fn the_hint_says_what_cant_run_there_before_its_sent() {
+        let ready = runner(json!({ "state": "ready" }));
+        let of = |provider| hint("website", provider, ready.state());
+        assert_eq!(of("codex"), of("claude"));
+        assert_eq!(
+            of("antigravity"),
+            "Gemini can't run on Cloud. Pick Claude or Codex, or run this here."
+        );
+        assert!(of("grok").starts_with("Grok can't run on Cloud"));
+    }
+
+    fn codex_at(codex: Value) -> Answer {
+        known(json!({ "fly": { "step": "idle" }, "codex": codex }))
+    }
+
+    fn a_code() -> Answer {
+        codex_at(
+            json!({ "step": "code", "code": "WXYZ-12345", "url": "https://auth.openai.com/codex/device" }),
+        )
+    }
+
+    #[test]
+    fn a_codex_thread_asks_then_shows_its_code_and_where_the_setting_is() {
+        let mut s = start("codex");
+        s.login = Some("a@x.com".into());
+        let c = start_card(&s, &Answer::Asking);
+        assert_eq!(c.title, "Cloud needs Codex signed in as a@x.com");
+        assert_eq!(labels(&c), ["Sign in to Codex", "Run on this Mac"]);
+        assert_eq!(c.buttons[0].press, Press::Codex);
+        let c = start_card(&s, &codex_at(json!({ "step": "starting" })));
+        assert_eq!(
+            (c.mark, labels(&c)),
+            (Mark::Spinner, vec!["Cancel", "Run on this Mac"])
+        );
+        assert_eq!(c.buttons[0].press, Press::StopCodex);
+        let c = start_card(&s, &a_code());
+        assert_eq!(c.code.as_deref(), Some("WXYZ-12345"));
+        assert!(c.text.contains("signed in there as a@x.com") && c.text.contains("sign-in is off"));
+        assert_eq!(
+            labels(&c),
+            [
+                "Copy code and open ChatGPT",
+                "New code",
+                "ChatGPT security settings",
+                "Cancel",
+                "Run on this Mac"
+            ]
+        );
+        assert_eq!(c.buttons[2].press, Press::Page(CHATGPT_SECURITY.into()));
+        let failed_at =
+            |setting: bool| json!({ "step": "failed", "message": "Ran out.", "setting": setting });
+        let failed = |setting: bool| {
+            let sign_in = serde_json::from_value(failed_at(setting)).expect("read");
+            let s = CloudStart {
+                sign_in: Some(sign_in),
+                ..s.clone()
+            };
+            // Another asked for since is what it shows.
+            let going = start_card(&s, &codex_at(json!({ "step": "starting" })));
+            assert_eq!(going.mark, Mark::Spinner);
+            start_card(&s, &codex_at(failed_at(setting)))
+        };
+        // One that failed before this thread came isn't its trouble.
+        let c = start_card(&s, &codex_at(failed_at(true)));
+        assert_eq!((c.mark, c.buttons.len()), (Mark::Cloud, 2));
+        let c = failed(true);
+        assert_eq!((c.mark, c.text.as_str()), (Mark::Trouble, "Ran out."));
+        assert_eq!(
+            labels(&c),
+            [
+                "Get a new code",
+                "ChatGPT security settings",
+                "Run on this Mac"
+            ]
+        );
+        assert_eq!(labels(&failed(false)), ["Try again", "Run on this Mac"]);
+    }
+
+    #[test]
+    fn another_account_there_is_said_and_can_be_used() {
+        let mut s = start("codex");
+        s.login = Some("a@x.com".into());
+        s.other = Some("b@x.com".into());
+        // Signed in as the wrong one, it isn't said to be done.
+        for a in [
+            Answer::Asking,
+            codex_at(json!({ "step": "signedIn", "email": "b@x.com" })),
+        ] {
+            let c = start_card(&s, &a);
+            assert!(c.text.starts_with("Cloud's Codex is signed in as b@x.com."));
+            assert_eq!(
+                labels(&c),
+                ["Sign in to Codex", "Use b@x.com", "Run on this Mac"]
+            );
+            assert_eq!(c.buttons[1].press, Press::UseOther("b@x.com".into()));
+        }
+        // With one under way, Cancel leads back to that.
+        for a in [codex_at(json!({ "step": "starting" })), a_code()] {
+            let c = start_card(&s, &a);
+            assert!(labels(&c).ends_with(&["Cancel", "Run on this Mac"]));
+            assert!(!labels(&c).contains(&"Use b@x.com"));
+        }
+        s.sign_in = Some(SignInFailed::default());
+        let c = start_card(&s, &Answer::Asking);
+        assert_eq!(labels(&c), ["Try again", "Use b@x.com", "Run on this Mac"]);
+    }
+
+    #[test]
+    fn settings_say_which_codex_logins_cloud_has() {
+        let of = |a: &Answer, logins: Option<&[String]>| {
+            codex_settings(a.state().and_then(|s| s.codex.as_ref()), logins)
+        };
+        let c = of(&idle(), Some(&[]));
+        assert!(c.text.starts_with("Not signed in."));
+        assert_eq!(labels(&c), ["Sign in to Codex"]);
+        // Not known isn't said to be none.
+        assert!(!of(&idle(), None).text.contains("Not signed in"));
+        let has = ["a@x.com".to_owned()];
+        assert_eq!(of(&idle(), Some(&has)).text, "Signed in as a@x.com.");
+        let c = of(
+            &codex_at(json!({ "step": "signedIn", "email": "b@x.com" })),
+            Some(&has),
+        );
+        assert_eq!(c.text, "Signed in as a@x.com and b@x.com.");
+        assert_eq!(labels(&c), ["Add another login"]);
+        let same = codex_at(json!({ "step": "signedIn", "email": "A@x.com" }));
+        assert_eq!(of(&same, Some(&has)).text, "Signed in as a@x.com.");
+        let c = of(&a_code(), Some(&has));
+        assert_eq!(c.code.as_deref(), Some("WXYZ-12345"));
+        assert_eq!(c.buttons.last().map(|b| &b.press), Some(&Press::StopCodex));
+        let c = of(&codex_at(json!({ "step": "failed" })), None);
+        assert_eq!(c.text, "It didn't say why.");
+        assert_eq!(labels(&c), ["Try again", "Dismiss"]);
+    }
+
+    #[test]
+    fn a_login_cloud_names_is_plain_letters() {
+        assert!(plain_email("Me.too+x@example.com"));
+        for odd in [
+            "",
+            "me",
+            "@x.com",
+            "me@",
+            "a@b@c",
+            "me @x.com",
+            "m\u{435}@x.com",
+            "me@x.com\u{202e}",
+        ] {
+            assert!(!plain_email(odd), "{odd:?}");
+        }
+    }
+
+    #[test]
     fn odd_answers_are_read_leniently() {
         assert_eq!(CloudState::decode(&json!({})), None);
         let s = CloudState::decode(
@@ -1665,6 +2073,14 @@ mod tests {
         );
         let s = CloudState::decode(&json!({ "fly": {}, "github": "?" })).expect("a state");
         assert_eq!(s.github, None);
+        for odd in [
+            json!("?"),
+            json!({ "step": "later" }),
+            json!({ "step": "code", "code": 4 }),
+            json!({ "step": "signedIn", "email": "m\u{435}@x.com" }),
+        ] {
+            assert_eq!(codex_at(odd).state().and_then(|s| s.codex.clone()), None);
+        }
     }
 
     #[test]

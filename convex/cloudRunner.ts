@@ -10,7 +10,7 @@ import { openGrant } from './cloudHost';
 import { UPDATE_MS } from './cloudHostStates';
 import { senderGone } from './commandSender';
 import { command, machines } from './machines';
-import { canWake, cleanUntaken } from './sync';
+import { canWake, cleanUntaken, failUntaken } from './sync';
 
 const identity = { keyId: v.string(), machineId: v.string() };
 const work = { commandId: v.id('commands'), ...identity };
@@ -98,6 +98,22 @@ export const wake = internalAction({
     if (await needed() && await startIfNeeded(grant, needed) === 'refused') {
       await ctx.runMutation(internal.cloudRunner.dispatch, { ...job, attempt: 0, refusedUntil: grant.expiresAt });
     }
+    return null;
+  },
+});
+
+// A sign-in's call there (GitHub's or Codex's), once the Mac has stopped
+// waiting for its answer: the answer goes, with its one-time code or email,
+// and one a sleeping Cloud never took fails, so it can't start or stop a
+// later sign-in when it wakes.
+export const tidySignIn = machines.internalMutation({
+  args: { commandId: v.id('commands') },
+  returns: v.null(),
+  handler: async (ctx, { commandId }) => {
+    const c = await ctx.db.get('commands', commandId);
+    if (c?.state === 'pending') await failUntaken(ctx as unknown as MutationCtx, c, 'TOO_LATE', "Cloud hasn't answered yet: it may be asleep.");
+    else if (c?.state === 'taken') await ctx.scheduler.runAfter(10 * 60_000, internal.cloudRunner.tidySignIn, { commandId });
+    else if (c?.result !== undefined) await ctx.db.patch('commands', commandId, { result: undefined });
     return null;
   },
 });

@@ -3021,11 +3021,13 @@ export class Relay {
 
   /**
    * Starting a thread on Cloud (cloud-starts.ts): its repo and login found
-   * there, and GitHub's sign-in run there. The owner key's alone, and long
+   * there, and GitHub's and Codex's sign-ins run there. The owner key's alone, and long
    * enough for it to wake first.
    */
-  async cloudCall(runnerId: string, method: 'cloud.prepare' | 'cloud.thread' | 'github.signIn', params: Record<string, unknown>): Promise<unknown> {
+  async cloudCall(runnerId: string, method: 'cloud.prepare' | 'cloud.thread' | 'github.signIn' | 'codex.signIn', params: Record<string, unknown>): Promise<unknown> {
     const done = await this.command(runnerId, undefined, 'call', { method, params }, { done: true, ms: REPLY_BUDGET_MS, anyway: true });
+    // A sign-in's answer isn't kept long (convex/cloudRunner.ts tidySignIn).
+    if (done.result === undefined) throw new RpcError(ErrorCode.other, "Cloud hasn't answered yet.");
     return done.result;
   }
 

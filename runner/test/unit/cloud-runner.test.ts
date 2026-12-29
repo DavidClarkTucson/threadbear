@@ -35,7 +35,7 @@ function make(over: { on?: boolean; canSeal?: boolean; state?: string; published
     setSealKey: async () => void did.push('setSealKey'),
     fetch: (async (url: string) => (url.includes('/compare/') ? (did.push('compare'), Response.json({ status: over.onMain ?? 'ahead' })) : new Response(null, { status: over.published === false ? 404 : 200 }))) as typeof fetch,
     logins: { emails: () => ['me@example.com'], on: (id) => shared.has(id), want: (id) => void shared.add(id), forget: (id) => void shared.delete(id) },
-    changed: (state) => void said.push(state), code: () => undefined, clock,
+    changed: (state) => void said.push(state), code: () => undefined, codex: () => undefined, clock,
   };
   return { cloud: new CloudRunner(deps), did, sent: () => sent, shared, said, clock, over };
 }

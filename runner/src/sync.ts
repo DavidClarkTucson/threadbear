@@ -299,7 +299,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 196: the owner's cloud runner keeps itself on a current release
 // (CLOUD_RELEASE_API_VERSION).
 // API 197: a cloud.prepare says which thread it's for (always sent).
-export const BACKEND_API_VERSION = 197;
+// API 198: Codex's sign-in on the cloud runner (CLOUD_CODEX_API_VERSION).
+export const BACKEND_API_VERSION = 198;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
 // The first backend whose phone:respondReview takes None of these and Decide
 // later for one question; before it the phone isn't told it may offer them.
@@ -770,6 +771,7 @@ export function validStarredModelKey(key: unknown): key is string {
 const CLOUD_HOST_API_VERSION = 176;
 const CLOUD_SIZE_API_VERSION = 194;
 const CLOUD_RELEASE_API_VERSION = 196;
+const CLOUD_CODEX_API_VERSION = 198;
 // Moving a thread to another runner (convex/moves.ts).
 const MOVES_API_VERSION = 64;
 // sync:takeCommand takes `attempt`, and relay:decideRequest `claim`, so a take
@@ -1210,10 +1212,11 @@ export type CommandHost = {
   loginsShare?: (logins: { email: unknown; box: unknown }[], sentAt: number) => Promise<unknown>;
   // On the owner's cloud runner only (docs/protocol/cloud-start.md): a repo
   // and login ready for a thread the main Mac starts there, GitHub's sign-in
-  // for a repo that needs one, and each of its messages taken once.
+  // for a repo that needs one, Codex's, and each of its messages taken once.
   cloud?: {
     prepare(p: { id?: unknown; repo?: { origin: string; subfolder: string; baseBranch: string }; logins: { provider: string; email: string }[] }): Promise<unknown>;
     gitHub(action: 'start' | 'check' | 'cancel'): Promise<unknown>;
+    codex(ask: { action: 'start' | 'check' | 'cancel'; attempt?: string; replaces?: string }): Promise<unknown>;
     take(id: string, messageId: string, make: () => Promise<unknown> | unknown, add: () => Promise<unknown> | unknown): Promise<void>;
     thread(id: string, refuse: boolean): Promise<{ had: boolean; refused?: true }>;
     send(threadId: string, text: string, images: ImageRef[], m: FromMac): void;
@@ -3894,6 +3897,11 @@ export class ConvexSync {
   /** The backend can move the cloud runner to another release. */
   cloudReleasesReady(): boolean {
     return this.cloudHostReady() && (this.backendApiVersion ?? 0) >= CLOUD_RELEASE_API_VERSION;
+  }
+
+  /** The backend passes on a sign-in to Codex there. */
+  cloudCodexReady(): boolean {
+    return this.cloudHostReady() && (this.backendApiVersion ?? 0) >= CLOUD_CODEX_API_VERSION;
   }
 
   /** A call on this runner's own key, its args as given (a secret must reach it whole). */
@@ -7500,7 +7508,7 @@ export class ConvexSync {
           return { result: await host.loginsShare(params.logins as { email: unknown; box: unknown }[], c.createdAt) };
         }
         // A thread the main Mac starts on this cloud runner. Never a phone's.
-        if (a.method === 'cloud.prepare' || a.method === 'cloud.thread' || a.method === 'github.signIn') {
+        if (a.method === 'cloud.prepare' || a.method === 'cloud.thread' || a.method === 'github.signIn' || a.method === 'codex.signIn') {
           if (a.from !== 'mac' || !host.cloud) throw new Error("This runner can't get ready for a thread from another Mac.");
           if (a.method === 'cloud.prepare') return { result: await host.cloud.prepare(params as Parameters<typeof host.cloud.prepare>[0]) };
           if (a.method === 'cloud.thread') {
@@ -7508,7 +7516,9 @@ export class ConvexSync {
             return { result: await host.cloud.thread(params.id, params.refuse === true) };
           }
           if (params.action !== 'start' && params.action !== 'check' && params.action !== 'cancel') throw new Error('Start, check or cancel?');
-          return { result: await host.cloud.gitHub(params.action) };
+          const { action, attempt, replaces } = params;
+          if (a.method === 'github.signIn') return { result: await host.cloud.gitHub(action) };
+          return { result: await host.cloud.codex({ action, ...(isUuid(attempt) ? { attempt } : {}), ...(isUuid(replaces) ? { replaces } : {}) }) };
         }
         if (a.method === 'accounts.yearToken') {
           if (!host.yearToken) throw new Error("This runner can't make tokens from another Mac.");

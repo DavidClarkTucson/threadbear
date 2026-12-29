@@ -217,7 +217,7 @@ function listNames(dir: string | undefined): string[] {
 }
 
 /** A folder itself, not a link or junction to one. */
-function realFolder(p: string): boolean {
+export function realFolder(p: string): boolean {
   try {
     return fs.lstatSync(p).isDirectory();
   } catch {
@@ -373,7 +373,7 @@ function updateProfile(dir: string, l: SharedLogin): boolean {
 
 // A real folder directly in `parent`, by where it really is: a link or
 // junction there to a folder elsewhere (Token Stats', say) isn't.
-function ownFolderIn(child: string, parent: string): boolean {
+export function ownFolderIn(child: string, parent: string): boolean {
   if (!realFolder(child)) return false;
   try {
     return path.dirname(fs.realpathSync(child)) === fs.realpathSync(parent);

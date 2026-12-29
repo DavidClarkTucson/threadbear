@@ -117,6 +117,9 @@ import { applyShared, LoginSharer, mergedList, openShared, type SharedLogin } fr
 import { CloudArrivals } from './cloud-arrivals.ts';
 import { CloudFolders, type Prepared } from './cloud-folders.ts';
 import { GitHubSignIn, type GitHubState } from './github-sign-in.ts';
+import { CodexSignIn, type CodexSignInState } from './codex-sign-in.ts';
+import { CloudCodex } from './cloud-codex.ts';
+import { cloudMethods } from './cloud-methods.ts';
 import { CloudStarts, newCloudStart, repoForCloud } from './cloud-starts.ts';
 import { CloudRunner, setSealKey } from './cloud-runner.ts';
 import { FlyConnect } from './fly-connect.ts';
@@ -156,7 +159,7 @@ import type { RemoteThreads } from './thread-index.ts';
 import { elsewhereInInbox } from './inbox-empty.ts';
 import { FarReports, ROWS as FAR_ROWS, TICK_MS as FAR_TICK_MS, type FarRow } from './far-reports.ts';
 import { ceilingMode, higherMode, lowerMode } from './runner/ceiling.ts';
-import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type EffortLevel, type PermissionMode } from './protocol.ts';
+import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type Account, type EffortLevel, type PermissionMode } from './protocol.ts';
 import { ArtifactWatches } from './artifact-watch.ts';
 import { ownFolder } from './secrets.ts';
 
@@ -1251,6 +1254,22 @@ async function main(): Promise<void> {
   let reportedFailure: () => UpdateFailure | undefined = () => (cfg.followMain ? reportedOnDisk(cfg.home) : undefined);
   let remoteFixer: RemoteUpdateFixer | undefined;
   const gitHub = new GitHubSignIn(log);
+  const codexSignIn = cloudMachineId ? new CodexSignIn({
+    accountsDir: cfg.accountsDir ?? path.join(cfg.home, 'accounts'),
+    accounts: () => runner.safeAccounts(),
+    mainDir: cfg.codexMainDir,
+    signIn: (home, on, signal) => codex.deviceSignIn(home, on, signal),
+    whose: (dir) => codex.whoseLogin(dir),
+    added: (id, who) => {
+      // Whose it is, which its folder doesn't say: Codex's own word, as a reading has it.
+      // (No windows in it leaves the ones there are.)
+      usage.record(id, { windows: [], ...who });
+      accounts.rescanNow();
+      runner.rescanAccounts();
+      void signIn.checkNow(id);
+    },
+    log,
+  }) : undefined;
   const cloudFolders = cloudMachineId ? new CloudFolders({
     // Where its start script leaves it (scripts/fly-runner.sh).
     work: process.cwd(),
@@ -1280,6 +1299,7 @@ async function main(): Promise<void> {
     backendHeard: () => {
       archiveSearch?.lookElsewhere();
       livePages.fileSoon();
+      void cloudCodex.look();
     },
     config: { ...cfg.sync, runnerId: syncRunnerId, icon: runnerIcon },
     use: new ConvexUseTally({ home: cfg.home }),
@@ -1351,10 +1371,11 @@ async function main(): Promise<void> {
         return runner.previewMove({ ...p, self: syncRunnerId });
       },
       // A thread the main Mac starts here (docs/protocol/cloud-start.md).
-      ...(cloudFolders && cloudArrivals ? {
+      ...(cloudFolders && cloudArrivals && codexSignIn ? {
         cloud: {
           prepare: (p) => cloudFolders.prepare(p),
           gitHub: (action) => gitHub.signIn(action),
+          codex: (ask) => codexSignIn.signIn(ask),
           take: (id, messageId, make, add) => cloudArrivals.take(id, messageId, make, add),
           thread: (id, refuse) => cloudArrivals.thread(id, refuse),
           send: (id, text, images, m) => runner.sendFromMac(id, text, images, m),
@@ -2563,9 +2584,29 @@ async function main(): Promise<void> {
     changed: (state) => {
       rpcServer?.notifyClients({ method: 'cloudRunner.changed', params: { state } });
       cloudStarts.look();
+      void cloudCodex.look();
     },
     code: () => cloudStarts.code(),
+    codex: (id) => cloudCodex.state(id),
     clock: realClock,
+  });
+  const cloudNow = async () => {
+    // Just started, and the backend's version not heard yet.
+    if (!sync.cloudHostReady()) throw new Error("Cloud can't be used yet: this Mac couldn't reach your backend, or it isn't up to date.");
+    const at = (await cloudRunner.state()).runner;
+    return at && { runnerId: at.runnerId, ready: at.state === 'ready', ...(at.updating ? { updating: at.updating } : {}), ...(at.state === 'ready' && at.error ? { error: at.error } : {}) };
+  };
+  const cloudCodex = new CloudCodex({
+    cloud: cloudNow,
+    can: () => sync.cloudCodexReady(),
+    call: async (id, ask) => (await relay.cloudCall(id, 'codex.signIn', ask)) as CodexSignInState,
+    changed: () => cloudRunner.look(),
+    began: () => cloudStarts.codexSaid(),
+    failed: (why) => cloudStarts.codexSaid(why),
+    settled: (why) => cloudStarts.codexSettled(why),
+    asleep: (id) => void cloudStarts.codexAsleep(id),
+    clock: realClock,
+    log,
   });
   // Threads waiting here to start on it (cloud-starts.ts).
   const cloudStarts = new CloudStarts({
@@ -2574,12 +2615,9 @@ async function main(): Promise<void> {
     save: (id, start) => runner.setCloudStart(id, start),
     release: (id) => runner.endCloudStart(id),
     remove: (id, movedTo) => void runner.delete(id, movedTo),
-    cloud: async () => {
-      // Just started, and the backend's version not heard yet.
-      if (!sync.cloudHostReady()) throw new Error("Cloud can't be used yet: this Mac couldn't reach your backend, or it isn't up to date.");
-      const at = (await cloudRunner.state()).runner;
-      return at && { runnerId: at.runnerId, ready: at.state === 'ready', ...(at.updating ? { updating: at.updating } : {}), ...(at.state === 'ready' && at.error ? { error: at.error } : {}) };
-    },
+    cloud: cloudNow,
+    signInToCodex: () => cloudCodex.start(),
+    codexThere: async (id) => ((await relay.logins(id)).accounts as Account[]).flatMap((a) => (a.provider === 'codex' && a.email && !a.signedOut ? [a.email] : [])),
     codeChanged: () => cloudRunner.look(),
     repo: repoForCloud,
     logins: (rec) => {
@@ -2592,8 +2630,8 @@ async function main(): Promise<void> {
     shareLogins: (id) => loginSharer.landed(id),
     prepare: async (id, p) => (await relay.cloudCall(id, 'cloud.prepare', p)) as Prepared,
     gitHub: async (id, action) => (await relay.cloudCall(id, 'github.signIn', { action })) as GitHubState,
-    give: async (id, { messageId, notOwner, outside, ceiling, origin, ...p }, { threadId, ...own }) =>
-      void (await relay.create(id, p, undefined, {
+    give: async (id, { messageId, notOwner, outside, ceiling, origin, ...p }, { threadId, ...own }, queueing) =>
+      void (await relay.create(id, p, queueing, {
         cloud: { messageId, ...(notOwner ? { notOwner } : {}), ...(outside ? { outside } : {}), ...(ceiling ? { ceiling } : {}), ...(origin ? { origin } : {}), ...own },
         media: runner.store.mediaDir(threadId),
       })),
@@ -2601,13 +2639,10 @@ async function main(): Promise<void> {
     clock: realClock,
     log,
   });
-  runner.onCloudStart = () => cloudStarts.look();
-  methods['threads.cloudStart'] = (p) => cloudStarts.act(String(p.threadId ?? ''), String(p.action ?? ''));
-  methods['cloudRunner.state'] = () => cloudRunner.state();
-  methods['cloudRunner.connect'] = () => cloudRunner.connect();
-  methods['cloudRunner.cancel'] = () => cloudRunner.cancel();
-  methods['cloudRunner.create'] = (p) => cloudRunner.create(String(p.orgId ?? ''), p.shareLogins === true, p.size);
-  methods['cloudRunner.remove'] = (p) => cloudRunner.remove(String(p.runnerId ?? ''), p.gone === true);
+  runner.onCloudStart = (unarchived) => (unarchived ? cloudStarts.back(unarchived) : cloudStarts.look());
+  // One waiting on a pool can have other logins now.
+  runner.onNotification((n) => void (n.method === 'pools.updated' && cloudStarts.look()));
+  Object.assign(methods, cloudMethods({ runner: cloudRunner, codex: cloudCodex, starts: cloudStarts }));
   // Starting threads on other runners, and a runner key's requests for
   // that (docs/protocol/runners.md, "Asking another runner").
   // A request's mode as the card showed it: none is the default (full
@@ -3159,6 +3194,8 @@ async function main(): Promise<void> {
     clockJumps.stop();
     loginSharer.stop();
     cloudStarts.stop();
+    cloudCodex.stop();
+    codexSignIn?.stop();
     updater.stop();
     reinstaller.stop();
     upstream.stop();
@@ -3269,6 +3306,7 @@ async function main(): Promise<void> {
       loginSharer.stop();
       cloudStarts.stop();
       cloudRunner.stopOffers();
+      cloudCodex.stop();
       runner.onAccountsChanged = undefined;
       updater.stop();
       reinstaller.stop();
@@ -3424,7 +3462,7 @@ async function main(): Promise<void> {
     const idle = new CloudIdle({
       ready: () => {
         const quiet = sync.cloudQuiet();
-        if (!quiet || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || cloudFolders?.busy()) return null;
+        if (!quiet || stopping || draining || scheduler.busyForSleep() || moves.busyForSleep() || restarter.busyThreads().length || runner.backgroundWork().length || gitHub.waiting() || codexSignIn?.waiting() || cloudFolders?.busy()) return null;
         return quiet;
       },
       prepare: () => sync.prepareCloudSleep(),

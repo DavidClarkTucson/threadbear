@@ -76,7 +76,7 @@ From `pending`:
 - `WAKE_FAILED (server)` → `failed`. The personal cloud runner could not be reached before it took this command.
 - `THREAD_ELSEWHERE (runner)` → `failed`. Its thread moved to another runner or was deleted before it was taken, so this runner never runs it.
 - `SENDER_GONE (runner)` → `failed`. The sending device lost access or the owner key changed before the runner took the command.
-- `TOO_LATE (runner)` → `failed`. The user's change to a thread's access wasn't taken within seconds, and their app has shown the old one again, so it never applies.
+- `TOO_LATE (runner)` → `failed`. It's no use any more, so it never applies: a change to a thread's access that wasn't taken within seconds, whose app has shown the old one again, or a sign-in's call to the cloud runner that nobody waits for now.
 - `EXPIRED after 14 days` → `failed`. Nobody took it in two weeks.
 - `EXPIRE (server)` → `failed`. The sweep finds it waiting past two weeks (rows from before timers).
 

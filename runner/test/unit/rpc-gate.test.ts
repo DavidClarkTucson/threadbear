@@ -216,6 +216,8 @@ const USERS_ALONE: [method: string, params: Params, says: RegExp][] = [
   ['threads.create', { text: 'x', cloud: false }, /on Cloud is the user's/],
   ['threads.cloudStart', { threadId: THEM.ask, action: 'here' }, /on Cloud is the user's/],
   ['cloudRunner.create', { orgId: 'o', shareLogins: true }, /cloud runner is the user's/],
+  ['cloudRunner.codex', { action: 'start' }, /cloud runner is the user's/],
+  ['cloudRunner.state', {}, /cloud runner is the user's/],
   ['threads.land', { threadId: THEM.ask }, /only ask to land its own worktree/],
   ['threads.land', {}, /only ask to land its own worktree/],
   // His pick is his writing in that thread (it lifts outside content's hold

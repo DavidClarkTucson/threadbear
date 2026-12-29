@@ -52,7 +52,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [moves.md](protocol/moves.md) | Moving a thread to another runner, Sync, Devices |
 | [keys.md](protocol/keys.md) | Runner keys, Archive text |
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
-| [cloud-start.md](protocol/cloud-start.md) | `threads.create` with `cloud: true`, `ThreadSummary.cloudStart`, What Cloud is asked, `cloudRunner.changed`, GitHub |
+| [cloud-start.md](protocol/cloud-start.md) | `threads.create` with `cloud: true`, `ThreadSummary.cloudStart`, What Cloud is asked, `cloudRunner.changed`, GitHub, Codex |
 | [outside.md](protocol/outside.md) | Outside content, Switching the hold off, A linked runner.json, and what the watcher runs, What the watcher runs, pinned, The hold's states |
 | [plugins.md](protocol/plugins.md) | Plugins that add things you see, The package, After a turn, A panel with a server, The page, A read, Limited and Full access, Where it's on, Finding one, or having it made, Other people's, from the directory, Requests |
 | [quilt.md](protocol/quilt.md) | `quilt.get`, A square's life, `quilt.updated`, The squares |

@@ -600,6 +600,8 @@ export class RpcServer {
       // Live pages list (files from every thread) and Cloud's setup (its Fly
       // sign-in page): the app's and tb's business, not an agent's.
       if ((n.method === 'cloudRunner.changed' || n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged' || n.method === 'artifacts.updated') && c.owner !== true) continue;
+      // It can have a sign-in's code in it, and a thread can write the runner's own jobs (cloud-methods.ts).
+      if (n.method === 'cloudRunner.changed' && c.ownJob) continue;
       this.write(c, msg, transient);
     }
   }

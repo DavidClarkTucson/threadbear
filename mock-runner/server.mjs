@@ -549,6 +549,8 @@ const cloud = {
   state: { fly: { step: 'idle' }, sizes: true, logins: ['sam@example.com', 'sam@work.example'], sharing: false },
   calls: [],
   hold: undefined,
+  // The Codex logins it has, by email.
+  codexLogins: [],
 };
 /** The schedules (docs/protocol/projects.md, "Schedules"), soonest first. */
 let schedules = [];
@@ -3115,6 +3117,16 @@ async function dispatch(client, method, p) {
       // That runner's logins through this one, from the backend (no pools,
       // and its default folder), as mac-mini's own hello has them.
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (p.runnerId === cloud.state.runner?.runnerId) {
+        const codex = publicAccounts().find((a) => a.id === 'codex-main');
+        return {
+          accounts: [
+            ...publicAccounts().filter((a) => a.id === 'claude-main'),
+            ...cloud.codexLogins.map((email, i) => ({ ...codex, id: i ? `codex-${i + 1}` : 'codex-main', title: `Codex · ${email}`, email })),
+          ],
+          pools: [], defaults: { ...defaults, poolId: undefined, accountId: 'claude-main', cwd: '/data/work' },
+        };
+      }
       if (p.runnerId !== BRUCE) throw rpcError(-32000, `No logins known for ${p.runnerId}`);
       return { accounts: publicAccounts().filter((a) => a.id === 'claude-main' || a.id === 'codex-main'), pools: [], defaults: { ...defaults, poolId: undefined, accountId: 'claude-main', cwd: '/Users/alex/code/misc' } };
     }
@@ -3892,6 +3904,12 @@ async function dispatch(client, method, p) {
       setCloud({ runner: p.gone || runner.state === 'failed' ? undefined : { ...runner, state: 'removing' } });
       return {};
     }
+    // One code at a time: with one out, start gives another.
+    case 'cloudRunner.codex':
+      await cloudAsk(method, p);
+      if (p.action === 'cancel') setCodex(undefined);
+      else codexCode();
+      return {};
     case 'threads.cloudStart': {
       await cloudAsk(method, p);
       const t = need(p.threadId);
@@ -3901,14 +3919,17 @@ async function dispatch(client, method, p) {
         const { text, images } = t.held;
         delete t.held;
         setTimeout(() => fakeTurn(p.threadId, text, images), 10);
-      } else if (p.action === 'retry') t.summary.cloudStart = { step: 'starting', repo: 'acme/website' };
+      } else if (p.action === 'other' && p.email !== t.summary.cloudStart?.other) throw rpcError(-32020, 'That just changed. Look again.');
+      else if (p.action === 'retry' || p.action === 'other') t.summary.cloudStart = { step: 'starting', repo: 'acme/website' };
       // One code for every waiting thread, in Cloud's state only.
+      else if (p.action === 'codex') codexCode();
       else setCloud({ github: { code: 'WDJB-MJHT', url: 'https://github.com/login/device' } });
       broadcastSummary(p.threadId);
       return { thread: t.summary };
     }
     // `state` over how Cloud is now; `runner: { state }` makes one or moves it
-    // on, null takes it away; `orgs: true` for the signed-in account's.
+    // on, null takes it away; `codex` is how signing in to Codex there is, and
+    // signedIn gives it that login too.
     case 'mock.cloud': {
       if (p.on !== undefined) cloud.on = p.on;
       if (p.refuse !== undefined) cloud.refuse = p.refuse;
@@ -3916,6 +3937,8 @@ async function dispatch(client, method, p) {
       if (p.fly) next.fly = p.fly.step === 'choose' ? { email: 'sam@example.com', orgs: CLOUD_ORGS, ...p.fly } : p.fly;
       if (p.logins) next.logins = p.logins;
       if (p.sizes !== undefined) next.sizes = p.sizes;
+      if (p.codex !== undefined) setCodex(p.codex ?? undefined);
+      if (p.codex?.email && !cloud.codexLogins.includes(p.codex.email)) cloud.codexLogins.push(p.codex.email);
       if (p.runner === null) next.runner = undefined;
       else if (p.runner) next.runner = { ...(cloud.state.runner ?? cloudRunner({})), ...p.runner };
       setCloud(next);
@@ -5186,6 +5209,22 @@ async function cloudAsk(method, params) {
   const { refuse } = cloud;
   cloud.refuse = undefined;
   if (refuse) throw rpcError(-32602, refuse);
+}
+
+function codexCode() {
+  const code = cloud.state.codex?.code === 'WXYZ-12345' ? 'QRST-67890' : 'WXYZ-12345';
+  setCodex({ step: 'code', code, url: 'https://auth.openai.com/codex/device' });
+}
+
+// One that failed is said by the threads waiting for it now, until the next.
+function setCodex(codex) {
+  for (const [id, { held, summary: s }] of threads) {
+    if (!held || s.cloudStart?.step !== 'codex') continue;
+    const { signIn: _, ...rest } = s.cloudStart;
+    s.cloudStart = codex?.step === 'failed' ? { ...rest, signIn: { message: codex.message, ...(codex.setting ? { setting: true } : {}) } } : rest;
+    broadcastSummary(id);
+  }
+  setCloud({ codex });
 }
 
 function setCloud(next) {

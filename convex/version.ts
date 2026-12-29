@@ -1020,4 +1020,11 @@
 //    of the repo of its own (docs/protocol/cloud-start.md). The main Mac
 //    always sends it: a backend before 197 drops it, and an older Cloud
 //    ignores it, and the thread then shares the one copy as before.
-export const API_VERSION = 197;
+// 198: Codex's sign-in on the owner's cloud runner. relay:queueCommand takes
+//    the `call` codex.signIn (start, check or cancel), the owner key's alone,
+//    whose answer carries ChatGPT's one-time code and never a token; start
+//    wakes it, as github.signIn's does. `attempt` and `replaces` say which go
+//    it's about. Either sign-in's answer is cleared from its command after two
+//    minutes, and one not taken by then fails (cloudRunner:tidySignIn). A
+//    runner sends it only to 198 or later (CLOUD_CODEX_API_VERSION).
+export const API_VERSION = 198;

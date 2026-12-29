@@ -1851,7 +1851,7 @@ export class Runner {
   // renewed, a login added, hidden or noted): login-share.ts sends again.
   onAccountsChanged?: () => void;
   // A new thread waits here to start on Cloud (cloud-starts.ts).
-  onCloudStart?: () => void;
+  onCloudStart?: (unarchived?: string) => void;
   // On the owner's cloud runner only: the copies of their repos its threads
   // have to themselves (cloud-folders.ts).
   ownCopies?: Pick<CloudFolders, 'copyAt' | 'restore' | 'leave'>;
@@ -6097,6 +6097,7 @@ export class Runner {
       throw new RpcError(ErrorCode.accountNotFound, `No account called ${toAccountId}`);
     }
     if (newAccount && toAccountId !== rec.accountId) this.checkProvider(newAccount);
+    const previousPool = rec.poolId;
     // Pinned (an account named, or poolId null), or into a pool.
     if (params.accountId !== undefined || params.poolId === null) {
       delete rec.poolId;
@@ -6113,6 +6114,8 @@ export class Runner {
     // The repo it was a worktree of, even once the worktree's gone.
     const fromMain = rec.worktree?.mainCheckout;
     const accountChanged = toAccountId !== undefined && toAccountId !== rec.accountId;
+    // What they said to use on Cloud was in place of the login it was on.
+    if (rec.cloudStart?.as && (accountChanged || rec.poolId !== previousPool)) rec.cloudStart = { ...rec.cloudStart, as: undefined };
     const providerChanged = accountChanged && newAccount!.provider !== rec.provider;
     const adapter = this.adapters[rec.provider];
     // Changes a CLI that applies settings from its next turn only (Codex)
@@ -6525,6 +6528,8 @@ export class Runner {
     }
     rec.updatedAt = this.isoNow();
     this.markDirty(st);
+    // One waiting on Cloud for the login it was on goes by its new one.
+    if (rec.cloudStart && (accountChanged || rec.poolId !== previousPool)) queueMicrotask(() => this.onCloudStart?.());
     return { thread: this.summary(st), ...(internal?.thenPark ? { parked } : {}) };
   }
 
@@ -7656,7 +7661,7 @@ export class Runner {
       // (docs/protocol/needs-you.md, "Needs you"). A pending design review only
       // counts once the turn ends: show_options doesn't block, and Mike
       // didn't want a "Needs you" (or a phone push) mid-turn.
-      needsYou: rec.cloudStart?.step === 'github' || rec.cloudStart?.step === 'failed' || (!unfinished && Boolean(pendingReviews?.length)) || rec.status === 'waiting' || Boolean(rec.forceUnread) || this.quietWakeShows(rec) || (!unfinished && rec.lastTurnCompletedSeq > rec.lastSeenSeq && !cleared && !this.saidNothing(rec)),
+      needsYou: rec.cloudStart?.step === 'github' || rec.cloudStart?.step === 'codex' || rec.cloudStart?.step === 'failed' || (!unfinished && Boolean(pendingReviews?.length)) || rec.status === 'waiting' || Boolean(rec.forceUnread) || this.quietWakeShows(rec) || (!unfinished && rec.lastTurnCompletedSeq > rec.lastSeenSeq && !cleared && !this.saidNothing(rec)),
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
       lastActivityAt: rec.lastActivityAt,
@@ -7670,7 +7675,7 @@ export class Runner {
     if (rec.waitingForRoom) s.waitingForRoom = { ...rec.waitingForRoom };
     if (rec.carryOnAtReset === false) s.carryOnAtReset = false;
     if (rec.waitingForNetwork) s.waitingForNetwork = { since: rec.waitingForNetwork.since };
-    if (rec.cloudStart) s.cloudStart = { step: rec.cloudStart.step, ...(rec.cloudStart.message ? { message: rec.cloudStart.message } : {}), ...(rec.cloudStart.repo ? { repo: rec.cloudStart.repo } : {}) };
+    if (rec.cloudStart) s.cloudStart = { step: rec.cloudStart.step, ...(rec.cloudStart.message ? { message: rec.cloudStart.message } : {}), ...(rec.cloudStart.repo ? { repo: rec.cloudStart.repo } : {}), ...(rec.cloudStart.login ? { login: rec.cloudStart.login } : {}), ...(rec.cloudStart.other ? { other: rec.cloudStart.other } : {}), ...(rec.cloudStart.signIn ? { signIn: rec.cloudStart.signIn } : {}) };
     const council = rec.archivedAt ? undefined : councilProgress(rec.council);
     if (council) s.council = council;
     if (card) {

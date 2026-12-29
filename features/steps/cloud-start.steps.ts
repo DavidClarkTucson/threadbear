@@ -9,7 +9,7 @@ type Card = { title: string; text: string; orgs: string[]; code: string | null; 
 const card = (d: unknown): Card => (d as { cloudCard?: Card }).cloudCard ?? null;
 type Setup = (NonNullable<Card> & { step: string; rows: string[]; links: string[]; size: string | null; words: string | null }) | null;
 const setup = (d: unknown): Setup => (d as { cloudSetup?: Setup }).cloudSetup ?? null;
-type Section = { busy: boolean; state: string; facts: string[]; buttons: string[]; error: string | null } | null;
+type Section = { busy: boolean; state: string; facts: string[]; buttons: string[]; codex: Card; error: string | null } | null;
 const section = (d: unknown): Section => (d as { settingsWindow?: { cloud?: Section } | null }).settingsWindow?.cloud ?? null;
 
 const mock = (world: ThreadbearWorld, method: string, params: object = {}) => world.app.do({ cmd: 'mock', method, params });
@@ -50,14 +50,23 @@ async function sendWithCard(world: ThreadbearWorld, text: string) {
   await world.until(`"${text}" open`, (d) => d.selection?.title === text && card(d) !== null, 20_000);
 }
 
-When('I send {string} on Cloud', async function (this: ThreadbearWorld, text: string) {
-  await this.app.do({ cmd: 'new' });
-  await this.until('the new-thread page', (d) => !d.selection && d.composer.draft === 'new');
-  await runsOnUntil(this, 'no Cloud', (lines) => lines.some((l) => l.includes('Cloud')));
+async function sendOnCloud(world: ThreadbearWorld, text: string, account?: string) {
+  await world.app.do({ cmd: 'new' });
+  await world.until('the new-thread page', (d) => !d.selection && d.composer.draft === 'new');
+  await runsOnUntil(world, 'no Cloud', (lines) => lines.some((l) => l.includes('Cloud')));
   // Before it's set up a pick opens the setup, and only the default sends there.
-  await this.app.do({ cmd: 'composer-menu', menu: 'runner', setDefault: 'Cloud' });
-  await runsOnUntil(this, 'Cloud not picked', (lines) => lines.some((l) => l.startsWith('[x] Cloud')));
-  await sendWithCard(this, text);
+  await world.app.do({ cmd: 'composer-menu', menu: 'runner', setDefault: 'Cloud' });
+  await runsOnUntil(world, 'Cloud not picked', (lines) => lines.some((l) => l.startsWith('[x] Cloud')));
+  if (account) await world.app.do({ cmd: 'options', account });
+  await sendWithCard(world, text);
+}
+
+When('I send {string} on Cloud', async function (this: ThreadbearWorld, text: string) {
+  await sendOnCloud(this, text);
+});
+
+When('I send {string} on Cloud with the login {string}', async function (this: ThreadbearWorld, text: string, account: string) {
+  await sendOnCloud(this, text, account);
 });
 
 When('I send {string} from the new-thread box', async function (this: ThreadbearWorld, text: string) {
@@ -105,6 +114,27 @@ When('the waiting threads are at {string}', async function (this: ThreadbearWorl
   await mock(this, 'cloudStart', { step, ...(step === 'failed' ? { message: 'Cloud has no login for sam@example.com.' } : {}) });
 });
 
+When('Cloud has no Codex login for {string}', async function (this: ThreadbearWorld, login: string) {
+  await mock(this, 'cloudStart', { step: 'codex', login });
+});
+
+When('Cloud has no Codex login for {string}, only {string}', async function (this: ThreadbearWorld, login: string, other: string) {
+  await mock(this, 'cloudStart', { step: 'codex', login, other });
+});
+
+When("Cloud's Codex is signed in as {string}", async function (this: ThreadbearWorld, email: string) {
+  await mock(this, 'cloud', { codex: { step: 'signedIn', email } });
+});
+
+// The runner's own words (cloud-codex.ts).
+When("Cloud's Codex code runs out", async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { codex: { step: 'failed', message: 'That code ran out before it was approved. If ChatGPT said device code sign-in is off, turn it on in its security settings first, then get a new code.', setting: true } });
+});
+
+When('Cloud is too old to sign in to Codex', async function (this: ThreadbearWorld) {
+  await mock(this, 'cloud', { codex: { step: 'failed', message: "Cloud is on an older Threadbear that can't sign in to Codex. It updates by itself while it's asleep, usually within a day." } });
+});
+
 let before = '';
 When('the waiting threads start on Cloud', async function (this: ThreadbearWorld) {
   before = (await this.app.dump()).selection?.id ?? '';
@@ -117,6 +147,14 @@ Then('the cloud card says {string} with {string}', async function (this: Threadb
 
 Then('the cloud card shows the code {string}', async function (this: ThreadbearWorld, code: string) {
   await this.until(`the code ${code}`, (d) => card(d)?.code === code);
+});
+
+Then('the cloud card mentions {string}', async function (this: ThreadbearWorld, words: string) {
+  await this.until(`the cloud card mentioning ${words}`, (d) => card(d)?.text.includes(words) === true);
+});
+
+Then('the cloud card is busy with {string}', async function (this: ThreadbearWorld, label: string) {
+  await this.until(`the cloud card busy with ${label}`, (d) => card(d)?.busy === label);
 });
 
 Then("there's no cloud card", async function (this: ThreadbearWorld) {
@@ -281,6 +319,18 @@ Then("Settings has Cloud's {string}", async function (this: ThreadbearWorld, fac
 
 Then("Settings' Cloud mentions {string}", async function (this: ThreadbearWorld, words: string) {
   await this.until(`Cloud mentioning ${words}`, (d) => section(d)?.state.includes(words) === true);
+});
+
+Then("Settings' Cloud has the error {string}", async function (this: ThreadbearWorld, error: string) {
+  await this.until(`the error ${error || 'gone'} in Settings`, (d) => (section(d)?.error ?? '') === error);
+});
+
+Then("Settings says Cloud's Codex is {string} with {string}", async function (this: ThreadbearWorld, text: string, buttons: string) {
+  await this.until(`Cloud's Codex ${text}`, (d) => section(d)?.codex?.text === text && section(d)?.codex?.buttons.join(', ') === buttons);
+});
+
+Then("Settings shows Cloud's Codex code {string}", async function (this: ThreadbearWorld, code: string) {
+  await this.until(`the code ${code} in Settings`, (d) => section(d)?.codex?.code === code);
 });
 
 Then('Settings has no Cloud', async function (this: ThreadbearWorld) {

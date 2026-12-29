@@ -542,6 +542,18 @@ test('it is not touched while it is on or has something waiting for it, and trie
   assert.equal(s.env().RUNNER_COMMIT, NEW);
 });
 
+test('a sign-in to Codex that was asked for as it fell asleep comes before an update', async (t) => {
+  const s = await asleep(t);
+  const commandId = await call(s.ctx, load('relay').queueCommand, { key: OWNER, runnerId: RUNNER, kind: 'call', args: { method: 'codex.signIn', params: { action: 'start' } } });
+  s.fly.seen.length = 0;
+  await call(s.ctx, cloudHost.offerRelease, { key: OWNER, commit: NEW });
+  await call(s.ctx, cloudHost.considerUpdate, {});
+  assert.deepEqual([s.state(), s.env().RUNNER_COMMIT], ['ready', spec.commit]);
+  await s.ctx.db.delete(commandId);
+  await call(s.ctx, cloudHost.considerUpdate, {});
+  assert.equal(s.state(), 'updating');
+});
+
 test('a release that never comes up: back on the last one that worked, and not tried again', async (t) => {
   const s = await asleep(t);
   await s.offer();

@@ -592,6 +592,7 @@ impl Threadbear {
         (self.new_thread.picks.service.as_deref() == Some(cloud::CLOUD)).then(|| {
             cloud::hint(
                 &draft_rules::short_folder(&d.cwd()),
+                &d.provider(),
                 self.cloud.answer.state(),
             )
         })
@@ -1014,6 +1015,8 @@ impl Threadbear {
         );
         let note_text = div()
             .id("new-thread-note")
+            .max_w_full()
+            .text_center()
             .text_size(px(size::LABEL))
             .text_color(style::faint_text(cx))
             .child(note)
