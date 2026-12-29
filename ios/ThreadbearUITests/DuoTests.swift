@@ -432,6 +432,57 @@ final class DuoTests: XCTestCase {
         XCTAssertNotEqual(typed, "Only once")
     }
 
+    /// Refused by the runner after it had gone, with two pages of its thread
+    /// open: the one on show gets the words back, and the one under it, which
+    /// finds out only when it's back on show, doesn't once they've been sent.
+    @MainActor func testRefusedWordsComeBackOnce() throws {
+        try open("-ThreadbearRefuseFirst", "45", "-ThreadbearReply", "As in [the picker](thread:a3)")
+        choose(datePicker)
+        type("Only once")
+        app.buttons["Send"].firstMatch.tap()
+        app.links["nightly build"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars[nightly].waitForExistence(timeout: 10))
+        type("Where was that?")
+        app.buttons["Send"].firstMatch.tap()
+        let link = app.links["the picker"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.tap()
+        XCTAssertTrue(row(datePicker).wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(says("couldn't be read").waitForExistence(timeout: 60))
+        XCTAssertTrue(boxSays("Only once"))
+        app.buttons["Send"].firstMatch.tap()
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value == 'Only once'")).firstMatch.waitForNonExistence(timeout: 10))
+        app.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars[nightly].waitForExistence(timeout: 5))
+        app.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(row(datePicker).wait(for: \.isSelected, toEqual: true, timeout: 5))
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertNotEqual(typed, "Only once")
+    }
+
+    /// A box of its own for each page of a thread, typed in folded.
+    @MainActor func testBothBoxesOfAThreadAreKept() throws {
+        try open(folded: true, "-ThreadbearReply", "As in [the picker](thread:a3)")
+        XCTAssertTrue(row(datePicker).waitForExistence(timeout: 20))
+        row(datePicker).tap()
+        XCTAssertTrue(box.waitForExistence(timeout: 10))
+        type("Below")
+        app.links["nightly build"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars[nightly].waitForExistence(timeout: 10))
+        type("Where was that?")
+        app.buttons["Send"].firstMatch.tap()
+        let link = app.links["the picker"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.tap()
+        XCTAssertTrue(app.navigationBars[datePicker].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        type("On top")
+        unfold()
+        choose(flags)
+        choose(datePicker)
+        XCTAssertTrue(boxSays("Below\nOn top"))
+    }
+
     /// Each thread's box here has a photo that takes 20 s to be ready.
     @MainActor func testAPhotoOnItsWayGoesToItsOwnThread() throws {
         let photo = FileManager.default.temporaryDirectory.appending(path: "duo-photo.png")
@@ -518,6 +569,48 @@ final class DuoTests: XCTestCase {
         XCTAssertTrue(row(datePicker).waitForNonExistence(timeout: 5))
     }
 
+    /// Asked for from the list beside it, so it closes over the list too.
+    @MainActor func testHibernatingTheOpenOneOnceFoldedClosesIt() throws {
+        try open()
+        choose(flags)
+        let hour = app.buttons["1 hour"].firstMatch
+        // Another first, which leaves the open one be.
+        row(datePicker).swipeRight()
+        app.buttons["Hibernate"].firstMatch.tap()
+        XCTAssertTrue(hour.waitForExistence(timeout: 5))
+        fold()
+        XCTAssertTrue(hour.waitForExistence(timeout: 5))
+        hour.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(app.navigationBars[flags].exists)
+        unfold()
+        row(flags).swipeRight()
+        app.buttons["Hibernate"].firstMatch.tap()
+        XCTAssertTrue(hour.waitForExistence(timeout: 5))
+        fold()
+        XCTAssertTrue(hour.waitForExistence(timeout: 5))
+        hour.tap()
+        XCTAssertTrue(app.navigationBars[flags].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["New"].firstMatch.isHittable)
+        XCTAssertTrue(row(flags).waitForNonExistence(timeout: 5))
+    }
+
+    /// Something else has opened in its place.
+    @MainActor func testTheHibernateDialogGivesWay() throws {
+        try open("-ThreadbearNewAsItFolds")
+        choose(flags)
+        row(flags).swipeRight()
+        app.buttons["Hibernate"].firstMatch.tap()
+        let hour = app.buttons["1 hour"].firstMatch
+        XCTAssertTrue(hour.waitForExistence(timeout: 5))
+        fold()
+        XCTAssertTrue(app.buttons["Start"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(hour.exists)
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Start"].firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(hour.waitForExistence(timeout: 3))
+    }
+
     /// A thread's open, so folded the list is under it.
     @MainActor func testRenamingFromTheListStaysUp() throws {
         try open()
@@ -584,6 +677,26 @@ final class DuoTests: XCTestCase {
         unfold()
         XCTAssertTrue(row(datePicker).wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssertFalse(app.buttons["Back"].exists)
+    }
+
+    /// Clear of a thread's message box, and just over the bar without one.
+    @MainActor func testTheUndoNoteKeepsItsPlaceOnceFolded() throws {
+        try open()
+        choose(datePicker)
+        let undo = app.buttons["Undo"].firstMatch, new = app.buttons["New"].firstMatch
+        row(flags).swipeLeft()
+        app.buttons["Archive"].firstMatch.tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        fold()
+        XCTAssertTrue(undo.exists)
+        XCTAssertLessThanOrEqual(undo.frame.maxY, box.frame.minY)
+        app.buttons["Back"].firstMatch.tap()
+        XCTAssertTrue(row(datePicker).wait(for: \.isHittable, toEqual: true, timeout: 5))
+        row(datePicker).swipeLeft()
+        app.buttons["Archive"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(undo.exists)
+        XCTAssertLessThan(new.frame.minY - undo.frame.maxY, 40)
     }
 
     /// It waits while it's dragged, and a fold takes it away with the finger

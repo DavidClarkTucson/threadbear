@@ -192,6 +192,34 @@ final class InsideThreadsTests: XCTestCase {
         XCTAssertEqual(box.value as? String, "Water the tomatoes")
     }
 
+    /// Over the bar at the list, and clear of a thread's message box, one put
+    /// away from inside another.
+    @MainActor func testTheUndoNoteIsClearOfTheMessageBox() {
+        open()
+        let picker = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Date picker on small screens,'")).firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 20))
+        picker.tap()
+        app.links["nightly build"].firstMatch.tap()
+        let nightly = app.navigationBars["Watch the nightly build"]
+        XCTAssertTrue(nightly.waitForExistence(timeout: 10))
+        nightly.buttons["More"].firstMatch.tap()
+        button("Archive").tap()
+        let undo = button("Undo"), box = app.textViews.firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Date picker on small screens"].waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertLessThanOrEqual(undo.frame.maxY, box.frame.minY)
+        button("Back").tap()
+        XCTAssertTrue(button("New").waitForExistence(timeout: 5))
+        picker.swipeLeft()
+        button("Archive").tap()
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertLessThan(button("New").frame.minY - undo.frame.maxY, 40)
+    }
+
     @MainActor private func openAtWork() {
         open("-ThreadbearLong", "-ThreadbearLongAtWork", "-ThreadbearOpen", "long", "-ThreadbearPileUp", "30")
         XCTAssertTrue(line("Check 30:").waitForExistence(timeout: 20))

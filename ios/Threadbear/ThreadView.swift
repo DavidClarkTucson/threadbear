@@ -825,11 +825,11 @@ struct ThreadView: View {
             answeredAsks = nil
             answeredDone = nil
             guard status?.note != "Cancelled" else { return }
+            guard draft.refused(send.commandId, text: send.text) else { return }
             // The last one sent from here already says so under the transcript.
             if sent?.id != send.commandId {
                 model.report(TransportError.server("Didn't go through: \(status?.note ?? "the runner refused it")"))
             }
-            if draft.text.isEmpty { draft.text = send.text }
             return
         }
         // Done (or unreadable, pruned while the phone was away): until its

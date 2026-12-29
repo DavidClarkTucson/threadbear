@@ -16,16 +16,25 @@ public final class TextCursor {
 @MainActor @Observable public final class MessageDraft<Photo>: Hashable {
     public let threadId: String
     public var text = ""
-    public var photos: [Photo] = []
+    public var photos: [Photo] = [] {
+        // One that was still being prepared as this box closed.
+        didSet { if joined { join() } }
+    }
     /// Photos still being prepared.
     public var adding = 0
     /// On its way. The words stay until it's gone, and nothing more goes in.
     public private(set) var sending = false
     @ObservationIgnored public let cursor = TextCursor()
 
-    init(threadId: String) { self.threadId = threadId }
+    /// The box of the same thread this one was over, which has its words now.
+    @ObservationIgnored private var lower: MessageDraft?
+    @ObservationIgnored private var joined = false
+    /// Boxes that were over this one, to join it once its send has ended.
+    @ObservationIgnored private var waiting: [MessageDraft] = []
+    /// The messages of it `refused` has heard of.
+    @ObservationIgnored private var refusals: Set<String> = []
 
-    public var isEmpty: Bool { text.isEmpty && photos.isEmpty && adding == 0 }
+    init(threadId: String) { self.threadId = threadId }
 
     /// Empties it if `go` says it went, and otherwise leaves it as it was.
     public func send(_ go: @MainActor () async -> Bool) async {
@@ -36,6 +45,46 @@ public final class TextCursor {
             photos = []
         }
         sending = false
+        join()
+        let next = waiting
+        waiting = []
+        for draft in next { draft.join() }
+    }
+
+    /// A message from here that the runner refused after it had gone: back in
+    /// the box, unless there's something newer in it. Once each, as every open
+    /// page of the thread hears of it, one under another only when it's back on
+    /// show. False if it's been heard of.
+    public func refused(_ commandId: String, text: String) -> Bool {
+        if let lower { return lower.refused(commandId, text: text) }
+        guard refusals.insert(commandId).inserted else { return false }
+        if self.text.isEmpty { self.text = text }
+        return true
+    }
+
+    /// This box is closing: what's in it goes on the end of `lower`, and so does
+    /// anything still on its way into it.
+    func join(_ lower: MessageDraft) {
+        guard self.lower == nil, lower !== self else { return }
+        self.lower = lower
+        lower.refusals.formUnion(refusals)
+        join()
+    }
+
+    /// Not while either's being sent, which empties the box if it goes.
+    private func join() {
+        guard let lower, !sending else { return }
+        guard !lower.sending else { return lower.waiting.append(self) }
+        // Its field can write its words back as it closes: they've gone already.
+        let words = InlinePictures.normalized(joined ? "" : text, count: photos.count)
+        joined = true
+        guard !words.isEmpty else { return }
+        let over = photos
+        photos = []
+        text = ""
+        let under = InlinePictures.normalized(lower.text, count: lower.photos.count)
+        lower.text = under.isEmpty ? words : under + "\n" + words
+        lower.photos += over
     }
 
     nonisolated public static func == (a: MessageDraft, b: MessageDraft) -> Bool { a === b }
@@ -54,28 +103,35 @@ public final class TextCursor {
 
     public init() {}
 
-    /// For a thread that's opening, over the ones in `open` or in their place.
+    /// For a thread that's opening, over the ones in `open`.
     public func opens(_ threadId: String, over open: [Draft], in layout: InboxLayout) -> Draft {
         if layout == .beside, let same = open.last(where: { $0.threadId == threadId }) { return same }
         return kept.removeValue(forKey: threadId) ?? Draft(threadId: threadId)
     }
 
-    /// For a thread a notification opens in place of all that's open over the
-    /// list. He didn't leave them, so their words are kept.
+    /// For a thread that opens in place of all that's open: chosen in the list
+    /// beside it, or by a notification over the list. He didn't leave them, so
+    /// their words are kept.
     public func takesOver(_ threadId: String, from open: [Draft]) -> Draft {
-        let draft = opens(threadId, over: open, in: .beside)
-        keep(open.filter { $0 != draft })
+        let draft = open.first { $0.threadId == threadId } ?? opens(threadId, over: [], in: .stacked)
+        keep(open, with: [draft])
         return draft
     }
 
     /// The open threads have changed, in this layout.
     public func changed(from old: [Draft], to new: [Draft], in layout: InboxLayout) {
-        if layout == .beside { keep(old.filter { !new.contains($0) }) }
+        if layout == .beside { keep(old.filter { !new.contains($0) }, with: new) }
     }
 
-    /// An empty one too: words can still come back to it. Of a thread's two boxes
-    /// from when they were over the list, the upper one's words.
-    private func keep(_ closed: [Draft]) {
-        for draft in closed where !draft.isEmpty || kept[draft.threadId] == nil { kept[draft.threadId] = draft }
+    /// Empty ones too: words can still come back to them. Of a thread's boxes
+    /// from when they were over the list, the lowest has the others' words too.
+    private func keep(_ closed: [Draft], with open: [Draft]) {
+        for draft in closed {
+            if let lower = open.first(where: { $0.threadId == draft.threadId }) ?? kept[draft.threadId] {
+                draft.join(lower)
+            } else {
+                kept[draft.threadId] = draft
+            }
+        }
     }
 }

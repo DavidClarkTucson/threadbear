@@ -115,7 +115,7 @@ struct InboxView: View {
                     .toolbar(.hidden, for: .navigationBar)
                     .modifier(InboxTasksHost(store: tasks, sheets: taskSheets, showsNote: !beside))
             }
-            .overlay(alignment: .bottom) { if !beside { BottomToasts() } }
+            .overlay(alignment: .bottom) { if !beside { BottomToasts(overComposer: path.last?.draft != nil) } }
             // Reserve space for the last row and keep Undo above the bar.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !beside && path.isEmpty && page == nil && !searchFocused && !isSearching { actionBar }
@@ -131,7 +131,8 @@ struct InboxView: View {
         }
         // Over both halves: on the stack's root, neither shows with a thread open.
         .renameDialog(for: $renameTarget)
-        .hibernateDialog(for: $stillHibernating, picked: { putAway($0) })
+        // Asked for beside the thread on show, it closes that however it's folded since.
+        .hibernateDialog(for: $stillHibernating, picked: { if path.last?.id == $0 { path.removeLast() } })
         .environment(\.pushThread) { open($0) }
         .environment(\.pageForward, forward.next.map { id in PageForward(threadId: id) { open(id) } })
         // Beside the list there's nothing under the first thread to go back to.
@@ -192,15 +193,33 @@ struct InboxView: View {
         if let thread = hibernateTarget ?? stillHibernating {
             hibernateTarget = nil
             stillHibernating = nil
-            Task {
-                // Once it's gone from where it was. Any sooner and the new one's
-                // taken to have gone with it: it stays up, and its buttons do nothing.
-                repeat { try? await Task.sleep(for: .milliseconds(100)) } while Self.scene?.keyWindow?.rootViewController?.presentedViewController != nil
-                stillHibernating = thread
-            }
+            askAgain(thread)
         }
         layout = new
         model.threadOpen = !path.isEmpty && !beside
+        #if DEBUG
+        // `-ThreadbearNewAsItFolds`: another app's link landing just then.
+        if ProcessInfo.processInfo.arguments.contains("-ThreadbearNewAsItFolds") { composing = true }
+        #endif
+    }
+
+    /// The Hibernate dialog, once it's gone from where it was. Any sooner and the
+    /// new one's taken to have gone with it: it stays up, and its buttons do
+    /// nothing. Not if that takes long, or anything else has opened meanwhile.
+    private func askAgain(_ thread: PhoneThread) {
+        let place = openPlace
+        Task {
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard openPlace == place, !asksElsewhere else { return }
+                guard Self.scene?.keyWindow?.rootViewController?.presentedViewController != nil else { return stillHibernating = thread }
+            }
+        }
+    }
+
+    /// One of the Inbox's own sheets or dialogs is up, or about to be.
+    private var asksElsewhere: Bool {
+        composing || newTaskShown || projectsShown || choosingPicture || projectShown != nil || renameTarget != nil || hibernateTarget != nil
     }
 
     private var inbox: some View {
@@ -505,7 +524,7 @@ struct InboxView: View {
         switch layout.step(to: threadId, atMessage: message != nil, open: path.map(\.id)) {
         case .push: return open(threadId, at: message)
         case .swap:
-            next = [OpenThread(drafts.opens(threadId, over: openDrafts, in: layout), message: message,
+            next = [OpenThread(drafts.takesOver(threadId, from: openDrafts), message: message,
                                again: (path.last?.again ?? 0) + (message == nil ? 0 : 1))]
         case let .back(count): next = Array(path.prefix(count))
         case .stay: return

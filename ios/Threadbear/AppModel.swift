@@ -1412,6 +1412,9 @@ final class AppModel {
             // -ThreadbearSlowMessages <seconds>: a message takes that long to send, and with -ThreadbearRefuseMessages then doesn't go.
             fake.messageDelay = .seconds(UserDefaults.standard.double(forKey: "ThreadbearSlowMessages"))
             fake.messagesFail = args.contains("-ThreadbearRefuseMessages")
+            // -ThreadbearRefuseFirst <seconds>: the first message waits that long for the "runner", which then refuses it.
+            let refusal = UserDefaults.standard.double(forKey: "ThreadbearRefuseFirst")
+            if refusal > 0 { fake.firstMessageRefused = .seconds(refusal) }
             if args.contains("-ThreadbearFinishSoon") { fake.finishRunningThread(after: .seconds(14)) }
             // -ThreadbearNewReply <text> -ThreadbearNewTurn <seconds>: what a new thread's first turn says and how long it works, for filming one.
             if let reply = UserDefaults.standard.string(forKey: "ThreadbearNewReply") { fake.newThreadReply = reply }

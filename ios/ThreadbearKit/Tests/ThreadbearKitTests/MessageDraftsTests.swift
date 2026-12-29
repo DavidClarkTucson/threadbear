@@ -16,7 +16,7 @@ import Testing
 
     /// From the list beside it, in place of what's open.
     private func swap(_ id: String, for open: inout [Draft]) {
-        show([drafts.opens(id, over: open, in: .beside)], &open, in: .beside)
+        show([drafts.takesOver(id, from: open)], &open, in: .beside)
     }
 
     private func back(_ open: inout [Draft], in layout: InboxLayout) { show(Array(open.dropLast()), &open, in: layout) }
@@ -164,17 +164,82 @@ import Testing
         #expect(open[0].text == "Below")
     }
 
-    /// Two boxes from when it was folded, both closed by a tap in the list.
-    @Test func ofTwoBoxesTheUpperOnesWordsAreKept() {
-        for (below, onTop, kept) in [("Below", "On top", "On top"), ("Below", "", "Below")] {
-            let drafts = MessageDrafts<String>()
-            let lower = drafts.opens("a", over: [], in: .stacked)
-            let upper = drafts.opens("a", over: [lower], in: .stacked)
-            lower.text = below
-            upper.text = onTop
-            drafts.changed(from: [lower, upper], to: [], in: .beside)
-            #expect(drafts.opens("a", over: [], in: .beside).text == kept)
+    // Two boxes of a thread, from when it was folded: a's, b over it, and a's again.
+
+    private func twoBoxes(_ below: String, _ onTop: String) -> [Draft] {
+        var open: [Draft] = []
+        for id in ["a", "b", "a"] { push(id, on: &open, in: .stacked) }
+        open[0].text = below
+        open[2].text = onTop
+        return open
+    }
+
+    @Test(arguments: [("Below", "On top", "Below\nOn top"), ("Below", "", "Below"), ("", "On top", "On top")])
+    func ofTwoBoxesBothAreKept(below: String, onTop: String, kept: String) {
+        // Another's chosen beside it, or opened by a notification over the list.
+        for layout in [InboxLayout.beside, .stacked] {
+            var open = twoBoxes(below, onTop)
+            show([drafts.takesOver("c", from: open)], &open, in: layout)
+            #expect(drafts.opens("a", over: open, in: layout).text == kept)
         }
+    }
+
+    @Test func bothLotsOfPhotosAreKeptWhereTheyWere() {
+        var open = twoBoxes("See \u{FFFC} first", "and \u{FFFC} too")
+        open[0].photos = ["p1"]
+        open[2].photos = ["p2"]
+        swap("c", for: &open)
+        swap("a", for: &open)
+        #expect(open[0].text == "See \u{FFFC} first\nand \u{FFFC} too")
+        #expect(open[0].photos == ["p1", "p2"])
+    }
+
+    /// One of them stays open, and has both: its own notification, a result in
+    /// it that a search found, or Back from the upper one.
+    @Test func theOneStillOpenHasBoth() {
+        for layout in [InboxLayout.beside, .stacked] {
+            var open = twoBoxes("Below", "On top")
+            show([drafts.takesOver("a", from: open)], &open, in: layout)
+            #expect(open.map(\.text) == ["Below\nOn top"])
+        }
+        var open = twoBoxes("Below", "On top")
+        back(&open, in: .beside)
+        #expect(open.map(\.text) == ["Below\nOn top", ""])
+        back(&open, in: .beside)
+        #expect(open.map(\.text) == ["Below\nOn top"])
+        swap("c", for: &open)
+        #expect(drafts.opens("a", over: open, in: .beside).text == "Below\nOn top")
+    }
+
+    /// The field writes what it had once more as it goes, a correction put in say.
+    @Test func whatsKeptIsntAddedTwice() {
+        var open = twoBoxes("Below", "On top")
+        let upper = open[2]
+        swap("a", for: &open)
+        upper.text = "On top"
+        upper.photos.append("late")
+        #expect(open[0].text == "Below\nOn top\n\u{FFFC}")
+        #expect(open[0].photos == ["late"])
+    }
+
+    @Test(arguments: [true, false]) func theUpperOnesSendEndsOnceItsClosed(goes: Bool) async {
+        var open = twoBoxes("Below", "On top")
+        await open[2].send {
+            swap("a", for: &open)
+            #expect(open[0].text == "Below" && !open[0].sending)
+            return goes
+        }
+        #expect(open[0].text == (goes ? "Below" : "Below\nOn top"))
+    }
+
+    @Test(arguments: [true, false]) func theLowerOnesSendTakesOnlyItsOwnWords(goes: Bool) async {
+        var open = twoBoxes("Below", "On top")
+        await open[0].send {
+            swap("a", for: &open)
+            #expect(open[0].text == "Below" && open[0].sending)
+            return goes
+        }
+        #expect(open[0].text == (goes ? "On top" : "Below\nOn top"))
     }
 
     /// Still being prepared as another thread's chosen.
@@ -201,6 +266,40 @@ import Testing
         first.text = "Refused"
         swap("a", for: &open)
         #expect(open[0].text == "Refused")
+    }
+
+    // A message the runner refuses after it went: each open page of its thread hears.
+
+    @Test func refusedWordsComeBackOnce() {
+        var open: [Draft] = []
+        for id in ["a", "b", "a"] { push(id, on: &open, in: .beside) }
+        #expect(open[2].refused("cmd", text: "Refused"))
+        #expect(open[2].text == "Refused")
+        // Sent again, and back to the first page, which finds out only now.
+        open[2].text = ""
+        #expect(!open[0].refused("cmd", text: "Refused"))
+        #expect(open[0].text.isEmpty)
+        #expect(open[0].refused("cmd2", text: "Another"))
+        #expect(open[0].text == "Another")
+    }
+
+    @Test func refusedWordsNeverGoOverNewerOnes() {
+        let draft = drafts.opens("a", over: [], in: .stacked)
+        draft.text = "Newer"
+        #expect(draft.refused("cmd", text: "Refused"))
+        #expect(draft.text == "Newer")
+    }
+
+    /// The upper page's box, closed since, told them; or hears of it only then.
+    @Test func ofTwoBoxesEitherHearsForBoth() {
+        var open = twoBoxes("", "")
+        let upper = open[2]
+        #expect(upper.refused("cmd", text: "Refused"))
+        upper.text = ""
+        swap("a", for: &open)
+        #expect(!open[0].refused("cmd", text: "Refused") && open[0].text.isEmpty)
+        #expect(upper.refused("cmd2", text: "Another"))
+        #expect(open[0].text == "Another")
     }
 
     /// Over the list, the notification's thread takes the place of all that's open.
@@ -233,4 +332,8 @@ import Testing
         push("b", on: &open, in: .stacked)
         #expect(open[1].text == "For b")
     }
+}
+
+private extension MessageDraft {
+    var isEmpty: Bool { text.isEmpty && photos.isEmpty && adding == 0 }
 }

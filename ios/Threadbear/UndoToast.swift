@@ -5,17 +5,18 @@ import UIKit
 /// Floating bottom toasts over the inbox and threads: the undo pill after an
 /// archive or hibernate, stacked cleanly above ConnectionToast if both show.
 struct BottomToasts: View {
-    @Environment(AppModel.self) private var model
+    /// Inside a thread (for example after archiving a nested thread), they sit
+    /// clear of the reply composer bar at the bottom. Handed in, as nothing the
+    /// toasts read says when that changes.
+    var overComposer = false
 
     var body: some View {
         VStack(spacing: 8) {
             UndoToast()
             ConnectionToast()
         }
-        // Inside a thread (for example after archiving a nested thread), sit
-        // clear of the reply composer bar at the bottom.
-        .padding(.bottom, model.threadOpen ? 68 : 12)
-        .animation(Juice.reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.28), value: model.threadOpen)
+        .padding(.bottom, overComposer ? 68 : 12)
+        .animation(Juice.reduceMotion ? .easeOut(duration: 0.15) : .snappy(duration: 0.28), value: overComposer)
     }
 }
 
