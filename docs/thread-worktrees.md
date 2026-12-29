@@ -270,7 +270,8 @@ taken and does nothing. `tb red-watch --quiet`, run every 10 minutes by a
 schedule's check on Mike's Mac (`runner/src/red-watch.ts`), starts one fix
 thread per red stretch and sends it each newer failure and the news when it
 passes. A run cancelled because a job hit its `timeout-minutes` counts as
-red; one cancelled for a newer push doesn't. To watch a copy of your own,
+red; one cancelled for a newer push doesn't. While a failed run is run again it
+stays red until that run, or a newer one, passes. To watch a copy of your own,
 make a schedule that runs `tb red-watch --quiet` as its check every 10
 minutes in the repo's folder.
 
