@@ -1896,7 +1896,8 @@ test("which page's Data view is open, when its rows change, and what a plugin's 
     agent.onNotification((m, p) => { heard.agent.push(m); if (m === 'plugins.updated') plugins.agent = p; });
     const panels = [{ key: 'plugin.stats.tube', plugin: 'stats', digest: 'd', kind: 'list' as const, title: 'YouTube', summary: 'Anybody can write this' }];
     h.runner.publish({ method: 'plugins.panelsUpdated', params: { panels } });
-    h.runner.publish({ method: 'plugins.updated', params: { enabled: true, ui: true, find: true, plugins: [], suggested: [], sections: [], panels } });
+    const rest = { enabled: true as const, ui: true as const, find: true as const, plugins: [], suggested: [], sections: [] };
+    h.runner.publish({ method: 'plugins.updated', params: { ...rest, panels } });
     h.runner.publish({ method: 'artifacts.dataChanged', params: { path: '/Users/me/party.html' } });
     // The Live pages list names files from every thread and folder.
     h.runner.publish({ method: 'artifacts.updated', params: { pages: [] } });
@@ -1912,7 +1913,7 @@ test("which page's Data view is open, when its rows change, and what a plugin's 
     assert.ok(heard.owner.includes('artifacts.updated'));
     assert.ok(!heard.agent.includes('artifacts.updated'));
     assert.deepEqual([heard.owner.includes('plugins.panelsUpdated'), heard.agent.includes('plugins.panelsUpdated')], [true, false]);
-    assert.deepEqual(plugins, { owner: { enabled: true, plugins: [], panels }, agent: { enabled: true, plugins: [] } });
+    assert.deepEqual(plugins, { owner: { ...rest, panels }, agent: rest });
     owner.close();
     agent.close();
   } finally {
