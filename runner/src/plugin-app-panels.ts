@@ -16,7 +16,7 @@ import { allowedLink, readAnswer, stillThere, type PanelAnswer, type PluginPanel
 import { whereFinder, worksIn } from './plugin-projects.ts';
 import { emptyFolder, IDLE_MS, sectionHost, untilNext } from './plugin-sections.ts';
 import type { PluginSignIn, PluginSignIns } from './plugin-sign-ins.ts';
-import { LIVE_MIN_MS, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, shownLine, type PluginContribution } from './plugin-ui.ts';
+import { LIVE_MIN_MS, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, shownLine, sitesOf, type PluginContribution } from './plugin-ui.ts';
 import { ErrorCode, RpcError, type PanelItem } from './protocol.ts';
 
 // One that waits for you to open it may be free to go on by itself any moment:
@@ -49,6 +49,8 @@ export type AppPanel = {
   start?: { commands: string[] };
   /** What it said may not hold now (one of its commands was pressed, you signed in): one that's open is asked for again. */
   again?: true;
+  /** Goes up each time you sign in or out: anything from before was somebody else's to see. */
+  account?: number;
 };
 type AppPanelAnswer = { items: PanelItem[]; badge?: number; summary?: string; ageMs?: number; error?: string; signIn?: PluginSignIn[]; held?: true; nextMs: number };
 
@@ -93,6 +95,7 @@ export class PluginAppPanels {
   // now (another branch, say).
   private where = new Map<string, string[]>();
   private projects = new Map<string, { project: string | undefined; at: number }>();
+  private accounts = new Map<string, number>();
   private said = '[]';
 
   constructor(deps: PluginAppPanelsDeps) {
@@ -182,6 +185,7 @@ export class PluginAppPanels {
       ...(folder === undefined ? {} : { folder, folderName: shownLine(path.basename(folder), 80) ?? folder }),
       ...(waits ? { start: { commands: runsByItself(plugin.ui, this.platform) } } : {}),
       ...(k?.triedAt === OVERTAKEN && !this.reading.has(key) ? { again: true as const } : {}),
+      ...(this.accounts.has(plugin.id) ? { account: this.accounts.get(plugin.id) } : {}),
     };
   }
 
@@ -190,10 +194,11 @@ export class PluginAppPanels {
     return this.deps.plugins.appPanels().some((x) => x.key === key);
   }
 
-  /** Whether an agent opening it would run a command. */
+  /** Whether an agent opening it would run a command, or ask a site something as you. */
   runsCommands(key: string): boolean {
     const h = this.here().find((x) => x.key === key);
     if (!h?.c.read || (h.c.url !== undefined && !portIsRead(h.c.url))) return false;
+    if (sitesOf(h.plugin.ui).size) return true;
     return h.folder === undefined ? Object.keys(h.c.commands ?? {}).length > 0 : readsWait(h.plugin.ui, this.platform);
   }
 
@@ -284,12 +289,18 @@ export class PluginAppPanels {
 
   /** You signed in to something of this plugin's, or out of it: what it read before, or is reading, was somebody else's to see. */
   accountChanged(id: string): void {
+    this.accounts.set(id, (this.accounts.get(id) ?? 0) + 1);
     for (const [key, k] of this.kept) {
       if (k.plugin !== id) continue;
       forget(k);
       this.deps.plugins.noteRead(id, undefined, key.slice(`plugin.${id}.`.length));
     }
-    for (const r of this.reading.values()) if (r.plugin === id) r.others = true;
+    // Nor does that carry on: it would tell one account what it read as another.
+    for (const r of this.reading.values()) {
+      if (r.plugin !== id) continue;
+      r.others = true;
+      r.stop.abort();
+    }
     this.overtake((plugin) => plugin === id);
   }
 
@@ -416,12 +427,17 @@ export class PluginAppPanels {
       const error = wanted.size ? 'Sign in to fill this.' : (shownLine((e as Error)?.message, 300) ?? 'it failed');
       got = { ...last, error, triedAt: this.now(), fails: (had?.digest === plugin.digest ? had.fails : 0) + 1 };
       delete got.signIn;
-      if (still()) this.deps.log.info('a plugin panel could not be read', { plugin: plugin.id, panel: c.id, error });
+      // Not why: that can be anybody's words.
+      if (still()) this.deps.log.info('a plugin panel could not be read', { plugin: plugin.id, panel: c.id });
     }
     if (wanted.size) got.signIn = [...wanted];
     if (going.overtaken) got.triedAt = OVERTAKEN;
-    if (going.others) for (const k of [got, last]) forget(k);
     if (!still()) {
+      if (going.others) {
+        forget(last);
+        if (this.deps.plugins.isAdded(plugin.id)) this.kept.set(key, { ...last, triedAt: OVERTAKEN });
+        return;
+      }
       // Told how often its commands run by themselves, you're owed that whatever stopped it.
       if (ran && this.deps.plugins.isAdded(plugin.id)) this.kept.set(key, { ...last, error: 'it was stopped part way, as its plugin was turned off or changed', fails: 0, triedAt: this.now() });
       return;

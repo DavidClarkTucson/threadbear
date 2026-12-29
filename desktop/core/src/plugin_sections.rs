@@ -238,11 +238,17 @@ struct Kept {
     refreshing: bool,
     offline: bool,
     fails: u32,
-    /// The rows are from before you signed in or out, so whatever's answered
-    /// next takes their place, even that it couldn't be read.
-    before: bool,
+    /// Its rows went as you signed in or out: its heading stays till they're
+    /// read again.
+    emptied: bool,
     /// All its rows, past the first few.
     all: bool,
+}
+
+impl Kept {
+    fn draws(&self) -> bool {
+        !self.rows.is_empty() || self.error.is_some() || self.emptied
+    }
 }
 
 #[derive(Debug, Default)]
@@ -269,7 +275,8 @@ impl PluginSections {
 
     /// The ones that are on now. One that isn't any more is forgotten with
     /// its rows; one at another version starts again. One whose account has
-    /// changed is due at once, and an answer from before then isn't wanted.
+    /// changed is empty and due at once, and an answer from before then isn't
+    /// wanted: what it had was somebody else's to see.
     pub fn set_on(&mut self, on: Vec<PluginSection>) {
         for k in self.kept.values_mut().filter(|k| k.offline) {
             k.offline = false;
@@ -290,11 +297,11 @@ impl PluginSections {
             let had = self.on.iter().find(|h| h.key == s.key);
             let moved = had.is_some_and(|h| h.account != s.account);
             if let Some(k) = self.kept.get_mut(s.key).filter(|_| moved) {
-                k.asking = None;
-                k.refreshing = false;
-                k.before = true;
-                k.fails = 0;
-                k.due = 0;
+                *k = Kept {
+                    emptied: k.draws(),
+                    all: k.all,
+                    ..Kept::default()
+                };
             }
         }
         self.on = on;
@@ -376,6 +383,7 @@ impl PluginSections {
             }
         };
         k.fails = 0;
+        k.emptied = false;
         k.error = answer["error"]
             .as_str()
             .map(str::trim)
@@ -384,8 +392,7 @@ impl PluginSections {
         let read_at = answer["ageMs"].as_i64().map(|ms| now - ms.max(0));
         // The runner's started again since and it's failed there from the
         // first: what's here is the last there was.
-        if k.error.is_none() || read_at.is_some() || std::mem::take(&mut k.before) {
-            k.before = false;
+        if k.error.is_none() || read_at.is_some() {
             k.rows = answer["rows"]
                 .as_array()
                 .into_iter()
@@ -403,11 +410,7 @@ impl PluginSections {
     /// Whether it has a heading: it's on, and has rows or something to say
     /// about why it hasn't.
     pub fn draws(&self, key: &str) -> bool {
-        self.get(key).is_some()
-            && self
-                .kept
-                .get(key)
-                .is_some_and(|k| !k.rows.is_empty() || k.error.is_some())
+        self.get(key).is_some() && self.kept.get(key).is_some_and(Kept::draws)
     }
 
     /// How many rows it has. None before it's been read.
@@ -671,8 +674,9 @@ mod tests {
         s.set_on(with(Some(2)));
         let after = ask(&mut s, 1_100);
         assert!(!s.answered(&before, Ok(&rows(4)), 1_200));
-        assert_eq!(s.count(KEY), Some(2), "what it had, till there's word");
-        // Signed out: those rows aren't anyone's to see now.
+        // Those rows were somebody else's to see. Its heading stays put.
+        assert_eq!((s.count(KEY), s.shown(KEY).0.len()), (None, 0));
+        assert!(s.draws(KEY));
         let out = json!({ "rows": [], "error": "Sign in to Tracker on its page in Plugins.", "nextMs": 60_000 });
         assert!(s.answered(&after, Ok(&out), 1_300));
         assert_eq!((s.count(KEY), s.shown(KEY).0.len()), (None, 0));
@@ -686,6 +690,13 @@ mod tests {
         let again = ask(&mut s, 2_100);
         assert!(s.answered(&again, Ok(&rows(3)), 2_200));
         assert_eq!(s.count(KEY), Some(3));
+        // One with nothing to say isn't put there for it.
+        s.set_on(with(Some(4)));
+        let none = ask(&mut s, 2_300);
+        assert!(s.answered(&none, Ok(&rows(0)), 2_400));
+        assert!(!s.draws(KEY));
+        s.set_on(with(Some(5)));
+        assert!(!s.draws(KEY));
     }
 
     #[test]

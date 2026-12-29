@@ -52,7 +52,7 @@ const to = (location: string, status = 302) => new Response(null, { status, head
 test('the sites and accounts it asks for are whole, plain, and each in the list', () => {
   const ui = read({ fetch: ['API.example.com'], signIn: { tracker, films } });
   assert.equal(ui.problem, undefined);
-  const talks = 'Talk to this site, and send it whatever the plugin reads:';
+  const talks = 'Talk to this site by itself, and send it whatever the plugin reads:';
   assert.deepEqual(ui.reach.slice(0, 5).map((r) => [r.kind, r.text, r.code]), [
     ['fetch', talks, 'api.example.com'], ['fetch', talks, 'api.tracker.example'], ['fetch', talks, 'api.films.example'],
     ['signIn', 'Read and change things in your “Tracker” account, with a key you make at tracker.example/settings/keys. The key is sent only to', 'api.tracker.example'],
@@ -285,6 +285,54 @@ test("a plugin turned off part way sends nothing more, and a runner that's being
   assert.equal(fs.existsSync(t.file('tracker')), true);
 });
 
+test("one read is one account's all through, and a key you've signed out of goes no further", async () => {
+  const t = signIns({ signIn: { tracker } });
+  const url = 'https://api.tracker.example/';
+  const as = (key: string) => {
+    t.clock.advance(1);
+    return t.s.signIn('p', 'tracker', t.keyOf('tracker'), key);
+  };
+  await as('first-account');
+  const keys = t.s.keys({ id: 'p', ui: t.state.ui! });
+  const get = (send: SiteSend) => askSite(t.state.ui!, ask(url, { signIn: 'tracker' }), { keys, signal: signal(), send });
+  const { asked, send } = network(json({}));
+  await get(send);
+  // In as somebody else: what it has read isn't theirs to be told.
+  t.s.signOut('p', 'tracker');
+  await as('second-account');
+  await assert.rejects(get(send), /signed in to Tracker again/);
+  await t.get(ask(url, { signIn: 'tracker' }), send);
+  assert.deepEqual(asked.map((a) => a.headers.authorization), ['Bearer first-account', 'Bearer second-account']);
+  // Out between one hop and the next.
+  const hops = network(() => (t.s.signOut('p', 'tracker'), to('https://api.tracker.example/next')));
+  await assert.rejects(t.get(ask(url, { signIn: 'tracker' }), hops.send), /signed out, or in again/);
+  assert.equal(hops.asked.length, 1);
+});
+
+test('a runner that has been taken over from hears of a sign-in or out on the newer one', async () => {
+  const t = signIns({ signIn: { films } }, { send: network(json({ access_token: 'token-1', refresh_token: 'refresh-1', expires_in: 3600 })).send });
+  const newer = new PluginSignIns({ ...t.deps, changed: () => {}, send: network(json({ access_token: 'token-2', expires_in: 3600 })).send });
+  after(() => newer.stop());
+  const signIn = async (s: PluginSignIns) => void (await come(back((await s.signIn('p', 'films', t.keyOf('films'))).url!, { code: 'c' })));
+  await signIn(newer);
+  t.s.follow();
+  assert.equal(t.state.changes, 0, 'not till then');
+  await t.s.stop();
+  t.s.follow();
+  assert.equal(t.state.changes, 0);
+  t.clock.advance(3600_000);
+  await askSite(t.state.ui!, ask('https://api.films.example/me', { signIn: 'films' }), { keys: newer.keys({ id: 'p', ui: t.state.ui! }), signal: signal(), send: network(json({})).send }).catch(() => {});
+  t.s.follow();
+  assert.equal(t.state.changes, 0, 'only renewed');
+  newer.signOut('p', 'films');
+  t.s.follow();
+  t.s.follow();
+  assert.equal(t.state.changes, 1);
+  await signIn(newer);
+  t.s.follow();
+  assert.equal(t.state.changes, 2);
+});
+
 /** The browser coming back from the sign-in page, or anything else that calls the address. */
 const come = (url: string, headers: Record<string, string> = {}) =>
   new Promise<{ status: number; text: string }>((resolve, reject) => {
@@ -470,7 +518,8 @@ test("a renewal that's under way as the runner is replaced is waited for, and on
   assert.deepEqual(net.asked.map((a) => new URLSearchParams(a.body).get('refresh_token')).filter(Boolean), ['refresh-1', 'refresh-3']);
   answers[1]!(json({ access_token: 'token-9', refresh_token: 'refresh-9', expires_in: 3600 }));
   answers[0]!(json({ access_token: 'token-old' }));
-  await Promise.all([first, second]);
+  await assert.rejects(first, /signed in to Films again while this was read/);
+  await second;
   assert.ok(!used.includes('Bearer token-old'));
   assert.equal(t.view('films').state, 'in');
   // Handed over part way.

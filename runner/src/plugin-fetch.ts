@@ -34,6 +34,8 @@ export type HeldKey = {
   secrets: string[];
   /** Whether the site took it. */
   said(ok: boolean): void;
+  /** Whether you're still signed in as you were, looked at before it's sent anywhere else. Without it, you are. */
+  held?(): boolean;
 };
 /**
  * The key for one of a plugin's sign-ins, looked up now. Throws NotSignedIn.
@@ -163,7 +165,10 @@ async function follow(ui: PluginUi, ask: Ask, hosts: string[], key: HeldKey | un
   const headers = new Map(ask.headers);
   for (let hop = 0; ; hop++) {
     const all = new Headers([['user-agent', 'Threadbear'], ...headers]);
-    if (key && hosts.includes(url.hostname)) all.set(key.header, key.value);
+    if (key && hosts.includes(url.hostname)) {
+      if (key.held && !key.held()) throw new Error('you signed out, or in again, while it was asked');
+      all.set(key.header, key.value);
+    }
     const res = await send(url, { method, headers: all, redirect: 'manual', signal, ...(body === undefined ? {} : { body }) });
     const to = res.headers.get('location');
     if (![301, 302, 303, 307, 308].includes(res.status) || !to) return { status: res.status, url: url.href, headers: told(res.headers), body: await text(res, url.hostname) };

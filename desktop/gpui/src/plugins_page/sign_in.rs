@@ -507,10 +507,12 @@ impl SidePane {
         }
     }
 
-    /// The panels of a plugin whose account has changed that are on show: read
-    /// again now.
+    /// A plugin's account has changed: what its panels said was somebody
+    /// else's to see, so it goes, and those on show are read again now.
     fn refill_plugin(&mut self, plugin: &str, cx: &mut Context<Self>) {
-        for (thread, panel) in self.panels_on_show(&format!("plugin.{plugin}.")) {
+        let its = format!("plugin.{plugin}.");
+        self.forget_panels(&its);
+        for (thread, panel) in self.panels_on_show(&its) {
             self.read_panel_again(&thread, &panel, cx);
         }
     }

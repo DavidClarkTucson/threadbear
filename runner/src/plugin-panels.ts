@@ -15,7 +15,7 @@ import { gitAnswer, runWords } from './plugin-host.ts';
 import type { PluginServers, RunningServer, ServerOf } from './plugin-servers.ts';
 import { mainProject, projectHas, repoCheckouts, whereFinder } from './plugin-projects.ts';
 import type { PluginSignIns } from './plugin-sign-ins.ts';
-import { checkWaits, commandLine, LIVE_MIN_MS, namesOwnFile, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, serverLine, shownLine, type PluginContribution } from './plugin-ui.ts';
+import { checkWaits, commandLine, LIVE_MIN_MS, namesOwnFile, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, serverLine, shownLine, sitesOf, type PluginContribution } from './plugin-ui.ts';
 import type { Action, HookTell, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
 import { pathMatch } from './plugin-words.ts';
@@ -64,7 +64,7 @@ export type PluginCheck = { id: string; title: string; patch: string; plugin: st
 // own, or one of its projects'. `waits` for Start there, or `never` can.
 type Given = { plugin: ActivePluginUi; c: PluginContribution; cwd: string; waits: boolean; never: boolean };
 // A read that's going, and whether anyone opened the panel meanwhile.
-type Reading = { answer: Promise<Answer>; opened: boolean };
+type Reading = { answer: Promise<Answer>; opened: boolean; stop: AbortController };
 type Output = { at: number; out: string };
 // A command that's going, stopped once nobody waits for it.
 type Running = { output: Promise<Output>; stop: AbortController; waiting: number; current: boolean };
@@ -75,7 +75,7 @@ export type PanelAnswer = { items: PanelItem[]; badge?: number; summary?: string
 type Answer = PanelAnswer & { at: number; error?: string; signIn?: string[] };
 
 export type PluginPanelsDeps = {
-  plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string): boolean; startedIn(id: string, cwd: string): boolean; canStartIn(cwd: string): boolean; startIn(id: string, digest: string, cwd: string): boolean; noteRead(id: string, problem: string | undefined): void };
+  plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string): boolean; startedIn(id: string, cwd: string): boolean; canStartIn(cwd: string): boolean; startIn(id: string, digest: string, cwd: string): boolean; noteRead(id: string, problem: string | undefined, contribution: string): void };
   engine: Pick<PluginEngine, 'read' | 'stop'>;
   /** What a panel with a server has started. Without it, none of those are given. */
   servers?: Pick<PluginServers, 'port' | 'start' | 'stop' | 'sweep'>;
@@ -491,10 +491,10 @@ export class PluginPanels {
     return check.edited !== undefined || this.deps.plugins.startedIn(check.patch.slice('plugin:'.length), check.cwd);
   }
 
-  /** Whether opening this panel can run a command. */
+  /** Whether opening this panel can run a command, or ask a site something as you. */
   runsCommands(t: InThread, panelId: string): boolean {
     const found = this.find(t, panelId);
-    return Boolean(found?.c.read && found.c.url === undefined && readsWait(found.plugin.ui, this.platform));
+    return Boolean(found?.c.read && found.c.url === undefined && (readsWait(found.plugin.ui, this.platform) || sitesOf(found.plugin.ui).size));
   }
 
   /** Whether an action it gave still stands, as its thread's list can be some seconds old when it's pressed. */
@@ -544,11 +544,13 @@ export class PluginPanels {
   accountChanged(id: string): void {
     const cwds = new Set<string>();
     for (const kept of [this.answers, this.reading]) {
-      for (const k of kept.keys()) {
-        const [of, cwd] = JSON.parse(k) as [string, string];
+      for (const [k, v] of kept) {
+        const [of, cwd, , panel] = JSON.parse(k) as [string, string, string, string];
         if (of !== id) continue;
         cwds.add(cwd);
         kept.delete(k);
+        if ('stop' in v) v.stop.abort();
+        this.deps.plugins.noteRead(id, undefined, panel);
       }
     }
     for (const cwd of cwds) this.deps.changed(cwd);
@@ -581,9 +583,10 @@ export class PluginPanels {
       if (!itself) going.opened = true;
       return going.answer;
     }
-    const reading = { opened: !itself } as Reading;
-    const still = () => this.deps.plugins.stillOn(p.id, p.digest, t.cwd) && !this.waits(p, c, t.cwd) && (reading.opened || itself!());
-    reading.answer = this.readNow(p, c, t, still).then((a) => {
+    const stop = new AbortController();
+    const reading = { opened: !itself, stop } as Reading;
+    const still = () => !stop.signal.aborted && this.deps.plugins.stillOn(p.id, p.digest, t.cwd) && !this.waits(p, c, t.cwd) && (reading.opened || itself!());
+    reading.answer = this.readNow(p, c, t, still, stop.signal).then((a) => {
       if (this.reading.get(key) !== reading) return { ...a, at: OVERTAKEN };
       this.reading.delete(key);
       // Turned off meanwhile, or its thread asks first now: that isn't a read that failed.
@@ -594,14 +597,14 @@ export class PluginPanels {
         if (this.answers.size <= ANSWERS_KEPT) break;
         this.answers.delete(k);
       }
-      this.deps.plugins.noteRead(p.id, a.error);
+      this.deps.plugins.noteRead(p.id, a.error === undefined ? undefined : c.kind === 'button' ? `“${c.title}” isn't there, as what it goes by couldn't be read.` : `“${c.title}” couldn't be read. Open it to see why.`, c.id);
       return a;
     });
     this.reading.set(key, reading);
     return reading.answer;
   }
 
-  private async readNow(p: ActivePluginUi, c: PluginContribution, t: InThread, still: () => boolean): Promise<Answer> {
+  private async readNow(p: ActivePluginUi, c: PluginContribution, t: InThread, still: () => boolean, stop: AbortSignal): Promise<Answer> {
     let oldest = Infinity;
     const wanted = new Set<string>();
     const signIn = () => (wanted.size ? { signIn: [...wanted] } : {});
@@ -616,6 +619,7 @@ export class PluginPanels {
         script,
         ctx: { panel: c.id, thread, features: PLUGIN_FEATURES },
         still,
+        stop,
         host: async (kind, arg, signal) => {
           const got = await this.answer(p, t.cwd, kind, arg, { signal, still, maxAge: c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)), wanted });
           // Turned off while that ran: what it found isn't the script's to have.
@@ -629,7 +633,8 @@ export class PluginPanels {
       return { at: Math.min(this.now(), oldest), ...answer, ...signIn() };
     } catch (e) {
       const error = shownLine((e as Error)?.message, 300) ?? 'it failed';
-      this.deps.log.info('a plugin panel could not be read', { plugin: p.id, panel: c.id, error });
+      // Not why: that can be anybody's words.
+      if (still()) this.deps.log.info('a plugin panel could not be read', { plugin: p.id, panel: c.id });
       return { at: this.now(), items: [], show: true, error, ...signIn() };
     }
   }

@@ -1167,11 +1167,12 @@ const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
 const mockSignIns = process.env.TB_MOCK_PLUGIN_SIGN_INS
   ? pluginSignIns({ added: () => mockPlugins?.added ?? [], changed: signInChanged, badParams: (message) => rpcError(-32602, message), busy: (message) => rpcError(-32020, message) })
   : null;
-// A panel in no thread is asked for again, as what it said may not be yours now.
+// A panel in no thread is asked for again, as what it said isn't yours to see now.
 function signInChanged(id) {
   broadcast('plugins.updated', {});
   if (!mockPlugins.appPanels[id]) return;
   mockPlugins.appAgain.add(id);
+  mockPlugins.appAccounts[id] = (mockPlugins.appAccounts[id] ?? 0) + 1;
   broadcast('plugins.panelsUpdated', { panels: appPanelsNow() });
 }
 function pluginsDemo() {
@@ -1394,6 +1395,8 @@ function pluginsDemo() {
     appStarted: [],
     // Those whose panels are to be asked for again.
     appAgain: new Set(),
+    // How often you've signed in to each, or out.
+    appAccounts: {},
     appReads: {},
     added: [
       { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
@@ -1461,7 +1464,7 @@ const APP_COMMANDS = { channel: ['node scripts/comments.mjs --waiting', 'node sc
 function appPanelsNow() {
   return mockPlugins.added.filter((a) => a.enabled && a.mine).flatMap((a) => (mockPlugins.appPanels[a.id] ?? []).filter((p) => !p.hidden).map(({ says: _, hidden: __, badge, summary, ...p }) => {
     const waits = p.folder && !mockPlugins.appStarted.includes(a.id);
-    return { ...p, key: `plugin.${a.id}.${p.id}`, plugin: a.id, digest: a.mine.runs, everyMs: 5 * 60_000, ...(waits ? { start: { commands: APP_COMMANDS[a.id] } } : { ...(badge ? { badge } : {}), ...(summary ? { summary } : {}) }), ...(mockPlugins.appAgain.has(a.id) ? { again: true } : {}) };
+    return { ...p, key: `plugin.${a.id}.${p.id}`, plugin: a.id, digest: a.mine.runs, everyMs: 5 * 60_000, ...(waits ? { start: { commands: APP_COMMANDS[a.id] } } : { ...(badge ? { badge } : {}), ...(summary ? { summary } : {}) }), ...(mockPlugins.appAgain.has(a.id) ? { again: true } : {}), ...(mockPlugins.appAccounts[a.id] ? { account: mockPlugins.appAccounts[a.id] } : {}) };
   }));
 }
 // The sections in the thread list now: those of a plugin that's on.

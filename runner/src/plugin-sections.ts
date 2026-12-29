@@ -37,7 +37,7 @@ export type ActiveSection = { plugin: ActivePluginUi; c: PluginContribution };
 
 // `digest`: the version it was read by. `triedAt`: when its commands last ran, whatever came of it.
 type Kept = { plugin: string; digest: string; rows: SectionRow[]; at?: number; error?: string; triedAt: number; fails: number; again?: true };
-type Going = { still: () => boolean; stop: AbortController; done: Promise<void> };
+type Going = { plugin: string; still: () => boolean; stop: AbortController; done: Promise<void> };
 
 type PluginSectionsDeps = {
   plugins: Pick<AgentPluginsStore, 'activeSection' | 'isAdded' | 'noteRead'>;
@@ -116,6 +116,8 @@ export class PluginSections {
       delete k.at;
       delete k.error;
     }
+    // Nor does what's being read carry on: it would tell one account what it read as another.
+    for (const r of this.reading.values()) if (r.plugin === id) r.stop.abort();
   }
 
   /** Goes up each time that happens, for an app that's waiting to ask again. */
@@ -137,7 +139,7 @@ export class PluginSections {
   private start(key: string, s: ActiveSection): Going {
     const stop = new AbortController();
     const still = () => !stop.signal.aborted && this.deps.plugins.activeSection(key)?.plugin.digest === s.plugin.digest;
-    const going = { still, stop, done: this.readNow(key, s, still, stop.signal).finally(() => this.reading.delete(key)) };
+    const going = { plugin: s.plugin.id, still, stop, done: this.readNow(key, s, still, stop.signal).finally(() => this.reading.delete(key)) };
     this.reading.set(key, going);
     return going;
   }
@@ -145,7 +147,7 @@ export class PluginSections {
   private async readNow(key: string, { plugin, c }: ActiveSection, still: () => boolean, stop: AbortSignal): Promise<void> {
     const had = this.kept.get(key);
     const account = this.account(plugin.id);
-    const last = { plugin: plugin.id, digest: plugin.digest, rows: had?.rows ?? [], ...(had?.at === undefined ? {} : { at: had.at }) };
+    const last = { rows: had?.rows ?? [], ...(had?.at === undefined ? {} : { at: had.at }) };
     let ran = false;
     const run = sectionHost(c, [plugin.dir, ...plugin.kept], () => {
       ran = true;
@@ -181,19 +183,17 @@ export class PluginSections {
     } catch (e) {
       const error = signInFirst() ?? shownLine((e as Error)?.message, 300) ?? 'it failed';
       got = { ...last, error, fails: (had?.digest === plugin.digest ? had.fails : 0) + 1 };
-      if (still()) this.deps.log.info('a plugin section could not be read', { plugin: plugin.id, section: c.id, error });
+      // Not why: that can be anybody's words.
+      if (still()) this.deps.log.info('a plugin section could not be read', { plugin: plugin.id, section: c.id });
     }
-    const moved = account !== this.account(plugin.id);
-    if (moved) {
-      last.rows = [];
-      delete last.at;
-    }
+    const its = { plugin: plugin.id, digest: plugin.digest, triedAt: this.now() };
     if (!still()) {
-      if (ran && this.deps.plugins.isAdded(plugin.id)) this.kept.set(key, { ...last, error: 'it was stopped part way, as its plugin was turned off or changed', fails: 0, triedAt: this.now() });
+      if (!this.deps.plugins.isAdded(plugin.id)) return;
+      if (account !== this.account(plugin.id)) this.kept.set(key, { ...its, rows: [], fails: 0, again: true });
+      else if (ran) this.kept.set(key, { ...last, ...its, error: 'it was stopped part way, as its plugin was turned off or changed', fails: 0 });
       return;
     }
-    if (moved) got = { rows: [], fails: 0 };
-    this.kept.set(key, { plugin: plugin.id, digest: plugin.digest, ...got, triedAt: this.now(), ...(moved ? { again: true } : {}) });
+    this.kept.set(key, { ...its, ...got });
     // An agent can list the plugins, and why it failed can be anybody's words
     // (gh says what GitHub said), so there it's only where to look.
     this.deps.plugins.noteRead(plugin.id, got.error === undefined ? undefined : `“${c.title}” in your thread list couldn't be read. The mark beside it there says why.`, c.id);

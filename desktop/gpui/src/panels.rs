@@ -167,6 +167,19 @@ impl SidePane {
             .collect()
     }
 
+    /// Drops what the panels whose id starts with `start` said, in every
+    /// thread, and what's on its way for them.
+    pub(crate) fn forget_panels(&mut self, start: &str) {
+        let its = |key: &str| {
+            key.split_once('/')
+                .is_some_and(|(_, panel)| panel.starts_with(start))
+        };
+        let panels = &mut self.panels;
+        panels.renders.retain(|key, _| !its(key));
+        panels.pictures.retain(|key, _| !its(key));
+        (panels.again).extend(panels.fetching.iter().filter(|key| its(key)).cloned());
+    }
+
     /// Asks for one's rows now, whatever's on its way.
     pub(crate) fn read_panel_again(
         &mut self,
@@ -302,9 +315,13 @@ impl SidePane {
                     }
                     None => {}
                 }
-                t.panels.renders.insert(key.clone(), render);
+                // Asked again meanwhile, what came first isn't wanted: it may
+                // be another account's.
                 if t.panels.again.remove(&key) {
+                    t.panels.pictures.remove(&key);
                     t.fetch_panel(key, thread_id, panel_id, cx);
+                } else {
+                    t.panels.renders.insert(key.clone(), render);
                 }
                 cx.notify();
             })

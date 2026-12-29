@@ -52,6 +52,8 @@ pub struct AppPanel {
     pub start: Option<Vec<String>>,
     /// What it said may not hold now.
     again: bool,
+    /// Another once you've signed in or out: what it said was somebody else's.
+    account: Option<i64>,
 }
 
 impl AppPanel {
@@ -96,6 +98,7 @@ impl AppPanel {
                     commands.into_iter().flatten().filter_map(whole).collect()
                 }),
                 again: v["again"].as_bool() == Some(true),
+                account: v["account"].as_i64(),
             });
         }
         out
@@ -250,23 +253,27 @@ impl AppPanels {
             if new.url.is_none() && new.page && same_place && new.start.is_none() {
                 new.url.clone_from(&had.url);
             }
+            let same_account = had.account == new.account;
             if !same_place {
                 self.kept.remove(&new.key);
             } else if had.digest != new.digest
                 || had.start.is_some() != new.start.is_some()
                 || (new.again && !had.again)
+                || !same_account
             {
                 if let Some(k) = self.kept.get_mut(&new.key) {
                     k.due = 0;
                     k.asking = None;
                     k.refreshing = false;
                     k.doubted |= new.again;
-                    // Signed in or out, its count went with its rows. After a
-                    // press it keeps both till the answer.
-                    let counted = |p: &AppPanel| p.badge.is_some() || p.summary.is_some();
-                    if new.again && counted(had) && !counted(new) {
-                        k.items.clear();
-                        k.read_at = None;
+                    // Signed in or out, none of it is yours to see now. After a
+                    // press it keeps what it had till the answer.
+                    if !same_account {
+                        *k = Kept {
+                            opened: k.opened,
+                            empty_till: k.empty_till,
+                            ..Kept::default()
+                        };
                     }
                 }
             }
@@ -863,9 +870,11 @@ mod tests {
         let mut s = with(count.clone());
         let first = ask(&mut s, 0);
         s.answered(&first, Ok(&rows(2)), 0);
-        // The count's gone too, so it isn't a button's press.
-        s.set_on(list(json!({ "again": true })));
+        // What was on its way was somebody else's too.
+        let before = ask(&mut s, MIN);
+        s.set_on(list(json!({ "again": true, "account": 1 })));
         assert_eq!(s.rows(KEY).len(), 0);
+        assert!(!s.answered(&before, Ok(&rows(2)), MIN));
         let next = ask(&mut s, 1);
         s.answered(
             &next,
@@ -873,6 +882,13 @@ mod tests {
             1,
         );
         assert!(matches!(s.shows(KEY), Shows::SignIn(_)));
+        // Signed in as somebody else before it was asked: neither has a count.
+        s.set_on(list(json!({ "account": 2 })));
+        let next = ask(&mut s, 2);
+        s.answered(&next, Ok(&rows(2)), 2);
+        assert_eq!(s.rows(KEY).len(), 2);
+        s.set_on(list(json!({ "account": 3 })));
+        assert_eq!(s.shows(KEY), Shows::Reading("Loading\u{2026}"));
 
         // Pressed, it keeps them till the answer, whatever that is.
         let mut s = with(count.clone());

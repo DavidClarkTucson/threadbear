@@ -88,6 +88,8 @@ export class PluginSignIns {
   private told = new Set<string>();
   // Another runner has taken over, or this one is ending: what's kept is that one's to change.
   private stopped = false;
+  // Since when each was signed in to, as of the last look (`follow`).
+  private since = new Map<string, string>();
 
   constructor(deps: PluginSignInsDeps) {
     this.deps = deps;
@@ -117,16 +119,20 @@ export class PluginSignIns {
     });
   }
 
-  /** The keys for what one version of a plugin asks its sites, noting in `wanted` the ones it had to do without. */
+  /** The keys for one read of one version of a plugin, noting in `wanted` the ones it had to do without. Each is one sign-in's all through, or it could tell one account what it read as another. */
   keys({ id, ui }: Plugin, wanted?: Set<string>): SiteKeys {
+    const as = new Map<string, number>();
     return async (name, refused) => {
       const ask = ui.signIns[name]!;
+      const still = (k: Kept | undefined) => k !== undefined && k.at === as.get(name);
       const out = (was: boolean): never => {
         wanted?.add(name);
         throw new NotSignedIn(`${was ? 'signed out of' : 'not signed in to'} ${ask.title}`);
       };
       let kept = this.kept(id, name, ask);
       if (!kept || kept.refused) return out(kept !== undefined);
+      if (!as.has(name)) as.set(name, kept.at);
+      if (!still(kept)) throw new Error(`you signed in to ${ask.title} again while this was read`);
       // Another read may have renewed it since this one was turned down.
       const turnedDown = refused !== undefined && refused.secrets.includes(kept.secret);
       const now = this.clock.now();
@@ -135,6 +141,7 @@ export class PluginSignIns {
         if (!kept || kept.refused) return out(kept !== undefined);
         // Turned off, or another version's, while that was asked.
         if (this.deps.on(id)?.ui.signIns[name]?.reach !== ask.reach) throw new Error('it was turned off');
+        if (!still(kept)) throw new Error(`you signed in to ${ask.title} again while this was read`);
       } else if (turnedDown || (kept.until !== undefined && kept.until <= now)) {
         this.refuse(id, name, ask, kept);
         return out(true);
@@ -149,6 +156,7 @@ export class PluginSignIns {
           wanted?.add(name);
           this.refuse(id, name, ask, sent);
         },
+        held: () => still(this.kept(id, name, ask)),
       } satisfies HeldKey;
     };
   }
@@ -219,11 +227,34 @@ export class PluginSignIns {
    */
   async stop(waitMs = TOKEN_MS + 1_000): Promise<void> {
     this.stopped = true;
+    this.since = this.sinceWhen();
     for (const at of this.going.keys()) this.end(at);
     if (!this.renewing.size) return;
     let timer: { cancel(): void } | undefined;
     await Promise.race([Promise.allSettled(this.renewing.values()), new Promise<void>((resolve) => (timer = this.clock.setTimeout(resolve, waitMs)))]);
     timer?.cancel();
+  }
+
+  /** Once another runner has taken over, you sign in and out on that one: whether it's still who it was, for what's been read here. */
+  follow(): void {
+    if (!this.stopped) return;
+    const was = this.since;
+    this.since = this.sinceWhen();
+    for (const id of new Set([...was.keys(), ...this.since.keys()])) if (was.get(id) !== this.since.get(id)) this.deps.changed(id);
+  }
+
+  private sinceWhen(): Map<string, string> {
+    return new Map(namesIn(this.root()).map((id) => {
+      const each = namesIn(path.join(this.root(), id)).sort().map((f) => {
+        try {
+          const v = JSON.parse(fs.readFileSync(path.join(this.root(), id, f), 'utf8')) as Partial<Kept> | null;
+          return [f, v?.for, v?.at];
+        } catch {
+          return [f];
+        }
+      });
+      return [id, JSON.stringify(each)] as const;
+    }));
   }
 
   private mustRun(): void {
