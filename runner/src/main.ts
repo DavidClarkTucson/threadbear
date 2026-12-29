@@ -66,6 +66,7 @@ import { PluginAppPanels, pluginAppPanelMethods } from './plugin-app-panels.ts';
 import { PluginPanels } from './plugin-panels.ts';
 import { PluginSections, pluginSectionMethods } from './plugin-sections.ts';
 import { worksIn } from './plugin-projects.ts';
+import { isLocalPath } from './platform.ts';
 import { PluginSignIns, pluginSignInMethods } from './plugin-sign-ins.ts';
 import { PluginServers } from './plugin-servers.ts';
 import { prDraftMethods, saidIn } from './pr-draft.ts';
@@ -1020,7 +1021,10 @@ async function main(): Promise<void> {
     home: cfg.home,
     log,
     folders: () => [...runner.appPanelFolders(), ...elsewhereNow().map((t) => t.cwd)],
-    asksIn: (checkout) => runner.asksIn(checkout) || elsewhereNow().some((t) => t.permissionMode !== 'full' && worksIn(t.cwd, checkout)),
+    // Nor is it known of one on its way over from a runner that went.
+    asksIn: (checkout) => runner.asksIn(checkout) || peers.arrivingIds().length > peers.stuckIds().length || elsewhereNow().some((t) => t.permissionMode !== 'full' && isLocalPath(t.cwd) && worksIn(t.cwd, checkout)),
+    // What one runs by itself was said to be while Threadbear is open.
+    mayLook: () => !draining && Boolean(rpcServer?.appConnected()),
     publish: (panels) => runner.publish({ method: 'plugins.panelsUpdated', params: { panels } }),
   });
   // Load shared project memory before recovery can dispatch a turn.
@@ -1117,7 +1121,6 @@ async function main(): Promise<void> {
   runner.scheduleChecks = () => scheduler.localChecks();
   runner.pluginFolders = () => agentPlugins.sourceDirs();
   setInterval(sweepServers, 60_000).unref();
-  // Only while there's an app to see them: what one runs by itself was said to be while Threadbear is open.
   setInterval(() => {
     try {
       if (!draining && rpcServer?.appConnected()) pluginAppPanels?.look();

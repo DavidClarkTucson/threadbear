@@ -90,10 +90,18 @@ export function mainCheckout(folder: string): string {
   return inMain(folder).top;
 }
 
-/** Whether an agent in `cwd` works on the files of the checkout `top`: it's in there, or in a folder that holds it. */
+/**
+ * Whether an agent in `cwd` works on the files of the checkout `top`: it's in
+ * there, in another repo kept in there too, or in a folder that holds it. Not in
+ * a worktree of it, wherever that is. As the disk has both, since a Mac's finds
+ * a folder in any capitals.
+ */
 export function worksIn(cwd: string, top: string): boolean {
-  const real = realpath(path.resolve(cwd));
-  return repoTop(real) === top || isInside(top, real);
+  const [real, at] = [trueName(path.resolve(cwd)), trueName(top)];
+  if (isInside(at, real)) return true;
+  if (!isInside(real, at)) return false;
+  const tree = worktreeOf(real);
+  return !tree || tree.top === tree.main || trueName(tree.main) !== at;
 }
 
 // A real one, not a link to one.

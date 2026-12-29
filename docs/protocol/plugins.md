@@ -257,7 +257,7 @@ stays as it is as you go from one to another. `"scope": "thread"` is what a pane
   folders of your Threadbear projects, then of the threads that aren't archived, oldest first, each
   as the top of its repo's main checkout (a worktree is never one itself). The first with one of
   those files is it, but one the plugin was started in goes before the rest, and it stays
-  where it is while that still holds. A folder with no Start to press ("Where it's on") isn't one, if
+  where it is while that still holds, and goes back there if the file was only gone for a while. A folder with no Start to press ("Where it's on") isn't one, if
   it needs Start. Its commands (`reach.run`) and `git()` are for that folder. Found nowhere, it isn't there.
 - **Without, it's in no project**, and what it can do is a section's: its own commands, by name in its
   own `run`, that name the program that does the work, run in the empty folder and once each in a
@@ -278,8 +278,8 @@ the plugin runs commands:
   (either stands for both), and refused in the same places.
 - **Then by itself only while every agent there has Full access.** A `live` one, and one left
   open, is read again by itself while no thread that isn't archived is below Full access in that very checkout,
-  or in a folder that holds it. An agent that asks first could have edited the script a command runs.
-  A worktree is another checkout. While there is one, it's read only as you open it or press Refresh.
+  in anything kept in it (another repo too), or in a folder that holds it. An agent that asks first could have
+  edited the script a command runs. A worktree is another checkout. A thread on its way over from a runner that went counts till it's known. While there is one, it's read only as you open it or press Refresh.
 - **An agent never opens one that runs commands below Full access** (`show_panel`), and one that an
   agent or its button opens is not one you opened.
 
@@ -306,7 +306,8 @@ type AppPanel = {
 ```
 
 One goes by the last answer it gave: not in it if that said `show: false`, nor a page's that said no
-port, and one that fails after stays as it was. Waiting for Start, or with no answer yet, it's in it, so there's
+port, and one that fails after stays as it was. One hidden like that comes back once the answer is old, if it isn't `live` or an
+agent there asks first, as nothing would look again otherwise, and so does another version of it. Waiting for Start, or with no answer yet, it's in it, so there's
 something to open.
 
 - **`plugins.panelsUpdated`** `{ panels }`: the same list, when only that has changed (a badge, a

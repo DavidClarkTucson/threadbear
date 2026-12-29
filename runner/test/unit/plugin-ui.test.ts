@@ -22,7 +22,7 @@ import { PluginServers } from '../../src/plugin-servers.ts';
 import { allowedLink, PluginPanels, readAnswer, withoutReplaced } from '../../src/plugin-panels.ts';
 import { Projects } from '../../src/projects.ts';
 import { groupAlive } from '../../src/proc.ts';
-import { projectHas, repoCheckouts, repoOfPlugin } from '../../src/plugin-projects.ts';
+import { projectHas, repoCheckouts, repoOfPlugin, worksIn } from '../../src/plugin-projects.ts';
 import { commandLine, namesOwnFile, waitsForStart, newReach, parsePluginUi, PLUGIN_NAMESPACE, shownLine, whereAdded } from '../../src/plugin-ui.ts';
 import { globMatch, pathMatch } from '../../src/plugin-words.ts';
 import { CallerGate } from '../../src/rpc-gate.ts';
@@ -3310,8 +3310,11 @@ test('which project one is for: started first, then your projects, then your old
   assert.deepEqual([where(), t.p.list()[0]!.start], [c, undefined]);
   begin(t, a!);
   assert.equal(where(), c);
+  // Not in it for now, as on another branch, and then it is again.
   fs.rmSync(path.join(c!, 'tube.mjs'));
   assert.equal(where(), a);
+  write(path.join(c!, 'tube.mjs'), '');
+  assert.equal(where(), c);
   // Your home folder has every project in it, so there's no Start for it there.
   const home = path.join(t.root, 'home');
   repo(home);
@@ -3516,7 +3519,10 @@ test('an agent can show one from any thread, but below Full access none that run
   execFileSync('git', ['-C', mine, 'worktree', 'add', '-q', side], { stdio: 'pipe' });
   await make(side, 'ask');
   assert.equal(h.runner.asksIn(mine), false);
-  for (const at of [path.join(mine, 'src'), t.root]) {
+  // One kept in it that's another repo counts, as its files are in there all the same.
+  repo(path.join(mine, 'vendor', 'tool'));
+  const loud = path.join(path.dirname(mine), path.basename(mine).toUpperCase());
+  for (const at of [path.join(mine, 'src'), path.join(mine, 'vendor', 'tool', 'src'), t.root, ...(fs.existsSync(loud) ? [loud] : [])]) {
     fs.mkdirSync(at, { recursive: true });
     const id = await make(at, 'ask');
     assert.equal(h.runner.asksIn(mine), true, at);
@@ -3525,6 +3531,69 @@ test('an agent can show one from any thread, but below Full access none that run
   }
   h.runner.update({ threadId: there, permissionMode: 'ask' });
   assert.equal(h.runner.asksIn(mine), true);
+  // A project that's no repo is all of its folder.
+  const plain = path.join(t.root, 'plain');
+  fs.mkdirSync(path.join(plain, 'src'), { recursive: true });
+  assert.deepEqual([worksIn(path.join(plain, 'src'), plain), worksIn(plain, path.join(plain, 'src')), worksIn(`${plain}-2`, plain)], [true, true, false]);
+});
+
+test("one that said there's nothing to open comes back when it's old and nothing would look again by itself", async () => {
+  let next: () => unknown = () => ({ show: false });
+  const slow = { script: `${PLUGIN_NAMESPACE}/read.js`, cacheMs: 60_000 };
+  const t = everywhere('app-hidden', [appPanel({ read: slow })], { reach: { run: undefined }, read: async () => ({ value: next(), logs: [] }) });
+  t.folders.push(t.project('northwind'));
+  const there = () => t.p.list().length;
+  await t.ask({ opened: true }).catch(() => {});
+  assert.equal(there(), 0);
+  t.clock.now += 59_000;
+  await t.look();
+  assert.equal(there(), 0);
+  t.clock.now += 1_000;
+  await t.look();
+  assert.deepEqual([there(), t.said.at(-1)!.length], [1, 1]);
+  await t.ask({ opened: true }).catch(() => {});
+  assert.equal(there(), 0);
+  // Another version may have more to say.
+  plugin(t.dir, { contributions: [appPanel({ read: { ...slow, live: true } })] }, { version: '2.0.0' });
+  t.s.trust('stats', true, t.digest());
+  next = () => { throw new Error('no'); };
+  t.clock.now += 60_000;
+  await t.look();
+  assert.equal(there(), 1);
+});
+
+test('none is read by itself with no app to see it, though one of its commands is pressed', COMMANDS, async () => {
+  let open = false;
+  const t = everywhere('app-closed', [appPanel()], { more: { mayLook: () => open } });
+  const mine = t.project('northwind');
+  t.folders.push(mine);
+  await t.start();
+  t.p.pressed('plugin:stats', mine);
+  await t.look();
+  assert.deepEqual([t.program.ran().length, t.p.list().length], [0, 1]);
+  open = true;
+  await t.look();
+  assert.equal(t.program.ran().length, 1);
+});
+
+test("signed out and then turned off part way, what it read as you doesn't come back with it", COMMANDS, async () => {
+  const t = everywhere('app-signed-out', [alone({ id: 'tube', run: undefined })]);
+  const slow = programOf(t.root, 'slow', `while [ ! -f '${path.join(t.root, 'go')}' ]; do sleep 0.05; done; echo 1`);
+  const quick = programOf(t.root, 'quick', 'echo 7');
+  const version = (n: number, words: string[]) => {
+    plugin(t.dir, { contributions: [alone({ run: { waiting: words } })] }, { version: `${n}.0.0`, scripts: { 'read.js': "export async function read({ run }) { return { badge: Number(await run('waiting')) }; }" } });
+    t.s.trust('stats', true, t.digest());
+  };
+  version(2, [quick.at]);
+  assert.equal((await t.ask({ opened: true })).badge, 7);
+  version(3, [slow.at]);
+  const going = t.ask({ fresh: true }).catch(() => {});
+  await until(() => slow.ran().length === 1);
+  t.p.accountChanged('stats');
+  t.s.setEnabled('stats', false);
+  await going;
+  t.s.setEnabled('stats', true);
+  assert.equal(t.p.list()[0]!.badge, undefined);
 });
 
 test('text cut to a length never keeps part of an emoji', () => {

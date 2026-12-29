@@ -71,8 +71,10 @@ type PluginAppPanelsDeps = {
   log: Logger;
   /** The folders of your projects, then of your threads that aren't archived, in an order that stays. */
   folders: () => string[];
-  /** Whether an agent below Full access works on the files of this checkout. */
+  /** Whether an agent below Full access works on the files of this checkout, or may. */
   asksIn: (checkout: string) => boolean;
+  /** Whether anything may be read by itself now: there's an app to see it, and this is the runner it asks. */
+  mayLook?: () => boolean;
   publish: (panels: AppPanel[]) => void;
   now?: () => number;
   platform?: NodeJS.Platform;
@@ -106,7 +108,7 @@ export class PluginAppPanels {
       if (!c.files) return [{ key, plugin, c, waits: false }];
       const files = c.files;
       const needs = c.read !== undefined && readsWait(plugin.ui, this.platform);
-      checkouts ??= [...new Set(this.deps.folders().filter((f) => path.isAbsolute(f) && isLocalPath(f)).map(mainCheckout))];
+      checkouts ??= [...new Set([...new Set(this.deps.folders())].filter((f) => path.isAbsolute(f) && isLocalPath(f)).map(mainCheckout))];
       // Your home folder has every project in it, so it's none to press Start for.
       const works = checkouts.filter((at) => has(at, files) && (!needs || this.deps.plugins.canStartIn(at)));
       const begun = works.filter((at) => this.deps.plugins.startedIn(plugin.id, at));
@@ -114,7 +116,9 @@ export class PluginAppPanels {
       const was = this.where.get(key);
       const folder = was !== undefined && from.includes(was) ? was : from[0];
       if (folder === undefined) return [];
-      this.where.set(key, folder);
+      // One it's only not in for now (another branch, say) is gone back to, unless you've started it here and never there.
+      const back = was !== undefined && checkouts.includes(was) && (!begun.length || this.deps.plugins.startedIn(plugin.id, was));
+      if (!back) this.where.set(key, folder);
       return [{ key, plugin, c, folder, waits: needs && !begun.length }];
     });
   }
@@ -125,7 +129,14 @@ export class PluginAppPanels {
 
   /** Those there now. */
   list(): AppPanel[] {
-    return this.here().flatMap((h) => this.shown(h) ?? []);
+    const panels = this.those(this.here());
+    // Whoever asked may have told the app, so what it heard last from here may not be what it has.
+    if (JSON.stringify(panels) !== this.said) this.said = '';
+    return panels;
+  }
+
+  private those(here: Here[]): AppPanel[] {
+    return here.flatMap((h) => this.shown(h) ?? []);
   }
 
   private shown(h: Here): AppPanel | undefined {
@@ -133,8 +144,9 @@ export class PluginAppPanels {
     const k = waits ? undefined : this.keptFor(h);
     const said = k?.answer;
     const port = c.url !== undefined && portIsRead(c.url);
-    // By its last answer. With none there's something to open: it says why, or has it read.
-    if (said && (!said.show || (port && !said.port))) return undefined;
+    // By its last answer. With none there's something to open: it says why, or
+    // has it read. So there is with one that's old and nothing will look again by itself.
+    if (said && hides(c, said) && !(this.isDue(h) && !(c.read?.live && this.mayItself(h)))) return undefined;
     const url = port ? said?.port && c.url!.replace('{port}', String(said.port)) : c.url;
     return {
       key,
@@ -222,10 +234,11 @@ export class PluginAppPanels {
 
   /** Looks again at where each one is, and reads what's to be read by itself and is due: every few seconds, while the app is connected (main.ts). */
   look(): void {
-    for (const h of this.here()) {
-      if (h.c.read?.live && !h.waits && !this.reading.has(h.key) && this.isDue(h) && this.mayItself(h)) this.start(h, false);
+    const here = this.here();
+    if (this.deps.mayLook?.() ?? true) {
+      for (const h of here) if (h.c.read?.live && !h.waits && !this.reading.has(h.key) && this.isDue(h) && this.mayItself(h)) this.start(h, false);
     }
-    this.tell();
+    this.tell(here);
   }
 
   /** Which plugins are on has changed, or their versions: a read of one that isn't on as it was ends, with what it's running. */
@@ -249,9 +262,7 @@ export class PluginAppPanels {
   /** You signed in to something of this plugin's, or out of it: what it read before, or is reading, was somebody else's to see. */
   accountChanged(id: string): void {
     for (const k of this.kept.values()) {
-      if (k.plugin !== id) continue;
-      k.fails = 0;
-      for (const f of ['answer', 'at', 'error', 'signIn'] as const) delete k[f];
+      if (k.plugin === id) forget(k);
     }
     for (const r of this.reading.values()) if (r.plugin === id) r.others = true;
     this.overtake((plugin) => plugin === id);
@@ -264,8 +275,8 @@ export class PluginAppPanels {
   }
 
   // The app hears only of what's new to it.
-  private tell(): void {
-    const panels = this.list();
+  private tell(here = this.here()): void {
+    const panels = this.those(here);
     const said = JSON.stringify(panels);
     if (said === this.said) return;
     this.said = said;
@@ -301,7 +312,7 @@ export class PluginAppPanels {
   // Whether it may run with nobody having opened it: an agent that asks first
   // could have changed the very script its command runs.
   private mayItself({ folder, plugin }: Here): boolean {
-    return folder === undefined || !Object.keys(plugin.ui.run).length || !this.deps.asksIn(folder);
+    return folder === undefined || !readsWait(plugin.ui, this.platform) || !this.deps.asksIn(folder);
   }
 
   // Whether it's still on as it was, there, asked before each thing it runs.
@@ -323,10 +334,10 @@ export class PluginAppPanels {
       done: Promise.resolve(),
     };
     this.reading.set(h.key, going);
-    going.done = this.readNow(h, going, fresh).catch((e: unknown) => this.deps.log.warn('a read of a plugin panel went wrong', { plugin: h.plugin.id, error: String(e) })).finally(() => {
+    going.done = this.readNow(h, going, fresh).finally(() => {
       this.reading.delete(h.key);
       this.tell();
-    });
+    }).catch((e: unknown) => this.deps.log.warn('a read of a plugin panel went wrong', { plugin: h.plugin.id, error: String(e) }));
     return going;
   }
 
@@ -335,6 +346,8 @@ export class PluginAppPanels {
     const { still } = going;
     const had = this.keptFor(h);
     const last: Kept = { ...(had ?? { fails: 0 }), plugin: plugin.id, digest: plugin.digest, ...(folder === undefined ? {} : { folder }), triedAt: this.now() };
+    // Another version may not hide it, or may say why it can't be read.
+    if (last.answer && had?.digest !== plugin.digest && hides(c, last.answer)) forget(last);
     let ran = false;
     let oldest = Infinity;
     const own = folder === undefined ? sectionHost(c, [plugin.dir, ...plugin.kept], () => {
@@ -380,10 +393,7 @@ export class PluginAppPanels {
     }
     if (wanted.size) got.signIn = [...wanted];
     if (going.overtaken) got.triedAt = OVERTAKEN;
-    if (going.others) {
-      got.fails = 0;
-      for (const f of ['answer', 'at', 'error', 'signIn'] as const) delete got[f];
-    }
+    if (going.others) for (const k of [got, last]) forget(k);
     if (!still()) {
       // Told how often its commands run by themselves, you're owed that whatever stopped it.
       if (ran && this.deps.plugins.isAdded(plugin.id)) this.kept.set(key, { ...last, error: 'it was stopped part way, as its plugin was turned off or changed', fails: 0, triedAt: this.now() });
@@ -393,6 +403,14 @@ export class PluginAppPanels {
     // An agent can list the plugins, and why it failed can be anybody's words, so there it's only where to look.
     this.deps.plugins.noteRead(plugin.id, got.error === undefined ? undefined : `“${c.title}” couldn't be read. Open it to see why.`, c.id);
   }
+}
+
+// Whether this is an answer that there's nothing to open: it says so, or its page has no port.
+const hides = (c: PluginContribution, a: PanelAnswer) => !a.show || (c.url !== undefined && portIsRead(c.url) && !a.port);
+
+function forget(k: Kept): void {
+  k.fails = 0;
+  for (const f of ['answer', 'at', 'error', 'signIn'] as const) delete k[f];
 }
 
 function notHere(): never {

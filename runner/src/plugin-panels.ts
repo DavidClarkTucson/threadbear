@@ -295,7 +295,7 @@ export class PluginPanels {
   // the files its commands run, so in its thread only you opening the panel
   // runs one.
   private byItself(plugin: ActivePluginUi, c: PluginContribution, t: Pick<PluginThread, 'cwd' | 'full'>): () => boolean {
-    return () => (t.full() || !Object.keys(plugin.ui.run).length) && !this.waits(plugin, c, t.cwd);
+    return () => (t.full() || !readsWait(plugin.ui, this.platform)) && !this.waits(plugin, c, t.cwd);
   }
 
   // Starts a read of something `live`, if what it said last is old.
