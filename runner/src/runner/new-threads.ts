@@ -23,6 +23,7 @@ import { effortTitle, explicitModelKind, modelRow, modelTitle, ModelListsPending
 import { newRuntime } from './runtime.ts';
 import { providerInfo, providerName } from '../providers.ts';
 import { cutSafely } from '../safe-cut.ts';
+import { lostSetup } from '../old-patches.ts';
 import type { Spare } from './warm-start.ts';
 import { heldMode } from './outside.ts';
 import { keptElsewhere, keptFrom } from './pools.ts';
@@ -125,6 +126,9 @@ async function startFollowUpOnce(r: Runner, params: { threadId: string; index: n
   }
   return { thread: made.thread };
 }
+
+// The repos whose old patches a new thread has said something of.
+const lostSaid = new Set<string>();
 
 export const newThreadsPart = {
   // The Done card's "Start it in a new thread" (threads.carryOn; a phone's
@@ -526,6 +530,12 @@ export const newThreadsPart = {
     // checking it is async, so it happens there; a folder with none (most of
     // them) starts its CLI straight away as before.
     if (params.worktree !== false && this.mayWantWorktree(cwd)) rec.worktreePending = true;
+    else if (params.worktree !== false) {
+      const lost = lostSetup(cwd);
+      // Once for each, while the runner's up: Plugins has them on its list too.
+      if (lost && !lostSaid.has(lost)) checked.notes.push(lost);
+      if (lost) lostSaid.add(lost);
+    }
     if (params.origin === 'schedule' && params.scheduleId) rec.schedule = { id: params.scheduleId, title: params.title?.trim() || rec.title };
     const { scheduledBy, editedBy } = params.startedBy?.kind === 'schedule' ? params.startedBy : {};
     const startedBy = params.origin === 'schedule' && params.scheduleId ? { kind: 'schedule' as const, label: 'Schedule', ...(scheduledBy ? { scheduledBy } : {}), ...(editedBy?.length ? { editedBy } : {}) } : params.startedBy;

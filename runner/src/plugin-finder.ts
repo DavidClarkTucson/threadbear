@@ -178,7 +178,7 @@ export class PluginFinder {
   }
 
   /** plugins.brief for a folder's old patch files: where a thread that turns them into plugins runs, and what it's told. */
-  briefOldPatches(repo: string): { cwd: string; text: string } {
+  briefOldPatches(repo: string): { cwd: string; text: string; lands?: true } {
     const of = this.d.oldPatches?.().find((o) => o.repo === repo);
     if (!of) throw new RpcError(ErrorCode.badParams, 'There are no old patches in that folder now.');
     return oldPatchesBrief(of, this.d.guide());

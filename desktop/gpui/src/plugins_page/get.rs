@@ -195,8 +195,11 @@ impl Threadbear {
         };
         let text = brief["text"].as_str().unwrap_or_default();
         let mut params = draft.create_params(text, Vec::new(), false);
-        // It reads the project and writes in your home folder: nothing to land.
-        params["worktree"] = json!(false);
+        // One made for a wish reads the project and writes in your home folder, so
+        // there's nothing to land. A repo's old patches are changed in the repo.
+        if brief["lands"] != true {
+            params["worktree"] = json!(false);
+        }
         params
     }
 

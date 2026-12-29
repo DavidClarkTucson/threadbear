@@ -17,7 +17,8 @@ import { backgroundFlag } from './protocol.ts';
 import { parseIsoTime, parseWhen as parseLater, relativeFuture } from './when.ts';
 import { DEV_HELP, formatModels, logsCommand, runDev } from './tb-dev.ts';
 import { createLogger } from './log.ts';
-import { findWorktreePatch, isInside } from './patches.ts';
+import { findWorktreePatch, isInside, worktreePatchFiles } from './patches.ts';
+import { lostSetup } from './old-patches.ts';
 import { pluginCommand } from './plugin-cli.ts';
 import { TRUST_ALL } from './patch-trust.ts';
 import { checkHostSet, checkoutTop, git, land, landCheckRoot, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
@@ -681,7 +682,15 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     // fsck-verified clone under `sealedRoot` (inside cfg.home, write-denied by
     // Seatbelt) on the branch's tree. A branch that names no check (it
     // dropped worktree.json, say) lands through main's: silence isn't a pass.
-    readCheck: async () => (await checkAt(checkSource)) ?? (expectCommit ? undefined : await checkAt(path.join(target.mainCheckout, checkFrom))),
+    // Nor is there one to be had from a patch file, where it was before
+    // worktree.json: without this such a repo would land unchecked.
+    readCheck: async () => {
+      const onMain = path.join(target.mainCheckout, checkFrom);
+      const check = (await checkAt(checkSource)) ?? (expectCommit ? undefined : await checkAt(onMain));
+      const lost = check === undefined && ![from, onMain].some((d) => worktreePatchFiles(d).length) && lostSetup(from);
+      if (lost) throw new Error(lost);
+      return check;
+    },
     ...(allowFormat ? { allowFormat } : {}),
     ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, gitSaid, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
     // The whole check, no step skipped for having passed before.

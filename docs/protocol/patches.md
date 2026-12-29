@@ -14,8 +14,9 @@ built in.
 
 The word is what's left of patches: files in a repo's `.threadbear/patches` that
 Threadbear imported and ran. They went on 29 Dec 2026, when plugins could do
-their work. The runner never reads, imports or runs one now, wherever it is and
-whatever its repo was trusted for; Plugins says where any are left
+their work. The runner never imports or runs one now, or goes by what's in one,
+wherever it is and whatever its repo was trusted for (their bytes still count in
+the `.threadbear` folder's fingerprint, [trust.md](trust.md)). Plugins says where any are left
 ([plugins.md](plugins.md), "Old patches"). What still has the name in the
 protocol:
 

@@ -1113,6 +1113,11 @@ export class PatchTrust implements PatchTrustStore {
   // its folder from now on, a worktree moved in from another Mac as it is now too.
   private approveDir(rec: RepoRecord, file: string, entry: HashEntry): void {
     const { dir } = entry;
+    // Trusted till now for its patch files alone: what those ran was no yes to a setup running it.
+    if (!rec.worktreeJson) {
+      rec.scripts = Object.create(null) as Record<string, string[]>;
+      delete rec.vouchedFps;
+    }
     rec.worktreeJson = true;
     for (const s of scriptsOf(entry)) this.repos.approveScript(rec, s.name, s.sha);
     this.recordScripts(file, entry);
@@ -1171,7 +1176,7 @@ export class PatchTrust implements PatchTrustStore {
       at = d;
       if (d === top || path.dirname(d) === d) break;
     }
-    if (!rec) return false;
+    if (!rec?.worktreeJson) return false;
     // By its name from that folder, as scriptName gave it.
     const rel = path.relative(at, file).split(path.sep).join('/');
     for (const [name, shas] of Object.entries(rec.scripts)) {
@@ -1245,7 +1250,9 @@ export class PatchTrust implements PatchTrustStore {
         const own = reachOf(file, { ...opts, folder: from, top: fileTop, outside: true, ...(searchPath !== undefined ? { searchPath } : {}) });
         if (own.problem) return `runs ${file}, outside its repo, and Threadbear can't follow everything that runs: ${own.problem}`;
         for (const f of new Set([file, ...own.files, ...binsOf(own)])) {
-          if (unapproved(f)) return `runs ${f}, outside its repo, which isn't as you approved it for its own repo's worktree setup (an agent below Full access may have changed it there). Trust that repo's setup again and it runs.`;
+          if (unapproved(f)) return `runs ${f}, outside its repo, which isn't as you approved it for its own repo's worktree setup (an agent below Full access may have changed it there). ${
+            fs.existsSync(path.join(repoTop(path.dirname(f)), '.threadbear', 'worktree.json')) ? "Trust that repo's setup again and it runs." : "That repo has no .threadbear/worktree.json to approve it with, so keep the script in this repo, or give that one a setup that runs it."
+          }`;
         }
         add(own.outside, fileTop);
       }

@@ -115,6 +115,27 @@ test('a yes from when a repo was trusted for its patch files is not one to its w
   assert.deepEqual((await find(main, root, new PatchTrust({ file })))?.keep, ['target']);
 });
 
+test("a script approved for a repo's patch files is asked about once its worktree.json runs it", async () => {
+  const { root, main } = repoWith({}, { 'deploy.sh': '#!/bin/sh\necho out it goes\n' });
+  const file = path.join(fs.realpathSync(tmpDir()), 'patch-trust.json');
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(path.join(main, 'deploy.sh'))).digest('hex');
+  fs.writeFileSync(file.replace('.json', '-repos.json'), JSON.stringify({ version: 1, repos: { [main]: { at: 1, scripts: { 'deploy.sh': [sha] }, dirs: {} } } }));
+  const trust = new PatchTrust({ file });
+  // Nor may another repo's setup run it by that.
+  const other = fs.realpathSync(tmpDir());
+  fs.mkdirSync(path.join(other, '.git'));
+  const says = trust.outsideProblem(`sh ${path.join(main, 'deploy.sh').split(path.sep).join('/')}`, other) ?? '';
+  assert.match(says, /isn't as you approved it/);
+  write(main, { [JSON_AT]: '{}' });
+  assert.equal(trust.trust(setting(main), (await load(main, root, trust)).patches[0].hash!), true);
+  // A pull that has the setup run it.
+  write(main, { [JSON_AT]: '{ "setup": "./deploy.sh" }' });
+  assert.equal((await load(main, root, trust)).patches[0].untrusted, 'changed');
+  assert.equal(await find(main, root, new PatchTrust({ file })), undefined);
+  fs.rmSync(setting(main));
+  assert.match(trust.outsideProblem(`sh ${path.join(main, 'deploy.sh').split(path.sep).join('/')}`, other) ?? '', /has no \.threadbear\/worktree\.json to approve it with/);
+});
+
 test('a name it doesn\'t know is nothing to ask about', () => {
   const { main } = repoWith({ setup: './setup.sh', later: { run: './later.sh' }, note: 'node ./later.sh' }, { 'setup.sh': '#!/bin/sh\ntrue\n', 'later.sh': '#!/bin/sh\ntrue\n' });
   assert.deepEqual(patchHash(setting(main)).deps.map((d) => path.basename(d.path)), ['setup.sh']);

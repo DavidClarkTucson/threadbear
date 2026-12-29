@@ -713,6 +713,22 @@ for (const signal of ['SIGTERM', 'SIGKILL'] as const) test(`a tb land ${signal =
   assert.ok(!fs.existsSync(path.join(main, 'b.txt')));
 });
 
+// Until 29 Dec 2026 a repo's check could be in a patch file, which nothing reads now.
+test("a repo whose check may have been in an old patch doesn't land unchecked", async () => {
+  const { root, main } = makeRepo();
+  commit(main, { '.threadbear/patches/worktree.ts': 'export default { worktree: { check: "./check.sh" } };\n' }, 'As it was');
+  sh(main, 'git rm -q --ignore-unmatch .threadbear/worktree.json && git commit -qm "No worktree.json" --allow-empty');
+  const [b, c] = branches(main, ['b', 'c']);
+  const env = { THREADBEAR_HOME: path.join(root, 'no-runner'), THREADBEAR_THREAD_ID: undefined };
+  const first = await startTb(['land'], b.path, env).done;
+  assert.deepEqual([first.code, fs.existsSync(path.join(main, 'b.txt'))], [1, false], first.out);
+  assert.match(first.out, /has old patches, which Threadbear doesn't run any more\. .*worktree\.json/);
+  // Deleting them on the branch is how you say none of them had one.
+  sh(c.path, 'git rm -qr .threadbear/patches && git commit -qm "None had a check"');
+  const second = await startTb(['land'], c.path, env).done;
+  assert.deepEqual([second.code, fs.existsSync(path.join(main, 'c.txt'))], [0, true], second.out);
+});
+
 // Its tb gone in the second before the landing's process looked again, just
 // as the lock came: it stops there rather than check and land (Codex's review).
 test('a landing whose tb has gone by the time it gets the lock stops before its check', async () => {

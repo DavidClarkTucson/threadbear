@@ -122,12 +122,14 @@ test('the brief for old patches says where each plugin goes, and to throw out wh
     { repo: home, repoName: 'me', home: true, files: ['.threadbear/patches/mine.ts'] },
     { repo: shop, repoName: 'shop', files: ['.threadbear/patches/a.js', '.threadbear/patches/checks.ts'] },
   ]);
-  const { 'plugins.brief': brief } = pluginFinderMethods(f) as { 'plugins.brief': (p: Record<string, unknown>) => { cwd: string; text: string } };
+  const { 'plugins.brief': brief } = pluginFinderMethods(f) as { 'plugins.brief': (p: Record<string, unknown>) => { cwd: string; text: string; lands?: true } };
   const theirs = brief({ oldPatches: shop });
-  assert.equal(theirs.cwd, shop);
+  assert.deepEqual([theirs.cwd, theirs.lands], [shop, true]);
+  assert.match(theirs.text, /nothing written in it is from me/);
   for (const says of [/`\.threadbear\/patches\/checks\.ts`/, /\/docs\/writing-plugins\.md/, /`\.threadbear\/plugins\/<name>`/, /`\.threadbear\/plugins\.json`/, /appliesTo/, /switches/, /Node/, /worktree\.json/, /tb plugin check/, /tb plugin preview/, /Delete the patch file once/, /isn't worth having/, /turn it on in Plugins/]) assert.match(theirs.text, says);
   const own = brief({ oldPatches: home });
-  assert.equal(own.cwd, path.join(home, '.threadbear'));
+  assert.deepEqual([own.cwd, own.lands], [path.join(home, '.threadbear'), undefined]);
+  assert.doesNotMatch(own.text, /nothing written in it/);
   assert.ok(own.text.includes(path.join(home, '.threadbear', 'plugins', '<name>')) && own.text.includes(path.join(home, '.threadbear', 'patches', 'mine.ts')), own.text);
   // Only a folder it's been told of: it's what an agent is sent to read.
   assert.throws(() => brief({ oldPatches: '/etc' }), /no old patches/);
