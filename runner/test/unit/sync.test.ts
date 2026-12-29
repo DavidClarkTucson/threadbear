@@ -3424,7 +3424,7 @@ test('a row carries who started it, once the backend takes it', async () => {
 });
 
 // Reply pictures: for any thread, shared or not, once the backend takes them.
-function setupReplyImages(opts: { backend?: number; uploadFails?: () => Error | undefined; pastedPictures?: boolean; home?: string } = {}) {
+function setupReplyImages(opts: { backend?: number; uploadFails?: () => Error | undefined; pastedPictures?: boolean; home?: string; notice?: (level: string, message: string) => void } = {}) {
   const h = makeHarness();
   const dir = tmpDir();
   const png = path.join(dir, 'guide.png');
@@ -3448,6 +3448,7 @@ function setupReplyImages(opts: { backend?: number; uploadFails?: () => Error | 
       clock: h.clock,
       log: nullLogger,
       ...(opts.home ? { home: opts.home } : {}),
+      ...(opts.notice ? { notice: opts.notice } : {}),
       post: async (kind, fn, args) => {
         calls.push({ kind, fn, args });
         if (fn === 'sync:heartbeat') return { apiVersion: opts.backend ?? REPLY_IMAGES_API_VERSION };
@@ -3940,6 +3941,105 @@ test('a picture over the upload allowance waits and goes once the window has pas
   await settle(sync);
   assert.deepEqual(added().map((a) => a.threadId), [t.id], 'sent once the window passed');
   assert.deepEqual(uploads, ['image/png']);
+  await sync.stop();
+});
+
+test("a picture waiting as this computer's storage in Convex is full says so once, until it goes", async () => {
+  const { convexUploader, retryLater } = await import('../../src/sync.ts');
+  const MB = 1024 * 1024;
+  const refusal = (body: string) => convexUploader((async () => new Response(body, { status: 429 })) as unknown as typeof fetch)('https://x', new Uint8Array(1), 'image/png').then(() => undefined, (e: unknown) => e as Error);
+  const full = await refusal(JSON.stringify({ error: 'full', full: { held: 149 * MB, limit: 150 * MB } }));
+  const hour = await refusal('{"error":"later"}');
+  assert.equal(retryLater(full), true, 'kept, as before');
+  // A backend that says something else there is only taken as "later".
+  for (const odd of ['{"full":true}', '{"full":{"held":"1","limit":2}}', '{"full":null}', 'null', 'nope']) assert.deepEqual((await refusal(odd) as unknown as { data: object }).data, (hour as unknown as { data: object }).data, odd);
+  let refused = full;
+  const notices: string[] = [];
+  const { h, fresh, added, png, thread, settle } = setupReplyImages({ uploadFails: () => refused, notice: (_l, m) => void notices.push(m) });
+  const { t } = thread(`Here: ![Back](${png})`);
+  await tick();
+  const sync = fresh();
+  sync.start();
+  await settle(sync);
+  assert.deepEqual(sync.status().storageFull, { held: 149 * MB, limit: 150 * MB });
+  assert.notEqual(sync.status().state, 'error', 'the rest goes on');
+  // Till then it isn't flushed over and over, its file read each time.
+  const flushes = () => (sync as unknown as { flushRuns: number }).flushRuns;
+  const before = flushes();
+  for (let i = 0; i < 30; i++) {
+    h.clock.advance(2_000);
+    await tick(5);
+  }
+  assert.ok(flushes() - before <= 2, `${flushes() - before} flushes in a minute with nothing to do`);
+  for (let i = 0; i < 3; i++) {
+    h.clock.advance(11 * 60_000);
+    await settle(sync);
+  }
+  assert.equal(notices.length, 1, 'once, not at each try');
+  assert.match(notices[0]!, /the 150 MB it may keep in your Convex is full.*tb runner pictures 500M on your main Mac/);
+  // The hour's allowance in the way too: it still hasn't had room.
+  refused = hour;
+  h.clock.advance(11 * 60_000);
+  await settle(sync);
+  assert.deepEqual(added(), []);
+  assert.ok(sync.status().storageFull);
+  refused = undefined;
+  h.clock.advance(11 * 60_000);
+  await settle(sync);
+  assert.deepEqual(added().map((a) => a.threadId), [t.id]);
+  assert.equal(sync.status().storageFull, undefined);
+  assert.equal(notices.length, 1);
+  await sync.stop();
+});
+
+test("this computer's storage being full is over once no picture waits, its thread deleted", async () => {
+  const full = Object.assign(new Error('full'), { data: { kind: 'retryLater', full: { held: 600 * 1024 * 1024, limit: 150 * 1024 * 1024 } } });
+  const notices: string[] = [];
+  const { h, fresh, png, thread, settle } = setupReplyImages({ uploadFails: () => full, notice: (_l, m) => void notices.push(m) });
+  const { t } = thread(`Here: ![Back](${png})`);
+  await tick();
+  const sync = fresh();
+  sync.start();
+  await settle(sync);
+  assert.match(notices[0]!, /tb runner pictures 1G/, 'over what it keeps, not only the limit');
+  h.runner.delete(t.id);
+  await settle(sync);
+  assert.ok(sync.status().storageFull, 'the pause goes on');
+  // Nothing else is waiting to go up, so only the pause's own timer can say so.
+  h.clock.advance(11 * 60_000);
+  assert.equal(sync.status().storageFull, undefined);
+  await sync.stop();
+});
+
+test('the main Mac says which other computers have no room for pictures, once each', async () => {
+  const MB = 1024 * 1024;
+  const notices: { level: string; message: string }[] = [];
+  let full: unknown = [{ runnerId: 'm', name: 'mac-mini\u001b[2J', held: 1024 * MB, limit: 1024 * MB }, { runnerId: 'n', name: 5, held: 1, limit: 1 }, { runnerId: 'c', name: 'cloud', held: 'x', limit: 1 }];
+  const { h, sync } = setup({ answer: (fn) => (fn === 'sync:heartbeat' ? { apiVersion: BACKEND_API_VERSION, storageFull: full } : null), extra: { notice: (level, message) => void notices.push({ level, message }) } });
+  const minute = async () => {
+    h.clock.advance(60_000);
+    await tick(10);
+  };
+  sync.start();
+  await tick(10);
+  await minute();
+  await minute();
+  assert.deepEqual(sync.status().othersFull, [{ runnerId: 'm', name: 'mac-mini [2J', held: 1024 * MB, limit: 1024 * MB }]);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!.message, /New pictures from mac-mini.*the 1 GB it may keep.*tb runner pictures 2G here/);
+  // Renamed: the same computer.
+  full = [{ runnerId: 'm', name: 'studio', held: 1024 * MB, limit: 1024 * MB }];
+  await minute();
+  assert.equal(sync.status().othersFull?.[0]?.name, 'studio');
+  assert.equal(notices.length, 1);
+  // Gone and back the same day: in tb status, not said again.
+  full = undefined;
+  await minute();
+  assert.equal(sync.status().othersFull, undefined);
+  full = [{ runnerId: 'm', name: 'mac-mini\u001b[2J', held: 1024 * MB, limit: 1024 * MB }];
+  await minute();
+  assert.equal(sync.status().othersFull?.length, 1);
+  assert.equal(notices.length, 1);
   await sync.stop();
 });
 

@@ -150,6 +150,7 @@ import { InstructionsStore, instructionsMethods } from './instructions.ts';
 import { ConvexSync, defaultRunnerName, ensureRunnerId, readSyncKey, LIVE_REQUEST_API_VERSION, SHARE_LOGINS_API_VERSION, MAX_STARRED_MODELS, validStarredModelKey, validateUserPrefsPatch } from './sync.ts';
 import { ClockJumpWatch } from './clock-jump.ts';
 import { pushFailingText } from './push-failing.ts';
+import { otherFullText, storageFullText } from './storage-full.ts';
 import { Scrubber } from './scrub.ts';
 import { useScrubForCuts } from './safe-cut.ts';
 import { redactSecrets } from './redaction.ts';
@@ -3119,9 +3120,13 @@ async function main(): Promise<void> {
       const pushFailing = sync.status().pushFailing;
       // Near the Free plan's limits, as far as this runner can tell (convex-use.ts).
       const useWarning = sync.status().use?.warning;
+      // Pictures waiting for room in Convex, here or on another computer (storage-full.ts).
+      const { storageFull, othersFull = [] } = sync.status();
       return [
         ...(useWarning ? [{ level: 'warning' as const, message: useWarning }] : []),
         ...(pushFailing ? [{ level: 'warning' as const, message: pushFailingText(pushFailing) }] : []),
+        ...(storageFull ? [{ level: 'warning' as const, message: storageFullText(storageFull) }] : []),
+        ...othersFull.map((r) => ({ level: 'warning' as const, message: otherFullText(r) })),
         ...(rolledBack ? [{ level: 'warning' as const, message: rolledBack }] : []),
         ...(noCodex ? [noCodex] : []),
         // Stopped restarting after uncaught errors (error-exits.ts), until an hour passes without one.

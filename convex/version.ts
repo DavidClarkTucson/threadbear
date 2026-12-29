@@ -1049,4 +1049,11 @@
 //    key and to nobody else. cloudHost:cloud says `sprites` (never the key),
 //    `move` and `kept`. A runner uses any of it only with 200 or later
 //    (CLOUD_SPRITES_API_VERSION); a Cloud on an older release can be moved too.
-export const API_VERSION = 200;
+// 201: a runner key's storage being full is said. /runner/upload's 429 then
+//    carries `full` ({ held, limit }, bytes) beside `error`: an older runner
+//    keeps the picture and tries again, as for the hour's allowance. The
+//    owner's heartbeat answers `storageFull`, the runners whose pictures wait
+//    for room, and sync:storedFiles and sync:setStoredLimit (the owner's
+//    alone) see and set what each may keep, 150 MiB unless set. A runner asks
+//    for those only when `tb runner pictures` is run.
+export const API_VERSION = 201;

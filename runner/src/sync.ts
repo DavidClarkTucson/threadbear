@@ -20,6 +20,7 @@ import { wellFormedJson } from './well-formed-json.ts';
 import { moveInfoFrom, type MoveInfo, type MovePreview, type MoveRow, type MovesBackend } from './moves.ts';
 import { START_CARD } from './cross-runner.ts';
 import { asPushFailing, pushFailingText, type PushFailing } from './push-failing.ts';
+import { asOthersFull, asStorageFull, otherFullText, storageFullText, type OtherStorageFull, type StorageFull } from './storage-full.ts';
 import { inWords } from './in-words.ts';
 import { wakeNote } from './wake-note.ts';
 import type { PoolBackend } from './shared-pools.ts';
@@ -176,6 +177,8 @@ const ARCHIVE_SEARCH_TIMEOUT_MS = 40_000;
 const ARCHIVE_AGENT_TIMEOUT_MS = 12_000;
 // How long pictures wait after a runner key's upload allowance said "later".
 const PICTURES_PAUSE_MS = 10 * 60_000;
+// How often the app is told again that a runner's storage in Convex is full.
+const STORAGE_FULL_SAY_MS = 24 * 60 * 60_000;
 const ALL: ('inbox' | 'snoozed' | 'archived')[] = ['inbox', 'snoozed', 'archived'];
 
 type SyncConfig = {
@@ -307,7 +310,8 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 199: tidying a Cloud thread shows before Cloud has done it (TIDY_API_VERSION).
 // API 200: the owner's cloud runner can use Sprites, and moves
 // (CLOUD_SPRITES_API_VERSION).
-export const BACKEND_API_VERSION = 200;
+// API 201: a runner key's storage being full, said (storage-full.ts).
+export const BACKEND_API_VERSION = 201;
 // sync:finishCommand takes `rowsSent`, and a thread's row `newsAt` (convex/cloudTidy.ts).
 export const TIDY_API_VERSION = 199;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
@@ -946,6 +950,10 @@ export type SyncStatus = {
   // only; convex/pushHealth.ts): the latest "<status> <reason>", since
   // when, how many, and whether they went to Apple or the push relay.
   pushFailing?: PushFailing;
+  // This runner's pictures wait, as what its key may keep in Convex is full
+  // (API 201), and (owner key only) the other runners whose do.
+  storageFull?: StorageFull;
+  othersFull?: OtherStorageFull[];
   // What this runner does about secrets (src/scrub.ts), and whether its
   // backend checks again.
   scrub?: ScrubStatus & { backendChecks?: boolean };
@@ -1452,8 +1460,14 @@ export function convexUploader(fetchFn: typeof fetch = fetch): Upload {
     // allowance; 413: too big) won't change on a retry: said as a refusal
     // for good, so that picture is left out rather than the flush retried.
     if (res.status === 403 || res.status === 413) throw Object.assign(new Error(`upload refused: HTTP ${res.status}`), { data: { kind: 'tooMany', message: `upload refused: HTTP ${res.status}` } });
-    // 429: over an allowance for now (convex/http.ts): kept, and tried again later.
-    if (res.status === 429) throw Object.assign(new Error('upload over the allowance for now'), { data: { kind: 'retryLater', message: 'upload over the allowance for now' } });
+    // 429: over an allowance for now (convex/uploads.ts): kept, and tried
+    // again later. `full`: no room in what this key may keep, which waiting
+    // alone doesn't change, so it's said (API 201).
+    if (res.status === 429) {
+      const full = asStorageFull((body as { full?: unknown } | undefined)?.full);
+      const message = full ? "this computer's storage in Convex is full, so its pictures can't go up (tb runner pictures on the main Mac gives it more)" : 'upload over the allowance for now';
+      throw Object.assign(new Error(message), { data: { kind: 'retryLater', message, ...(full ? { full } : {}) } });
+    }
     if (!res.ok || typeof body?.storageId !== 'string') throw new Error(`icon upload failed: HTTP ${res.status}`);
     return body.storageId;
   };
@@ -2620,6 +2634,11 @@ export class ConvexSync {
   private keyRejected = false;
   private restartAsked = false;
   private picturesPausedUntil?: number;
+  private storageFull?: StorageFull;
+  private othersFull: OtherStorageFull[] = [];
+  // When each runner's full storage was last said, by id ('' this one's): a small
+  // picture can still fit between two that don't, and that isn't news.
+  private storageFullSaid = new Map<string, number>();
   private ownerKeyRotating = false;
   private pushOff = false;
   private pushFailing: PushFailing | undefined;
@@ -2986,6 +3005,8 @@ export class ConvexSync {
     if (this.ownerKeyRotating) s.ownerKeyRotating = true;
     if (this.pushOff) s.pushOff = true;
     if (this.pushFailing) s.pushFailing = this.pushFailing;
+    if (this.storageFull) s.storageFull = this.storageFull;
+    if (this.othersFull.length) s.othersFull = this.othersFull;
     if (this.keyRejected) {
       s.state = 'error';
       s.lastError = KEY_REJECTED;
@@ -4244,7 +4265,8 @@ export class ConvexSync {
   // 403 or 413, a runner key's hourly or stored allowance, a picture it may
   // not attach), it's left out with a log line and the rest go on: false.
   // For now ("later": an allowance), it stays queued and pictures pause
-  // until PICTURES_PAUSE_MS has passed; the rest of the flush goes on.
+  // until PICTURES_PAUSE_MS has passed; the rest of the flush goes on. With
+  // no room left in what its key may keep, that's said too (noteStorageFull).
   // An added picture's answer, for picture() above: later means it wasn't
   // kept, as its thread id's old rows are still going, so it stays queued.
   private pictureKept(r: unknown): void {
@@ -4254,18 +4276,58 @@ export class ConvexSync {
   private async picture(fn: string, what: string, send: () => Promise<void>): Promise<'sent' | 'dropped' | 'later'> {
     try {
       await send();
+      this.noteStorageFull(undefined);
       return 'sent';
     } catch (e) {
       if (retryLater(e)) {
-        if (!this.picturesPausedUntil) this.deps.log.info('pictures wait: over this runner key\'s upload allowance for now', { fn, row: what });
+        // Any other "later" doesn't mean there's room: the hour's allowance is
+        // looked at before the picture's real size is known.
+        const full = asStorageFull((e as { data?: { full?: unknown } }).data?.full);
+        if (full) this.noteStorageFull(full);
+        else if (!this.picturesPausedUntil) this.deps.log.info('pictures wait: over this runner key\'s upload allowance for now', { fn, row: what });
         this.picturesPausedUntil = this.deps.clock.now() + PICTURES_PAUSE_MS;
-        this.deps.clock.setTimeout(() => this.scheduleFlush(), PICTURES_PAUSE_MS + 1_000);
+        this.deps.clock.setTimeout(() => {
+          if (!this.running) return;
+          this.noneWaitForRoom();
+          this.scheduleFlush();
+        }, PICTURES_PAUSE_MS + 1_000);
         return 'later';
       }
       if (!refusedForGood(e)) throw e;
       this.leftOut(fn, what, e);
       return 'dropped';
     }
+  }
+
+  // Said when it fills up, as a warning in the log and a notice for the app,
+  // not at each ten minutes' try.
+  private noteStorageFull(full: StorageFull | undefined): void {
+    const was = this.storageFull;
+    this.storageFull = full;
+    if (full && !was) {
+      this.deps.log.warn("pictures wait: this runner key's storage in Convex is full", full);
+      this.sayStorageFull('', storageFullText(full));
+    } else if (!full && was) this.deps.log.info('no pictures wait for room in Convex any more');
+  }
+
+  // What waited for room went some other way: its thread was deleted, or
+  // isn't shared any more.
+  private noneWaitForRoom(): void {
+    if (this.storageFull && !this.picturesPaused() && !this.picturesDue && !this.pendingImages.length && !this.pendingReplyImages.length) this.noteStorageFull(undefined);
+  }
+
+  // The other runners', from the owner's heartbeat.
+  private noteOthersFull(now: OtherStorageFull[]): void {
+    const was = new Set(this.othersFull.map((r) => r.runnerId));
+    this.othersFull = now;
+    for (const r of now) if (!was.has(r.runnerId)) this.sayStorageFull(r.runnerId, otherFullText(r));
+  }
+
+  private sayStorageFull(id: string, text: string): void {
+    const now = this.deps.clock.now();
+    if (now - (this.storageFullSaid.get(id) ?? -Infinity) < STORAGE_FULL_SAY_MS) return;
+    this.storageFullSaid.set(id, now);
+    this.deps.notice?.('warning', text);
   }
 
   private picturesPaused(): boolean {
@@ -5511,10 +5573,11 @@ export class ConvexSync {
 
   private scheduleFlush(): void {
     if (!this.running || this.flushTimer || this.holding) return;
-    // Project pictures waiting (picturesDue) count too: one an upload
-    // allowance held back goes once its pause is over, idle or not.
-    const picturesWaiting = this.picturesDue && (this.backendApiVersion ?? 0) >= ICONS_API_VERSION && !this.picturesPaused();
-    if (!picturesWaiting && !this.closedRetryDue && !this.bodies.length && !this.dirty.size && !this.removed.size && !this.messages.length && !this.dirtyLists.size && !this.full && !this.catchUpDue && !this.imagesDue.size && !this.imagesDrop.size && !this.pendingImages.length && !this.replyDue.size && !this.pendingReplyImages.length && !this.historiesDue && !this.sharesCheckDue()) return;
+    // Pictures waiting count too, project ones (picturesDue) included: one an
+    // upload allowance held back goes once its pause is over, idle or not, and
+    // not before, or each flush would read its file again and ask for the next.
+    const picturesWaiting = ((this.picturesDue && (this.backendApiVersion ?? 0) >= ICONS_API_VERSION) || this.pendingImages.length > 0 || this.pendingReplyImages.length > 0) && !this.picturesPaused();
+    if (!picturesWaiting && !this.closedRetryDue && !this.bodies.length && !this.dirty.size && !this.removed.size && !this.messages.length && !this.dirtyLists.size && !this.full && !this.catchUpDue && !this.imagesDue.size && !this.imagesDrop.size && !this.replyDue.size && !this.historiesDue && !this.sharesCheckDue()) return;
     const now = this.deps.clock.now();
     let delay = Math.max(0, this.lastFlushAt + SYNC_COALESCE_MS - now);
     if (this.retryAt !== undefined) delay = Math.max(delay, this.retryAt - now);
@@ -5670,6 +5733,7 @@ export class ConvexSync {
       this.markUnfilled([...notFilled].filter((id) => this.closedIds.has(id)));
       if (v >= SHARE_API_VERSION) await this.sendShareImages();
       if (v >= REPLY_IMAGES_API_VERSION) await this.sendReplyImages();
+      this.noneWaitForRoom();
       await this.sendBodies(v);
       this.lastSyncAt = this.deps.clock.now();
       this.backoffMs = 0;
@@ -6496,6 +6560,7 @@ export class ConvexSync {
         this.ownerKeyRotating = (r as { ownerKeyRotating?: unknown } | null)?.ownerKeyRotating === true;
         this.pushOff = (r as { pushOff?: unknown } | null)?.pushOff === true;
         this.notePushFailing(asPushFailing((r as { pushFailing?: unknown } | null)?.pushFailing));
+        this.noteOthersFull(asOthersFull((r as { storageFull?: unknown } | null)?.storageFull));
         this.lookForReplyImages();
         this.retryCommands();
         if ((this.backendApiVersion ?? 0) >= SCHEDULES_API_VERSION && this.running) void this.deps.schedules?.attach(this.scheduleBackend());

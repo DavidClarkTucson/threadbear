@@ -21,7 +21,7 @@ const MIB = 1024 * 1024;
 // held before, sent again, goes on up to RESEND_BYTES past it, and drops
 // never wait. Under Free's 1 GB (1,000,000,000 bytes) of file storage for
 // everything: L + RESEND_BYTES + pictures for the owner's runner and one
-// more (sync.ts STORED_BYTES_PER_RUNNER, 150 MiB each) + a move's room
+// more (sync.ts DEFAULT_STORED_LIMIT, 150 MiB each) + a move's room
 // (sync.ts MOVE_ROOM_BYTES, 120 MiB) = 450 + 64 + 300 + 120 = 934 MiB,
 // 979,369,984 bytes, leaving about 20 MB for the rest.
 export const DEFAULT_TEXT_LIMIT = 450 * MIB;

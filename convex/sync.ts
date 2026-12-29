@@ -30,7 +30,8 @@ import { CLEAR_WITHIN_MS, moveView, PUSH_COOLDOWN_MS, pushAllowed, PUSHES_PER_MI
 import { dropWake, seedWakes, syncWake } from './wakes';
 import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
 import { pushFailing, pushOff } from './pushHealth';
-import { UPLOAD_CLAIM_MS, newClaim } from './uploads';
+import { type Full, UPLOAD_CLAIM_MS, newClaim } from './uploads';
+import { sizeText } from '../runner/src/storage-full';
 import { cleanReply, shownWords } from '../runner/src/mail-reply';
 import { allowArchive, clearArchive, clearArchiveAllowed, type ClearBudget, dropNum, dropTextFile, endArchive, expireIndexParts, markGone, pruneTextUploads, PURGE_SEGMENTS, purgeRetiredSegments, PUT_MAX_PARTS } from './archiveFiles';
 import { issueToken as makeToken, issuePairingCode as makePairingCode, listTokens as allTokens, revokeToken as revokeOne, tokenInfo, tokenKind, MAX_DAYS } from './tokens';
@@ -810,7 +811,7 @@ async function dropThread(ctx: MutationCtx, threadId: string, row: Doc<'threads'
 // directly (a schedule) is refused when it's too big, so the agent hears why.
 // With four runner keys all at their caps, the database holds at most about
 // 4 x 75 MB of theirs (messages 48 MB, threads 3,000 x 8 KB, the rest under
-// 5 MB) and file storage 4 x 150 MB: inside Convex's free plan (0.5 GB and
+// 5 MB) and file storage 4 x 150 MB unless the owner allows more: inside Convex's free plan (0.5 GB and
 // 1 GB) with room for the main Mac's own (docs/protocol/keys.md, "Caps").
 // Four since 17 Nov 2026: bruce, the Hetzner box and the Pixel held three,
 // and a Windows laptop (its runner in WSL) needed a fourth. The whole-list
@@ -1946,12 +1947,15 @@ export const heartbeat = mutation({
   // pushFailing (owner key only): pushes from this backend haven't got
   // through lately, and why (pushHealth.ts), for tb status and the app.
   // pushOff: it can't send any (pushHealth.ts pushOff), for the same.
+  // storageFull (owner key only, API 201): the runner keys whose pictures
+  // wait as their storage is full, for the same.
   returns: v.object({
     apiVersion: v.number(),
     firstSeen: v.optional(v.boolean()),
     ownerKeyRotating: v.optional(v.boolean()),
     pushOff: v.optional(v.boolean()),
     pushFailing: v.optional(v.object({ failure: v.string(), since: v.number(), failed: v.number(), via: v.union(v.literal('apple'), v.literal('relay')) })),
+    storageFull: v.optional(v.array(v.object({ runnerId: v.string(), name: v.string(), held: v.number(), limit: v.number() }))),
     // changing (API 199): Cloud hasn't been given all there is to do: it's to be on its next
     // release first, or what it had in hand as it stopped is being put back (cloudTidy.ts askAgain).
     cloudIdle: v.optional(v.object({ machineId: v.string(), seconds: v.number(), changing: v.optional(v.boolean()) })),
@@ -2123,7 +2127,8 @@ export const heartbeat = mutation({
       }
     }
     const failing = caller.owner ? pushFailing(await ctx.db.query('pushHealth').first(), Date.now()) : null;
-    return { apiVersion: API_VERSION, ...(cloudIdle ? { cloudIdle } : {}), ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}) };
+    const full = caller.owner ? await storageFullNow(ctx, Date.now()) : [];
+    return { apiVersion: API_VERSION, ...(cloudIdle ? { cloudIdle } : {}), ...(existing ? {} : { firstSeen: true }), ...(caller.owner && process.env.RUNNER_KEY_NEXT ? { ownerKeyRotating: true } : {}), ...(caller.owner && pushOff(process.env) ? { pushOff: true } : {}), ...(failing ? { pushFailing: failing } : {}), ...(full.length ? { storageFull: full } : {}) };
   },
 });
 
@@ -2994,16 +2999,106 @@ async function liveTicket(ctx: QueryCtx | MutationCtx, ticket: string) {
 // hour, so a key can't fill the deployment's storage.
 export const MAX_RUNNER_UPLOAD_BYTES = 10 * 1024 * 1024;
 const UPLOAD_BYTES_PER_HOUR = 200 * 1024 * 1024;
-const STORED_BYTES_PER_RUNNER = 150 * 1024 * 1024;
 export const MIN_UPLOAD_CHARGE = 64 * 1024;
+// What each runner key may keep stored, unless the owner sets another
+// (setStoredLimit, `tb runner pictures`): sized for Convex's Free plan, with
+// the archive's text (archiveFiles.ts DEFAULT_TEXT_LIMIT adds it all up).
+export const DEFAULT_STORED_LIMIT = 150 * 1024 * 1024;
+// What the owner may set it to: room for a file at its biggest, and not past
+// what a deployment sensibly holds (Convex bills by the GB).
+export const MIN_STORED_LIMIT = MAX_RUNNER_UPLOAD_BYTES;
+export const MAX_STORED_LIMIT = 1024 * 1024 * 1024 * 1024;
+
+async function storedLimit(ctx: QueryCtx | MutationCtx): Promise<number> {
+  return (await ctx.db.query('storageSettings').first())?.runnerLimit ?? DEFAULT_STORED_LIMIT;
+}
 
 // Whether a runner may keep `bytes` more in file storage, within what any
-// upload of its may keep (STORED_BYTES_PER_RUNNER): a moved thread's
-// pictures going to it are held to this too (moves.ts rehomeFile).
+// upload of its may keep (storedLimit): a moved thread's pictures going to
+// it are held to this too (moves.ts rehomeFile).
 export async function roomToStore(ctx: QueryCtx | MutationCtx, runnerId: string, bytes: number): Promise<boolean> {
   const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  return (usage?.bytes ?? 0) + bytes <= STORED_BYTES_PER_RUNNER;
+  return (usage?.bytes ?? 0) + bytes <= (await storedLimit(ctx));
 }
+
+// A runner whose storage is full tries again every ten minutes (runner/src/sync.ts
+// PICTURES_PAUSE_MS), so one that hasn't for this long has nothing waiting, or is off.
+const STORAGE_FULL_MS = 45 * 60_000;
+
+async function storageFullRow(ctx: QueryCtx | MutationCtx, runnerId: string) {
+  return ctx.db.query('storageFull').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+}
+
+// For the owner's heartbeat: whose pictures are waiting for room. Only live
+// keys write these rows, so few are ever this new.
+async function storageFullNow(ctx: QueryCtx | MutationCtx, now: number): Promise<{ runnerId: string; name: string; held: number; limit: number }[]> {
+  const out = [];
+  for (const row of await ctx.db.query('storageFull').withIndex('by_at', (q) => q.gt('at', now - STORAGE_FULL_MS)).order('desc').take(MAX_RUNNER_KEYS * 4)) {
+    if (!(await hasLiveKey(ctx, row.runnerId))) continue;
+    const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', row.runnerId)).unique();
+    out.push({ runnerId: row.runnerId, name: runner?.name ?? row.runnerId, held: row.held, limit: row.limit });
+  }
+  return out;
+}
+
+const storedFilesOut = v.object({
+  limit: v.number(),
+  isDefault: v.boolean(),
+  min: v.number(),
+  max: v.number(),
+  runners: v.array(v.object({ runnerId: v.string(), name: v.string(), held: v.number(), full: v.optional(v.boolean()) })),
+});
+
+async function storedFilesOf(ctx: QueryCtx | MutationCtx) {
+  const row = await ctx.db.query('storageSettings').first();
+  const runners: { runnerId: string; name: string; held: number; full?: boolean }[] = [];
+  for await (const k of ctx.db.query('runnerKeys')) {
+    if (k.revokedAt || runners.some((r) => r.runnerId === k.runnerId)) continue;
+    const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', k.runnerId)).unique();
+    const runner = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', k.runnerId)).unique();
+    const full = await storageFullRow(ctx, k.runnerId);
+    runners.push({ runnerId: k.runnerId, name: runner?.name ?? k.name, held: usage?.bytes ?? 0, ...(full && full.at > Date.now() - STORAGE_FULL_MS ? { full: true } : {}) });
+  }
+  return { limit: row?.runnerLimit ?? DEFAULT_STORED_LIMIT, isDefault: !row, min: MIN_STORED_LIMIT, max: MAX_STORED_LIMIT, runners };
+}
+
+/** What each runner key may keep in file storage, and what each does (API 201): the owner's to see (`tb runner pictures`). */
+export const storedFiles = query({
+  args: { key: v.string() },
+  returns: storedFilesOut,
+  handler: async (ctx, { key }) => {
+    await runnerAuth(ctx, key, 'storedFiles');
+    return storedFilesOf(ctx);
+  },
+});
+
+/**
+ * The owner sets what each runner key may keep in file storage, in bytes
+ * (API 201; `tb runner pictures 1G`), or with null puts back the default.
+ * Never under what one keeps already: over it by a move's worth, not even a
+ * thread could move off it (roomForUpload).
+ */
+export const setStoredLimit = mutation({
+  args: { key: v.string(), limit: v.union(v.number(), v.null()) },
+  returns: storedFilesOut,
+  handler: async (ctx, { key, limit }) => {
+    await runnerAuth(ctx, key, 'setStoredLimit');
+    const row = await ctx.db.query('storageSettings').first();
+    if (limit !== null && (!Number.isSafeInteger(limit) || limit < MIN_STORED_LIMIT || limit > MAX_STORED_LIMIT)) throw new ConvexError({ kind: 'badArgs', message: `what each runner may keep is a whole number of bytes from ${MIN_STORED_LIMIT} to ${MAX_STORED_LIMIT}` });
+    const next = limit ?? DEFAULT_STORED_LIMIT;
+    if (next < (await storedLimit(ctx))) {
+      const [most] = (await storedFilesOf(ctx)).runners.filter((r) => r.held > next).sort((a, b) => b.held - a.held);
+      if (most) throw new ConvexError({ kind: 'badArgs', message: `${most.name} keeps ${sizeText(most.held)} already, so the limit can't go under that. Delete threads there you're done with first, or set it to ${Math.ceil(most.held / 1024 / 1024)}M, which stops it growing.` });
+    }
+    if (limit === null) {
+      if (row) await ctx.db.delete('storageSettings', row._id);
+    } else if (row) await ctx.db.patch('storageSettings', row._id, { runnerLimit: limit, updatedAt: Date.now() });
+    else await ctx.db.insert('storageSettings', { runnerLimit: limit, updatedAt: Date.now() });
+    // Said again by its next try, if it still has no room.
+    for await (const f of ctx.db.query('storageFull')) await ctx.db.delete('storageFull', f._id);
+    return storedFilesOf(ctx);
+  },
+});
 
 // A move's chunk may also take up to a whole move's worth on top of what
 // the runner may keep, so a thread as big as a move can be still moves
@@ -3028,32 +3123,53 @@ async function moveTakesChunks(ctx: QueryCtx | MutationCtx, row: { moveId?: stri
 // allowance, which the move's 24 tickets bound instead; any other upload
 // within the hour's bytes and what it may keep. The hour's bytes come from
 // the tickets, which outlive the files (deleting an upload doesn't give its
-// bytes back).
-async function roomForUpload(ctx: MutationCtx, row: Doc<'uploadTickets'>, bytes: number, now: number): Promise<boolean> {
+// bytes back). `full`: it's what it may keep that's in the way, which no
+// waiting changes, so it's said even when the hour's bytes are used up too.
+async function roomForUpload(ctx: MutationCtx, row: Doc<'uploadTickets'>, bytes: number, now: number): Promise<'ok' | 'later' | Full> {
   const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', row.runnerId)).unique();
-  if (row.moveId) return (usage?.bytes ?? 0) + bytes <= STORED_BYTES_PER_RUNNER + MOVE_ROOM_BYTES;
+  const held = usage?.bytes ?? 0;
+  const limit = await storedLimit(ctx);
+  if (row.moveId) return held + bytes <= limit + MOVE_ROOM_BYTES ? 'ok' : 'later';
+  if (held + bytes > limit) return { full: { held, limit } };
   let used = 0;
   for await (const t of ctx.db.query('uploadTickets').withIndex('by_runner_issued', (q) => q.eq('runnerId', row.runnerId).gt('issuedAt', now - 2 * TICKET_MS))) if (t._id !== row._id && !t.moveId && t.usedAt && t.usedAt > now - TICKET_MS) used += t.bytes ?? 0;
-  return used + bytes <= UPLOAD_BYTES_PER_HOUR && (usage?.bytes ?? 0) + bytes <= STORED_BYTES_PER_RUNNER;
+  return used + bytes <= UPLOAD_BYTES_PER_HOUR ? 'ok' : 'later';
 }
+
+// What an upload is told when there's no room, and who's full kept for the owner's heartbeat.
+async function noRoom(ctx: MutationCtx, runnerId: string, why: 'later' | Full): Promise<'later' | Full> {
+  const row = await storageFullRow(ctx, runnerId);
+  if (why === 'later') {
+    // The hour's allowance is looked at before a picture's real size is known,
+    // so one that had no room hasn't got any for this.
+    if (row) await ctx.db.patch('storageFull', row._id, { at: Date.now() });
+    return why;
+  }
+  const now = { ...why.full, at: Date.now() };
+  if (row) await ctx.db.patch('storageFull', row._id, now);
+  else await ctx.db.insert('storageFull', { runnerId, ...now });
+  return why;
+}
+const fullAnswer = v.object({ full: v.object({ held: v.number(), limit: v.number() }) });
 
 // /runner/upload's first step, before it reads the body (uploads.ts
 // takeUpload): the ticket is spent here, counted as the smallest upload
 // until the finish says what came, so of many requests with one ticket
 // only the first reads anything. A move's ticket only while its move takes
-// chunks. "later": already over an allowance, so nothing is read.
+// chunks. "later" or full: already over an allowance, so nothing is read.
 export const claimUpload = internalMutation({
   args: { ticket: v.string() },
-  returns: v.union(v.object({ claim: v.string() }), v.literal(false), v.literal('later')),
+  returns: v.union(v.object({ claim: v.string() }), v.literal(false), v.literal('later'), fullAnswer),
   handler: async (ctx, { ticket }) => {
     const row = await liveTicket(ctx, ticket);
     if (!row || !(await moveTakesChunks(ctx, row))) return false;
     const now = Date.now();
     const claim = newClaim();
     await ctx.db.patch(row._id, { usedAt: now, bytes: MIN_UPLOAD_CHARGE, claim });
-    if (!(await roomForUpload(ctx, row, MIN_UPLOAD_CHARGE, now))) {
+    const room = await roomForUpload(ctx, row, MIN_UPLOAD_CHARGE, now);
+    if (room !== 'ok') {
       await ctx.db.patch(row._id, { claim: undefined });
-      return 'later';
+      return noRoom(ctx, row.runnerId, room);
     }
     return { claim };
   },
@@ -3071,14 +3187,15 @@ async function claimedTicket(ctx: MutationCtx, ticket: string, claim: string) {
 // /runner/upload's last step: the stored file is the claim's runner's.
 // False (the route then deletes the file): not this request's claim, the
 // key revoked or the move ended meanwhile, or no file (the body was too big
-// or broke off). "later": over the hour's or the stored allowance, which
-// time or deleting fixes, so the runner keeps the picture and tries again
-// (429). Each file counts as at least MIN_UPLOAD_CHARGE, so how many a
-// runner key keeps is bounded too (150 MB / 64 KB = 2,400), and with one
+// or broke off). "later": over the hour's allowance, which time fixes; full:
+// over the stored one, which deleting or a higher limit does. Either way the
+// runner keeps the picture and tries again (429). Each file counts as at
+// least MIN_UPLOAD_CHARGE, so how many a runner key keeps is bounded too
+// (150 MB / 64 KB = 2,400 with the default limit), and with one
 // row per file so are its picture rows, however small the files.
 export const finishUpload = internalMutation({
   args: { ticket: v.string(), claim: v.string(), storageId: v.optional(v.id('_storage')), bytes: v.number() },
-  returns: v.union(v.boolean(), v.literal('later')),
+  returns: v.union(v.boolean(), v.literal('later'), fullAnswer),
   handler: async (ctx, { ticket, claim, storageId, bytes }) => {
     const row = await claimedTicket(ctx, ticket, claim);
     if (!row) return false;
@@ -3098,7 +3215,10 @@ export const finishUpload = internalMutation({
     // Nov 2026: a runner could keep 24 uploads of 10 MB from a move it then
     // failed, uncharged and never cleaned up).
     if (row.moveId && !(await moveTakesChunks(ctx, row))) return false;
-    if (!(await roomForUpload(ctx, row, bytes, now))) return 'later';
+    const room = await roomForUpload(ctx, row, bytes, now);
+    if (room !== 'ok') return noRoom(ctx, row.runnerId, room);
+    const wasFull = row.moveId ? null : await storageFullRow(ctx, row.runnerId);
+    if (wasFull) await ctx.db.delete('storageFull', wasFull._id);
     const usage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', row.runnerId)).unique();
     if (usage) await ctx.db.patch(usage._id, { bytes: usage.bytes + bytes });
     else await ctx.db.insert('runnerStorage', { runnerId: row.runnerId, bytes });
@@ -5707,7 +5827,7 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
     if (rows() === 0) await dropThread(ctx, t.threadId, t);
     return false;
   }
-  for (const table of ['threadIndex', 'cloudTidies', 'runnerRequests', 'schedules', 'projects', 'projectHeads', 'projectNotes', 'accounts', 'runnerLogins', 'taskWorkspaces'] as const) {
+  for (const table of ['storageFull', 'threadIndex', 'cloudTidies', 'runnerRequests', 'schedules', 'projects', 'projectHeads', 'projectNotes', 'accounts', 'runnerLogins', 'taskWorkspaces'] as const) {
     if (spent()) return false;
     for await (const r of ctx.db.query(table).withIndex('by_runnerId', (q: any) => q.eq('runnerId', runnerId)) as AsyncIterable<Doc<typeof table>>) {
       read(r);

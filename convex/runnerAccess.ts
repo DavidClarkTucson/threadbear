@@ -254,6 +254,9 @@ export const ACCESS: Record<string, Access> = {
   // Which runners get the main Mac's memory: a runner key that could set it
   // could give itself all of it.
   setRunnerMemoryAccess: 'owner',
+  // What each runner key may keep in file storage (API 201): one that could set it has no limit.
+  storedFiles: 'owner',
+  setStoredLimit: 'owner',
   listRunnerMemoryAccess: 'owner',
   pendingCommands: 'own',
   takeCommand: 'own',

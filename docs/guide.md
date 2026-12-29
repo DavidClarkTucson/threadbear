@@ -5007,7 +5007,11 @@ runner's next start. The
 [Thread search](#experiments) experiment, once you turn it on yourself, sends whole threads
 and their tool output to that same deployment too, scrubbed the same way, so your other
 computers can search them; threads in a private folder stay out. `tb status` estimates how much of Convex's Free plan you're using and
-warns before you get near its limits. Pictures you paste into
+warns before you get near its limits. Each of your other computers can keep
+150 MB of pictures and other files there. If one fills up, its new pictures wait on that
+computer, and it and your main Mac both say so. `tb runner pictures 500M` on your main
+Mac lets each keep more (Convex's Free plan holds 1 GB of files in all), and
+`tb runner pictures` shows how full each is. Pictures you paste into
 a message go up as they are, so your website can show them, and nothing can
 scrub a secret out of a picture: `"sync": { "pastedPictures": false }` in
 `runner.json` keeps them on your Mac. A photo you send from your phone passes

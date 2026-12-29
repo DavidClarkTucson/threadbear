@@ -672,6 +672,6 @@ export async function outcome(p: Promise<unknown>): Promise<string> {
 /** A ticket's claim and finish, as /runner/upload, /phone/upload or /relay/upload has them, with a file already stored. */
 export async function claimAndFinish(ctx: unknown, claim: any, finish: any, a: { ticket: unknown; storageId: string; bytes: number }): Promise<unknown> {
   const c = await call(ctx, claim, { ticket: a.ticket });
-  if (c === false || c === 'later') return c;
+  if (c === false || c === 'later' || c.full) return c;
   return call(ctx, finish, { ticket: a.ticket, claim: c.claim, storageId: a.storageId, bytes: a.bytes });
 }

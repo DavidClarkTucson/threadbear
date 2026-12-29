@@ -238,6 +238,9 @@ const HELP = `tb: talk to the Threadbear runner
   tb runner memory [<runnerId> on|off]
                                   on the main Mac: which other runners get this Mac's rules and
                                   memory notes (off: it gets none and removes its copy)
+  tb runner pictures [<size>|default]
+                                  on the main Mac: how much each other computer keeps in Convex in
+                                  pictures and other files, and how much each may (e.g. 1G)
   tb runner archive               on the main Mac: which other computers send their threads for
                                   search (each does, with Thread search on there), how much each
                                   has sent and what may be missing

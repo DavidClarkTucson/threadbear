@@ -849,6 +849,23 @@ export const appSchema = defineSchema({
     .index('by_runner_issued', ['runnerId', 'issuedAt'])
     .index('by_issued', ['issuedAt']),
 
+  // The owner's limit on what each runner key may keep in file storage
+  // (sync:setStoredLimit, API 201): one row, or none for the default.
+  storageSettings: defineTable({
+    runnerLimit: v.number(),
+    updatedAt: v.number(),
+  }),
+  // A runner key whose last picture was refused as its storage is full (API
+  // 201), with what it held and might: the owner's heartbeat says so
+  // (sync.ts storageFullNow). Gone once one is kept. A table of its own, as
+  // runnerStorage is written with every message.
+  storageFull: defineTable({
+    runnerId: v.string(),
+    held: v.number(),
+    limit: v.number(),
+    at: v.number(),
+  }).index('by_runnerId', ['runnerId']).index('by_at', ['at']),
+
   // All a runner key's runner keeps in file storage, against its cap
   // (sync:finishUpload), less what's been deleted.
   // Also its message count (CAP.messages) and its pushes this minute.

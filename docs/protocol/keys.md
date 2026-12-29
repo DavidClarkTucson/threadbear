@@ -37,6 +37,12 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   days; `convex/pushHealth.ts`). The runner puts it in `runner.status`'s
   `sync.pushFailing`, `tb status` says what's wrong and whose key it is,
   and it sends one `runner.notice` at warning level per failing run.
+  From API 201 it answers `storageFull: { runnerId, name, held, limit }[]` (bytes) too:
+  the runners on a key of their own whose pictures wait as what they may
+  keep in file storage is full ("Caps", Uploads), while one was refused for
+  that in the last 45 minutes and none was kept since. It's in
+  `runner.status`'s `sync.othersFull`, `tb status` has a line for each, and
+  the app is told once a day at most.
   It answers `pushOff: true` when the backend can't send pushes at all
   (`PUSH_RELAY=off` and no Apple key of its own: a self-hosted backend,
   docs/self-hosting.md); the runner puts it in `runner.status`'s
@@ -176,8 +182,9 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   Whether anything does is one indexed read per table that stops at the
   first row, with a waiting command's files in `commandFiles` (rows that go
   when the command ends), so a delete reads a few rows however many name
-  the file. Each upload counts as at least 64 KB against the 150 MB, so a
-  runner key keeps at most 2,400 files, and so as many picture rows. Rows
+  the file. Each upload counts as at least 64 KB against what its runner may keep
+  (150 MB unless the owner sets another), so a runner key keeps at most 2,400
+  files by default, and so as many picture rows. Rows
   from before these limits were cut to them once (`sync:limitsMigration`,
   started by the first heartbeat or `pruneFiles` run on a backend that has
   it), and `pruneFiles` waits for that; until then a delete also looks
@@ -327,10 +334,17 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
     only its own, and at most 8 MB of messages (then `hasMore`; a client
     that pages by raising `limit` stops there, one using `beforeSeq` goes on).
   - A finished command's `note`: 500 bytes (4,000 from the owner key).
-  - Uploads: 10 MB a file, 200 MB an hour, 150 MB stored. Over an allowance
-    is "later" (the upload route's 429): the runner keeps that picture and
-    tries again after ten minutes, the rest of its flush going on; only a
-    file over the size cap is left out.
+  - Uploads: 10 MB a file, 200 MB an hour, and 150 MB stored unless the
+    owner sets another limit for them all (`tb runner pictures 1G`, from
+    10 MB to 1 TB: `setStoredLimit`, API 201). Over an allowance is the
+    upload route's 429: the runner keeps that picture and tries again after
+    ten minutes, the rest of its flush going on; only a file over the size
+    cap is left out. The hour's passes by itself. The stored one doesn't:
+    archiving a thread frees nothing, and deleting it, or moving it to
+    another machine, does. So from API 201 the 429 then says `full: { held,
+    limit }`, and the runner says so (`runner.status`'s `sync.storageFull`,
+    `tb status`, a `runner.notice`) until a picture goes up or none waits.
+    An older runner takes both the same way, and waits.
 
   Every path that changes a row keeps it in its cap. What a runner's own
   flush writes is cut to fit or left out and said back (`skipped`), never
@@ -465,6 +479,8 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `allowSearch` | owner only | `runnerId`, `allowed`: lets the agents of a runner on a key of its own search and read what every other computer shares, or stops them (API 182). `badArgs` for the main Mac's own runner, one that never had a key, and `allowed: true` for one whose key is revoked |
 | `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares`: its key works and its text is taken; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. It counts those Convex has a mark of, so not one the runner has sent nothing of since the move, or since a clear. Not the main Mac's own; one whose key is revoked (`live: false`) only while it still holds something. From API 182 `searches`, `allowSearch`'s switch, and `used`, `{ searches, texts, bytes, full? }`: how many searches and reads its key began since midnight UTC and what they read, and `full` (`hour` or `day`) when it has no room for another search. From API 183 `there`, what the runner's heartbeat says of its own switches (`threadSearch`): `off`, `here` (its own agents only: it sends nothing) or `shared`; none until it has said |
 | `clearRunnerArchive` | owner only | takes out one runner's archive and nothing else, a batch a call, `{ done }` (API 180; "Archive text" below). `badArgs` for the main Mac's own runner, one that never had a key and, from API 195, one that's sending, as it would send it all again |
+| `storedFiles` | owner only | what each runner key may keep in file storage and what each does: `{ limit, isDefault, min, max, runners: { runnerId, name, held, full? }[] }`, bytes; `full` while its pictures wait for room (API 201) |
+| `setStoredLimit` | owner only | `limit`, bytes from 10 MiB to 1 TiB, or null for the default; answers as `storedFiles`. `badArgs` for one lower than now and than what a runner keeps already (API 201) |
 | `textLimits` | owner only | the archive's text limit, how much text it holds and how much search index (API 152) |
 | `setLimits` | owner only | sets the archive's text limit, or with null puts back the default (API 152) |
 | `setAccounts` | its own | `runnerId`; each reading read no later than now, resets no further off than their window allows |
@@ -753,7 +769,7 @@ website never do, and see no change.
   it lets new text go at the runner's next read of its usage
   (`archive:textUsage({ key, runnerId })`, within 15 minutes). The default
   leaves room on Convex's free plan (1,000,000,000 bytes of files for
-  everything): 450 MiB + the 64 MiB re-send margin + 150 MiB of pictures
+  everything): 450 MiB + the 64 MiB re-send margin + the default 150 MiB of pictures
   for each of two runners + a move's 120 MiB come to 934 MiB, 979,369,984
   bytes. A backend older than 152 has the fixed 700 MB cap and none of
   this; the runner calls none of the new functions or arguments there,
