@@ -4012,6 +4012,13 @@ cards the thread shows (the agent never sees the secret). Then click
 for you to send. Sending or scheduling a message is blocked. If your
 workspace only lets admins add apps, Slack says so, and you'll need an admin.
 
+Google Drive, Docs and Sheets need a Google Cloud client of your own, so they
+have **Set up with an agent** too. One setup and one sign-in cover all three.
+Agents can then find and read every file in your Drive, and make new docs,
+sheets and files, which they can edit. They can't change a file you already
+had, and they can't share, move or bin anything: new files land in My Drive
+for you to put where you want.
+
 Sharing is optional. Google needs a Google Cloud client, and sharing with
 another runner needs a host that runner can reach. See
 [Shared connections](https://github.com/mikecann/threadbear/blob/main/docs/shared-connectors.md) for setup. An existing
