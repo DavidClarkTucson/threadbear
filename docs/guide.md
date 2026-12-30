@@ -4607,14 +4607,29 @@ in them never ask.
 Once trusted, they load in every mode, Ask, Auto and Plan first
 included, as they do in Claude Code.
 
-### Old patches
+### What happened to patches
 
-Before plugins, buttons and panels came from patches: files in a
-`.threadbear/patches` folder. Threadbear doesn't run those any more. If any of
-your folders still has some, they're under **Old patches** at the end of the
-Plugins page's list. **Make them plugins** starts a thread that does that for
-you, and you turn the plugins on when they're ready. **Hide** takes the folder
-off the list and leaves its files where they are.
+Until 29 December 2026, a repo could give its threads buttons, panels and checks
+with code in a `.threadbear/patches` folder. Those were called patches.
+Threadbear doesn't run them any more. Plugins do the same jobs.
+
+Patches had to go because of how much you had to trust them. You said yes to a repo
+once, and from then on its patches could do anything on your computer that you can,
+including ones added later. A plugin lists what it can do before you
+turn it on, and asks again if an update wants to do more. Opening a repo never turns
+one on. A plugin also needn't be tied to a repo, so you can keep one for yourself or
+share it.
+
+If any of your folders still has patches, nothing in them has been changed or deleted.
+They're under **Old patches** at the end of the Plugins page's list:
+
+- **Make them plugins** starts a thread that does that for you, and you turn the
+  plugins on when they're ready. To do it yourself, see
+  [Turning an old patch into a plugin](https://github.com/mikecann/threadbear/blob/main/docs/writing-plugins.md#turning-an-old-patch-into-a-plugin).
+- **Hide** takes the folder off the list and leaves its files where they are.
+
+A patch that set up each new thread's own copy of the code is now
+`.threadbear/worktree.json` (Setup and hooks, above).
 
 ## Changing Threadbear itself
 <!-- slug: changing-threadbear -->

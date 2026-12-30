@@ -366,7 +366,8 @@ beside that for a count.
 
 ## Turning an old patch into a plugin
 
-Threadbear ran patches, the code in `.threadbear/patches/`, until 29 Dec 2026. It doesn't now,
+Threadbear ran patches, the code in `.threadbear/patches/`, until 29 Dec 2026. It doesn't now
+([why](https://threadbear.mikecann.app/docs/plugins#what-happened-to-patches)),
 and the Plugins page lists any that are left. One that isn't worth having can just be deleted.
 For the rest:
 
