@@ -28,7 +28,7 @@ import { dropNotes, putNotes, syncNotes } from './projectNotes';
 import { badRunnerStats, cutBytes, docBytes, fitUsage, holdReviewNumbers, holdThreadTimes, impossibleUsage, isIsoTime, LOGIN_EMAIL, LOGIN_PROVIDER, loginKey, isThreadId, mayClaim, NAME_CHARS, mayFinish, mayTake, mayTouch, mayUseStorage, mayWrite, nameSkeleton, webLinksOnly, normalName, SCHEDULE_ID, utf8Bytes, wholeIn, type Caller, type UsageDoc } from './runnerAccess';
 import { CLEAR_WITHIN_MS, moveView, PUSH_COOLDOWN_MS, pushAllowed, PUSHES_PER_MINUTE, recountViews, refill, type Room, roomInView, THREADS_IN_VIEW, viewCountsOf } from './threadRows';
 import { dropWake, seedWakes, syncWake } from './wakes';
-import { badMemoryFile, batchBytes, bumpOfferCount, clearMemoryAccess, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
+import { badMemoryFile, batchBytes, bumpOfferCount, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
 import { pushFailing, pushOff } from './pushHealth';
 import { type Full, UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { sizeText } from '../runner/src/storage-full';
@@ -3847,10 +3847,10 @@ async function writePools(ctx: { db: MutationCtx['db'] }, runnerId: string, pool
 // owner's alone).
 // ------------------------------------------------------------ shared memory
 // memorySync.ts says what these are. The main Mac puts its files up, the
-// runners it has switched on read them down, and a runner key's own saves
+// others read them down unless it switched them off, and a runner key's own saves
 // come back as offers only the main Mac reads.
 
-const memoryAccess = v.union(v.literal('on'), v.literal('off'), v.literal('unset'));
+const memoryAccess = v.union(v.literal('on'), v.literal('off'));
 
 const memoryPut = v.object({ path: v.string(), hash: v.string(), text: v.optional(v.string()), gone: v.optional(v.boolean()) });
 
@@ -3882,10 +3882,9 @@ export const putMemory = mutation({
 
 // The files changed after `after` (0 for all of them), a page at a time.
 // `seq` is the newest there is, so a runner knows when it has caught up.
-// Only for a runner the main Mac has switched on (API 144): any other runner
-// key gets no rows and no seq, and `access` says whether it was switched off
-// (it removes its copy) or never chosen (it leaves what it has). A runner
-// from before reads that as nothing new.
+// A runner the main Mac has switched off (API 144) gets no rows and no seq, and
+// `access` says so: it removes its copy. A runner from before reads that as
+// nothing new.
 export const memorySince = query({
   args: { key: v.string(), after: v.number() },
   returns: v.object({
@@ -3913,9 +3912,8 @@ export const offerMemory = mutation({
     const caller = await runnerAuth(ctx, key, 'offerMemory');
     await actAs(ctx, caller, runnerId);
     if (caller.owner) throw new ConvexError({ kind: 'badArgs', message: "the main Mac's memory is put up with putMemory" });
-    // A runner that reads no memory has nothing of it to send back, and one
-    // nobody chose shouldn't fill the main Mac's offers folder (API 144).
-    if ((await findMemoryAccess(ctx, runnerId)) !== 'on') throw forbidden('offer memory until the main Mac switches its memory on');
+    // A runner that reads no memory has nothing of it to send back (API 144).
+    if ((await findMemoryAccess(ctx, runnerId)) === 'off') throw forbidden('offer memory until the main Mac switches its memory on');
     checkMemoryBatch(files, true);
     const now = Date.now();
     let count = await offerCount(ctx, runnerId);
@@ -3966,7 +3964,7 @@ export const takeMemoryOffers = mutation({
 // only, and only for a runner with a live key of its own that has checked in
 // (the state is on its runners row): one on the main key is the main Mac's own.
 export const setRunnerMemoryAccess = mutation({
-  args: { key: v.string(), runnerId: v.string(), access: v.union(v.literal('on'), v.literal('off')) },
+  args: { key: v.string(), runnerId: v.string(), access: memoryAccess },
   returns: memoryAccess,
   handler: async (ctx, { key, runnerId, access }) => {
     await runnerAuth(ctx, key, 'setRunnerMemoryAccess');
@@ -3980,7 +3978,7 @@ export const setRunnerMemoryAccess = mutation({
 });
 
 // Each runner the switch is for (a live key of its own, checked in)
-// and what the main Mac has said about it.
+// and whether it gets the main Mac's memory.
 export const listRunnerMemoryAccess = query({
   args: { key: v.string() },
   returns: v.array(v.object({ runnerId: v.string(), name: v.string(), access: memoryAccess })),
@@ -3991,7 +3989,7 @@ export const listRunnerMemoryAccess = query({
     const out = [];
     for await (const r of ctx.db.query('runners')) {
       if (!keyed.has(r.runnerId)) continue;
-      out.push({ runnerId: r.runnerId, name: r.name, access: r.memoryAccess ?? ('unset' as const) });
+      out.push({ runnerId: r.runnerId, name: r.name, access: r.memoryAccess ?? ('on' as const) });
     }
     return out;
   },
@@ -5488,9 +5486,8 @@ export async function putRunnerKey(ctx: MutationCtx, runnerId: string, name: str
     if (!row.revokedAt) await ctx.db.patch(row._id, { revokedAt: now });
   }
   // A new key shares no logins until the owner says (tb runner logins), as
-  // it may be a different Mac under the same id. It gets no memory either.
+  // it may be a different Mac under the same id.
   await dropRunnerLogins(ctx, runnerId);
-  await clearMemoryAccess(ctx, runnerId);
   // Nor is its archive text taken till its runner says so with the new key (heartbeat).
   await clearArchiveAllowed(ctx, runnerId);
   const id = await ctx.db.insert('runnerKeys', { runnerId, keyHash, name: label, createdAt: now });
@@ -5555,9 +5552,8 @@ export async function endRunnerKey(ctx: MutationCtx, runnerId: string): Promise<
     await ctx.db.patch(row._id, { revokedAt: Date.now() });
     n++;
   }
-  // What it shared goes with it (dropRunnerLogins), its memory switch and its archive upload switch.
+  // What it shared goes with it (dropRunnerLogins), and its archive upload switch.
   await dropRunnerLogins(ctx, runnerId);
-  await clearMemoryAccess(ctx, runnerId);
   await clearArchiveAllowed(ctx, runnerId);
   return n;
 }
@@ -5735,8 +5731,6 @@ export const auditRemove = mutation({
           await notTheCloudRunner(ctx, row.runnerId);
           await ctx.db.patch(row._id, { revokedAt: Date.now() });
           await dropRunnerLogins(ctx, row.runnerId);
-          // As revokeRunnerKey does: a key made for that id later starts from never chosen.
-          await clearMemoryAccess(ctx, row.runnerId);
           await clearArchiveAllowed(ctx, row.runnerId);
           n++;
         } else {

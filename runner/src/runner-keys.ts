@@ -456,9 +456,8 @@ async function logins(rest: string[], f: Flags, call: (kind: 'query' | 'mutation
 // `tb runner memory`: which runners with a key of their own get this Mac's
 // memory (its rules and memory notes: CLAUDE.md and the memory vault's files), as the switch on each card in Settings > Runners sets it
 // (memory-access.ts; convex/sync.ts setRunnerMemoryAccess). The backend takes
-// only this Mac's word, and gives a runner the files only once it's `on`.
-// `off` also has that runner remove the copy it has, so it's how one never
-// chosen is cleared: the app's switch shows both as off.
+// only this Mac's word, and gives every runner the files but one that's `off`,
+// which also removes the copy it has. `unset` is a backend's from before API 202.
 type MemoryRow = { runnerId: string; name: string; access: string };
 async function memory(rest: string[], f: Flags, call: (kind: 'query' | 'mutation', fn: string, a: Record<string, unknown>) => Promise<unknown>, print: (s: string) => void, fail: (s: string) => number, ownId: string | undefined): Promise<number> {
   const [id, word, ...more] = rest;
@@ -468,7 +467,7 @@ async function memory(rest: string[], f: Flags, call: (kind: 'query' | 'mutation
     if (!rows.length) return print('No other runner with a key of its own has connected, so there is nobody to give memory to.'), 0;
     const said = (a: string) => (a === 'on' ? 'on' : a === 'off' ? 'off' : 'not chosen (gets nothing, and keeps any copy it already has)');
     for (const r of rows) print(`${clean(r.runnerId, 64)}  ${clean(r.name, 60)}  ${said(r.access)}`);
-    print("tb runner memory <runnerId> on gives that runner this Mac's rules and memory notes; off stops that and has it remove its copy.");
+    print("Each gets this Mac's rules and memory notes unless you say otherwise: tb runner memory <runnerId> off stops that and has it remove its copy, on starts it again.");
     return 0;
   }
   if (!validRunnerId(id)) return fail(`${JSON.stringify(clean(id, 80))} isn't a runner id: tb runner memory lists them.`);

@@ -56,7 +56,7 @@ import { KeepAwake } from './keep-awake.ts';
 import { experimentOn } from './experiments.ts';
 import { AgentArchive, ARCHIVE_EXPERIMENT, ARCHIVE_MCP_NAME, archiveMcpServer, archiveMethods } from './agent-archive.ts';
 import { ElsewhereSearch } from './archive-elsewhere.ts';
-import { archiveSwitches, type AskedBy } from './archive-share.ts';
+import { archiveSwitches } from './archive-share.ts';
 import { ArchiveSearch, FolderPrivacy, keptThreadIds, lockHolderAlive, type IndexedThread } from './archive-search.ts';
 import { askMethods, ThreadAsk } from './thread-ask.ts';
 import { PluginEngine } from './plugin-engine.ts';
@@ -73,7 +73,7 @@ import { prDraftMethods, saidIn } from './pr-draft.ts';
 import { AgentPluginsStore, agentPluginMethods, wrapStdioWithCwd, type RunnerMcpServer } from './agent-plugins.ts';
 import { MemorySync } from './memory-sync.ts';
 import { listMemoryAccess, setMemoryAccess, type MemoryAccessDeps } from './memory-access.ts';
-import { clearArchiveOf, listArchiveAccess, setArchiveSearch, usersOnly } from './archive-access.ts';
+import { clearArchiveOf, listArchiveAccess, usersOnly } from './archive-access.ts';
 import { MemoryVault, mainCheckoutPath, memoryToolControl, memoryVaultMethods, runnerVaultHooks } from './memory-vault.ts';
 import { RULES_PATH, rulesForThread, VaultRules, writesGlobalRules } from './vault-rules.ts';
 import { ruleProposalHost } from './rule-cards.ts';
@@ -1268,7 +1268,7 @@ async function main(): Promise<void> {
   };
   // Shared memory (memory-sync.ts): the main Mac's global CLAUDE.md and Memory
   // Vault (and Claude's memory folders until the vault has taken them in), on
-  // each other runner it has switched on (memory-access.ts).
+  // each other runner it hasn't switched off (memory-access.ts).
   const memorySync = new MemorySync({
     home: os.homedir(),
     dataDir: cfg.home,
@@ -2645,23 +2645,16 @@ async function main(): Promise<void> {
   // What each other computer sends for search, and one's archive taken out
   // again (archive-access.ts), for `tb runner archive`.
   methods['runners.archiveAccess'] = () => listArchiveAccess(memoryAccessDeps);
-  const archiveOf = async <T>(p: unknown, by: AskedBy | undefined, does: (runnerId: string, on: unknown) => Promise<T>): Promise<T> => {
+  methods['runners.clearArchive'] = async (p, by) => {
     usersOnly(by);
-    const { runnerId, on } = (p ?? {}) as { runnerId?: unknown; on?: unknown };
+    const { runnerId } = (p ?? {}) as { runnerId?: unknown };
     if (typeof runnerId !== 'string' || !runnerId) throw new RpcError(ErrorCode.badParams, 'runnerId, please');
     try {
-      return await does(runnerId, on).finally(() => farThreads.forget());
+      return await clearArchiveOf(memoryAccessDeps, runnerId).finally(() => farThreads.forget());
     } catch (e) {
       throw new RpcError(ErrorCode.badParams, (e as Error).message);
     }
   };
-  // Whether that computer's agents may search the others' (API 182).
-  methods['runners.setArchiveSearch'] = (p, by) =>
-    archiveOf(p, by, async (runnerId, on) => {
-      if (typeof on !== 'boolean') throw new Error('runnerId and on, please');
-      return setArchiveSearch(memoryAccessDeps, runnerId, on);
-    });
-  methods['runners.clearArchive'] = (p, by) => archiveOf(p, by, (runnerId) => clearArchiveOf(memoryAccessDeps, runnerId));
   // The owner's cloud runner on Fly (cloud-runner.ts, docs/cloud-runner.md).
   const cloudRunner = new CloudRunner({
     on: () => experimentOn(cfg.home, 'cloudRunner') && sync.cloudHostReady(),

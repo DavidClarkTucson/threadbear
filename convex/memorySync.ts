@@ -9,11 +9,10 @@
 // offer (sync:offerMemory) that only the owner reads, as data for the nightly
 // retro to fold in or drop, never as memory.
 //
-// Which runners read them is the owner's word too, one runner at a time (API
-// 144, `memoryAccess` on its runners row): a runner key never chosen, or
-// switched off, reads no file and offers nothing. Before, any live runner key
-// read them all, and a runner Mike had left shared memory off on held his
-// whole vault (16 Dec 2026).
+// Every runner with a live key reads them, as adding a computer is trusting it
+// (SECURITY.md), but for one the owner switched off (API 144, `memoryAccess` on
+// its runners row): that reads no file and offers nothing. From 144 to 201 one
+// nobody had chosen got nothing either.
 import type { MutationCtx, QueryCtx } from './_generated/server';
 
 // Plain checks with no Convex imports, so the runner's tests can hold its
@@ -129,19 +128,12 @@ export async function memoryAfter(ctx: { db: QueryCtx['db'] }, after: number): P
   return { rows, more, seq: top?.seq ?? after };
 }
 
-// What the main Mac has said about a runner: `on` (it gets the files), `off`
-// (it doesn't, and removes the copy it has) or `unset` (never chosen: it gets
-// nothing, and what it has stays as it is).
-export type MemoryAccess = 'on' | 'off' | 'unset';
+// Whether a runner gets the files. `off` is the main Mac's no: it doesn't, and
+// removes the copy it has. It stands through a new key for that runner id, as
+// nothing but the user's switch ends it.
+export type MemoryAccess = 'on' | 'off';
 
 export async function findMemoryAccess(ctx: { db: QueryCtx['db'] }, runnerId: string): Promise<MemoryAccess> {
   const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  return row?.memoryAccess ?? 'unset';
-}
-
-// Back to never chosen: a new key for a runner id may be another machine
-// under it, so it starts with nothing, as its shared logins do.
-export async function clearMemoryAccess(ctx: Db, runnerId: string): Promise<void> {
-  const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  if (row?.memoryAccess !== undefined) await ctx.db.patch('runners', row._id, { memoryAccess: undefined });
+  return row?.memoryAccess ?? 'on';
 }

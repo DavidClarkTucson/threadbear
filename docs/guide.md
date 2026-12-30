@@ -207,10 +207,10 @@ sending. If `tb status` on a computer says its threads aren't sent, turn it off
 and on again there. On the main Mac
 agents search all
 your computers, asleep or not, and the answer names each one that wasn't
-searched (`tb runner archive` lists them). A thread started by an email or
-another tool doesn't get `search_threads`. Agents on your other computers
-search only their own, until you let that computer's search the rest (`tb
-runner archive <runnerId> search on`).
+searched (`tb runner archive` lists them). On your other computers they do too,
+once you turn Thread search on there: it's the one switch, for sending that
+computer's threads and for searching the rest. A thread started by an email or
+another tool doesn't get `search_threads`.
 
 ### What a row tells you
 
@@ -2525,13 +2525,13 @@ The Memory section of the Librarian page shows how many notes there are,
 what the Dreamer last did, the rules waiting for you (Approve or Dismiss,
 with what would change), Open folder, and Update memory now.
 
-Your other machines get your memory only if you choose them: switch on Get
-this Mac's memory on a machine's card in Settings > Runners.
-A machine switched on gets your global `CLAUDE.md` and your memory notes.
+Your other machines get your memory by themselves: your global `CLAUDE.md` and
+your memory notes. To keep them from one, switch off Get this Mac's memory on
+its card in Settings > Runners.
 Claude Code's own older memory folders go too only until your main Mac has
 brought them into those notes; after that, the copies on your other machines
-are removed, except files changed there. Nothing goes up to your backend until you switch a
-machine on. From then your main Mac puts them up once a minute, with known
+are removed, except files changed there. Nothing goes up to your backend until you have
+another machine that gets them. From then your main Mac puts them up once a minute, with known
 secrets masked. Switching the last machine off stops that, but your backend
 keeps the copy it already has; switch one on again and your main Mac sends
 what changed meanwhile. When an agent on another machine saves memory or changes a note your
@@ -2826,19 +2826,15 @@ icon at the bottom of the left-hand bar.)
 
 Once your main Mac is connected to your backend, each other machine's card
 also has Get this Mac's memory, under Memory in its details (see Memory,
-under The librarian). It's off until you switch it on, so no machine gets
-your rules and memory notes unless you choose it. On, that machine gets
-them. Off, it stops getting them and removes its
+under The librarian). It's on until you switch it off: a machine you add is
+one you trust with your rules and memory notes. Off, it stops getting them and removes its
 copy the next time it checks in: the files, the snapshots its threads were
 reading and the memory vault's history there, keeping any file changed
 there since. A machine on an older Threadbear removes it once it has
-updated. A machine
-you've never chosen gets nothing either, but keeps whatever it already had
-from before there was a switch: press Remove its copy on its card to clear
-that (or run `tb runner memory <runnerId> off` on your main Mac; `tb runner
-memory` lists each machine's switch). The switch is your main Mac's alone: a machine can't turn
-its own on. Giving a machine a new key (`tb runner add`) puts its switch
-back to never chosen.
+updated. `tb runner memory` on your main Mac lists each machine's switch, and
+`tb runner memory <runnerId> off` sets one. The switch is your main Mac's
+alone: a machine can't turn its own back on, and nor does giving it a new key
+(`tb runner add`). A new machine has its switch once it has first connected.
 
 A thread can move to another of your machines whole: the same thread, with
 its whole conversation, its pictures and Highlights, and the git work in

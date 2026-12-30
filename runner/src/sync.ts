@@ -311,7 +311,7 @@ const SPEND_LIMIT_API_VERSION = 139;
 // API 200: the owner's cloud runner can use Sprites, and moves
 // (CLOUD_SPRITES_API_VERSION).
 // API 201: a runner key's storage being full, said (storage-full.ts).
-export const BACKEND_API_VERSION = 201;
+export const BACKEND_API_VERSION = 202;
 // sync:finishCommand takes `rowsSent`, and a thread's row `newsAt` (convex/cloudTidy.ts).
 export const TIDY_API_VERSION = 199;
 const ARCHIVE_MARKS_SINCE_API_VERSION = 192;
@@ -359,9 +359,12 @@ const ARCHIVE_FIND_API_VERSION = 178;
 // (archive:search `elsewhere`), a hit's thread read there (archive:readText),
 // and which computers share (archive:others).
 const ARCHIVE_ELSEWHERE_API_VERSION = 181;
-// API 182: the same from a runner on a key of its own, once the owner lets it
-// (archive:allowSearch). Before it only the owner key may.
+// API 182: the same from a runner on a key of its own. Before it only the
+// owner key may.
 const ARCHIVE_KEYED_SEARCH_API_VERSION = 182;
+// API 202: for each that sends its own threads. Before it, only for one the
+// main Mac let.
+const ARCHIVE_ONE_SWITCH_API_VERSION = 202;
 const TASK_BADGE_API_VERSION = 148;
 // The heartbeat's taskBadges (docs/protocol/task-workspace.md, "The Tasks badge").
 export const TASK_BADGES_API_VERSION = 164;
@@ -3920,7 +3923,8 @@ export class ConvexSync {
   /**
    * The other computers' archive for this one's agents (API 181,
    * archive-elsewhere.ts), or why it can't be asked. On a key of its own
-   * (API 182) whether its agents may is Convex's to say, each time. Nothing
+   * (API 182) whether its agents may is Convex's to say, each time, and
+   * `keyed` is what to tell them should it not. Nothing
    * is sent to a backend that hasn't said its version since the start: an
    * older one refuses what it doesn't know, and its log then has the words
    * asked for.
@@ -3931,8 +3935,11 @@ export class ConvexSync {
     if (this.backendApiVersion < (this.ownerKey() ? ARCHIVE_ELSEWHERE_API_VERSION : ARCHIVE_KEYED_SEARCH_API_VERSION)) return 'tooOld';
     // Its errors as they come: archive-elsewhere.ts goes by their kind.
     const call = (kind: 'action' | 'query', fn: string, a: Record<string, unknown>) => (this.post as (k: string, f: string, x: Record<string, unknown>) => Promise<unknown>)(kind, fn, { key: this.deps.key, runnerId: this.runnerId, ...a });
+    const keyed = this.backendApiVersion < ARCHIVE_ONE_SWITCH_API_VERSION
+      ? 'the backend is to be updated first'
+      : `${this.deps.threadSearch?.byUser() ? "Convex hasn't heard yet that Thread search is on here. Try again in half a minute" : 'the user has to turn Thread search off and on here first (Settings > Advanced > Experiments)'}; if it's still so then, tb runner archive on the main computer says why`;
     return {
-      ...(this.ownerKey() ? {} : { keyed: true as const }),
+      ...(this.ownerKey() ? {} : { keyed }),
       search: async (a: Record<string, unknown>) => (await call('action', 'archive:search', a)) as FarAnswer,
       read: async (a) => (await call('action', 'archive:readText', a)) as FarText | null,
       others: async () => (await call('query', 'archive:others', {})) as Awaited<ReturnType<FarBackend['others']>>,

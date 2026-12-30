@@ -708,8 +708,8 @@ export const appSchema = defineSchema({
     byOwner: v.optional(v.boolean()),
     // Whether this runner gets the main Mac's memory (API 144, memorySync.ts):
     // the owner's word alone (sync:setRunnerMemoryAccess), never the
-    // runner's. Absent: never chosen, which gets nothing. A heartbeat keeps
-    // it; a new or revoked key of its own clears it.
+    // runner's. Absent, it does (API 202). A heartbeat keeps it, and so does a
+    // new key: an `off` is the user's no.
     memoryAccess: v.optional(v.union(v.literal('on'), v.literal('off'))),
   })
     .index('by_runnerId', ['runnerId']),
@@ -1192,8 +1192,8 @@ export const appSchema = defineSchema({
     // Whether a runner key's text is taken: its runner's user switched that on
     // there (archiveFiles.ts allowArchive), or before API 195 the owner let it.
     allowed: v.optional(v.boolean()),
-    // Whether its agents may search and read the others' (API 182,
-    // archive:allowSearch), sharing or not. Its key's, as `allowed` is: gone with it.
+    // Not written since API 202: whether the owner let its agents search the others'
+    // (182 to 201). A `false` there was the user's no, so it stands until the key is replaced.
     searches: v.optional(v.boolean()),
     // How many times text of its that could be found was taken out of reach
     // (API 178, archiveFiles.ts noteTaken), or a thread of its was made
