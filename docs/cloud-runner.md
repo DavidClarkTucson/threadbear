@@ -195,7 +195,8 @@ isn't given an automatic code review, whose reviewer would need the same folder.
 `cloud-sprites.json` in the data folder says which thread each is for:
 
 - **Made** as the thread is asked for, under the prefix and the thread's id: up to 8
-  CPUs and 8 GB, paid for as they're used. It takes about 8 seconds, with the same
+  CPUs and 8 GB, paid for as they're used. Idle, `free` shows about 7 GB of that as taken:
+  Fly holds it back and returns it in a couple of seconds, which its agent is told. It takes about 8 seconds, with the same
   version of Claude Code as Cloud's own and your `CLAUDE.md`, rules, skills, commands
   and agents. If those can't be put in (its disk is full, say) the thread works without. `settings.json` doesn't go, as its hooks and paths are Cloud's.
 - **Asleep** about a minute after its turn ends: the runner closes its Claude after
