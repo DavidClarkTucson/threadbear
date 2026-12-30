@@ -309,6 +309,9 @@ test('an answer from the backend that never came is not a no: what it has now sa
   assert.match(JSON.stringify(await unknown.ends()), /none.* ended on Fly.*10 minutes/);
   assert.deepEqual(settled(unknown.s.did), []);
   assert.ok(unknown.s.turns.filter((x) => x.done).length > 3, 'asked more than once');
+  // With no Sprites key, what Fly may have made on the way is said here or nowhere.
+  const none = await allowed({ sprited: undefined, spritesProblem: 'No Sprites.', left: 'Remove “x”.', lost: true, has: 'unknown' });
+  assert.match(JSON.stringify(await none.ends()), /10 minutes.*Remove “x”/);
   // Even a plain no is checked.
   const no = await allowed({ refuse: true, has: { there: true, root: 'r2' } });
   assert.equal(await no.ends(), undefined);
