@@ -391,7 +391,7 @@ remove it in the organization's Sprites tokens on fly.io.
 | The Sprites key | your Convex deployment, sealed, and the cloud runner's memory | makes, uses and deletes Sprites named for this Cloud |
 | The boot token | the machine's settings | says which key is the runner's, once, before it first checks in |
 | Claude logins you share, and its own to Codex and GitHub | the machine's disk, and for Claude and GitHub the environment of the Claude in each thread's Sprite | those accounts, for every agent on the machine, and the ones a Sprite's thread is on for its agent |
-| The runner key | the machine's disk, where it's made | that runner's own threads and commands, and the Sprites key, by asking for it |
+| The runner key | the machine's disk, where it's made | that runner's own threads and commands, the Sprites key, by asking for it, and, to read, what any computer you add gets: your other computers' threads that are sent for search, and your rules and memory notes ([SECURITY.md](../SECURITY.md)) |
 
 Convex can wake the machine for a year without your Mac. The price is that
 whoever controls the deployment can also create machines in that one app.
@@ -399,7 +399,7 @@ The machine has no key for its own app. Anyone you let into that Fly organizatio
 can reach the machine and its disk, so they can act as the runner.
 
 So can a Full access thread on the shared machine: it runs as the same user, so it can
-read the runner key as it can the logins there, and with it get the Sprites key, which
+read the runner key as it can the logins there, and with it all of that, the Sprites key too, which
 reaches every Sprite of this Cloud's. A thread in a Sprite of its own can't: neither key
 is ever in one.
 

@@ -20,8 +20,8 @@ export function usersOnly(by: AskedBy | undefined): void {
 }
 
 type Said = { at: number; says: 'all' | 'some' | 'reading' | 'unsure' | 'off'; threads: number; gaps: number; more?: true };
-/** One computer: what it holds in Convex and what it last said of it. `shares`: whether its threads are taken (its key works, and its user turned Thread search on there; before API 195, the main Mac let it). `used`: what its agents have searched and read of the others today, in UTC (none from a backend before API 182). `noSearch`: they can't, by a no from before API 202. `live`: its key works. `there`: whether thread search is on at that computer, and sends its threads (`shared`) or not (none: a runner or backend from before API 183). `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
-export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null; there?: 'off' | 'here' | 'shared'; noSearch?: true; used?: { searches: number; texts: number; bytes: number; full?: 'hour' | 'day' } };
+/** One computer: what it holds in Convex and what it last said of it. `shares`: whether its threads are taken (its key works, and its user turned Thread search on there; before API 195, the main Mac let it). `used`: what its agents have searched and read of the others today, in UTC (none from a backend before API 182). `noSearch`: they can't, by a no from before API 202. `searches`: from a backend before 202, whether the main Mac let its agents search. `live`: its key works. `there`: whether thread search is on at that computer, and sends its threads (`shared`) or not (none: a runner or backend from before API 183). `movedIn`: threads that came to it in a move, up to 21, but for any it has sent nothing of since. */
+export type ArchiveAccessRow = { runnerId: string; name: string; live: boolean; shares: boolean; textBytes: number; indexBytes: number; files: number; allowance: number; movedIn: number; said: Said | null; there?: 'off' | 'here' | 'shared'; noSearch?: true; searches?: boolean; used?: { searches: number; texts: number; bytes: number; full?: 'hour' | 'day' } };
 // `tooOld`: Convex is from before API 195.
 export type ArchiveAccess = { runners: ArchiveAccessRow[]; blocked?: string; tooOld?: true };
 
@@ -152,6 +152,7 @@ function saidLine(r: ArchiveAccessRow, now: number): string {
 // What its agents have searched of the others today, or why they can't.
 function searchesLine(r: ArchiveAccessRow): string {
   if (r.noSearch) return "; its agents can't search the others, as you once chose here (a new key for it ends that: tb runner add)";
+  if (r.searches === false) return "; its agents can't search the others, as your Convex is older than this Threadbear";
   const u = r.used;
   if (!u || !(u.searches || u.texts)) return '';
   const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
@@ -183,7 +184,9 @@ function rowLine(r: ArchiveAccessRow, now: number, tooOld?: true): string {
 export function formatArchiveAccess(a: ArchiveAccess, now: number): string {
   if (a.blocked) return a.blocked;
   if (!a.runners.length) return 'No other computer has a key of its own, so there is none to send its threads.';
-  return [...a.runners.map((r) => rowLine(r, now, a.tooOld)), "Once you turn Thread search on at a computer, it sends its threads by itself and its agents can search every other computer's. With it off, tb runner archive <runnerId> clear takes out what it sent."].join('\n');
+  // Before API 202 its agents search only where the main Mac had let them: said a line each.
+  const both = a.tooOld || a.runners.some((r) => r.searches !== undefined) ? '' : " and its agents can search every other computer's";
+  return [...a.runners.map((r) => rowLine(r, now, a.tooOld)), `Once you turn Thread search on at a computer, it sends its threads by itself${both}. With it off, tb runner archive <runnerId> clear takes out what it sent.`].join('\n');
 }
 
 /** `tb status`' lines on the main Mac: the computers that send, or have something there still. None: no line. */

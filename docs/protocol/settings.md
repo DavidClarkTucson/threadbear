@@ -385,20 +385,23 @@ those in ("Memory folders, until the vault has them" below).
 - **Which runners get it** (API 144, `runner/src/memory-access.ts`). Every
   one with a key of its own, as adding a computer is trusting it (API 202,
   SECURITY.md), but for one the main Mac has switched off. The backend keeps
-  that on the runner's row (`runners.memoryAccess`: `on`, `off`, or absent,
-  which counts as `on`; before API 202 absent was `unset`, never chosen, and
-  got nothing). It covers the files below and the
+  that on the runner's row (`runners.memoryAccess`: `on` or `off`) and, for
+  each one that's off, in a row of its own (`memoryOff`), which is the word
+  where the runner's row has none; with neither it's `on` (before API 202
+  that was `unset`, never chosen, and got nothing). It covers the files below and the
   vault's, and it is the only gate: before API 144 any
   live runner key read every row, and on 16 Dec 2026 Mike's cloud server
   held his whole vault with shared memory left off there.
   - **In the backend.** `setRunnerMemoryAccess({ runnerId, access: "on" |
     "off" })` and `listRunnerMemoryAccess()` (each `{ runnerId, name,
     access: "on" | "off" }`) are the owner key's alone, and only
-    for a runner with a live key of its own that has checked in
-    (anything else is `badArgs`; a runner on the main key is the main
+    for a runner with a live key of its own, before it first connects too
+    (API 202), as it takes its copy a second after (anything else is `badArgs`; a runner on the main key is the main
     Mac's own). A runner key can't set
     its own or another's, and its heartbeat can't carry the field. An `off`
-    outlasts a new, replaced or revoked key: only the owner ends it.
+    outlasts a new, replaced or revoked key, `--purge` and a backend rolled
+    back to before 202 (which clears its row's word with the key): only the
+    owner ends it. `tb runner add` prints how to give one.
     `memorySince` answers a runner that's `off` with
     no rows, `seq` 0 and `access: "off"`; any other gets
     its rows with `access: "on"`, as the owner key does. `offerMemory` from
@@ -467,7 +470,7 @@ those in ("Memory folders, until the vault has them" below).
     (`{ runners: { runnerId, access }[], blocked? }`), with `blocked` when
     this runner has none to show: sync off, a runner key, or a backend before
     API 144 (the app then shows no switch). Every other runner with a key of
-    its own that has checked in is listed. `runners.setMemoryAccess
+    its own is listed. `runners.setMemoryAccess
     { runnerId, on }` sets one and answers its row. (Until 21 Dec 2026, with
     both memory experiments off on the main Mac, only runners someone had
     chosen for were listed and `on` was refused.) The app
@@ -494,7 +497,7 @@ those in ("Memory folders, until the vault has them" below).
   - **Only while someone gets it** (21 Dec 2026). Each pass first asks
     `listRunnerMemoryAccess` (owner only) whether any other runner's switch
     is `on`, as one nobody has chosen for is from API 202 (a revoked key
-    doesn't count, nor one that has never checked in, nor `off`). So a Mac
+    doesn't count, nor `off`). So a Mac
     with no other computer puts nothing up, and one added gets it from the
     main Mac's next pass. A backend before API 144 has no switch, so the answer is no.
     - Yes: it puts up as above.

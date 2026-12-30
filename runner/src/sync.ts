@@ -6456,8 +6456,8 @@ export class ConvexSync {
     if ((this.backendApiVersion ?? 0) >= TASK_BADGE_API_VERSION) this.newsSoon();
   }
 
-  // What the last heartbeat said of thread search.
-  private sentSearch: ReturnType<ConvexSync['searchNow']> = {};
+  // What Convex last took of thread search. Undefined: one that said otherwise failed, and may have got there.
+  private sentSearch?: ReturnType<ConvexSync['searchNow']> = {};
 
   private searchNow(): { threadSearch?: 'off' | 'here' | 'shared'; sendsThreads?: true } {
     const search = this.deps.threadSearch;
@@ -6526,6 +6526,7 @@ export class ConvexSync {
           },
         }
       : {};
+    const search = this.searchNow();
     const runner = {
       runnerId: this.runnerId,
       name: this.name,
@@ -6557,7 +6558,7 @@ export class ConvexSync {
       ...((this.backendApiVersion ?? 0) >= TASK_WORKSPACE_API_VERSION && this.deps.taskWorkspace?.() ? {taskWorkspace:true} : {}),
       // The website offers saved views in words only to a runner that says so.
       ...((this.backendApiVersion ?? 0) >= PARSE_VIEW_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.parseView ? { parseView: true } : {}),
-      ...(this.sentSearch = this.searchNow()),
+      ...search,
       ...((this.backendApiVersion ?? 0) >= PR_STATES_API_VERSION && this.deps.commands?.prStates ? { prStates: true } : {}),
       ...((this.backendApiVersion ?? 0) >= ASK_TASK_API_VERSION && this.deps.taskWorkspace?.() && this.deps.commands?.askTask ? { askTask: true } : {}),
       ...(() => {
@@ -6574,6 +6575,10 @@ export class ConvexSync {
       (r) => {
         if (!this.backendHeard && this.startupHeartbeatRetryMs > 1000) this.deps.log.info('convex startup heartbeat recovered');
         this.sawBackend(r);
+        this.startupHeartbeatRetryMs = 1000;
+        // The first one can't say it, not knowing the backend's version yet.
+        this.sentSearch = search;
+        if (!isDeepStrictEqual(this.searchNow(), search)) this.newsSoon();
         const cloudIdle = (r as { cloudIdle?: { changing?: unknown } } | null)?.cloudIdle;
         this.cloudIdleMs = cloudDelay(this.deps.cloudMachineId, cloudIdle);
         if (this.cloudIdleMs && !cloudIdle?.changing && !this.queueRead) void this.readQueue();
@@ -6612,11 +6617,13 @@ export class ConvexSync {
         // Only that: while a network blip lasted, this would leave `turn` and
         // the like off message rows, and they're never written again.
         if (!this.backendHeard && /validat/i.test(String(e))) this.backendApiVersion = undefined;
+        if (!isDeepStrictEqual(search, this.sentSearch)) this.sentSearch = undefined;
         // Schedules and the other runners' index wait for this handshake.
         // A single failed request at startup used to leave them unavailable
-        // for a whole minute, even after the connection had recovered.
-        if (this.running && !this.backendHeard && !this.keyRejected && !refused && !refusedForGood(e) && !retryLater(e)) {
-          if (this.startupHeartbeatRetryMs === 1000) this.deps.log.info('convex startup heartbeat failed; retrying', { error: String(e) });
+        // for a whole minute, even after the connection had recovered. So does
+        // Thread search turned on or off here, till Convex has heard.
+        if (this.running && (!this.backendHeard || !isDeepStrictEqual(this.searchNow(), this.sentSearch)) && !this.keyRejected && !refused && !refusedForGood(e) && !retryLater(e)) {
+          if (!this.backendHeard && this.startupHeartbeatRetryMs === 1000) this.deps.log.info('convex startup heartbeat failed; retrying', { error: String(e) });
           this.heartbeatTimer?.cancel();
           this.heartbeatTimer = this.deps.clock.setTimeout(() => this.heartbeat(), this.startupHeartbeatRetryMs);
           this.startupHeartbeatRetryMs = Math.min(this.startupHeartbeatRetryMs * 2, HEARTBEAT_MS);

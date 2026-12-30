@@ -28,7 +28,7 @@ import { dropNotes, putNotes, syncNotes } from './projectNotes';
 import { badRunnerStats, cutBytes, docBytes, fitUsage, holdReviewNumbers, holdThreadTimes, impossibleUsage, isIsoTime, LOGIN_EMAIL, LOGIN_PROVIDER, loginKey, isThreadId, mayClaim, NAME_CHARS, mayFinish, mayTake, mayTouch, mayUseStorage, mayWrite, nameSkeleton, webLinksOnly, normalName, SCHEDULE_ID, utf8Bytes, wholeIn, type Caller, type UsageDoc } from './runnerAccess';
 import { CLEAR_WITHIN_MS, moveView, PUSH_COOLDOWN_MS, pushAllowed, PUSHES_PER_MINUTE, recountViews, refill, type Room, roomInView, THREADS_IN_VIEW, viewCountsOf } from './threadRows';
 import { dropWake, seedWakes, syncWake } from './wakes';
-import { badMemoryFile, batchBytes, bumpOfferCount, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
+import { badMemoryFile, batchBytes, bumpOfferCount, findMemoryAccess, MAX_BATCH_BYTES, MAX_MEMORY_BATCH, MAX_OFFERS_PER_RUNNER, memoryAfter, noteMemoryOff, offerCount, OFFER_PAGE, putMemoryFiles } from './memorySync';
 import { pushFailing, pushOff } from './pushHealth';
 import { type Full, UPLOAD_CLAIM_MS, newClaim } from './uploads';
 import { sizeText } from '../runner/src/storage-full';
@@ -2078,7 +2078,9 @@ export const heartbeat = mutation({
       if (!runner.taskWorkspace && optIn) await ctx.db.delete('taskWorkspaces', optIn._id);
     }
     // Presence is setPresence's to change, and whether it gets the main Mac's
-    // memory the owner's (setRunnerMemoryAccess); a heartbeat keeps both.
+    // memory the owner's (setRunnerMemoryAccess); a heartbeat keeps both, and
+    // an off from before memoryOff is put there.
+    if (existing?.memoryAccess === 'off') await noteMemoryOff(ctx, runner.runnerId, true);
     if (existing) await ctx.db.replace(existing._id, { ...row, wakesSeeded: true, ...(existing.atMac !== undefined ? { atMac: existing.atMac, atMacAt: existing.atMacAt } : {}), ...(existing.memoryAccess !== undefined ? { memoryAccess: existing.memoryAccess } : {}) });
     else await ctx.db.insert('runners', { ...row, wakesSeeded: true });
     // API 45: once per runner, its schedules from before scheduleWakes.
@@ -3961,8 +3963,8 @@ export const takeMemoryOffers = mutation({
 });
 
 // API 144: whether a runner gets the main Mac's memory. The main Mac's key
-// only, and only for a runner with a live key of its own that has checked in
-// (the state is on its runners row): one on the main key is the main Mac's own.
+// only, and only for a runner with a live key of its own, connected yet or not
+// (API 202), so a no can be given before it starts: one on the main key is the main Mac's own.
 export const setRunnerMemoryAccess = mutation({
   args: { key: v.string(), runnerId: v.string(), access: memoryAccess },
   returns: memoryAccess,
@@ -3971,27 +3973,23 @@ export const setRunnerMemoryAccess = mutation({
     checkRunnerId(runnerId);
     if (!(await hasLiveKey(ctx, runnerId))) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} has no key of its own (tb runner list shows them), so there's no memory switch for it.` });
     const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-    if (!row) throw new ConvexError({ kind: 'badArgs', message: `Runner ${runnerId} hasn't connected yet: set this once it has.` });
-    if (row.memoryAccess !== access) await ctx.db.patch('runners', row._id, { memoryAccess: access });
+    await noteMemoryOff(ctx, runnerId, access === 'off');
+    if (row && row.memoryAccess !== access) await ctx.db.patch('runners', row._id, { memoryAccess: access });
     return access;
   },
 });
 
-// Each runner the switch is for (a live key of its own, checked in)
+// Each runner the switch is for (a live key of its own)
 // and whether it gets the main Mac's memory.
 export const listRunnerMemoryAccess = query({
   args: { key: v.string() },
   returns: v.array(v.object({ runnerId: v.string(), name: v.string(), access: memoryAccess })),
   handler: async (ctx, { key }) => {
     await runnerAuth(ctx, key, 'listRunnerMemoryAccess');
-    const keyed = new Set<string>();
-    for await (const k of ctx.db.query('runnerKeys')) if (!k.revokedAt) keyed.add(k.runnerId);
-    const out = [];
-    for await (const r of ctx.db.query('runners')) {
-      if (!keyed.has(r.runnerId)) continue;
-      out.push({ runnerId: r.runnerId, name: r.name, access: r.memoryAccess ?? ('on' as const) });
-    }
-    return out;
+    const names = new Map<string, string>();
+    for await (const k of ctx.db.query('runnerKeys')) if (!k.revokedAt) names.set(k.runnerId, k.name);
+    for await (const r of ctx.db.query('runners')) if (names.has(r.runnerId)) names.set(r.runnerId, r.name);
+    return await Promise.all([...names].map(async ([runnerId, name]) => ({ runnerId, name, access: await findMemoryAccess(ctx, runnerId) })));
   },
 });
 
@@ -5878,6 +5876,8 @@ export async function purgeRunnerRows(ctx: MutationCtx, runnerId: string): Promi
   }
   const storage = await ctx.db.query('runnerStorage').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
   if (storage && (storage.taskRows !== undefined || storage.taskBytes !== undefined || storage.taskCountFull !== undefined || storage.taskActivityBytes !== undefined)) await ctx.db.patch('runnerStorage', storage._id, { taskRows: undefined, taskBytes: undefined, taskCountFull: undefined, taskActivityBytes: undefined });
+  // The user's no to its memory outlasts it, one from before memoryOff too.
+  if ((await findMemoryAccess(ctx, runnerId)) === 'off') await noteMemoryOff(ctx, runnerId, true);
   // One row each. Its figures too: runnerStats is read whole (lib.ts).
   for (const table of ['archiveReports', 'runnerStats', 'viewCounts', 'runners'] as const) {
     const row = await ctx.db.query(table).withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).first();

@@ -136,6 +136,7 @@ test('a Mac whose runner has no id yet gets one this Mac picks, written into its
   assert.equal(await runnerKeysCommand(s.cfg, ['add', 'new'], { ssh: 'new' }, s.deps), 0);
   const [id] = minted(s) as string[];
   assert.match(id!, /^[0-9a-f]{12}$/);
+  assert.match(s.printed.join('\n'), new RegExp(`memory notes as it starts, unless you say no\\. To say no, before you start it: tb runner memory ${id} off$`, 'm'));
   const json = s.sshCalls.find((c) => c.command.includes('runner.json.new'))!;
   assert.deepEqual(JSON.parse(json.input!), { sync: { name: 'new', url: URL_, runnerId: id }, port: 8797 });
 });

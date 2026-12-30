@@ -2680,9 +2680,14 @@ fingerprint) and `ssh-copy-id` it if it wants a password. If ssh fails,
 an older setup or an earlier `npx convex login` left a deploy key or Convex
 login behind. Revoke and remove them, then rotate the main key unless that
 Mac has only just joined, never had the main key and has run no threads yet.
-That key only reaches its own Mac's threads and schedules: it
-can't pair a phone or put a schedule on another Mac, and that Mac's app
-doesn't list the other Macs' threads. Only the first Mac's key can. A new
+Adding a Mac is trusting it: it gets your global rules and memory notes as it
+starts, and with Thread search on there its agents can search and read every
+thread your other computers send. To keep your rules and notes from it, run
+`tb runner memory <runnerId> off` on your first Mac before you start it (`tb
+runner add` prints it with the id). Its key can change only its own Mac's
+threads and schedules: it can't pair a phone or put a schedule on another Mac,
+and that Mac's app doesn't list the other Macs' threads. Only the first Mac's
+key can. A new
 thread from your phone starts on the first Mac in your order that's online.
 If none is, it goes to your first Mac and waits for it, unless you pick
 another Mac for it. Notifications from another
@@ -2805,6 +2810,11 @@ has no room for it there, Settings says so and offers the move again. Its old
 disk is kept for 14 days (about 70 cents), and until then Move back… takes it back
 to where it was, with what it's done since.
 
+Cloud is one of your computers like the rest: it gets your rules and memory notes,
+and with Thread search on there its agents can search your other computers'
+threads. A Cloud you make after deleting one is a new computer, so switch off Get
+this Mac's memory again if you had.
+
 Settings > Runners says how Cloud is, who pays for it, where it is and which
 Codex logins it has. Sign in to Codex there does so before any thread needs
 it, and its models then show in the model picker of threads on Cloud.
@@ -2834,7 +2844,8 @@ there since. A machine on an older Threadbear removes it once it has
 updated. `tb runner memory` on your main Mac lists each machine's switch, and
 `tb runner memory <runnerId> off` sets one. The switch is your main Mac's
 alone: a machine can't turn its own back on, and nor does giving it a new key
-(`tb runner add`). A new machine has its switch once it has first connected.
+or removing it and adding it again. To keep them from a new machine, run that
+command after `tb runner add` and before you start it there.
 
 A thread can move to another of your machines whole: the same thread, with
 its whole conversation, its pictures and Highlights, and the git work in

@@ -87,12 +87,16 @@ test('how much a computer searched the others today, and one told no before, is 
   assert.match((await lines())[1]!, /; its agents can't search the others, as you once chose here \(a new key for it ends that: tb runner add\)$/);
 });
 
-test('a backend from before 182 says nothing of what was searched, nor does the list; one from before 202 has a word of its own for it, passed over', async () => {
+test('a backend from before 202: the list says whose agents it lets search nothing, and never that they all can', async () => {
   const w = await world();
   const { call: real } = w.deps;
-  for (const old of [{}, { searches: true }, { searches: false }]) {
+  for (const [old, api] of [[{}, 181], [{ searches: true }, 201], [{ searches: false }, 201]] as const) {
+    w.deps.apiVersion = () => api;
     w.deps.call = async (kind, fn, args) => ((await real(kind, fn, args)) as ArchiveAccessRow[]).map(({ used: _u, ...r }) => ({ ...r, ...old }));
-    assert.doesNotMatch((await w.tb('')).out, /its agents (searched|can't)/);
+    const { out } = await w.tb('');
+    assert.equal(/; its agents can't search the others, as your Convex is older than this Threadbear$/m.test(out), 'searches' in old && !old.searches);
+    assert.doesNotMatch(out, /its agents (searched|can search)/);
+    assert.match(out, /it sends its threads by itself\. With it off,/);
   }
 });
 

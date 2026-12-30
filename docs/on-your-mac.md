@@ -1623,10 +1623,11 @@ output cannot renew image work. Rejected oversized output imports no images.
   folders in your home folder; after that their copies are deleted from your
   other runners, and marked gone in the deployment), once a minute,
   which go to your Convex deployment with known secret values masked, but
-  only while at least one other runner is switched on to get them: nothing
-  goes up before you switch one on, and once the last one is switched off
+  only while there is another runner that gets them, which each one with a key
+  of its own does unless you switch it off: with no other runner nothing goes
+  up, and once the last one is switched off or its key revoked
   nothing more goes up, while the deployment keeps the copy it already has
-  until one is switched on again, when what changed meanwhile goes (each
+  until there is one again, when what changed meanwhile goes (each
   check is one call listing the switches; a backend from before API 144 has
   none, so nothing goes up). On your other
   runners it writes those into each Claude login (`CLAUDE.md`, and

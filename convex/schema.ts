@@ -708,8 +708,8 @@ export const appSchema = defineSchema({
     byOwner: v.optional(v.boolean()),
     // Whether this runner gets the main Mac's memory (API 144, memorySync.ts):
     // the owner's word alone (sync:setRunnerMemoryAccess), never the
-    // runner's. Absent, it does (API 202). A heartbeat keeps it, and so does a
-    // new key: an `off` is the user's no.
+    // runner's. Absent, memoryOff says (API 202). A heartbeat keeps it, and so
+    // does a new key. Written so a backend rolled back to before that has it.
     memoryAccess: v.optional(v.union(v.literal('on'), v.literal('off'))),
   })
     .index('by_runnerId', ['runnerId']),
@@ -2172,6 +2172,14 @@ export const appSchema = defineSchema({
   memoryOfferCounts: defineTable({
     runnerId: v.string(),
     count: v.number(),
+  }).index('by_runnerId', ['runnerId']),
+
+  // The runners the user keeps the main Mac's memory from (API 202), a row
+  // each, whether or not one has connected. Only the user switching it on
+  // takes one out (sync:setRunnerMemoryAccess): not a purge, nor a key
+  // revoked or replaced, by an older backend either, which knows no such table.
+  memoryOff: defineTable({
+    runnerId: v.string(),
   }).index('by_runnerId', ['runnerId']),
 });
 export default appSchema;

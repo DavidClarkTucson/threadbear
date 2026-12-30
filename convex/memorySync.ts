@@ -128,12 +128,22 @@ export async function memoryAfter(ctx: { db: QueryCtx['db'] }, after: number): P
   return { rows, more, seq: top?.seq ?? after };
 }
 
-// Whether a runner gets the files. `off` is the main Mac's no: it doesn't, and
-// removes the copy it has. It stands through a new key for that runner id, as
-// nothing but the user's switch ends it.
+// Whether a runner gets the files. `off` is the user's no: it doesn't, and
+// removes the copy it has. Nothing but their switch ends it, so it's kept
+// apart from the runner's row (memoryOff), which goes with a purge and whose
+// own word a backend from before API 202 clears with the key.
 export type MemoryAccess = 'on' | 'off';
 
 export async function findMemoryAccess(ctx: { db: QueryCtx['db'] }, runnerId: string): Promise<MemoryAccess> {
   const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
-  return row?.memoryAccess ?? 'on';
+  return row?.memoryAccess ?? ((await offRow(ctx, runnerId)) ? 'off' : 'on');
+}
+
+const offRow = (ctx: { db: QueryCtx['db'] }, runnerId: string) => ctx.db.query('memoryOff').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+
+/** Keeps the user's no for a runner, or ends it. */
+export async function noteMemoryOff(ctx: Db, runnerId: string, off: boolean): Promise<void> {
+  const row = await offRow(ctx, runnerId);
+  if (off && !row) await ctx.db.insert('memoryOff', { runnerId });
+  if (!off && row) await ctx.db.delete('memoryOff', row._id);
 }

@@ -151,7 +151,7 @@ test("only the main Mac's key sets a runner's memory switch or reads the switche
   assert.equal((await call(s.ctx, sync.memorySince, { key: OTHER_KEY, after: 0 })).access, 'on');
 });
 
-test("the switch is for a runner with a key of its own that has checked in, and it outlasts that runner's heartbeats", async () => {
+test("the switch is for a runner with a key of its own, and it outlasts that runner's heartbeats", async () => {
   const s = await setup();
   // The main Mac's own runner, on the main key: no switch, and not listed.
   await beat(s, OWNER, 'm5m5m5m5m5m5', 'M5');
@@ -159,9 +159,6 @@ test("the switch is for a runner with a key of its own that has checked in, and 
   assert.match(await refusal(call(s.ctx, sync.setRunnerMemoryAccess, { key: OWNER, runnerId: 'nobody', access: 'on' })), /no key of its own/);
   assert.match(await refusal(call(s.ctx, sync.setRunnerMemoryAccess, { key: OWNER, runnerId: 'any', access: 'on' })), /runnerId must be/);
   assert.deepEqual((await call(s.ctx, sync.listRunnerMemoryAccess, { key: OWNER })).map((r: { runnerId: string }) => r.runnerId), [MINI]);
-  // Keyed, but never seen: nothing to switch yet.
-  await s.ctx.db.insert('runnerKeys', { runnerId: 'newnewnewnew', keyHash: await sha256('tbr_new'), name: 'new', createdAt: 3 });
-  assert.match(await refusal(call(s.ctx, sync.setRunnerMemoryAccess, { key: OWNER, runnerId: 'newnewnewnew', access: 'on' })), /hasn't connected yet/);
   // Its heartbeat replaces its row every minute; a no stays.
   await call(s.ctx, sync.setRunnerMemoryAccess, { key: OWNER, runnerId: MINI, access: 'off' });
   await beat(s, MINI_KEY, MINI, 'mac-mini');
@@ -188,6 +185,68 @@ test("a runner switched off can't offer, and its off outlasts a new key and a re
   assert.deepEqual(await listed(), [[MINI, 'off']]);
 });
 
+const readd = async (s: Awaited<ReturnType<typeof setup>>) => (await call(s.ctx, sync.addRunnerKey, { key: OWNER, runnerId: MINI, name: 'mac-mini', ownerRunnerId: 'm5m5m5m5m5m5', replace: true })).key as string;
+const gets = async (s: Awaited<ReturnType<typeof setup>>, key: string) => {
+  const r = await call(s.ctx, sync.memorySince, { key, after: 0 });
+  return [r.access, r.rows.length];
+};
+const ofRow = (s: Awaited<ReturnType<typeof setup>>) => s.rows('runners').find((r) => (r as unknown as { runnerId: string }).runnerId === MINI)!;
+const setTo = (s: Awaited<ReturnType<typeof setup>>, access: 'on' | 'off') => call(s.ctx, sync.setRunnerMemoryAccess, { key: OWNER, runnerId: MINI, access });
+// As API 201 leaves an off: on the runner's row alone.
+const offFrom201 = async (s: Awaited<ReturnType<typeof setup>>) => void (await s.ctx.db.patch(ofRow(s)._id, { memoryAccess: 'off' }));
+
+for (const [from, off] of [['', (s: Awaited<ReturnType<typeof setup>>) => setTo(s, 'off')], [' from before API 202', offFrom201]] as const) {
+  test(`an off${from} outlasts revoke --purge and adding the computer again, until it's switched on`, async () => {
+    const s = await setup();
+    await call(s.ctx, sync.putMemory, { key: OWNER, files: FILES });
+    await off(s);
+    await call(s.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI });
+    for (let i = 0; !(await call(s.ctx, sync.purgeRunner, { key: OWNER, runnerId: MINI })).done; i++) assert.ok(i < 20);
+    assert.equal(ofRow(s), undefined, 'its row is gone');
+    const key = await readd(s);
+    assert.deepEqual(await gets(s, key), ['off', 0]);
+    await beat(s, key, MINI, 'mac-mini');
+    assert.deepEqual(await gets(s, key), ['off', 0]);
+    await setTo(s, 'on');
+    assert.deepEqual(await gets(s, key), ['on', 2]);
+    assert.equal(s.rows('memoryOff').length, 0);
+  });
+
+  test(`an off${from} outlasts a backend rolled back to API 201 that gives the computer a new key`, async () => {
+    const s = await setup();
+    await call(s.ctx, sync.putMemory, { key: OWNER, files: FILES });
+    await off(s);
+    await beat(s, MINI_KEY, MINI, 'mac-mini');
+    assert.equal((ofRow(s) as unknown as { memoryAccess?: string }).memoryAccess, 'off', 'which the older one reads');
+    // Its clearMemoryAccess, with the key.
+    const key = await readd(s);
+    await s.ctx.db.patch(ofRow(s)._id, { memoryAccess: undefined });
+    assert.deepEqual(await gets(s, key), ['off', 0]);
+    assert.deepEqual(await call(s.ctx, sync.listRunnerMemoryAccess, { key: OWNER }), [{ runnerId: MINI, name: 'mac-mini', access: 'off' }]);
+    // Switched on there, it's on here too.
+    await s.ctx.db.patch(ofRow(s)._id, { memoryAccess: 'on' });
+    assert.deepEqual(await gets(s, key), ['on', 2]);
+  });
+}
+
+test('a computer is listed and can be switched off before it first connects, and its first ask gets nothing', async () => {
+  process.env.RUNNER_KEY = OWNER;
+  delete process.env.RUNNER_KEY_NEXT;
+  const s = memoryBackend();
+  await call(s.ctx, sync.putMemory, { key: OWNER, files: FILES });
+  const key = await readd(s);
+  const listed = () => call(s.ctx, sync.listRunnerMemoryAccess, { key: OWNER });
+  assert.deepEqual(await listed(), [{ runnerId: MINI, name: 'mac-mini', access: 'on' }]);
+  assert.match(await refusal(call(s.ctx, sync.setRunnerMemoryAccess, { key, runnerId: MINI, access: 'on' })), /only the main Mac's key/);
+  await setTo(s, 'off');
+  assert.deepEqual(await listed(), [{ runnerId: MINI, name: 'mac-mini', access: 'off' }]);
+  assert.deepEqual(await gets(s, key), ['off', 0], 'with no heartbeat at all');
+  await beat(s, key, MINI, 'Mini');
+  assert.deepEqual(await gets(s, key), ['off', 0]);
+  assert.deepEqual(await listed(), [{ runnerId: MINI, name: 'Mini', access: 'off' }]);
+  assert.match(await refusal(call(s.ctx, sync.offerMemory, { key, runnerId: MINI, files: [] })), /until the main Mac switches its memory on/);
+});
+
 for (const [how, revoke] of [
   ['by hand', (s: Awaited<ReturnType<typeof setup>>) => call(s.ctx, sync.revokeRunnerKey, { key: OWNER, runnerId: MINI })],
   ['from the audit', async (s: Awaited<ReturnType<typeof setup>>) => {
@@ -211,7 +270,7 @@ for (const [how, revoke] of [
 }
 
 // What the main Mac asks each pass before it puts anything up (memory-sync.ts).
-test('the main Mac has nobody to put memory up for until another computer has a live key, has checked in and is not off', async () => {
+test('the main Mac has nobody to put memory up for until another computer has a live key and is not off', async () => {
   process.env.RUNNER_KEY = OWNER;
   delete process.env.RUNNER_KEY_NEXT;
   const s = memoryBackend();
@@ -220,9 +279,9 @@ test('the main Mac has nobody to put memory up for until another computer has a 
   await beat(s, OWNER, 'm5m5m5m5m5m5', 'M5');
   assert.equal(await anyOn(), false, 'the only Mac there is');
   const made = await call(s.ctx, sync.addRunnerKey, { key: OWNER, runnerId: MINI, name: 'mac-mini', ownerRunnerId: 'm5m5m5m5m5m5' });
-  assert.equal(await anyOn(), false, 'a key nobody has used');
-  await beat(s, made.key, MINI, 'mac-mini');
   assert.equal(await anyOn(), true, 'added, with nothing to switch');
+  await beat(s, made.key, MINI, 'mac-mini');
+  assert.equal(await anyOn(), true);
   await call(s.ctx, sync.setRunnerMemoryAccess, { key: OWNER, runnerId: MINI, access: 'off' });
   assert.equal(await anyOn(), false);
 });
@@ -234,6 +293,6 @@ test('a runner that has every memory file reads none of them when it asks again'
   assert.equal(first.seq, 2);
   s.resetReads();
   assert.deepEqual(await call(s.ctx, sync.memorySince, { key: MINI_KEY, after: 2 }), { rows: [], more: false, seq: 2, access: 'on' });
-  // Its key and its own row, for whether it may have them.
-  assert.ok(s.reads() <= 2, 'read ' + s.reads() + ' rows');
+  // Its key, its own row and any no to it, for whether it may have them.
+  assert.ok(s.reads() <= 3, 'read ' + s.reads() + ' rows');
 });

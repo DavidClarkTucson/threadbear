@@ -240,10 +240,9 @@ export const ACCESS: Record<string, Access> = {
   savePools: 'owner',
   adoptPools: 'owner',
   // Shared memory (API 84, memorySync.ts): only the main key writes the
-  // files, as they brief every agent everywhere, and only the runners it
-  // has switched on read them (API 144): a runner key asks for its own
-  // runner alone, and gets nothing until then. A runner key's own saves
-  // are offers, read by the main key alone.
+  // files, as they brief every agent everywhere, and every runner reads
+  // them but one the user has switched off (API 202): a runner key asks for
+  // its own runner alone. A runner key's own saves are offers, read by the main key alone.
   putMemory: 'owner',
   memorySince: 'own',
   offerMemory: 'own',

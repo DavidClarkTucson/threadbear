@@ -1064,5 +1064,7 @@
 //    its key is replaced. Every runner with a live key gets the main Mac's
 //    memory unless switched off: sync:memorySince and
 //    sync:listRunnerMemoryAccess answer `on` for one never chosen, so an older
-//    runner or app is right too, and an `off` stays through a new key.
+//    runner or app is right too. An `off` is kept in memoryOff, through a purge,
+//    a new key and a rollback, and can be set (and is listed) before a runner
+//    first connects.
 export const API_VERSION = 202;
