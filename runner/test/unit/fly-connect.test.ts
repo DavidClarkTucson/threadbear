@@ -294,10 +294,10 @@ test('the same approval makes the Sprites key, which outlives the sign-in, and C
 
 test('without Sprites, or with a key too wide or that ends with the login, Cloud is still made, near its owner', async (t) => {
   for (const [over, why] of [
-    [{ enabled: false }, /isn't turned on/],
+    [{ enabled: false }, /answered 403, sprites_not_enabled\. Check that Sprites is on/],
     [{ opaque: true }, /Sprites 2 isn't turned on/],
     [{ child: (k) => { k.mintTtl = 9; } }, /isn't the narrow one/],
-    [{ status: () => 500 }, /answered 500/],
+    [{ status: () => 500 }, /didn't answer/],
   ] as [Parameters<typeof pretendSprites>[1], RegExp][]) {
     const f = pretendFly(t, { sprites: over });
     await picked(f);

@@ -340,7 +340,8 @@ is still there.
   take, then asks which root it holds. The new one: as if it had answered. Another: the new one
   is ended. If it can't be asked, none is ended, the app says so, and the next approval settles it.
 - An organization without Sprites, or still on the first version of it, gives no
-  such key. Cloud is made all the same, near you, and says why.
+  such key. Cloud is made all the same, near you, and says why. It's found out by asking
+  for the key: Fly's `sprites_enabled` didn't say true to a sign-in for one that has them.
 
 The key is sealed in Convex with the app's. The cloud runner asks for it on
 its own key when it needs it, and keeps it in memory for a minute

@@ -86,7 +86,8 @@ const answered = ({ status, json }: Answer) => {
   const why = reasons(json);
   return new Error(status < 300 ? `Fly's Sprites gave an answer that isn't understood: ${shape(json)}.` : `Fly's Sprites answered ${status}${why.length ? ` (${why.join(', ')})` : ''}. Try again in a minute.`);
 };
-const turnedOff = (org: SpritesOrg) => new Error(`Sprites isn't turned on for ${org.name} on Fly.`);
+// Why isn't always clear, and one without Sprites is the likeliest that the person can put right.
+const refused = (org: SpritesOrg, { status, json }: Answer) => `Fly wouldn't make a Sprites key for ${org.name}: it answered ${[status, ...reasons(json)].join(', ')}. Check that Sprites is on for it in its Settings on fly.io, then try again.`;
 const sprites2 = (org: SpritesOrg) => new Error(`Sprites 2 isn't turned on for ${org.name} on Fly. Someone who runs that organization can turn it on in its Settings on fly.io.`);
 
 /**
@@ -99,34 +100,31 @@ export async function mintSpritesKey(o: { logins: string[]; org: SpritesOrg; pre
   const ask = asking(o.fetch ?? fetch);
   const at = `/organizations/${encodeURIComponent(o.org.slug)}`;
   const remove = (names: string[]) => `remove ${listed(names)} in ${o.org.name}'s Sprites tokens on fly.io.`;
-  let login: string | undefined;
-  let seen: Answer | undefined;
   const more = [...o.logins];
+  let login = more.shift();
+  if (!login) throw new Error("Fly's sign-in can't be used for Sprites.");
   const no = (a: Answer) => a.status === 401 || a.status === 403;
-  while (more.length) {
-    login = more.shift()!;
-    seen = await ask(`FlyV1 ${login}`, 'GET', at);
-    if (!no(seen)) break;
-  }
-  if (!login || !seen) throw new Error("Fly's sign-in can't be used for Sprites.");
-  if (seen.status !== 200) throw answered(seen);
-  const enabled = (seen.json.organization as { sprites_enabled?: unknown } | undefined)?.sprites_enabled;
-  if (enabled !== true) throw turnedOff(o.org);
 
+  // Asked for straight away, as flyctl does. Fly's answer about the
+  // organization has a sprites_enabled, but for one with Sprites 2 on it
+  // didn't say true to a sign-in (30 Dec 2026), so it isn't gone by.
+  //
   // One whose answer was lost may be there all the same, and only another can
   // list it, so that's made.
   const lost: string[] = [];
+  const refusals: Answer[] = [];
   let parent: string | undefined;
   let name = '';
   while (!parent) {
     name = rootName(o.prefix, o.slot);
     const made = await ask(`FlyV1 ${login}`, 'POST', `${at}/tokens`, { description: name }).catch(() => undefined);
     // One can be let look at an organization and not make keys for it.
+    if (made && no(made)) refusals.push(made);
     if (made && no(made) && more.length) {
       login = more.shift()!;
       continue;
     }
-    if (made && made.status >= 400 && made.status < 500) throw new LeftOnFly(answered(made).message, lost.length ? `Fly may still have made a key for it: if it's there, ${remove(lost)}` : undefined);
+    if (made && made.status >= 400 && made.status < 500) throw new LeftOnFly(no(made) || made.status === 404 ? refused(o.org, refusals.find((r) => reasons(r.json).length) ?? refusals[0] ?? made) : answered(made).message, lost.length ? `Fly may still have made a key for it: if it's there, ${remove(lost)}` : undefined);
     if (typeof made?.json.token === 'string' && made.json.token) parent = made.json.token;
     else if (lost.push(name) === 2) throw new LeftOnFly("Fly's Sprites didn't answer. Try again in a minute.", `Fly may still have made keys for it: if they're there, ${remove(lost)}`);
   }

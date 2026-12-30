@@ -93,7 +93,7 @@ test('an answer lost as either key is made leaves none behind', async () => {
 
 test('an organization without Sprites, or still on the first one, is said plainly and leaves no key', async () => {
   const off = setup({ enabled: false });
-  await assert.rejects(off.mint(), /Sprites isn't turned on for Personal on Fly/);
+  await assert.rejects(off.mint(), /wouldn't make a Sprites key for Personal: it answered 403, sprites_not_enabled\. Check that Sprites is on/);
   assert.equal(off.keys.size, 0);
   const old = setup({ opaque: true });
   await assert.rejects(old.mint(), /Sprites 2 isn't turned on for Personal on Fly/);
@@ -252,7 +252,7 @@ test('a login Sprites turns down is followed by the next, and no words of Fly’
   const s = pretendSprites((a) => a === 'fm2_second');
   const o = { org, prefix: PREFIX, slot: '9f8e7d6c', pauseMs: 0, now: () => Date.now(), fetch: s.answer as typeof fetch };
   assert.ok((await mintSpritesKey({ ...o, logins: ['fm2_first', 'fm2_second'] })).key.token);
-  await assert.rejects(mintSpritesKey({ ...o, logins: ['fm2_first'] }), (e: Error) => e.message === "Fly's Sprites answered 401. Try again in a minute.");
+  await assert.rejects(mintSpritesKey({ ...o, logins: ['fm2_first'] }), /wouldn't make a Sprites key for Personal: it answered 401\. Check/);
   await assert.rejects(mintSpritesKey({ ...o, logins: [] }), /can't be used for Sprites/);
 });
 
@@ -270,7 +270,7 @@ test('a login that may look at the organization but not make a key is followed b
   const { key } = await mint(['fm2_own', 'fm2_login']);
   assert.ok(s.works(key.token));
   assert.deepEqual(asked, ['FlyV1 fm2_own', 'FlyV1 fm2_login']);
-  await assert.rejects(mint(['fm2_own', 'fm2_own2']), /answered 403/);
+  await assert.rejects(mint(['fm2_own', 'fm2_own2']), /it answered 403\./);
 });
 
 test('the parts of a login Sprites takes, and the names a runner id gives', () => {
