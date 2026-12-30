@@ -476,7 +476,8 @@ output cannot renew image work. Rejected oversized output imports no images.
   A plugin's panel that's in no thread (`runner/src/plugin-app-panels.ts`) is read when you
   open it, and while it's open. One marked live is read by itself as well, closed or not, but only
   while the desktop app is connected, at most every 20 seconds. One for a project runs your commands in that
-  project's main checkout, and nothing before you've pressed its Start. After that it's by itself only while no thread
+  project's main checkout, and nothing before you've pressed its Start, or opened the panel yourself in a project where an agent
+  has finished a turn with Full access (`<home>/worked-projects.json` keeps which: each folder, its number on the disk and when it was made). After that it's by itself only while no thread
   there is below Full access. To find the project it looks for the file the plugin names in your Threadbear
   projects' folders and your threads'. One in no project runs its commands in `<home>/plugin-empty`, as a section does.
   For the Plugins page the runner reads each plugin's own folder, and the
@@ -2036,7 +2037,7 @@ its MCP servers.
 
 A plugin can add buttons, panels (beside a thread, or beside every one), checks after a turn and sections in the thread list too
 (docs/protocol/plugins.md). `agent-plugins.json` then also holds what you allowed
-each to reach, the projects you've pressed its Start in and its last ten versions, with a
+each to reach, the projects you've started it in (by pressing Start, or opening its panel where that counts as it) and its last ten versions, with a
 read-only copy of each version in `agent-plugins-snapshots/`. A server a panel's Start button
 starts (`runner/src/plugin-servers.ts`) is written down in `<home>/plugin-servers/` with what it
 prints, and is left running when Threadbear restarts or quits, until you press Stop, turn the

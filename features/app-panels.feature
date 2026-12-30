@@ -73,6 +73,33 @@ Feature: A plugin's panel that's in no thread
     And the rail's "Video numbers" button counts 12 and says ""
 
   @plugins.panels @plugins @plugin-app-panels
+  Scenario: Where an agent has worked with Full access, opening it is all there is to do
+    When I start a new thread
+    Given an agent has worked with Full access in the project of the app-wide panel "Video comments"
+    When I click "Video comments" in the right rail
+    Then the app-wide panel "Video comments" shows "Which keyboard is that? | Could you do one on testing? | The link in the notes is broken | Thanks, this helped a lot"
+    And the rail's "Video comments" button counts 3 and says "3 waiting for a reply"
+
+  @plugins.panels @plugins @plugin-app-panels
+  Scenario: A page there has nothing over it, and counts once I've opened it
+    When I open the thread "Add dark mode to the dashboard"
+    Given an agent has worked with Full access in the project of the app-wide panel "Video numbers"
+    When I click "Video numbers" in the right rail
+    Then the app-wide panel "Video numbers" shows its page with no line over it
+    And the rail's "Video numbers" button counts 12 and says ""
+
+  @plugins.panels @plugins @plugin-app-panels
+  Scenario: It has Start to press if an agent there has begun asking first, and no error
+    When I start a new thread
+    Given an agent has worked with Full access in the project of the app-wide panel "Video comments"
+    And an agent that asks first has just started there
+    When I click "Video comments" in the right rail
+    Then the app-wide panel "Video comments" offers Start for "node scripts/comments.mjs --waiting | node scripts/numbers.mjs"
+    And there's no error bar
+    When I press Start in the panel for "northwind"
+    Then the app-wide panel "Video comments" shows "Which keyboard is that? | Could you do one on testing? | The link in the notes is broken | Thanks, this helped a lot"
+
+  @plugins.panels @plugins @plugin-app-panels
   Scenario: A read that fails keeps its rows, with why over them and Refresh beside it
     When I open the thread "Add dark mode to the dashboard"
     And I click "Server health" in the right rail
@@ -104,6 +131,19 @@ Feature: A plugin's panel that's in no thread
     Then the app-wide panel "Server health" shows "api | web | docs | mail"
     And the runner heard the panel was shown
     And the app-wide panel "Server health" has been read 1 time, 0 of them as I opened it
+
+  @plugins.panels @plugins @plugin-app-panels
+  Scenario: Nor is it a Start where my opening it would be one
+    When I open the thread "Add dark mode to the dashboard"
+    And I'm looking at the app
+    Given an agent has worked with Full access in the project of the app-wide panel "Video comments"
+    When the agent asks to show the "plugin.channel.comments" panel
+    Then the app-wide panel "Video comments" offers Start for "node scripts/comments.mjs --waiting | node scripts/numbers.mjs"
+    When the app is quit and opened again
+    Then the app-wide panel "Video comments" offers Start for "node scripts/comments.mjs --waiting | node scripts/numbers.mjs"
+    And the app-wide panel "Video comments" has been read 0 times, 0 of them as I opened it
+    When I press Start in the panel for "northwind"
+    Then the app-wide panel "Video comments" shows "Which keyboard is that? | Could you do one on testing? | The link in the notes is broken | Thanks, this helped a lot"
 
   @plugins.panels @plugins @plugin-app-panels
   Scenario: Its plugin's page opens it, and turned off it's gone from the rail

@@ -68,6 +68,14 @@ Then('the app-wide panel {string} is closed', async function (this: ThreadbearWo
   await this.until(`${title} closed`, (d) => called(d, title)?.open === false);
 });
 
+Given('an agent has worked with Full access in the project of the app-wide panel {string}', async function (this: ThreadbearWorld, title: string) {
+  await this.app.do({ cmd: 'mock', method: 'appPanelSays', params: { title, says: {}, panel: { opens: true } } });
+});
+
+Given('an agent that asks first has just started there', async function (this: ThreadbearWorld) {
+  await this.app.do({ cmd: 'mock', method: 'appPanelAsks', params: {} });
+});
+
 Then("there's no app-wide panel {string}", async function (this: ThreadbearWorld, title: string) {
   await this.until(`no ${title}`, (d) => !called(d, title));
 });

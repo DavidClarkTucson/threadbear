@@ -173,6 +173,7 @@ import { ceilingMode, lowerMode } from './runner/ceiling.ts';
 import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type Account, type EffortLevel, type PermissionMode } from './protocol.ts';
 import { ArtifactWatches } from './artifact-watch.ts';
 import { ownFolder } from './secrets.ts';
+import { WorkedProjects } from './worked-projects.ts';
 
 // Tells launch.mjs this runner calls its listening() hook (release.ts), so
 // it may stop one that hasn't started listening in time.
@@ -1013,6 +1014,7 @@ async function main(): Promise<void> {
   pluginSections = new PluginSections({ plugins: agentPlugins, engine: pluginEngine, signIns: pluginSignIns, home: cfg.home, log });
   pluginServers = new PluginServers({ home: cfg.home, log, changed: (top) => runner.rereadPluginServer(top) });
   runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, servers: pluginServers, signIns: pluginSignIns, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
+  const worked = (runner.worked = new WorkedProjects({ home: cfg.home, log }));
   // Threads an older runner is still finishing count too: their folders, and an agent of theirs that asks first.
   const elsewhereNow = () => peers.summaries(['inbox', 'snoozed']);
   pluginAppPanels = runner.appPanels = new PluginAppPanels({
@@ -1023,6 +1025,7 @@ async function main(): Promise<void> {
     home: cfg.home,
     log,
     folders: () => [...runner.appPanelFolders(), ...elsewhereNow().map((t) => t.cwd)],
+    workedIn: (project) => worked.has(project),
     // Nor is it known of one on its way over from a runner that went.
     asksIn: (checkout) => runner.asksIn(checkout) || peers.arrivingIds().length > peers.stuckIds().length || elsewhereNow().some((t) => peers.authorityMode(t.id) !== 'full' && isLocalPath(t.cwd) && worksIn(t.cwd, checkout)),
     // What one runs by itself was said to be while Threadbear is open.
