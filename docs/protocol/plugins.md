@@ -339,7 +339,9 @@ Both are the user's own click, refused to threads at any access. A thread asking
 only the apps and `tb` hear of `plugins.panelsUpdated`: a summary can be anybody's words.
 
 It's never in a thread's summary and never goes to Convex. `show_panel`, and a panel button
-(`add_button`), that name `plugin.<plugin id>.<id>` or its title open it, from any thread. An
+(`add_button`), that name `plugin.<plugin id>.<id>` or its title open it, from any thread. A button
+finds it by the last part of its id too, as it does a folder's, so one from when the panel came
+with a thread still opens it. An
 older app shows such a plugin with no word of its panel, and an older runner says it needs a newer Threadbear.
 It's only in the desktop app, for this computer's runner. It can't be pinned: it's everywhere already.
 

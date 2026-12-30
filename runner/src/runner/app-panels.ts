@@ -4,6 +4,7 @@
 import { worksIn } from '../plugin-projects.ts';
 import { isLocalPath } from '../platform.ts';
 import type { Runner } from '../runner.ts';
+import { namedPanel } from './buttons.ts';
 import type { RunnerPart } from './part.ts';
 
 export const appPanelsPart = {
@@ -20,12 +21,12 @@ export const appPanelsPart = {
     return false;
   },
 
-  // One by its id, or its title.
+  // One by name, as a panel button names a folder's.
   appPanel(this: Runner, name: string): { id: string; title: string } | undefined {
-    const wanted = name.trim().toLowerCase();
-    const all = this.appPanels?.list() ?? [];
-    const hit = all.find((p) => p.key.toLowerCase() === wanted) ?? all.find((p) => p.title.toLowerCase() === wanted);
-    return hit && { id: hit.key, title: hit.title };
+    return namedPanel(
+      (this.appPanels?.list() ?? []).map(({ key, title }) => ({ id: key, title })),
+      name,
+    );
   },
 
   // Whether an id is one's, there just now or not: asked as every thread's patches are read.
