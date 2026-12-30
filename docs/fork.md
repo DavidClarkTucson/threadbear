@@ -32,8 +32,9 @@ redirects. Allow once tells the thread to try again and lets that one call
 through. Keep blocking changes nothing. A card of the kind that always
 comes to you (steering a thread with more access, lasting permissions)
 still comes to you at once, as a card; an edit to a file Threadbear runs as
-code can only be allowed once, and only on a Mac. The rules are kept in
-`asks-later.json` in the data folder.
+code can only be allowed once, and only in an app connected straight to its
+runner. Keep blocking works from the phone and other machines too. The rules
+are kept in `asks-later.json` in the data folder.
 
 **Every new Claude thread on Auto.** With `"defaults": { "alwaysAuto": true }`
 in `runner.json`, every new Claude thread starts in Auto, whatever mode it
