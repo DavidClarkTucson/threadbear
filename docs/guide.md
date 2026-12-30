@@ -4283,7 +4283,7 @@ them, and nothing is sent until you press Send. The iPhone app takes the same
 link and opens its New thread sheet with the words (Earshot's Ask Claude
 button uses it to start a thread that works out who a voice was). To start
 one from a screenshot, selected words or a web page, tap Share in any iPhone
-app and pick Threadbear: add a note if you like and tap Start. It goes to the
+app and pick Threadbear (from the version after 1.0.11): add a note if you like and tap Start. It goes to the
 first runner online in your order, without opening the app. With no
 connection, Save it for later keeps it, and Threadbear opens it as a new
 thread, not yet sent, next time you're in the app with a connection. If
@@ -5058,6 +5058,9 @@ it; one you picked and never sent goes after a day. A message from the phone
 waits up to two weeks for its Mac to take it.
 Your name and your GitHub account's picture go up too, for the top of the
 Inbox on your phone.
+Once you've added another computer, so do your global `CLAUDE.md` and your
+memory notes, with known secrets masked, unless you switch off
+[Get this Mac's memory](#librarian) for it.
 A thread you share can be read by anyone with its link, and only that thread.
 Its pictures are included unless you turn off Include pictures. The pictures are uploaded only while it's shared,
 and only real pictures from its own media folder: your attachments, the
