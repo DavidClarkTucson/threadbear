@@ -354,8 +354,9 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   status` says how many. What an agent asks for directly (a
   schedule) is refused when too big, so it hears why. The owner key isn't
   capped. `pruneOld` works 1,000 rows (5 messages) a run, finds finished
-  commands by when they finished, drops thread tombstones after 30 days (a
-  share link's stay), and runs again if there's more. What frees stored
+  commands by when they finished and runs again if there's more. A link or
+  queued phone reply can outlive the thread, so cleanup keeps its id and
+  runner together for good, even if the thread was never shared. What frees stored
   files is `pruneFiles`, a cron of its own, so one can't hold up the
   other: held pictures past a day, uploads never attached in a day, and
   commands no runner took or finished in 14 days (failed, their words

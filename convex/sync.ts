@@ -344,7 +344,6 @@ const KEEP_FINISHED_MS = 24 * 60 * 60_000;
 const PRUNE_BATCH = 1_000;
 const PRUNE_MESSAGES = 5;
 const PRUNE_COMMAND_BYTES = 4 * 1024 * 1024;
-const TOMBSTONE_DAYS = 30;
 
 const threadDoc = v.object({ ...threadFields, view: v.union(...views.map((x) => v.literal(x))) });
 
@@ -4885,14 +4884,9 @@ export const pruneOld = machines.internalMutation({
       await ctx.db.delete(t._id);
       left--;
     }
-    // What phone:threadsSince told clients went, once they've had a day to hear.
+    // The deletion notice for phone:threadsSince expires after a day.
+    // Keep threadTombstones for good. An old link still names the id.
     for (const t of await ctx.db.query('threadGone').withIndex('by_at', (q) => q.lt('at', cutoff)).take(Math.max(0, left))) {
-      await ctx.db.delete(t._id);
-      left--;
-    }
-    // Thread tombstones after TOMBSTONE_DAYS: by then whatever was under the
-    // id is long gone. A share link's stays, so a public link never comes back.
-    for (const t of await ctx.db.query('threadTombstones').withIndex('by_slug_at', (q) => q.eq('slug', undefined).lt('at', Date.now() - TOMBSTONE_DAYS * 86_400_000)).take(Math.max(0, left))) {
       await ctx.db.delete(t._id);
       left--;
     }

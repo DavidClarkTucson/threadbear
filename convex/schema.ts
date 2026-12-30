@@ -819,9 +819,7 @@ export const appSchema = defineSchema({
     slug: v.optional(v.string()),
   })
     .index('by_threadId', ['threadId'])
-    .index('by_slug', ['slug'])
-    // pruneOld: thread tombstones (no slug) go after TOMBSTONE_DAYS.
-    .index('by_slug_at', ['slug', 'at']),
+    .index('by_slug', ['slug']),
 
   // Upload URLs handed to a runner key (sync:iconUploadUrl): one use each,
   // redeemed by convex/http.ts /runner/upload, which records the file in
