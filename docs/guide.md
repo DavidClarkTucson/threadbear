@@ -4008,6 +4008,13 @@ cards the thread shows (the agent never sees the secret). Then click
 for you to send. Sending or scheduling a message is blocked. If your
 workspace only lets admins add apps, Slack says so, and you'll need an admin.
 
+Google Drive, Docs and Sheets need a Google Cloud client of your own, so they
+have **Set up with an agent** too. One setup and one sign-in cover all three.
+Agents can then find and read every file in your Drive, and make new docs,
+sheets and files, which they can edit. They can't change a file you already
+had, and they can't share, move or bin anything: new files land in My Drive
+for you to put where you want.
+
 Sharing is optional. Google needs a Google Cloud client, and sharing with
 another runner needs a host that runner can reach. See
 [Shared connections](https://github.com/mikecann/threadbear/blob/main/docs/shared-connectors.md) for setup. An existing
@@ -4262,7 +4269,13 @@ app can start a thread for you with `threadbear://new?text=<words>`, plus
 box opens with the words in it, in that project and folder if this Mac has
 them, and nothing is sent until you press Send. The iPhone app takes the same
 link and opens its New thread sheet with the words (Earshot's Ask Claude
-button uses it to start a thread that works out who a voice was). The desktop
+button uses it to start a thread that works out who a voice was). To start
+one from a screenshot, selected words or a web page, tap Share in any iPhone
+app and pick Threadbear: add a note if you like and tap Start. It goes to the
+first runner online in your order, without opening the app. With no
+connection, Save it for later keeps it, and Threadbear opens it as a new
+thread, not yet sent, next time you're in the app with a connection. If
+Threadbear isn't in the row of apps, scroll to its end, tap More and add it. The desktop
 app also takes `threadbear://settings`, which opens Settings on General, and
 `threadbear://settings/<section>`, which opens the section it names (`general`,
 `models`, `pools`, `runners`, `devices` or `keyboard`), both from outside the

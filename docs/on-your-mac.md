@@ -1790,7 +1790,11 @@ search across your services. That search only makes calls the session could
 make itself, each written to the same call history. Setting Slack up with an agent writes the Client ID and Client
 Secret you give it to `secrets/clients/slack.json` there (owner-only), read
 from the secret cards' answer files, which it then deletes; it sends them
-only to Slack, when you sign in and when the sign-in renews. The log includes arguments, which can include message text, for
+only to Slack, when you sign in and when the sign-in renews. Google Drive,
+Docs and Sheets work the same way: the client is in
+`secrets/clients/google-drive.json` and the sign-in in
+`secrets/oauth/google-drive.json`, and they go only to Google (its sign-in
+pages, and `drivemcp`, `docsmcp` and `sheetsmcp.googleapis.com`). The log includes arguments, which can include message text, for
 up to 90 days before pruning. For a connected Gmail account available to Codex, Threadbear
 checks the Codex Gmail profile and compares label names and IDs when a
 Codex session starts. [Sharing across runners](shared-connectors.md)
