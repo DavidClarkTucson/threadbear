@@ -203,3 +203,14 @@ test("a key revoked from the audit loses its memory switch like one revoked by h
   const made = await call(s.ctx, sync.addRunnerKey, { key: OWNER, runnerId: MINI, name: 'mac-mini', ownerRunnerId: 'm5m5m5m5m5m5' });
   assert.deepEqual(await call(s.ctx, sync.memorySince, { key: made.key, after: 0 }), { rows: [], more: false, seq: 0, access: 'unset' });
 });
+
+test('a runner that has every memory file reads none of them when it asks again', async () => {
+  const s = await setup();
+  await call(s.ctx, sync.putMemory, { key: OWNER, files: FILES });
+  const first = await call(s.ctx, sync.memorySince, { key: MINI_KEY, after: 0 });
+  assert.equal(first.seq, 2);
+  s.resetReads();
+  assert.deepEqual(await call(s.ctx, sync.memorySince, { key: MINI_KEY, after: 2 }), { rows: [], more: false, seq: 2, access: 'on' });
+  // Its key and its own row, for whether it may have them.
+  assert.ok(s.reads() <= 2, 'read ' + s.reads() + ' rows');
+});

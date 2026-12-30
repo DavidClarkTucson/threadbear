@@ -5265,9 +5265,14 @@ const remoteRunner = v.object({ runnerId: v.string(), wakeUntil: v.optional(v.nu
 
 async function otherRunners(ctx: QueryCtx, runnerId: string) {
   const grant = await cloudPlace(ctx);
+  // Either side of its own row, which its heartbeat writes every minute: read
+  // here, each beat would run its own watch of this list again.
+  const rows: Doc<'runners'>[] = [];
+  for await (const r of ctx.db.query('runners').withIndex('by_runnerId', (q) => q.lt('runnerId', runnerId))) rows.push(r);
+  for await (const r of ctx.db.query('runners').withIndex('by_runnerId', (q) => q.gt('runnerId', runnerId))) rows.push(r);
+  rows.sort((a, b) => a._creationTime - b._creationTime);
   const runners = [];
-  for await (const r of ctx.db.query('runners')) {
-    if (r.runnerId === runnerId) continue;
+  for (const r of rows) {
     runners.push({
       runnerId: r.runnerId,
       name: r.name,

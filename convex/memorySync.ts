@@ -122,8 +122,11 @@ export async function memoryAfter(ctx: { db: QueryCtx['db'] }, after: number): P
     .take(MEMORY_PAGE + 1);
   const more = page.length > MEMORY_PAGE;
   const rows = page.slice(0, MEMORY_PAGE).map((r) => ({ path: r.path, hash: r.hash, text: r.text, ...(r.gone ? { gone: true as const } : {}), seq: r.seq }));
-  const top = await ctx.db.query('memoryFiles').withIndex('by_seq').order('desc').first();
-  return { rows, more, seq: top?.seq ?? 0 };
+  // The newest row is this page's last unless there's more. Asked each minute
+  // by every other runner, mostly with nothing new, and a file can be 128 KB,
+  // so it's only read when it's needed.
+  const top = more ? await ctx.db.query('memoryFiles').withIndex('by_seq').order('desc').first() : rows.at(-1);
+  return { rows, more, seq: top?.seq ?? after };
 }
 
 // What the main Mac has said about a runner: `on` (it gets the files), `off`
