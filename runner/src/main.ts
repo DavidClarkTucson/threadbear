@@ -2035,8 +2035,16 @@ async function main(): Promise<void> {
   let lateThread: string | undefined;
   const lateCards = (cards: LateCards): void => {
     try {
-      if (draining || stopping || !experimentOn(cfg.home, 'whatsNewTour')) return;
-      const threadId = askAboutLateCards(cards, cfg.home, (r) => startOwnThread(runner, r, thisRelease?.checkout));
+      if (draining || stopping) return;
+      const threadId = askAboutLateCards(cards, cfg.home, {
+        start: (r) => startOwnThread(runner, r, thisRelease?.checkout),
+        failed: (id, quietMs) => runner.ownThreadFailed(id, quietMs),
+        archive: (id) => void runner.update({ threadId: id, archived: true, archivedBy: 'threadbear', why: 'it failed, so another took its place' }),
+        find: (title, since) => runner.list(['inbox', 'snoozed', 'archived'])
+          .filter((t) => t.title === title && t.startedBy?.kind === 'runner' && Date.parse(t.createdAt) >= since)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.id,
+        now: Date.now(),
+      });
       if (!threadId) return;
       lateThread = threadId;
       log.info('started a thread to check late highlights', { threadId, date: cards.date });
@@ -2056,13 +2064,7 @@ async function main(): Promise<void> {
       }
       tourBuild = build;
     }
-    if (!tourBuild || !thisRelease || !experimentOn(cfg.home, 'whatsNewTour')) {
-      if (tour) {
-        tour = undefined;
-        publishUpdates();
-      }
-      return;
-    }
+    if (!tourBuild || !thisRelease) return;
     void findTour({ runner: thisRelease, desktop: tourBuild, upstream, publisher: Boolean(cfg.releases?.publish), late: (cards) => revision === tourRevision && lateCards(cards) })
       .then((result) => {
         if (revision !== tourRevision) return;
@@ -2076,9 +2078,8 @@ async function main(): Promise<void> {
       });
   }
   runner.onNotification((n) => {
-    if (n.method === 'settings.updated') refreshTour();
     // Its answer is in. It can't ask for this itself on Ask or Auto.
-    else if (n.method === 'thread.event' && n.params.threadId === lateThread && n.params.event.type === 'turn.completed') refreshTour();
+    if (n.method === 'thread.event' && n.params.threadId === lateThread && n.params.event.type === 'turn.completed' && n.params.event.outcome === 'completed') refreshTour();
   });
   // A fork's own changes to the old Swift app, for rebuilding in the GPUI
   // one (swift-changes.ts): a thread the first time the GPUI app connects,

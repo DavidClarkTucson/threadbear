@@ -4858,10 +4858,12 @@ release runs until you say go: then it merges, runs the checks and lands. Let's 
 talks the release through first, what's in it and what it means for your
 own changes, and changes nothing until you say. From a thread, `tb updates`
 says the same, and `tb updates check` looks again now.
-If you’ve turned on the [What’s new tour](#experiments),
-a small invitation appears once your app and runner are running the update.
-View shows the public highlights the update thread confirmed were new to
-your copy. If it couldn’t confirm any, the invitation stays out of the way.
+Once your app and runner are running the update, a small invitation offers
+a tour of what's new. View shows the public highlights the update thread confirmed were new to
+your copy. If it couldn’t confirm any, there's no invitation. If you
+updated before Mike's pictures were out, a short background thread checks which
+ones your copy kept once they are, and the invitation comes then. With threads
+set to ask first, that thread may ask you to approve a step.
 Use the arrow keys to move between highlights and Escape to close the tour.
 You can dismiss the invitation and replay the tour later from Updates.
 

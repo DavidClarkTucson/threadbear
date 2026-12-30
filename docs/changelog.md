@@ -68,7 +68,7 @@ that has no file yet (`git tag -l 'release/*'` against `ls site/changelog`).
      `git ls-tree --name-only release/YYYY-MM-DD:runner/src/experiments` and the feature’s
      entry point. Add `"audience": "public"` to that highlight only after confirming a standard
      install has the change. A switch enabled on the machine filming the clip proves nothing
-     about another copy. Leave out anything still in trial, including the tour itself.
+     about another copy. Leave out anything still in trial.
      Without a public decision the card cannot enter the tour.
    - `added` / `changed` / `fixed`: every other change a user would notice, one plain line each,
      several commits about one thing as one line. Leave out tests, refactors, docs, CI, agent
