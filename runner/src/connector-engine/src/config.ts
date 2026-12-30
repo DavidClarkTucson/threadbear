@@ -47,10 +47,6 @@ const httpAuthSchema = z.discriminatedUnion("type", [
     // "static" reads secrets/clients/<id>.json instead of registering.
     client: z.enum(["static", "dynamic"]).optional(),
   }),
-  // Google's own MCP servers (Drive, Docs, Sheets), signed in with the
-  // user's own Google OAuth client. Upstreams with the same account share
-  // one sign-in, kept as googleUpstreamSchema's is, that asks for `scopes`.
-  z.strictObject({ type: z.literal("google"), account: idSchema.default("google-drive") }),
 ]);
 
 const httpUpstreamSchema = z.strictObject({
@@ -94,12 +90,6 @@ export type UpstreamConfig = z.infer<typeof upstreamSchema>;
 export type HttpUpstreamConfig = z.infer<typeof httpUpstreamSchema>;
 export type StdioUpstreamConfig = z.infer<typeof stdioUpstreamSchema>;
 export type GoogleUpstreamConfig = z.infer<typeof googleUpstreamSchema>;
-
-/** The Google sign-in an upstream uses, if it uses one. */
-export function googleAccountOf(upstream: UpstreamConfig): string | undefined {
-  if (upstream.type === "google") return upstream.account;
-  return upstream.type === "http" && upstream.auth.type === "google" ? upstream.auth.account : undefined;
-}
 
 // The MCP clients scripts/install-clients.sh knows how to wire.
 const CLIENT_TYPES = ["claude", "codex", "grok", "muse"] as const;
@@ -214,24 +204,15 @@ function parseUpstreams(
       if (url.username || url.password) {
         fail(file, `${upstream.id}: put credentials in secrets/, not in the URL.`);
       }
-      if (upstream.auth.type === "google") {
-        // The sign-in reads the owner's files: it goes to Google and nobody else.
-        const loopbackTest = options.allowLoopbackHttp && isLoopbackHost(url.hostname);
-        if (!url.hostname.endsWith(".googleapis.com") && !loopbackTest) {
-          fail(file, `${upstream.id}: a Google sign-in only goes to a googleapis.com address.`);
-        }
-        if (!upstream.scopes?.length) fail(file, `${upstream.id}: a Google sign-in needs its scopes listed.`);
-      }
     }
   }
   // A Google account's files are secrets/oauth/<account>.json and
   // secrets/clients/<account>.json, so it can't share an id with an
   // upstream that keeps its own files there.
   for (const upstream of upstreams) {
-    const account = googleAccountOf(upstream);
-    if (!account) continue;
-    const clash = upstreams.find((other) => !googleAccountOf(other) && other.id === account);
-    if (clash) fail(file, `${upstream.id}: the Google account "${account}" has the same id as another upstream.`);
+    if (upstream.type !== "google") continue;
+    const clash = upstreams.find((other) => other.type !== "google" && other.id === upstream.account);
+    if (clash) fail(file, `${upstream.id}: the Google account "${upstream.account}" has the same id as another upstream.`);
   }
   return upstreams;
 }

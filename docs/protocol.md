@@ -54,7 +54,7 @@ It was all this one file once. Work made on that comes across by itself in `tb l
 | [boxes.md](protocol/boxes.md) | Box keys, Box mode, Sandboxed threads (taken out) |
 | [tools.md](protocol/tools.md) | Tools for agents, Agent plugins |
 | [cloud-start.md](protocol/cloud-start.md) | `threads.create` with `cloud: true`, `ThreadSummary.cloudStart`, What Cloud is asked, `cloudRunner.changed`, GitHub |
-| [fork.md](protocol/fork.md) | Fork fields, Long threads, The fork's end_turn notes, Connectors, Projects and slash commands, Silent turns, Trust and patches |
+| [fork.md](protocol/fork.md) | Fork fields, Long threads, The fork's end_turn notes, Projects and slash commands, Silent turns, Trust and patches |
 | [outside.md](protocol/outside.md) | Outside content, Switching the hold off, A linked runner.json, and what the watcher runs, What the watcher runs, pinned, The hold's states |
 | [plugins.md](protocol/plugins.md) | Plugins that add things you see, The package, After a turn, The page, A read, Limited and Full access, Finding one, or having it made, Other people's, from the directory, Requests |
 | [quilt.md](protocol/quilt.md) | `quilt.get`, A square's life, `quilt.updated`, The squares |
