@@ -453,7 +453,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         title: connection.config.title,
         state: connection.state,
         signsIn: connection.signsIn,
-        google: connection.account !== undefined,
+        google: connection.config.type === "google",
         accountEmail: connection.accountEmail,
         lastError: connection.lastError,
       })),
