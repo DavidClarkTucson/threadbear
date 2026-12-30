@@ -63,7 +63,7 @@ async function checkServePeer(socket: Socket): Promise<boolean> {
   // prints no other's name.
   const own = await run('/usr/bin/nettop', ['-p', pid, ...nettop], options);
   if (findMacPeerPid(own.stdout, pair) !== pid) return false;
-  const owner = await run('/bin/ps', ['-ww', '-p', pid, '-o', 'uid=,comm='], options);
+  const owner = await run('/bin/ps', ['-ww', '-p', pid, '-o', 'uid=,ruid=,ucomm=,comm='], options);
   return isMacServeProcess(owner.stdout, process.getuid?.());
 }
 
@@ -81,10 +81,14 @@ export function findMacPeerPid(table: string, pair: Pair): string | undefined {
   return found.length === 1 ? found[0] : undefined;
 }
 
+// comm is whatever started the process says it is: anyone can run su, which
+// is root, under Tailscale's path. ucomm is the file's own name (its first 16
+// letters), and ruid is who started it.
 export function isMacServeProcess(output: string, owner?: number): boolean {
-  const result = /^(\d+)\s+([^\r\n]+)$/.exec(output.trim());
+  const result = /^(\d+)\s+(\d+)\s+(\S+)\s+(\/[^\r\n]+)$/.exec(output.trim());
   if (!result) return false;
-  const [, uid, file] = result;
+  const [, uid, ruid, name, file] = result;
+  if (ruid !== uid || name !== file.slice(file.lastIndexOf('/') + 1).slice(0, 16)) return false;
   if (Number(uid) === owner && file === '/Applications/Tailscale.app/Contents/PlugIns/IPNExtension.appex/Contents/MacOS/IPNExtension') return true;
   return uid === '0' && (
     /^\/Library\/SystemExtensions\/[\da-f-]+\/io\.tailscale\.ipn\.macsys\.network-extension\.systemextension\/Contents\/MacOS\/io\.tailscale\.ipn\.macsys\.network-extension$/i.test(file) ||
