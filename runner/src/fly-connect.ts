@@ -33,8 +33,9 @@ export type FlyState =
  * themselves. `sprites`: the key for its threads' own Sprites, or
  * `spritesProblem`, why there's none: Cloud works without. `settle` is always
  * called, once it's known whether that's stored (sprites-mint.ts), and with none it says what Fly still has all the same.
+ * `left`: what Fly may have made that's never to be stored, for when that can't be known.
  */
-export type FlyApp = { app: string; org: FlyOrg; region: string; key: string; keyExpiresAt: number; revoked: boolean; sprites?: SpritesKey; spritesProblem?: string; settle: Settle };
+export type FlyApp = { app: string; org: FlyOrg; region: string; key: string; keyExpiresAt: number; revoked: boolean; sprites?: SpritesKey; spritesProblem?: string; left?: string; settle: Settle };
 
 type Deps = { fetch?: typeof fetch; clock?: Clock; changed?: () => void };
 type Going = { url: string; server: http.Server; timer: TimerHandle };
@@ -300,9 +301,10 @@ export class FlyConnect {
     if (this.login !== token) throw await cancelled();
     this.login = undefined;
     this.set({ step: 'idle' });
+    const stray = minted ? minted.left : left;
     return {
       app: name, org, region: minted ? SPRITES_REGION : openRegion(near), key: limited, keyExpiresAt, revoked,
-      ...(minted ? { sprites: minted.key } : {}), ...(spritesProblem ? { spritesProblem } : {}), settle: async (kept) => (minted ? minted.settle(kept) : left),
+      ...(minted ? { sprites: minted.key } : {}), ...(spritesProblem ? { spritesProblem } : {}), ...(stray ? { left: stray } : {}), settle: async (kept) => (minted ? minted.settle(kept) : left),
     };
   }
 

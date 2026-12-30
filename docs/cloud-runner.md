@@ -332,7 +332,7 @@ is still there.
   once Fly turns it down. If Fly won't, the app says so, with the name to
   remove on fly.io.
 - An answer lost as a key is made can leave one nobody has. An approval ends its own
-  lost ones by name, and says so while Fly's list still has them.
+  lost ones by name before the new key is stored, and names any it can't tell have gone.
 - Nothing from before is ended until the new key is stored. Then every root of this
   Cloud's that was there before it goes, the last key's among them, if the backend says just
   before that it still has the new one. So whatever an approval leaves is ended by the next.
