@@ -28,6 +28,67 @@ struct ShareStartTests {
         ShareSender(pairing: pairing) { try await server.answer($0, $1) }
     }
 
+    /// The keychain, which outlives the app, and the App Group's folder, which doesn't.
+    private final class Phone {
+        var keychain: Data?
+        /// Takes nothing new; stuck, it doesn't let go of what it has either.
+        var full = false, stuck = false
+        let mark = FileManager.default.temporaryDirectory.appending(path: "paired-\(UUID().uuidString).txt")
+        deinit { deleteApp() }
+        func deleteApp() { try? FileManager.default.removeItem(at: mark) }
+        var place: SharedPairingStore.Place {
+            .init(read: { self.keychain }, write: { if self.full { return false }; self.keychain = $0; return true },
+                  delete: { if !self.stuck { self.keychain = nil } }, mark: mark)
+        }
+        var shares: SharedPairing? { SharedPairingStore.loadForThisInstall(from: place) }
+    }
+
+    @Test func theSheetIsPairedFromTheFirstTimeTheAppOpens() {
+        let phone = Phone()
+        #expect(phone.shares == nil)
+        #expect(SharedPairingStore.save(pairing, in: phone.place))
+        #expect(phone.shares == pairing)
+        // And from the next, with nothing to write.
+        #expect(SharedPairingStore.save(pairing, in: phone.place))
+        #expect(phone.shares == pairing)
+    }
+
+    @Test func pairingAgainGivesTheSheetTheNewOne() {
+        let phone = Phone()
+        let renewed = SharedPairing(deploymentURL: pairing.deploymentURL, token: "tok2")
+        let other = SharedPairing(deploymentURL: URL(string: "https://bear-2.convex.cloud")!, token: "tok3")
+        for next in [pairing, renewed, other] {
+            #expect(SharedPairingStore.save(next, in: phone.place))
+            #expect(phone.shares == next)
+        }
+        SharedPairingStore.clear(phone.place)
+        #expect(phone.shares == nil && phone.keychain == nil)
+    }
+
+    @Test func aPairingFromBeforeTheAppWasDeletedIsNotUsed() {
+        let phone = Phone()
+        #expect(SharedPairingStore.save(pairing, in: phone.place))
+        phone.deleteApp()
+        #expect(phone.keychain != nil && phone.shares == nil)
+        #expect(SharedPairingStore.save(pairing, in: phone.place))
+        #expect(phone.shares == pairing)
+    }
+
+    @Test(arguments: [false, true]) func aCopyThatCannotBeWrittenLeavesTheSheetUnpaired(stuck: Bool) {
+        let phone = Phone()
+        let renewed = SharedPairing(deploymentURL: pairing.deploymentURL, token: "tok2")
+        #expect(SharedPairingStore.save(pairing, in: phone.place))
+        phone.full = true
+        phone.stuck = stuck
+        #expect(!SharedPairingStore.save(renewed, in: phone.place))
+        #expect(phone.shares == nil)
+        // Opening the app again puts it right.
+        phone.full = false
+        phone.stuck = false
+        #expect(SharedPairingStore.save(renewed, in: phone.place))
+        #expect(phone.shares == renewed)
+    }
+
     @Test func aPictureGoesUpAndThenStartsTheThread() async throws {
         let server = Server([.success((#"{"status":"success","value":"https://up.example/1"}"#, 200)),
                              .success((#"{"storageId":"s1"}"#, 200)),

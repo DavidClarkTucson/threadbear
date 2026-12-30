@@ -2479,6 +2479,9 @@ final class AppModel {
             _ = watchdog.cameToForeground(runners: runners, connected: connected, at: .now)
             return
         }
+        // The share sheet with no pairing says to open Threadbear, so that has
+        // to do it, with the app only in the background too.
+        if let pairing, SharedPairingStore.loadForThisInstall() == nil { PairingStore.shareWithExtension(pairing) }
         let action = watchdog.cameToForeground(runners: runners, connected: connected, at: .now)
         applyWatchdog(action, automatic: false)
     }
@@ -2983,7 +2986,11 @@ enum PairingStore {
     static func save(_ pairing: Pairing) {
         // Paired with another server without unpairing first: what was kept
         // for the old one mustn't start on the new one.
-        if let old = load(), old.deploymentURL != pairing.deploymentURL { ShareOutbox.shared()?.clear() }
+        let old = load()
+        if let old, old.deploymentURL != pairing.deploymentURL { ShareOutbox.shared()?.clear() }
+        // The share sheet leaves the last one before the app does, so being
+        // stopped in between can't have it still sending there.
+        if old?.deploymentURL != pairing.deploymentURL || old?.token != pairing.token { SharedPairingStore.clear() }
         let account = Pairing.serverName(pairing.deploymentURL)
         Keychain.write(pairing.token, service: service, account: account)
         UserDefaults.standard.set(pairing.deploymentURL.absoluteString, forKey: urlKey)
@@ -2996,11 +3003,11 @@ enum PairingStore {
     }
 
     static func clear() {
+        SharedPairingStore.clear()  // first, as in save
         if let pairing = load() {
             Keychain.delete(service: service, account: Pairing.serverName(pairing.deploymentURL))
         }
         UserDefaults.standard.removeObject(forKey: urlKey)
-        SharedPairingStore.clear()
         // Meant for the Mac it was paired with, so not for the next one.
         ShareOutbox.shared()?.clear()
     }
