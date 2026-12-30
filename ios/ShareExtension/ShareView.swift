@@ -16,8 +16,9 @@ struct ShareView: View {
         NavigationStack {
             Group {
                 if model.pairing == nil {
-                    ContentUnavailableView("Not paired yet", systemImage: "iphone.slash",
-                                           description: Text("Open Threadbear and pair this iPhone first, then share again."))
+                    // Not paired, or Threadbear hasn't been opened since it was installed.
+                    ContentUnavailableView("Open Threadbear first", systemImage: "iphone.slash",
+                                           description: Text("Then share this again. If it asks you to pair, go to **Settings › Phone & browser › Show the code** in Threadbear on your Mac, and scan it."))
                 } else {
                     form
                 }

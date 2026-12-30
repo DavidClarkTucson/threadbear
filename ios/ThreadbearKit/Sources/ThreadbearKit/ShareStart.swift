@@ -23,42 +23,73 @@ public struct SharedPairing: Codable, Equatable, Sendable {
 public enum SharedPairingStore {
     static let service = "com.mikecann.threadbear.sharePairing"
 
-    /// Written only when it differs, so opening the app costs a read.
+    /// Where the copy's kept: the keychain, and a file in the App Group's folder
+    /// saying this install of the app wrote it. Tests bring their own.
+    struct Place {
+        var read: () -> Data?
+        var write: (Data) -> Bool
+        var delete: () -> Void
+        /// Nil off the phone, where there's no App Group.
+        var mark: URL?
+    }
+
+    /// The keychain's written only when it differs, as this is asked each time
+    /// the app opens.
     @discardableResult
-    public static func save(_ pairing: SharedPairing, accessGroup: String? = PushKeyStore.accessGroup) -> Bool {
-        if let mark { try? Data(pairing.deploymentURL.absoluteString.utf8).write(to: mark, options: .atomic) }
-        if load(accessGroup: accessGroup) == pairing { return true }
-        guard let data = try? JSONEncoder().encode(pairing) else { return false }
-        clear(accessGroup: accessGroup)
-        var item = base(accessGroup)
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
-
-    public static func load(accessGroup: String? = PushKeyStore.accessGroup) -> SharedPairing? {
-        var query = base(accessGroup)
-        query[kSecReturnData as String] = true
-        var out: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return try? JSONDecoder().decode(SharedPairing.self, from: data)
-    }
-
-    public static func clear(accessGroup: String? = PushKeyStore.accessGroup) {
-        if let mark { try? FileManager.default.removeItem(at: mark) }
-        SecItemDelete(base(accessGroup) as CFDictionary)
-    }
+    public static func save(_ pairing: SharedPairing) -> Bool { save(pairing, in: phone) }
 
     /// For the extension: only what this install of the app was paired with.
     /// The keychain outlives the app being deleted, and someone can share
     /// before opening it again; the App Group's folder goes with the app.
-    public static func loadForThisInstall() -> SharedPairing? {
-        guard let pairing = load(), let mark,
+    public static func loadForThisInstall() -> SharedPairing? { loadForThisInstall(from: phone) }
+
+    public static func clear() { clear(phone) }
+
+    static func save(_ pairing: SharedPairing, in place: Place) -> Bool {
+        if load(from: place) != pairing {
+            // The mark goes first: stopped or refused from here on, the sheet's
+            // unpaired, never still sending to the Mac before.
+            clear(place)
+            guard let data = try? JSONEncoder().encode(pairing), place.write(data) else { return false }
+        }
+        // And comes back last. Written before the copy was replaced it was gone
+        // again, and a phone that was paired was told to pair until the app was
+        // next opened afresh (Mike's, 30 Dec 2026).
+        guard let mark = place.mark else { return true }
+        return (try? Data(pairing.deploymentURL.absoluteString.utf8).write(to: mark, options: .atomic)) != nil
+    }
+
+    static func loadForThisInstall(from place: Place) -> SharedPairing? {
+        guard let pairing = load(from: place), let mark = place.mark,
               (try? Data(contentsOf: mark)) == Data(pairing.deploymentURL.absoluteString.utf8) else { return nil }
         return pairing
     }
 
-    /// Nil off the phone, where tests have no App Group.
+    static func clear(_ place: Place) {
+        if let mark = place.mark { try? FileManager.default.removeItem(at: mark) }
+        place.delete()
+    }
+
+    private static func load(from place: Place) -> SharedPairing? {
+        place.read().flatMap { try? JSONDecoder().decode(SharedPairing.self, from: $0) }
+    }
+
+    private static var phone: Place {
+        Place(read: {
+            var query = item
+            query[kSecReturnData as String] = true
+            var out: AnyObject?
+            return SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
+        }, write: { data in
+            var new = item
+            new[kSecValueData as String] = data
+            new[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return SecItemAdd(new as CFDictionary, nil) == errSecSuccess
+        }, delete: {
+            SecItemDelete(item as CFDictionary)
+        }, mark: mark)
+    }
+
     private static var mark: URL? {
         #if os(iOS)
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PushKeyStore.accessGroup)?.appending(path: "paired.txt")
@@ -67,11 +98,9 @@ public enum SharedPairingStore {
         #endif
     }
 
-    private static func base(_ accessGroup: String?) -> [String: Any] {
-        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecAttrAccount as String: "pairing"]
-        if let accessGroup { q[kSecAttrAccessGroup as String] = accessGroup }
-        return q
+    private static var item: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+         kSecAttrAccount as String: "pairing", kSecAttrAccessGroup as String: PushKeyStore.accessGroup]
     }
 }
 
