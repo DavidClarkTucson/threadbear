@@ -173,6 +173,7 @@ import { ceilingMode, lowerMode } from './runner/ceiling.ts';
 import { EFFORT_LEVELS, ErrorCode, RpcError, isPermissionMode, type Account, type EffortLevel, type PermissionMode } from './protocol.ts';
 import { ArtifactWatches } from './artifact-watch.ts';
 import { ownFolder } from './secrets.ts';
+import { WorkedProjects } from './worked-projects.ts';
 
 // Tells launch.mjs this runner calls its listening() hook (release.ts), so
 // it may stop one that hasn't started listening in time.
@@ -1013,6 +1014,7 @@ async function main(): Promise<void> {
   pluginSections = new PluginSections({ plugins: agentPlugins, engine: pluginEngine, signIns: pluginSignIns, home: cfg.home, log });
   pluginServers = new PluginServers({ home: cfg.home, log, changed: (top) => runner.rereadPluginServer(top) });
   runner.pluginPanels = new PluginPanels({ plugins: agentPlugins, engine: pluginEngine, servers: pluginServers, signIns: pluginSignIns, log, changed: (cwd) => runner.rereadPluginPanels(cwd) });
+  const worked = (runner.worked = new WorkedProjects({ home: cfg.home, log }));
   // Threads an older runner is still finishing count too: their folders, and an agent of theirs that asks first.
   const elsewhereNow = () => peers.summaries(['inbox', 'snoozed']);
   pluginAppPanels = runner.appPanels = new PluginAppPanels({
@@ -1023,6 +1025,7 @@ async function main(): Promise<void> {
     home: cfg.home,
     log,
     folders: () => [...runner.appPanelFolders(), ...elsewhereNow().map((t) => t.cwd)],
+    workedIn: (project) => worked.has(project),
     // Nor is it known of one on its way over from a runner that went.
     asksIn: (checkout) => runner.asksIn(checkout) || peers.arrivingIds().length > peers.stuckIds().length || elsewhereNow().some((t) => peers.authorityMode(t.id) !== 'full' && isLocalPath(t.cwd) && worksIn(t.cwd, checkout)),
     // What one runs by itself was said to be while Threadbear is open.
@@ -2032,8 +2035,16 @@ async function main(): Promise<void> {
   let lateThread: string | undefined;
   const lateCards = (cards: LateCards): void => {
     try {
-      if (draining || stopping || !experimentOn(cfg.home, 'whatsNewTour')) return;
-      const threadId = askAboutLateCards(cards, cfg.home, (r) => startOwnThread(runner, r, thisRelease?.checkout));
+      if (draining || stopping) return;
+      const threadId = askAboutLateCards(cards, cfg.home, {
+        start: (r) => startOwnThread(runner, r, thisRelease?.checkout),
+        failed: (id, quietMs) => runner.ownThreadFailed(id, quietMs),
+        archive: (id) => void runner.update({ threadId: id, archived: true, archivedBy: 'threadbear', why: 'it failed, so another took its place' }),
+        find: (title, since) => runner.list(['inbox', 'snoozed', 'archived'])
+          .filter((t) => t.title === title && t.startedBy?.kind === 'runner' && Date.parse(t.createdAt) >= since)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]?.id,
+        now: Date.now(),
+      });
       if (!threadId) return;
       lateThread = threadId;
       log.info('started a thread to check late highlights', { threadId, date: cards.date });
@@ -2053,13 +2064,7 @@ async function main(): Promise<void> {
       }
       tourBuild = build;
     }
-    if (!tourBuild || !thisRelease || !experimentOn(cfg.home, 'whatsNewTour')) {
-      if (tour) {
-        tour = undefined;
-        publishUpdates();
-      }
-      return;
-    }
+    if (!tourBuild || !thisRelease) return;
     void findTour({ runner: thisRelease, desktop: tourBuild, upstream, publisher: Boolean(cfg.releases?.publish), late: (cards) => revision === tourRevision && lateCards(cards) })
       .then((result) => {
         if (revision !== tourRevision) return;
@@ -2073,9 +2078,8 @@ async function main(): Promise<void> {
       });
   }
   runner.onNotification((n) => {
-    if (n.method === 'settings.updated') refreshTour();
     // Its answer is in. It can't ask for this itself on Ask or Auto.
-    else if (n.method === 'thread.event' && n.params.threadId === lateThread && n.params.event.type === 'turn.completed') refreshTour();
+    if (n.method === 'thread.event' && n.params.threadId === lateThread && n.params.event.type === 'turn.completed' && n.params.event.outcome === 'completed') refreshTour();
   });
   // A fork's own changes to the old Swift app, for rebuilding in the GPUI
   // one (swift-changes.ts): a thread the first time the GPUI app connects,

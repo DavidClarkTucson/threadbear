@@ -1622,8 +1622,9 @@ while it's on its own; a thin strip along its top still lets you drag it.
 
 The icons down the right edge of the window open and close the thread's own
 panels: Highlights at the top, one for each panel its plugins add, the
-Browser while it has pages for the thread, Files, and Setup and hooks at the
-foot when its folder has either (see [Plugins](#plugins)). To open a thread
+Browser while it has pages for the thread, and Files. At the foot are the ones
+that are there whatever's open, which plugins add too (see [Plugins](#plugins)),
+so they stay put as you go from thread to thread. To open a thread
 in a panel of its own, beside the one you're reading, right-click it in the
 list and pick Open in New Panel. The × at the end of its title bar closes
 it, and Move to Main Panel, on the same right-click menu, brings it back to
@@ -4492,10 +4493,10 @@ has the format.
 - The list has the ones you've added, then under **Suggested** the ones suggested by the repos in your projects or that you have a thread in, and any of your own listed in `~/.threadbear/plugins.json`. Pick one to see its screenshots (press a small one to see it big, and the big one to fill the window), what it's for, how you use it and how it works. One with no screenshots has a drawing of it in a thread, with made-up rows. For one that's a clone of a GitHub repo, **See it on GitHub** and **Suggest a change** are at the foot of its page.
 - **Turn on** asks once: it lists everything the plugin will be able to do, with each command in full, and what it can't. Nothing runs before you say yes, and a list too long to fit is read to its end first. It's then on wherever it works, with no projects to pick: a Storybook plugin shows up in the threads of any project with a Storybook, and nowhere else. One a repo keeps in its own `.threadbear` folder works only in that repo, and says so. **Open a thread with it** takes you to one that has it, and **Open its panel** opens one that's in no thread. With more than one suggested, **Turn on all** beside Suggested lists what each can do and turns them on together (not one with Full access, which has a page of its own).
 - **Add a folder** adds one of your own. Each has a switch, its earlier versions with **Go back**, and **Remove** at the foot.
-- One that runs commands by itself, to fill its panel say, waits for you in each project: press **Start** and its name above the message box there, once. That way a project you've just downloaded can't have its code run by opening it. Turning the plugin off forgets where you've pressed it.
+- One that runs commands by itself, to fill its panel say, waits for you in each project: press **Start** and its name above the message box there, once. That way a project you've just downloaded can't have its code run by opening it. Turning the plugin off forgets where you've pressed it. (A panel that's in no thread needs only opening, in most projects: see below.)
 - A check runs a command by itself after a turn that changed the files it's about, and tells the agent if it fails. In a thread without Full access it waits as a button above the message box instead, and a panel that runs a command to fill itself is only filled when you open it.
 - A plugin can add a **section to your thread list**: pull requests waiting on your review, say. It sits below Running until you drag it somewhere else, folds and hides like the others, and has its count beside its name. It shows five rows, then the rest with **Show 3 more** (or however many there are), and isn't there when it has none. A row with an arrow opens a web page in your browser (its tooltip says which site), and one without opens a thread. Its rows aren't threads, so they never count on the Threads icon. It keeps itself up to date while your threads are on screen, as often as it said when you turned it on: right-click its heading for **Refresh** to do it now. A small warning beside the heading means the last try failed. Hover it for why, and how old the rows are. It's there from the moment you turn its plugin on, with no **Start** to press: what it runs, and how often, is in the list you said yes to. Its commands run in an empty folder, never in one of your projects. A plugin a repo keeps in its own `.threadbear` folder can't add one. Sections are only in the desktop app, for plugins on this computer: not on your phone, the website or another computer's threads, and on Windows one that runs a command can't.
-- A plugin can also add a **panel that's in no thread**: the comments on your videos, or whether your servers are up. Its button is on the right in every thread, under a thin line below the thread's own panels, and it's there with no thread open too. There's one of it: open it and it stays just as it is, scrolled where you left it, as you go from thread to thread, until you close it. Its tooltip says which project it's for and what it last found, and **Refresh** at the top of a list looks again now. If it runs that project's commands, nothing runs until you press **Start** in the panel, which shows each command and the project's folder first (a page shows before that, with a line over it offering **Start** for its count). It's the same Start as the one above the message box in that project's threads. While an agent in that project asks before it runs things, the panel is only read when you open it or press **Refresh**, and it says so. One that's in no project has no Start: like a section, what it runs and how often is in the list you said yes to. It can't be pinned, as it's everywhere already, and these too are only in the desktop app, for plugins on this computer.
+- A plugin can also add a **panel that's in no thread**: the comments on your videos, or whether your servers are up. Its button is at the bottom right, in the same place in every thread and with none open. There's one of it: open it and it stays just as it is, scrolled where you left it, as you go from thread to thread, until you close it. Its tooltip says which project it's for and what it last found, and **Refresh** at the top of a list looks again now. If it runs that project's commands, they run once you've opened it, and from then on by themselves. In a project where no agent has worked with Full access, one you've just downloaded say, you press **Start** in the panel first, which shows each command and the project's folder (a page shows before that, with a line over it offering **Start** for its count). It's the same while an agent there asks before it runs things, and it's the same Start as the one above the message box in that project's threads. While an agent in that project asks before it runs things, the panel is only read when you open it or press **Refresh**, and it says so. One that's in no project has no Start: like a section, what it runs and how often is in the list you said yes to. It can't be pinned, as it's everywhere already, and these too are only in the desktop app, for plugins on this computer.
 - A plugin can **use an account of yours** on another site: your issue tracker, say. What it asks for, and which sites it's sent to, is in the list you say yes to. Once it's on, its page has a card to **Sign in**, and so has its panel until you do. For a key, paste it in the box that comes up (**Make one at** the site's name goes to the page to get one). For a sign-in in your browser, the page opens there and the card waits, with **Open it again** and **Cancel**. Threadbear keeps the key or the sign-in on this computer and puts it on what the plugin asks those sites for, and the plugin never sees it. If the site stops taking it, the card comes back and says so. **Sign out** is at the foot of the plugin's page. It makes Threadbear forget it, but the site still has it until you remove it there. Removing the plugin signs you out too.
 - One with no skills or MCP servers updates itself, and only asks when a new version wants to do more. The left bar's button gets a dot, **Review** shows what's new, and until you say yes you keep the version you have. **Stay on** that version and it stops asking until there's another.
 - A plugin with skills or MCP servers is **Full access**: it can do anything you can do on this computer, and it waits for you to trust it again whenever its files change. A suggested one is only added, turned off, and turning it on warns you and lists what it starts.
@@ -4564,9 +4565,9 @@ for its folders, and the ones plugins add to its threads.
 ### Setup and hooks
 
 Two things a repo can bring with it run code on your computer, so they're not
-used until you've read them and said yes. They wait in **Setup and hooks**, at
-the foot of the right-hand rail when a thread's folder has either, and a chip
-above the message box says when one is waiting.
+used until you've read them and said yes. They wait in **Setup and hooks**, in
+the thread's ••• menu when its folder has either (on a project's page, in the
+page's), and a chip above the message box says when one is waiting.
 
 A repo can have a script that sets up each new thread's own copy of its
 code, named in `.threadbear/worktree.json`: the chip says "Setup script to
@@ -4864,10 +4865,12 @@ release runs until you say go: then it merges, runs the checks and lands. Let's 
 talks the release through first, what's in it and what it means for your
 own changes, and changes nothing until you say. From a thread, `tb updates`
 says the same, and `tb updates check` looks again now.
-If you’ve turned on the [What’s new tour](#experiments),
-a small invitation appears once your app and runner are running the update.
-View shows the public highlights the update thread confirmed were new to
-your copy. If it couldn’t confirm any, the invitation stays out of the way.
+Once your app and runner are running the update, a small invitation offers
+a tour of what's new. View shows the public highlights the update thread confirmed were new to
+your copy. If it couldn’t confirm any, there's no invitation. If you
+updated before Mike's pictures were out, a short background thread checks which
+ones your copy kept once they are, and the invitation comes then. With threads
+set to ask first, that thread may ask you to approve a step.
 Use the arrow keys to move between highlights and Escape to close the tour.
 You can dismiss the invitation and replay the tour later from Updates.
 
