@@ -12,13 +12,17 @@ Feature: A plugin's panel that's in no thread
     Given the app is connected to a runner with the demo threads
 
   @plugins.panels @plugins @plugin-app-panels
-  Scenario: Its button is on the rail in every thread, after the thread's own panels
+  Scenario: Its button is at the foot of the rail in every thread, in the same place
     When I open the thread "Add dark mode to the dashboard"
     Then the right rail ends with "Files | Video comments | Video numbers | Server health"
     And the rail's "Server health" button counts 1 and says "1 of 4 is slow"
     And the rail's "Video comments" button is for "northwind"
+    And I note where the rail's "Server health" button is
     When I open the thread "Rename the Settings tabs"
     Then the right rail ends with "Files | Video comments | Video numbers | Server health"
+    And the rail's "Server health" button hasn't moved
+    When I start a new thread
+    Then the rail's "Server health" button hasn't moved
 
   @plugins.panels @plugins @plugin-app-panels
   Scenario: With no thread open the rail is there for it, and it opens

@@ -536,6 +536,10 @@ other way. How it works is docs/protocol/plugins.md, "A panel in no thread". Wha
   thread of that project's to press it in, which is what the panel is there to save.
 - **The agents there still count.** With no thread to have an access of its own, it's by every agent in that
   checkout: while one asks before it runs things, it could have changed the script, so nothing's read by itself.
+- **Where's its button?** At the foot of the rail on the right (Mike, 30 Dec 2026: "Should the permanent kind of
+  icons be down the bottom right?"). After the thread's own under a line, its place depended on how many of those
+  the thread had, so it moved with every thread you opened. Setup and hooks, which was at the foot, is a thread's, and
+  went into the thread's ... menu. He passed over keeping it among the thread's icons, and the left bar.
 - **The runner reads live ones, not the app**, so a count on the rail is right with the panel closed. Only
   while an app is connected, and once for all of them, where a thread's panel is once per thread.
 - **It's asked for apart.** What a plugin was allowed to do in a thread's panel or a section isn't what it's

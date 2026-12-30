@@ -5,7 +5,7 @@ Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules fo
 ## Highlights
 
 The Mac app's right-hand rail (like VS Code's secondary side bar) has a
-button per panel, Setup and hooks at its foot, and Highlights at its head: what a
+button per panel, the plugins' panels that are in no thread at its foot, and Highlights at its head: what a
 thread has made, shared and pinned for Mike, so it doesn't scroll away
 with the transcript.
 
