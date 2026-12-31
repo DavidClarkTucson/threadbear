@@ -162,8 +162,9 @@ impl UsageState {
 }
 
 /// `usage.stats` (or `usage.refresh`, with `force`) for `days` days. A
-/// runner from before 9 Dec 2026 takes up to 14 and answers `-32602` for
-/// more: it gets 14, and the 30 and 90 days' charts show what it has.
+/// runner from before 28 Dec 2026 takes up to 92 and one from before 9 Dec up
+/// to 14, answering `-32602` for more: it's asked for that, and the longer
+/// charts show what it has.
 async fn usage_call(
     client: Arc<threadbear_client::runner::Client>,
     method: &'static str,
@@ -174,10 +175,13 @@ async fn usage_call(
         Some(force) => json!({ "days": days, "force": force }),
         None => json!({ "days": days }),
     };
-    match call(client.clone(), method, params(days)).await {
-        Err(e) if e.code == -32602 && days > 14 => call(client, method, params(14)).await,
-        other => other,
+    let mut res = call(client.clone(), method, params(days)).await;
+    for most in [92, 14] {
+        if days > most && matches!(&res, Err(e) if e.code == -32602) {
+            res = call(client.clone(), method, params(most)).await;
+        }
     }
+    res
 }
 
 async fn fetch_usage(
@@ -200,8 +204,8 @@ async fn fetch_usage(
 }
 
 impl Threadbear {
-    /// Loads up to 92 days of hourly token counts for the new-thread stats
-    /// horizon when the Usage panel hasn't already fetched them recently.
+    /// Loads 92 days of hourly token counts, or as many as the Usage panel's
+    /// chart shows (they share them), for the new-thread stats horizon when the Usage panel hasn't already fetched them recently.
     pub(crate) fn ensure_new_thread_usage_stats(&mut self, cx: &mut Context<Self>) {
         if !self.connected()
             || self.usage.supported == Some(false)
@@ -218,8 +222,9 @@ impl Threadbear {
         }
         self.usage.new_thread_fetched_at = Some(Instant::now());
         let client = self.client.clone();
+        let days = self.usage.range.stats_days().max(92);
         self.usage.new_thread_fetch = Some(cx.spawn(async move |this, cx| {
-            let res = usage_call(client, "usage.stats", 92, None).await;
+            let res = usage_call(client, "usage.stats", days, None).await;
             this.update(cx, |t, cx| {
                 t.usage.new_thread_fetch = None;
                 match res {
@@ -278,7 +283,7 @@ impl Threadbear {
                     }
                     // Two weeks at least: the charts show one, and both tell
                     // whether a login keeps its weekends quiet
-                    // (`usage::quiet_weekends`); 30 or 90 days when the chart
+                    // (`usage::quiet_weekends`); more when the chart
                     // shows those.
                     let (res, refresh_missing) =
                         fetch_usage(client, try_refresh, false, days).await;
@@ -649,6 +654,7 @@ impl Threadbear {
         let zone = Local;
         let p = palette(cx);
         let accounts = &self.logins.accounts;
+        let adding = self.is_adding_login();
         let stats = self.usage.stats.as_ref();
         // Until it's been drawn once, about the width it docks at.
         let width = Some(self.usage.width.get())
@@ -707,17 +713,13 @@ impl Threadbear {
         // they're in a menu on its header too (`usage_panel_buttons`).
         let (open, finding, resetting) =
             (&self.usage.open, &self.usage.finding_work, &self.resetting);
-        for card in rules::cards_named(
-            &self.logins.pools,
-            accounts,
-            stats,
-            self.usage.show_model_weeks,
-            now,
-            &zone,
-            |p| self.logins.provider_title(p),
-        ) {
+        let (cards, add_to) = self.usage_cards(accounts, now);
+        let add_tip = rules::add_account_tip(self.logins.own_pools);
+        for card in &cards {
+            let add = (add_to.as_deref() == Some(card.id.as_str()))
+                .then(|| add_account_row(adding, add_tip, &p, cx));
             column = column.child(pool_card(
-                &card, accounts, open, finding, resetting, content, dark, now, &p, cx,
+                card, accounts, open, finding, resetting, content, dark, now, add, &p, cx,
             ));
         }
         if let Some(footer) = rules::footer(accounts, now, &zone) {
@@ -769,6 +771,24 @@ impl Threadbear {
             .into_any_element()
     }
 
+    /// The panel's cards, and the id of the one with Add a Claude account at
+    /// its foot. None where it isn't offered (add_login.rs).
+    fn usage_cards(&self, accounts: &[Account], now: i64) -> (Vec<Card>, Option<String>) {
+        let mut cards = rules::cards_named(
+            &self.logins.pools,
+            accounts,
+            self.usage.stats.as_ref(),
+            self.usage.show_model_weeks,
+            now,
+            &Local,
+            |p| self.logins.provider_title(p),
+        );
+        let add_to = self
+            .can_add_login()
+            .then(|| rules::add_account_card(&mut cards, &self.logins.provider_title("claude")));
+        (cards, add_to)
+    }
+
     /// The panel as the automation's `dump` reports it, in the Swift app's
     /// shape (AppDump.Usage): whether it's open, its lines, and what each part
     /// says.
@@ -778,6 +798,7 @@ impl Threadbear {
         let zone = Local;
         let accounts = &self.logins.accounts;
         let stats = self.usage.stats.as_ref();
+        let (cards, add_to) = self.usage_cards(accounts, now);
         let icon = self.honey_icon();
         let mut notes = Vec::new();
         if rules::needs_newer_runner(accounts) {
@@ -803,7 +824,7 @@ impl Threadbear {
                 let c = rules::chart(s, accounts, self.usage.range, now, &zone);
                 json!({ "title": c.title, "range": c.range.name(), "key": c.spending.iter().map(|id| rules::login_label(id, accounts)).collect::<Vec<_>>(), "empty": c.empty })
             }),
-            "cards": rules::cards_named(&self.logins.pools, accounts, stats, self.usage.show_model_weeks, now, &zone, |p| self.logins.provider_title(p)).iter().map(|card| json!({
+            "cards": cards.iter().map(|card| json!({
                 "title": card.title,
                 "today": card.today.as_ref().map(|t| &t.0),
                 "logins": card.sections.iter().flat_map(|section| section.logins.iter().map(move |l| json!({
@@ -842,6 +863,8 @@ impl Threadbear {
                     "more": l.more,
                 }))).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
+            // The card with Add a Claude account at its foot, by its title.
+            "addAccount": cards.iter().find(|c| add_to.as_ref() == Some(&c.id)).map(|c| json!({ "card": c.title, "busy": self.is_adding_login() })),
             "notes": notes,
             // Settings › General › Usage's switch: what it says and whether
             // it's on, while some login has a model's own week to switch.
@@ -873,7 +896,7 @@ fn tokens_chart(
     // A menu rather than segments since 9 Dec, when 30 and 90 days came in
     // (Mike's pick, option C): four wouldn't fit the docked panel.
     const RANGE_TIP: &str =
-        "Show today by the hour, the last 7 or 30 days by the day, or 90 days by the week";
+        "Show today by the hour, the last 7 or 30 days by the day, 90 or 365 days by the week, or all of it";
     let app = cx.entity().downgrade();
     let segments = div()
         .id("usage-range")
@@ -1530,6 +1553,7 @@ fn pool_card(
     content: f32,
     dark: bool,
     now: i64,
+    add: Option<AnyElement>,
     p: &Palette,
     cx: &mut Context<Threadbear>,
 ) -> AnyElement {
@@ -1578,8 +1602,102 @@ fn pool_card(
     v_flex()
         .gap(px(8.))
         .child(header)
-        .child(card_box(rows, p))
+        .child(card_box(rows.children(add), p))
         .into_any_element()
+}
+
+/// Add a Claude account at a card's foot (add_login.rs), drawn as a login's
+/// row is; while one's being added, a spinner and Cancel in its place.
+fn add_account_row(
+    adding: bool,
+    tip: &'static str,
+    p: &Palette,
+    cx: &mut Context<Threadbear>,
+) -> AnyElement {
+    let words = |title: &'static str, detail: &'static str| {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(1.))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg)
+                    .truncate()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .text_color(p.secondary)
+                    .line_clamp(2)
+                    .child(detail),
+            )
+    };
+    let mark = div()
+        .flex_none()
+        .size(px(RING))
+        .flex()
+        .items_center()
+        .justify_center();
+    let hover = p.bar_track;
+    let row = h_flex()
+        .w_full()
+        .gap(px(10.))
+        .items_center()
+        .px(px(8.))
+        .py(px(7.))
+        .rounded(px(6.))
+        .bg(p.card);
+    if adding {
+        let cancel = crate::highlights::tipped(
+            div()
+                .id("usage-add-account-cancel")
+                .flex_none()
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(p.fg)
+                .bg(p.divider)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover)),
+            "Stop waiting for this sign-in. If you finish it later, the account still turns up",
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_add_login(cx)))
+        .child("Cancel");
+        let spinner = crate::spinner::Spinner::new()
+            .with_size(px(16.))
+            .color(p.secondary);
+        return row
+            .child(mark.child(spinner))
+            .child(words(
+                "Adding a Claude account",
+                "Finish signing in in Terminal and your browser",
+            ))
+            .child(cancel)
+            .into_any_element();
+    }
+    crate::highlights::tipped(
+        row.id("usage-add-account")
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover)),
+        tip,
+    )
+    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add_login(cx)))
+    .child(
+        mark.rounded_full()
+            .border_1()
+            .border_dashed()
+            .border_color(p.tertiary)
+            .child(icon("plus", 13., p.secondary)),
+    )
+    .child(words("Add a Claude account", "Opens Terminal to sign in"))
+    .into_any_element()
 }
 
 /// A login's row in a pool's card, for remembering it's open: a login can
@@ -3097,7 +3215,8 @@ pub(crate) fn automation(
         };
     }
     if let Some(range) = cmd["range"].as_str() {
-        let range = Range::from_name(range).ok_or("range is today, week, month or quarter")?;
+        let range =
+            Range::from_name(range).ok_or("range is today, week, month, quarter, year or all")?;
         app.update(cx, |t, cx| t.set_usage_range(range, cx));
         return Ok(json!(format!("ok {}", range.name())));
     }

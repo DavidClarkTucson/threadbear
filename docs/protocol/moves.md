@@ -28,7 +28,7 @@ ended in the last day) and acts on the state:
 | `ready` | S waits for the thread's turn and sub-agents to end, then freezes it: `moves:moveFrozen` | `packing` |
 | `packing` | S packs, seals, uploads: `moves:movePacked { moveId, chunks, sha256, bytes }` | `unpacking` |
 | `unpacking` | T downloads (`moves:moveChunks`, T only, the chunks' URLs), checks, opens and unpacks into staging, then `moves:moveClaim` | `claimed` |
-| `claimed` | T adopts the thread and mirrors it: `moves:moveDone`. The move ends once the thread's mirrored rows have all gone to T too (`moves:rehomeRows`, a page at a time); until then it stays `claimed`, so the thread can't start another move. T takes them as its own writes are taken (Daybreak 181, 24 Nov 2026): a runner key's runner or a box (`lib.ts hasAllowance`; a box's key isn't a `runnerKeys` row, but it's charged like one) within its message and tool-output allowances, as if it had written each row when it was written: when T is full a row makes room only among T's own threads' rows older than it (a few a run), and goes itself, rather than come over, when T has none, the page running again while it gets somewhere (one that can't make any room waits for the sweep, `expireMoves`), and a picture's file only if it has room to store it, charged at its size even if it had no record (the owner's), else the backend's copy goes (T's runner sends its own again when it has room). S's rows and the thread's rows nobody was charged for all go to T. Pages are small enough to read (50 messages, 8 tool outputs, 200 pictures). A row of a thread now T's that S's own room-making meets goes to T if T has room, goes as T's own oldest would if it's older than anything T has, and otherwise waits for the rehome. T's runner sending the thread's history again before the rehome reaches a row takes it within its allowance the same way. The owner takes no allowance, as before | `done` |
+| `claimed` | T adopts the thread and mirrors it: `moves:moveDone`. The move ends once the thread's mirrored rows have all gone to T too (`moves:rehomeRows`, a page at a time); until then it stays `claimed`, so the thread can't start another move. T takes them as its own writes are taken (Daybreak 181, 24 Nov 2026): a runner key's runner (`lib.ts hasLiveKey`) within its message and tool-output allowances, as if it had written each row when it was written: when T is full a row makes room only among T's own threads' rows older than it (a few a run), and goes itself, rather than come over, when T has none, the page running again while it gets somewhere (one that can't make any room waits for the sweep, `expireMoves`), and a picture's file only if it has room to store it, charged at its size even if it had no record (the owner's), else the backend's copy goes (T's runner sends its own again when it has room). S's rows and the thread's rows nobody was charged for all go to T. Pages are small enough to read (50 messages, 8 tool outputs, 200 pictures). A row of a thread now T's that S's own room-making meets goes to T if T has room, goes as T's own oldest would if it's older than anything T has, and otherwise waits for the rehome. T's runner sending the thread's history again before the rehome reaches a row takes it within its allowance the same way. The owner takes no allowance, as before | `done` |
 | `done` | S puts its copy away (`<home>/moved/<id>`, kept 7 days), unless a later move has brought the thread back | |
 
 Any state before `claimed` can go to `failed` (`moves:moveFailed { moveId,
@@ -114,14 +114,14 @@ these strings, written from it. Its one state runners don't see is
   `node_modules/x`, as written or through a link) runs the thread at the
   repo's top instead, with a note in `leftBehind`; in a fresh clone or
   worktree that's checked as made. A worktree thread's repo needs a
-  worktree patch of its own: one found in a repo around it (a nested
+  `.threadbear/worktree.json` of its own: one found in a repo around it (a nested
   checkout) would make the worktree in that other repo, so the preview
   says so and placing refuses it. A clone is named for the
   repo (from `origin`, never S's folder name), goes only
   to a new folder in a plain place beside a repo one of T's own threads
   works in (its main checkout's folder, links followed), so never
   somewhere a tool loads from, and isn't
-  made for a worktree thread (clone it by hand first: a worktree patch
+  made for a worktree thread (clone it by hand first: a worktree.json
   in a folder above a fresh clone would set it up); and the thread's
   folder must be inside its repo, Mike's pick, or T's home, links
   followed (`within`). T doesn't trust the plan the row
@@ -193,13 +193,13 @@ these strings, written from it. Its one state runners don't see is
   runner file. Over 100 MB sealed, S fails the move saying what's big. The destination also counts actual downloaded bytes, independently of source metadata. It receives and authenticates one move at a time through private disk staging, then streams gzip with limits of 128 MB expanded, 64 MB per file, 4,096 files and 8,192 folders. Git limits charge incoming changes against the destination’s independently read current commit, so existing large repositories still move. Full traversal remains bounded, including empty directories. Disk space and file slots are checked before writing; staging is removed on failure.
   A runner key's chunk (`moveChunkUrl`, then `/runner/upload`) is stored
   only while the move is `packing` and the key is S's, is charged to S's
-  stored bytes like a picture (with 120 MB of room on top of its 150 MB,
+  stored bytes like a picture (with 120 MB of room on top of what it may keep, 150 MB by default,
   so one move's worth always fits) but not the hour's allowance (the
   move's 24 tickets bound that), and is named with the move
   (`storageOwners.moveId`): when the move ends, however it ends, every
   upload made for it goes, listed in `movePacked` or not, and S gets its
   bytes back. `movePacked` from a runner key lists only uploads made for
-  that move (any other file of S's, a picture or a box's save, would go
+  that move (any other file of S's, a picture, say, would go
   with them). The main Mac's own chunks are Convex uploads with no such
   record, so when its `movePacked` (or a chunk) fails because the move
   ended meanwhile, its runner names them in `moves:moveDropChunks {
@@ -288,20 +288,20 @@ these strings, written from it. Its one state runners don't see is
   applies these rules during staging and again when adopting a thread,
   including after a restart.
   A moved worktree's setup doesn't run by itself when the moved git work
-  changed the patch's copy or any file its setup reaches (from the commit
+  changed its worktree.json or any file its setup reaches (from the commit
   T made the worktree from): Threadbear's own checkout is always trusted,
   so nothing else would stop the old runner's script running on T. The
   thread's note says so, and the setup can be run by hand after a look.
   For the same reason, a worktree whose moved work changed anything
-  patch or Claude settings trust covers (a file under any `.threadbear`
-  or `.claude` folder or a `.mcp.json`, any case, or a file a patch there
+  worktree.json or Claude settings trust covers (a file under any `.threadbear`
+  or `.claude` folder or a `.mcp.json`, any case, or a file a worktree.json there
   or the Claude settings reach, commands or grants), worked out from the
   move's own commits so an ignored file counts, is unvouched: listed in
   `patch-trust-unvouched.json` beside `patch-trust.json` (a file of its
   own, as an older runner finishing turns rewrites the trust file with
   only what it knows), where an always-trusted checkout's
-  trust doesn't reach it, so its patches and Claude settings wait to be
-  trusted in Patches like any folder's. It stays so through the thread's
+  trust doesn't reach it, so its worktree setup and Claude settings wait to be
+  trusted in Setup and hooks like any folder's. It stays so through the thread's
   delete and cleanup and across restarts, until a worktree is made there
   afresh. It's worked out again as the move is adopted, before anything
   loads (for one placed by an older runner, from the worktree, ignored
@@ -309,14 +309,13 @@ these strings, written from it. Its one state runners don't see is
   When it's missing, unreadable or has no version (it moved twice on 10
   Nov 2026, from a `worktree.unvouched` mark on the thread's record to an
   `unvouched` array in `patch-trust.json` to here), the runner works the
-  list out again at start, before anything loads a patch or seeds trust:
+  list out again at start, before anything runs a setup or starts a CLI:
   every thread's worktree its record marks (`worktree.movedIn`, set for
   every moved worktree, or the old `unvouched`), or whose event log has
   adoption's "Moved from" note, is held, as nothing says what an old
   move brought; `patch-trust.json`'s array is taken in whenever that file
   is read. While the file can't be read, no worktree of an always-trusted
-  checkout has its trust, only the checkout. A first start's seeding
-  trusts none of a held worktree's patches. A thread handed over before
+  checkout has its trust, only the checkout. A thread handed over before
   start works the list out first, and a record that can't be read (about
   to be rebuilt without its worktree) holds the linked worktree its log's
   note names (security review, 11 Nov 2026). A move whose uncommitted work brings anything under a
@@ -408,7 +407,7 @@ the mirror back as state. The Mac app doesn't use it.
   that changes first. A `thread.deleted` removes the row and its messages.
   What's been written is remembered between starts as hashes
   (`sync-sent.json` in the data folder), so a start writes only what changed
-  (comparing 20 seconds in, once active threads' patch links have loaded;
+  (comparing 20 seconds in, once active threads' panels and actions have loaded;
   archived threads store their field shape with the hash and project onto it
   on upgrade so releases adding a thread field never rewrite the den);
   every 14 days, with no such file, or when `sync:heartbeat` answers
@@ -610,7 +609,7 @@ the mirror back as state. The Mac app doesn't use it.
   live query on its pending commands over the Convex client's WebSocket
   (it reconnects by itself; and after a pause the process didn't see, a
   wall-clock jump of more than 15 s between its 2-second ticks, such as a
-  Mac waking from sleep or a box resumed, the runner drops that client and
+  Mac waking from sleep, the runner drops that client and
   makes a new one with every live query on it at once, then heartbeats,
   at most once in 30 s: `runner/src/clock-jump.ts`, `reconnectNow` in
   `sync.ts`), and for each one: takes it

@@ -72,6 +72,7 @@ export type CallerGateDeps = {
     has(threadId: string): boolean;
     get(threadId: string): ThreadLike;
     accessOf(threadId: string): PermissionMode;
+    authoritySaved?(threadId: string): Authority;
   };
   // Threads a draining runner still has (rpc.ts's RemoteThreads).
   remote?: { owns(threadId: string): boolean; authorityMode?(threadId: string): PermissionMode; summaries(include: ('inbox' | 'snoozed' | 'archived')[]): (ThreadLike & { id: string })[] };
@@ -105,7 +106,8 @@ export class CallerGate {
   // anything but a read is refused (check).
   private authority(threadId: string): Authority | undefined {
     const { runner, remote } = this.deps;
-    if (runner.has(threadId)) return { mode: runner.get(threadId).permissionMode ?? 'ask' };
+    // (One in its own Sprite has no key, and would be held to its reach.)
+    if (runner.has(threadId)) return { mode: runner.authoritySaved?.(threadId).mode ?? runner.get(threadId).permissionMode ?? 'ask' };
     const t = remote?.owns(threadId) ? remote.summaries([...ALL]).find((x) => x.id === threadId) : undefined;
     return t ? { mode: remote?.authorityMode?.(threadId) ?? 'ask' } : undefined;
   }
@@ -185,6 +187,8 @@ export class CallerGate {
     // "Not it, keep waiting" says a stranger's message isn't what the user
     // waits for: theirs to judge, Full access or not. An agent snoozes itself.
     if (method === 'threads.keepWaiting') throw new RpcError(ErrorCode.notAllowed, "Putting a thread back to waiting is the user's to do, from the message that woke it. To go back to sleep yourself, end your turn with snooze.");
+    // It replaces a title the user typed, and counts as theirs after.
+    if (method === 'threads.regenerateTitle') throw new RpcError(ErrorCode.notAllowed, "Regenerating a title is the user's to do, from the thread's menu. To rename a thread, use the update_thread tool.");
     // His pick in a design review is his writing in that thread: it lifts
     // outside content's hold there and reads as his latest word, on this
     // runner or another (runner/reviews.ts, byOwner). Never a thread's,
@@ -215,10 +219,8 @@ export class CallerGate {
     // where the user's rules and notes are copied: only the user's switch
     // in Settings > Runners, Full access or not.
     if (method === 'runners.setMemoryAccess') throw new RpcError(ErrorCode.notAllowed, "Choosing which computers get this Mac's memory is the user's to do: Get this Mac's memory in the app's Settings > Runners.");
-    // A computer's threads sent to Convex for search, its agents let search
-    // everyone else's, or what it sent taken out (archive-access.ts): only the user's own terminal, Full access or not.
-    if (method === 'runners.setArchiveAccess') throw new RpcError(ErrorCode.notAllowed, "Choosing which computers share their threads for search is the user's to do: tb runner archive in a terminal of their own.");
-    if (method === 'runners.setArchiveSearch') throw new RpcError(ErrorCode.notAllowed, "Choosing which computers' agents may search the others' threads is the user's to do: tb runner archive in a terminal of their own.");
+    // What a computer sent for search taken out (archive-access.ts): only the
+    // user's own terminal, Full access or not.
     if (method === 'runners.clearArchive') throw new RpcError(ErrorCode.notAllowed, "Clearing what a computer sent for search is the user's to do: tb runner archive in a terminal of their own.");
     // Approving or dismissing Tier-1 Memory Vault rule proposals is strictly
     // the user's click in the Memory panel, Full access or not.
@@ -230,19 +232,17 @@ export class CallerGate {
     // (shared-connectors.ts saveClient): the runner says it's a thread's
     // call, so no thread can swap the app behind a signed-in service.
     if (method === 'connectors.saveClient') p = { ...p, byThread: threadId };
+    // A panel that's in no thread says things from outside (agent-plugins.ts withoutPanels).
+    if (method === 'plugins.list') p = { ...p, byThread: threadId };
     // Adding, trusting, enabling, reloading or removing Agent Plugins runs
     // MCP servers and links skills across harnesses: strictly the user's click
     // in Settings > Plugins, Full access or not.
     if (method.startsWith('plugins.') && method !== 'plugins.list') {
       throw new RpcError(ErrorCode.notAllowed, "Managing Agent Plugins is the user's to do from Settings > Plugins in the app.");
     }
-    // A login's cloud token, and threads on a virtual runner (a box billed by
-    // the hour, holding a year-long token), are the user's own, from the app.
-    if (method.startsWith('cloudTokens.')) throw new RpcError(ErrorCode.notAllowed, "A login's cloud token is the user's to set, from the card in the app.");
-    // Nor is a cloud runner, which someone pays for.
-    if (method.startsWith('cloudRunner.')) throw new RpcError(ErrorCode.notAllowed, "Setting up or deleting the cloud runner is the user's to do, from Runs on in the app.");
+    // A cloud runner is the user's own, from the app: someone pays for it.
+    if (method.startsWith('cloudRunner.')) throw new RpcError(ErrorCode.notAllowed, "Setting up, signing in or deleting the cloud runner is the user's to do, from Runs on in the app.");
     if (method === 'threads.cloudStart' || (method === 'threads.create' && p.cloud !== undefined)) throw new RpcError(ErrorCode.notAllowed, 'Starting a thread on Cloud is the user\'s to do, from Runs on in the app.');
-    if (method === 'threads.create' && p.serviceId !== undefined) throw new RpcError(ErrorCode.notAllowed, 'Starting a thread on a virtual runner is the user\'s to do, from Runs on in the app.');
     // A schedule's ceiling, and Run now's presser (schedules.ts, "Ceilings"),
     // are the caller's, never what it says: Full's is none.
     if (method === 'schedules.create' || method === 'schedules.update') {

@@ -316,9 +316,11 @@ rest, and `tb <command> --help` explains one.
   `node --test` runs. Discovery fixtures supply their own `userHome` and
   `pathEnv`, so installed CLIs on the check host cannot add accounts.
 - What `./check.sh` runs: `--quick` is the runner's typecheck and unit tests
-  (about a minute), and the GPUI port's core and client tests and a `cargo
-  check` of the GPUI app when `desktop/` changed; the full run adds a
-  `cargo check` of the whole workspace. Either way, when `ios/` changed it
+  (about a minute), and when `desktop/` changed the GPUI port's core and
+  client tests, Clippy over the whole workspace and a `cargo check` of the
+  GPUI app, with automation and as it's installed. The full run does the
+  same, and finishes the unit tests rather than stopping at the first file
+  that fails. Either way, when `ios/` changed it
   runs the iPhone kit's `swift test`, and when something the iPhone app
   compiles changed (its targets' folders, the project, the local packages)
   it builds the app for the simulator with `xcodebuild` ("iphone app
@@ -394,8 +396,8 @@ rest, and `tb <command> --help` explains one.
   host can run (`LINUX_STEPS` in check-remote.sh, `check.sh --part linux`)
   go to the cloud box and the rest (`--part mac`) to Tinker
   Desk, at the same time, and it passes only if both halves do. The Mac half
-  also checks the desktop app's macOS build (`desktop macos check`), which
-  the Linux host can't compile. Its output
+  also lints and checks the desktop app's macOS build (`desktop macos lint`,
+  `desktop macos check`), which the Linux host can't compile. Its output
   shows each half's lines marked `[no Mac]` and `[Mac]` as they come, then
   the two merged as one check, `Checking on cloud+tinker-desk`. With only
   one kind of host answering it runs whole as before (with `"this-mac"` in
@@ -558,7 +560,11 @@ are `runner/test/unit/mutate.test.ts`.
   trust, cron and schedule maths, state machines), then the rest of
   `runner/src` by name. A module is only redone when it, the tests run for it,
   or the test files nearest to it change, so each evening carries on where the
-  last stopped. Everything is in `~/.cache/threadbear-check/mutation` there:
+  last stopped. It's the least urgent work on that machine: when a run that goes
+  first is waiting there (a landing's check, the app's update build, the pendant
+  transcriber), it gives up its place in `heavy` within seconds, losing only the
+  mutant it was on, and queues for another turn until 22:30. The report says how
+  often it did. Everything is in `~/.cache/threadbear-check/mutation` there:
   `src/` (its copy of main), `state.json` (every module's results),
   `nights/<date>/mutation.json` (what ran, the score, the new survivors) and
   `night.log`, kept two weeks.

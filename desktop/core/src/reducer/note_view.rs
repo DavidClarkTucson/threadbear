@@ -84,6 +84,10 @@ pub struct NoteView {
     pub folder: Option<String>,
 }
 
+/// The headline of a folder's Claude Code settings left out until they're
+/// trusted, which has a button to them.
+pub const FOLDER_SETTINGS: &str = "Folder settings skipped";
+
 /// The longest detail a pill shows before cutting it with "…".
 const DETAIL_CHARS: usize = 56;
 /// A first clause longer than this isn't a headline.
@@ -111,7 +115,8 @@ fn fact(label: &str, value: &str) -> NoteFact {
     }
 }
 
-fn clip(text: &str, chars: usize) -> String {
+/// `text` in at most `chars` characters, cut at a word, with "…" when it was.
+pub(crate) fn clip(text: &str, chars: usize) -> String {
     let text = text.trim().trim_end_matches('.').trim();
     if text.chars().count() <= chars {
         return text.to_owned();
@@ -839,6 +844,8 @@ fn worktree(t: &str) -> Option<NoteView> {
     None
 }
 
+/// A patch's (from before plugins: old threads still have these), and a
+/// folder's Claude Code settings.
 fn patch(t: &str) -> Option<NoteView> {
     use NoteKind::Patch;
     use NoteTone::*;
@@ -881,7 +888,7 @@ fn patch(t: &str) -> Option<NoteView> {
         return Some(view(
             Patch,
             Warning,
-            "Folder settings skipped",
+            FOLDER_SETTINGS,
             Some("hooks, commands and environment".to_owned()),
             t,
         ));

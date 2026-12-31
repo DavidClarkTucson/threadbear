@@ -1,16 +1,15 @@
-// The repos whose patches you trust (docs/protocol/trust.md, "Trusting a
-// repo's patches"), kept per runner in patch-trust-repos.json beside the
-// trust file.
+// The repos whose worktree setup you trust (docs/protocol/trust.md, "Trusting
+// a repo's worktree setup"), kept per runner in patch-trust-repos.json beside
+// the trust file. Named for the patch files it first held.
 //
 // A repo is the folder holding `.threadbear/`, a git worktree counting as
 // its main checkout (patch-trust.ts, folderKey), so every worktree of a
-// trusted repo shares it. Trusting it is like installing an extension:
-// its patches load as they are, and the versions an edit or a pull brings
-// load too. What's kept for each:
+// trusted repo shares it. Trusting it lasts: its worktree.json counts as it
+// is, and so do the versions an edit or a pull brings. What's kept for each:
 //
 // - `scripts`: what you approved of the files outside `.threadbear/` that
-//   its patches run by themselves (a hook's `./scripts/check.sh`, what a
-//   live `sh` command reaches), by their path from the repo's folder
+//   its worktree.json runs by themselves (a setup's `./scripts/setup.sh`
+//   and what that runs), by their path from the repo's folder
 //   (absolute outside it) and the SHA-256 of each version approved. Those
 //   files are anyone's to edit, an agent's that asks first included, so a
 //   changed one waits for you before it runs by itself.
@@ -29,9 +28,10 @@ import { atomicWriteFileSync } from './fsutil.ts';
 import { digestOf } from './trusted-fs.ts';
 
 export type DirRecord = { at: number; fp?: string; seen?: number; held?: string; heldAt?: number; heldFp?: string; pinned?: string };
-// `worktreeJson`: its worktree.json has had a yes too, which the repo's patches
-// don't give it.
-export type RepoRecord = { at: number; scripts: Record<string, string[]>; dirs: Record<string, DirRecord>; patchHashes?: Record<string, string>; vouchedFps?: string[]; migrated?: true; worktreeJson?: true };
+// `worktreeJson`: its worktree.json has had a yes. A record without it is a
+// repo trusted for its patch files, which was never one to a setup.
+// `migrated`: an older runner's mark, kept in case it runs again.
+export type RepoRecord = { at: number; scripts: Record<string, string[]>; dirs: Record<string, DirRecord>; vouchedFps?: string[]; migrated?: true; worktreeJson?: true };
 
 const VERSION = 1;
 // Versions kept per script: enough for a few branches.
@@ -50,8 +50,7 @@ export class RepoStore {
     this.load();
   }
 
-  // 'missing': no file yet (a first start, or a runner from before repo
-  // trust, which migrate() fills from the old per-version list).
+  // 'missing': no file yet.
   get status(): 'missing' | 'read' | 'broken' {
     this.load();
     return this.state;
@@ -93,11 +92,6 @@ export class RepoStore {
   get(key: string): RepoRecord | undefined {
     this.load();
     return this.repos.get(key);
-  }
-
-  keys(): string[] {
-    this.load();
-    return [...this.repos.keys()];
   }
 
   // The repo's record, made if it's new.
@@ -187,18 +181,11 @@ function readRecord(v: unknown): RepoRecord | undefined {
       };
     }
   }
-  const patchHashes: Record<string, string> = Object.create(null) as Record<string, string>;
-  if (o.patchHashes && typeof o.patchHashes === 'object') {
-    for (const [file, hash] of Object.entries(o.patchHashes)) {
-      if (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) patchHashes[file] = hash;
-    }
-  }
   const vouchedFps = Array.isArray(o.vouchedFps) ? o.vouchedFps.filter((s): s is string => typeof s === 'string').slice(-VOUCHED_FPS_KEPT) : undefined;
   return {
     at: o.at,
     scripts,
     dirs,
-    ...(Object.keys(patchHashes).length ? { patchHashes } : {}),
     ...(vouchedFps?.length ? { vouchedFps } : {}),
     ...(o.migrated === true ? { migrated: true as const } : {}),
     ...(o.worktreeJson === true ? { worktreeJson: true as const } : {}),

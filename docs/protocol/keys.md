@@ -1,4 +1,4 @@
-# Runner protocol: Runner keys and virtual runners
+# Runner protocol: Runner keys and archive text
 
 Part of the runner protocol. [docs/protocol.md](../protocol.md) has the rules for all of it and which file each section is in.
 
@@ -24,12 +24,11 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   runner has restarted onto it, `--finish` makes it `RUNNER_KEY` and
   removes `RUNNER_KEY_NEXT`, and every copy of the old key is dead.
   A runner only sees and takes an owner command while the key that sent
-  it still works. This includes starting a thread in a box. During
+  it still works. During
   rotation both keys work. Once the old key goes, send any work still
   waiting on that key again. The same goes for owner commands queued before
   the backend recorded which key sent them. A runner can finish work it
-  already took. If a box loses its first command this way, Threadbear
-  archives the waiting thread. A box's own request to save needs no owner key.
+  already took.
   While `RUNNER_KEY_NEXT` is set the owner's heartbeat answers
   `ownerKeyRotating: true`, and `tb status` and `tb runner list` say so.
   The owner's heartbeat also answers `pushFailing: { failure, since,
@@ -38,6 +37,12 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   days; `convex/pushHealth.ts`). The runner puts it in `runner.status`'s
   `sync.pushFailing`, `tb status` says what's wrong and whose key it is,
   and it sends one `runner.notice` at warning level per failing run.
+  From API 201 it answers `storageFull: { runnerId, name, held, limit }[]` (bytes) too:
+  the runners on a key of their own whose pictures wait as what they may
+  keep in file storage is full ("Caps", Uploads), while one was refused for
+  that in the last 45 minutes and none was kept since. It's in
+  `runner.status`'s `sync.othersFull`, `tb status` has a line for each, and
+  the app is told once a day at most.
   It answers `pushOff: true` when the backend can't send pushes at all
   (`PUSH_RELAY=off` and no Apple key of its own: a self-hosted backend,
   docs/self-hosting.md); the runner puts it in `runner.status`'s
@@ -147,7 +152,7 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   warning, and pairing a phone or a
   schedule on another runner fail with the backend's words.
 - **Thread ids.** A runner key reaches only thread ids whose row is its
-  runner's. For an id with no row its messages and pictures are dropped
+  runner's (but for reading what the others send for search, "Searching the archive" below). For an id with no row its messages and pictures are dropped
   (its reads are empty), since they'd show in whatever thread the owner
   later made under that id. It may make a new row only under an id that has
   had nothing but its own runner: no `threadTombstones` row of another
@@ -177,8 +182,9 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   Whether anything does is one indexed read per table that stops at the
   first row, with a waiting command's files in `commandFiles` (rows that go
   when the command ends), so a delete reads a few rows however many name
-  the file. Each upload counts as at least 64 KB against the 150 MB, so a
-  runner key keeps at most 2,400 files, and so as many picture rows. Rows
+  the file. Each upload counts as at least 64 KB against what its runner may keep
+  (150 MB unless the owner sets another), so a runner key keeps at most 2,400
+  files by default, and so as many picture rows. Rows
   from before these limits were cut to them once (`sync:limitsMigration`,
   started by the first heartbeat or `pruneFiles` run on a backend that has
   it), and `pruneFiles` waits for that; until then a delete also looks
@@ -186,7 +192,7 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   the file past that. The owner key still gets Convex's
   own upload URL.
 - **Share links.** A slug is one thread's for good, and a retired one stays
-  retired. A runner or box key may put one on its thread only if no other
+  retired. A runner key may put one on its thread only if no other
   row has it and no thread ever had it before, its own runner's and its own
   thread's included: a deleted thread's slug, and the old one when Share
   again makes a new link, are tombstoned. Keeping a slug that's still live
@@ -224,9 +230,9 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   Mac (`sync:setRunnerLogins`, the `runnerLogins` table; `none` clears),
   and `tb runner logins` lists each keyed runner's list beside the logins
   its rows name, which are only what it says it has. A new key, or one
-  revoked or replaced, starts with none, and with none of the main Mac's
-  memory either until it's switched on again (settings.md, "Shared
-  memory", "Which runners get it"). Then `sync:sharedUsage`: rows
+  revoked or replaced, starts with none. (The main Mac's memory is the other
+  way round: every runner gets it unless switched off, which a new key
+  doesn't undo; settings.md, "Shared memory", "Which runners get it".) Then `sync:sharedUsage`: rows
   under a runner id that has never had a key of its own are the owner
   key's (only it can write them) and go to anyone they concern, marked
   `byOwnerKey`, except a reading no honest runner writes (read after now,
@@ -298,8 +304,8 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
     before 128) a runner key's list is answered whole only up to 2,000 rows
     and 8 MB, its lookups counted, and refused past that (update the
     runner); the main key's as before. A page with more rows than its size
-    (a live query read again) or past 8 MB of lookups is refused too. A
-    box's key reads only its own thread's row, by id. `prune` drops at most
+    (a live query read again) or past 8 MB of lookups is refused too.
+    `prune` drops at most
     25 a call, its page read counted in what clearing them may read, and a
     thread's rows go 1,000 deletes a call at most.
   - Project tasks (API 122): 4,000 a runner key and 4 MB of them in all,
@@ -328,10 +334,17 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
     only its own, and at most 8 MB of messages (then `hasMore`; a client
     that pages by raising `limit` stops there, one using `beforeSeq` goes on).
   - A finished command's `note`: 500 bytes (4,000 from the owner key).
-  - Uploads: 10 MB a file, 200 MB an hour, 150 MB stored. Over an allowance
-    is "later" (the upload route's 429): the runner keeps that picture and
-    tries again after ten minutes, the rest of its flush going on; only a
-    file over the size cap is left out.
+  - Uploads: 10 MB a file, 200 MB an hour, and 150 MB stored unless the
+    owner sets another limit for them all (`tb runner pictures 1G`, from
+    10 MB to 1 TB: `setStoredLimit`, API 201). Over an allowance is the
+    upload route's 429: the runner keeps that picture and tries again after
+    ten minutes, the rest of its flush going on; only a file over the size
+    cap is left out. The hour's passes by itself. The stored one doesn't:
+    archiving a thread frees nothing, and deleting it, or moving it to
+    another machine, does. So from API 201 the 429 then says `full: { held,
+    limit }`, and the runner says so (`runner.status`'s `sync.storageFull`,
+    `tb status`, a `runner.notice`) until a picture goes up or none waits.
+    An older runner takes both the same way, and waits.
 
   Every path that changes a row keeps it in its cap. What a runner's own
   flush writes is cut to fit or left out and said back (`skipped`), never
@@ -341,8 +354,9 @@ schedule on it, and mint phone tokens. Now there are two kinds of key, and
   status` says how many. What an agent asks for directly (a
   schedule) is refused when too big, so it hears why. The owner key isn't
   capped. `pruneOld` works 1,000 rows (5 messages) a run, finds finished
-  commands by when they finished, drops thread tombstones after 30 days (a
-  share link's stay), and runs again if there's more. What frees stored
+  commands by when they finished and runs again if there's more. A link or
+  queued phone reply can outlive the thread, so cleanup keeps its id and
+  runner together for good, even if the thread was never shared. What frees stored
   files is `pruneFiles`, a cron of its own, so one can't hold up the
   other: held pictures past a day, uploads never attached in a day, and
   commands no runner took or finished in 14 days (failed, their words
@@ -427,7 +441,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 
 | Function | Who | What "its own" means |
 |---|---|---|
-| `heartbeat` | its own | `runner.runnerId` is the key's; a name another runner has gets its id after it; a `startedAt` that isn't an ISO time is left empty and a `threadCount` that isn't a whole number up to 1,000,000 is 0 (the Mac app reads them as a time and a count) |
+| `heartbeat` | its own | `runner.runnerId` is the key's; a name another runner has gets its id after it; a `startedAt` that isn't an ISO time is left empty and a `threadCount` that isn't a whole number up to 1,000,000 is 0 (the Mac app reads them as a time and a count). `sendsThreads: true` (API 195), with a runner key: its user turned Thread search on there, in a version that sends with it, so its archive text is taken from then on ("Archive text" below); acted on, not kept |
 | `bye` | its own | `runnerId` |
 | `setPresence` | its own | `runnerId` |
 | `upsertThreads` | its own | each row's `runnerId` is the key's, and so is the row it replaces: no taking or moving another runner's thread, its secret card's key or where its commands go. A new row only under an id that's had nothing but its runner (Thread ids, above) |
@@ -447,26 +461,26 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `projectIcons` | its own | `runnerId` |
 | `setProjectIcon` | its own | `runnerId`, and the file no other runner's row uses |
 | `iconUploadUrl` | any runner | a one-use URL, tied to the key that asked, that records the upload as its runner's; 300 an hour, 10 MB a file, 200 MB an hour |
-| `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file ("Archive text" below), any key but a box's: a runner key's only once the owner allows it (`allowTextUploads`); 600 an hour, 10 MB a file, counted at its real size (at least 4 KB) against the archive's own allowance and limit; `resend` (152) for text the thread's mark says Convex held before; `bytes` (152), the file's size, checked before its body goes |
+| `textUploadUrl` | its own | `runnerId`; a one-use URL on `/archive/upload` for one archive text file ("Archive text" below): a runner key's only once its user turned that on there (`sendsThreads` on `heartbeat`); 600 an hour, 10 MB a file, counted at its real size (at least 4 KB) against the archive's own allowance and limit; `resend` (152) for text the thread's mark says Convex held before; `bytes` (152), the file's size, checked before its body goes |
 | `addText` | its own | `runnerId`; one stretch of the thread's text: the thread its runner's, the files its own unnamed archive uploads, starting past the thread's mark (API 151) |
 | `dropText` | its own | `runnerId`; the thread's text from a seq on, on the thread it has now only, a page a call (API 151) |
-| `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor`, and its archive usage (API 151) |
+| `textMarks` | its own | `runnerId`; its threads' marks, in pages with `cursor` (only those changed from `since`, API 192), and its archive usage (API 151) |
 | `textUsage` | its own | `runnerId`; its archive usage alone, as `textMarks` gives it (API 152); to one that may upload, also `leaving`: bytes of `total` on their way out, segments retired and not purged yet and this runner's staged parts (none from a backend before stage 3's S7). `usage` wherever it's given also has `taken` (180), the count `indexReport` goes by: a runner that hasn't heard of the last one reads its marks again before it sends |
 | `nums` | its own | `runnerId`; the numbers of up to 200 of its threads with a mark of its own, each given once and never again (stage 3; API 154, a runner's segment build) |
 | `textThread` | its own | `runnerId`; one thread's archive mark, or why it won't take the thread's text (API 151) |
 | `discardText` | its own | `runnerId`; deletes its own archive uploads no stretch names (API 151) |
-| `indexUploadUrl` | its own | `runnerId`, `bytes` (1 to 8 MiB), `replaces` (the live segments of the runner's its put will replace, at most 64, the same for every part of a put), `put` (the runner's name for one try at a put, 1 to 64 letters, digits, `-` and `_`: a fresh random one for each try, never one made from the period, so a retry after a crash or a refusal is a new put); a one-use URL on `/archive/upload` for one part of an index segment. A runner has one put staged at a time: a ticket for another put drops the one before, its stored parts deleted and given back. A put whose tickets have all lapsed with no part stored holds nothing: a new ticket under its name starts it afresh, whatever it replaces. A put stages at most 8 parts and 64 MiB (past that with its stored parts: `badArgs`; only with tickets still in flight: `retryLater`). Counted as index: a segment where there's none, or what a replacement grows by, must fit with everything stored under 92% of the archive's limit, the rest kept for live text, segments retired and not purged yet left out (`retryLater`; before stage 3's S7, only within the whole limit, a replacement up to 64 MiB past it), and under a charged runner's allowance (a replacement up to 64 MiB past that); one that doesn't grow always goes while every segment it names is live. Tickets count as if stored, so the runner takes every part's before it uploads any: a put with no room uploads nothing; room gone by a part's upload (a 429 there) drops all the put had staged. Shares the 600 URLs an hour with `textUploadUrl`. A runner key (API 179) only once the owner allows it (`allowTextUploads`). A part no segment names within the hour is deleted (stage 3, piece B; the runner asks from API 169, on a key of its own from 179, for its schedule's builds and `tb archive build --upload`) |
+| `indexUploadUrl` | its own | `runnerId`, `bytes` (1 to 8 MiB), `replaces` (the live segments of the runner's its put will replace, at most 64, the same for every part of a put), `put` (the runner's name for one try at a put, 1 to 64 letters, digits, `-` and `_`: a fresh random one for each try, never one made from the period, so a retry after a crash or a refusal is a new put); a one-use URL on `/archive/upload` for one part of an index segment. A runner has one put staged at a time: a ticket for another put drops the one before, its stored parts deleted and given back. A put whose tickets have all lapsed with no part stored holds nothing: a new ticket under its name starts it afresh, whatever it replaces. A put stages at most 8 parts and 64 MiB (past that with its stored parts: `badArgs`; only with tickets still in flight: `retryLater`). Counted as index: a segment where there's none, or what a replacement grows by, must fit with everything stored under 92% of the archive's limit, the rest kept for live text, segments retired and not purged yet left out (`retryLater`; before stage 3's S7, only within the whole limit, a replacement up to 64 MiB past it), and under a charged runner's allowance (a replacement up to 64 MiB past that); one that doesn't grow always goes while every segment it names is live. Tickets count as if stored, so the runner takes every part's before it uploads any: a put with no room uploads nothing; room gone by a part's upload (a 429 there) drops all the put had staged. Shares the 600 URLs an hour with `textUploadUrl`. A runner key (API 179) only once its text is taken (`sendsThreads` on `heartbeat`). A part no segment names within the hour is deleted (stage 3, piece B; the runner asks from API 169, on a key of its own from 179, for its schedule's builds and `tb archive build --upload`) |
 | `liveSegments` | its own | `runnerId`; its live index segments (not retired) in `t0` order, each `{ id, t0, t1, builtRev, buildSeq, parts, bytes, at }`, at most 512, with `more` when there are more: the oldest, or with `newest: true` (API 184, what a runner asks from then) the newest, and then the answer has `newest` too (stage 3, piece B; the runner asks from API 169: hourly and after each put, for its own schedule, and for each `tb archive build --upload`; while there are `more` the schedule puts only periods wholly within the list and asks again before each, and the command puts nothing) |
-| `putSegment` | its own | `runnerId`, `put`, `span` (`t0`, `t1` or null), `replaces`, and `segment` (`builtRev`, `buildSeq`, `parts`: every part the put stored, in order) or none to retire only; an action. `replaces` must be exactly the runner's live segments whose `t0` lies in the span. Part 0's front is read and must be this runner's, span, `builtRev`, `buildSeq` and size; `builtRev` no higher than the archive's revision. Then the segment goes in and what it replaces is retired, gone from `liveSegments` at once and purged 30 s on. What each answer asks of the runner: **done:** `{ ok, id }`, also when the same put is already in, its answer lost: the same `runnerId`, `put`, `span`, `replaces` (as a set), `builtRev`, `buildSeq` and every part in order. **Call `putSegment` again with the same put:** `retryLater` thrown (part 0's front couldn't be read: a network failure, 5xx, 429, another status, or fewer than 2,048 bytes), or the call failing or timing out with no answer; nothing of the put was discarded, its parts stay staged for their hour (which runs from the put's newest part). That hour bounds the retries: once the parts expire the same put answers `gone`, and the runner replans; the runner bounds those cycles itself (backoff, then a status saying the deployment can't read its own storage). **Replan from `liveSegments` and put under a new name, uploading again:** `stale` (the live segments starting in the span aren't `replaces` any more), `gone` (a part is no longer the put's: dropped by another put, expired, gone from storage since the check, or the put already in and since purged; or, in a put with a `segment`, a part the put stored isn't named, as after an upload whose answer was lost). Both discard the put. **A part upload with no answer** (the request failed or timed out): the part may be stored or not, and nothing tells which, so the runner abandons the put and starts a fresh one under a new name (its first ticket drops the old put, giving its room back); it never asks a second ticket for the same part. After a lost answer, `gone` or `stale` means the same: replan, never re-upload blindly. **The build or the plan is wrong (don't retry; say so in status):** `front` (part 0 under 2,048 bytes, or a front that isn't a segment's, isn't this put's, or says more events than a quarter of its bytes), `badArgs` (the call's shape, the record's `replaces` not the call's, a put with no `segment` that stored parts, sizes out of order, `builtRev` past the revision, or this put's name already in with other parts, span, `replaces` or build; from a runner key, a span that starts or ends over an hour from now), `tooMany` (more than 64 live segments start in the span). Each discards the put. `forbidden` thrown: a runner on an allowance the owner hasn't allowed (the put discarded). The runner (from API 169, on its own schedule, runner/src/archive-schedule.ts, and for `tb archive build --upload`) puts periods newest first, never retiring a segment whose later part no newer live segment or period put this run holds, gives each period at most 6 tries in a run across every `retryLater`, `gone`, `stale` and lost answer together, replans on a ticket's `badArgs` when listing again shows a segment it replaces went, gives up a period on another refusal or no room (its dirt kept, said in the command's output or once in the runner's log; the schedule tries a refused one again later, and one with no room once the archive's usage, asked at most hourly, says there is enough, or something is dropped from it), and stops the whole run on `forbidden` (stage 3, piece B) |
+| `putSegment` | its own | `runnerId`, `put`, `span` (`t0`, `t1` or null), `replaces`, and `segment` (`builtRev`, `buildSeq`, `parts`: every part the put stored, in order) or none to retire only; an action. `replaces` must be exactly the runner's live segments whose `t0` lies in the span. Part 0's front is read and must be this runner's, span, `builtRev`, `buildSeq` and size; `builtRev` no higher than the archive's revision. Then the segment goes in and what it replaces is retired, gone from `liveSegments` at once and purged 30 s on. What each answer asks of the runner: **done:** `{ ok, id }`, also when the same put is already in, its answer lost: the same `runnerId`, `put`, `span`, `replaces` (as a set), `builtRev`, `buildSeq` and every part in order. **Call `putSegment` again with the same put:** `retryLater` thrown (part 0's front couldn't be read: a network failure, 5xx, 429, another status, or fewer than 2,048 bytes), or the call failing or timing out with no answer; nothing of the put was discarded, its parts stay staged for their hour (which runs from the put's newest part). That hour bounds the retries: once the parts expire the same put answers `gone`, and the runner replans; the runner bounds those cycles itself (backoff, then a status saying the deployment can't read its own storage). **Replan from `liveSegments` and put under a new name, uploading again:** `stale` (the live segments starting in the span aren't `replaces` any more), `gone` (a part is no longer the put's: dropped by another put, expired, gone from storage since the check, or the put already in and since purged; or, in a put with a `segment`, a part the put stored isn't named, as after an upload whose answer was lost). Both discard the put. **A part upload with no answer** (the request failed or timed out): the part may be stored or not, and nothing tells which, so the runner abandons the put and starts a fresh one under a new name (its first ticket drops the old put, giving its room back); it never asks a second ticket for the same part. After a lost answer, `gone` or `stale` means the same: replan, never re-upload blindly. **The build or the plan is wrong (don't retry; say so in status):** `front` (part 0 under 2,048 bytes, or a front that isn't a segment's, isn't this put's, or says more events than a quarter of its bytes), `badArgs` (the call's shape, the record's `replaces` not the call's, a put with no `segment` that stored parts, sizes out of order, `builtRev` past the revision, or this put's name already in with other parts, span, `replaces` or build; from a runner key, a span that starts or ends over an hour from now), `tooMany` (more than 64 live segments start in the span). Each discards the put. `forbidden` thrown: a runner key whose text isn't taken (the put discarded). The runner (from API 169, on its own schedule, runner/src/archive-schedule.ts, and for `tb archive build --upload`) puts periods newest first, never retiring a segment whose later part no newer live segment or period put this run holds, gives each period at most 6 tries in a run across every `retryLater`, `gone`, `stale` and lost answer together, replans on a ticket's `badArgs` when listing again shows a segment it replaces went, gives up a period on another refusal or no room (its dirt kept, said in the command's output or once in the runner's log; the schedule tries a refused one again later, and one with no room once the archive's usage, asked at most hourly, says there is enough, or something is dropped from it), and stops the whole run on `forbidden` (stage 3, piece B) |
 | `indexReport` | its own | `runnerId`, `report`: from when text of its may be missing from the index, that it can't say now, or null once its search is off; `taken`, up to which taking out it knew of; and `after`, its last word's `at` (API 178) |
 | `movedIn` | its own | `runnerId`, `threads` (up to 200, each `{ threadId, at }`): those that came to it in a move, and when (API 178) |
-| `search` | its own | `runnerId` (who asks), `query`, and `mode`, `since`, `until`, `runners`, `exclude` and, from API 181, `elsewhere`, `withinMs`, `asker`; an action: the events of any computer's archive text that match best, as they are now, and what it may have missed (API 178, "Searching the archive"). A runner key's only from API 182, once the owner lets it (`allowSearch`), and only with `elsewhere`; never a box's |
+| `search` | its own | `runnerId` (who asks), `query`, and `mode`, `since`, `until`, `runners`, `exclude` and, from API 181, `elsewhere`, `withinMs`, `asker`; an action: the events of any computer's archive text that match best, as they are now, and what it may have missed (API 178, "Searching the archive"). A runner key's from API 182, only with `elsewhere`, and while Thread search is on at that runner ("Another computer's agents" there) |
 | `readText` | its own | `runnerId` (who asks), `asker`, `threadId`, `fromSeq`, and `toSeq`, `charOffset`, `maxChars`; an action: a thread of another computer's from the archive, event by event (API 181, "Reading a hit"); a runner key's as `search` is |
-| `others` | its own | `runnerId`: the other active computers and whether each has anything to search, `{ computers: { name, shares }[], more? }` (API 181); a runner key's from API 182, only `notLet: true` till the owner lets it (`allowSearch`) |
-| `allowTextUploads` | owner only | lets a runner on a key of its own upload archive text, or stops it (API 151) |
-| `allowSearch` | owner only | `runnerId`, `allowed`: lets the agents of a runner on a key of its own search and read what every other computer shares, or stops them (API 182). `badArgs` for the main Mac's own runner, a box, one that never had a key, and `allowed: true` for one whose key is revoked |
-| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares` is `allowTextUploads`' switch; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. It counts those Convex has a mark of, so not one the runner has sent nothing of since the move, or since a clear. Not the main Mac's own nor a box; one whose key is revoked (`live: false`) only while it still holds something. From API 182 `searches`, `allowSearch`'s switch, and `used`, `{ searches, texts, bytes, full? }`: how many searches and reads its key began since midnight UTC and what they read, and `full` (`hour` or `day`) when it has no room for another search. From API 183 `there`, what the runner's heartbeat says of its own switches (`threadSearch`): `off`, `here` (its own agents only) or `shared`; none until it has said |
-| `clearRunnerArchive` | owner only | takes out one runner's archive and nothing else, a batch a call, `{ done }` (API 180; "Archive text" below). `badArgs` for the main Mac's own runner, a box and one that never had a key |
+| `others` | its own | `runnerId`: the other active computers and whether each has anything to search, `{ computers: { name, shares }[], more? }` (API 181); a runner key's from API 182, only `notLet: true` while it may not `search` |
+| `listRunnerArchives` | owner only | each other runner's archive (API 180): `{ runnerId, name, live, shares, textBytes, indexBytes, files, allowance, said }`. `shares`: its key works and its text is taken; `said` its last report in a word (`all`, `some`, `reading`, `unsure`, `off`) with counts and when (`more`: something is lacking that isn't in the counts), or null, and never a thread's id. `movedIn`: how many threads came to it in a move, up to 21; what those had before may not be found. It counts those Convex has a mark of, so not one the runner has sent nothing of since the move, or since a clear. Not the main Mac's own; one whose key is revoked (`live: false`) only while it still holds something. From API 202 `noSearch: true` for one whose `searches` is `false`. From API 182 `used`, `{ searches, texts, bytes, full? }`: how many searches and reads its key began since midnight UTC and what they read, and `full` (`hour` or `day`) when it has no room for another search. From API 183 `there`, what the runner's heartbeat says of its own switches (`threadSearch`): `off`, `here` (its own agents only: it sends nothing) or `shared`; none until it has said |
+| `clearRunnerArchive` | owner only | takes out one runner's archive and nothing else, a batch a call, `{ done }` (API 180; "Archive text" below). `badArgs` for the main Mac's own runner, one that never had a key and, from API 195, one that's sending, as it would send it all again |
+| `storedFiles` | owner only | what each runner key may keep in file storage and what each does: `{ limit, isDefault, min, max, runners: { runnerId, name, held, full? }[] }`, bytes; `full` while its pictures wait for room (API 201) |
+| `setStoredLimit` | owner only | `limit`, bytes from 10 MiB to 1 TiB, or null for the default; answers as `storedFiles`. `badArgs` for one lower than now and than what a runner keeps already (API 201) |
 | `textLimits` | owner only | the archive's text limit, how much text it holds and how much search index (API 152) |
 | `setLimits` | owner only | sets the archive's text limit, or with null puts back the default (API 152) |
 | `setAccounts` | its own | `runnerId`; each reading read no later than now, resets no further off than their window allows |
@@ -478,12 +492,12 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `savePools` | owner only | pools reach the main Mac's logins and folders |
 | `adoptPools` | owner only | as `savePools`; a runner key's runner keeps its own until the main Mac sets them |
 | `putMemory` | owner only | shared memory briefs every agent on every runner, so only the main Mac writes it |
-| `memorySince` | its own | the main Mac's shared memory, only for a runner the owner has switched on (`setRunnerMemoryAccess`); any other runner key gets no rows, and whether it was switched off or never chosen |
-| `offerMemory` | its own | a runner key's own agents' saves, offered to the main Mac as data; refused until the owner has switched its memory on |
+| `memorySince` | its own | the main Mac's shared memory, for every runner but one the owner has switched off (`setRunnerMemoryAccess`), which gets no rows and `access: "off"` (before API 202, only for one switched on) |
+| `offerMemory` | its own | a runner key's own agents' saves, offered to the main Mac as data; refused while the owner has its memory switched off |
 | `memoryOffers` | owner only | other runners' offers are the main Mac's to read |
 | `takeMemoryOffers` | owner only | as `memoryOffers` |
-| `setRunnerMemoryAccess` | owner only | which runners get the main Mac's memory: a runner key that could set it could give itself all of it |
-| `listRunnerMemoryAccess` | owner only | every keyed runner's switch, with its id and name |
+| `setRunnerMemoryAccess` | owner only | which runners get the main Mac's memory: a runner key that could set it could undo the owner's no |
+| `listRunnerMemoryAccess` | owner only | every keyed runner's switch, with its id and name, one that hasn't connected yet too (API 202) |
 | `setSchedules` | owner only | mirrored rows, for a runner on a pre-API 9 schedules.json: no runner key's runner needs it, and it could shadow another runner's ids (its runner stops mirroring, quietly) |
 | `schedules` | its own | lists only its runner's schedules; the owner sees all |
 | `schedulesSince` | its own | as `schedules`, and hears of only its own runner's rows and ids gone |
@@ -501,8 +515,8 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `runnersList` | owner only | every runner's id and name, which a Mac posing as another would want; a runner key's scheduler lists only its own runner |
 | `pendingCommands` | its own | `runnerId` only: `"any"` commands wait for the owner key |
 | `takeCommand` | its own | a command for its runner |
-| `finishCommand` | its own | a command for its runner |
-| `setThreadIndex` | its own | `runnerId`; a new row for a thread another runner has or had is left out, so one thread id is one runner's |
+| `finishCommand` | its own | a command for its runner; `rowsSent` (API 199) counts only for a Cloud's tidying (docs/cloud-runner.md) |
+| `setThreadIndex` | its own | `runnerId`; answers `skipped` (API 199), the rows too big to keep; a new row for a thread another runner has or had is left out, so one thread id is one runner's |
 | `otherRunnersList` | owner only | other runners' names, icons and when they were last heard |
 | `runnerOrder` | owner only | Mike's runner order, for the main Mac's Settings |
 | `setRunnerOrder` | owner only | a key that could move the order could put its own Mac first for Mike's phone's new threads |
@@ -510,6 +524,8 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `setStarredModels` | owner only | only the main Mac (and paired phones) changes Mike's starred models |
 | `userPrefs` | any runner | Mike's cross-device preferences (recent slash commands, last-used picker picks, accent colour, dictation words, the Tasks page's saved views) |
 | `setUserPrefs` | owner only | only the main Mac (and paired phones) changes Mike's cross-device preferences |
+| `profileMissing` | owner only | whether the main Mac should still look for the name and picture the phones show |
+| `fillProfile` | owner only | a key that could fill them would put a face of its own on every phone |
 | `taskActivity` | its own | read the latest 200 changes for a task or thread, then pass before for older changes |
 | `projectTasks` | its own | its own projects' tasks and open questions |
 | `projectTasksSince` | its own | the same, only those changed since a time (API 160) |
@@ -526,6 +542,7 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `resolveArtifactAccessRequest` | owner only | makes a hosted page public or ignores pending visitor access requests for that page (API 129) |
 | `artifactPreview` | owner only | reads one hosted page by slug for the in-app viewer (API 140) |
 | `artifactsList` | owner only | lists every hosted page's title, link, visibility and path hash for the Live pages list, never the pages (API 137) |
+| `fileArtifacts` | owner only | says which project each hosted page is shown under on the phones, by path hash and project id (API 190) |
 | `issuePairingCode` | owner only | a pairing code is traded for a phone token |
 | `listTokens` | owner only | |
 | `revokeToken` | owner only | |
@@ -569,25 +586,15 @@ anyone's); "any runner" is any good key. Anything not sorted is owner only.
 | `moveDone` | its own | the move's new runner |
 | `moveFailed` | its own | either of the move's runners, before the switch |
 | `moveDropChunks` | owner only | the main Mac's own chunks for a move that ended before it was packed: deletes those no going move names and nothing else uses |
-| `runnerServices` | owner only | the virtual runners (`convex/boxes.ts`, Virtual runners), each with how many boxes are up or starting and asleep |
-| `setRunnerService` | owner only | makes a virtual runner, or changes one's name, image, box size, region and limits; its provider is its own for life |
-| `startThread` | owner only | a thread on a virtual runner: its runner, box and `create` command in one step, refused past `maxBoxes` (Virtual runners) |
-| `wakePastHours` | owner only | wakes a thread's box that's waiting for tomorrow's hours, and lets it run the rest of today (Virtual runners) |
-| `setCloudToken` | owner only | a Claude login's cloud token for boxes, sealed under `BOX_SEAL_KEY` (`convex/boxes.ts`, Box keys) |
-| `cloudTokens` | owner only | which logins have a cloud token, when each was made and set, and its `state` (`valid`; `dead` only on old rows) (API 94); never the token |
-| `tokenRefused` | its own | a box's key only: its login's cloud token was refused by a turn (API 94, Box mode) |
-| `boxCloudToken` | its own | a box's key only: its login's cloud token while it's valid, for a box waiting after a refusal (API 94, Box mode) |
-| `mintBootToken` | owner only | a boot token for a thread's booting box: returned once, only its hash kept, 10 minutes |
-| `archiveBox` | owner only | the thread's box goes to `destroying`, and its key stops working |
-| `deleteThread` | owner only | an archived thread on a virtual runner is deleted: its save, any kept box, its rows and its runner go at once (API 119) |
-| `boxSaved` | its own | a box's key only: its thread's save, a file its runner uploaded and nothing else uses; replaces the last save |
 | `setUpCloud` | owner only | asks for the owner's cloud runner on Fly: its app's Fly key, sealed under `BOX_SEAL_KEY`, who pays and where (`convex/cloudHost.ts`, API 172, [cloud runner](../cloud-runner.md)) |
 | `removeCloud` | owner only | deletes the cloud runner's machine, disk and app, and its key stops working at once (API 172) |
-| `cloud` | owner only | the cloud runner's state, who pays, and what went wrong if it never came up (API 172); never a key |
-
-`boxes:exchange` takes no key: a box's boot token, once (Box keys).
-`boxes:startThread`, `setRunnerService` and `runnerServices` are in
-Virtual runners.
+| `cloud` | owner only | the cloud runner's state, who pays, and what went wrong if it never came up (API 172), and the release it runs (API 196); never a key |
+| `offerRelease` | owner only | the release the main Mac runs, for the cloud runner to move to while it's asleep (API 196) |
+| `keysTurn` | owner only | the one approval that may renew the cloud runner's keys for the next 10 minutes: a conflict while another's is under way. `done` gives it up, and nothing is stored in it after. Answers whether that runner has a place here, and the id of what its Sprites key now was made from, so an approval that never heard whether its keys were stored can tell (API 200) |
+| `renewCloudKeys` | owner only | new keys for the cloud runner that's there, in that turn: its app's, and one for its threads' own Sprites, sealed as `setUpCloud`'s are once Fly has said it's the narrow one. Why that one wasn't kept, or null (API 200) |
+| `moveCloud` | owner only | the Fly region the cloud runner is to be moved to once it's asleep, or none to call that off. At once if it can't be put back after another move (API 200) |
+| `cloudSprites` | owner only | the names of the Sprites the cloud runner's threads have (API 200); never a key |
+| `spritesKey` | its own | the cloud runner's own key: the key for its threads' Sprites, `{ token, prefix, expiresAt }`, or null when it has none, or for any other runner's key and the owner's. One that has run out is given as it is, by its `expiresAt`, so a thread can say so. A conflict while that runner is being set up or put back on its old disk, which isn't having none (API 200) |
 
 `sync:claimUpload` and `sync:finishUpload` are internal, for
 `/runner/upload` (`phone:claimPhoneUpload`/`finishPhoneUpload` and
@@ -595,240 +602,14 @@ Virtual runners.
 routes), and `share:shareImageFile` for `/share/image/`; `moves:rehomeRows` (a moved thread's rows to its new
 runner) and `moves:expireMoves` (the cron) are internal too.
 
-### Virtual runners
-
-A virtual runner (docs/virtual-runners.md) is a `runnerServices` row:
-a provider (`fly`, `convex/boxProviders/`), an image, a box size, a
-region and limits. Each thread on it has a **box** of its own, run by
-the service's Convex actions (`convex/boxService.ts`); nothing on a Mac
-has to be on for it.
-
-- **Making one.** `boxes:setRunnerService({ key, serviceId?, name,
-  provider, image?, box: { cpus, memoryMb }, region?, limits? })` makes
-  one, or changes one (its provider can't change), and returns its id;
-  an image given must be pinned by digest (`<registry>/<name>@sha256:<64
-  hex>`; a tag is refused), and one left out is as it was, or else
-  `defaultBoxImage`, following main: the row keeps
-  `registry.fly.io/<FLY_APP>:latest`, and each new box boots the digest
-  main's box-image workflow last promoted (`convex/boxImage.ts`), never
-  the tag (with no `FLY_APP`, an image must be given), and limits left out are `BOX_LIMITS` (`maxBoxes` 5, `idleSleepMinutes` 10,
-  `maxAwakeHoursPerDay` 8, `deleteAfterDays` 14) or as they were. A Fly
-  box is 2048 MB at most, the most Fly can pause, and every box 1024 MB at
-  least (`MIN_BOX_MB`), so a box can restore any save another took.
-  `boxes:runnerServices({ key })` lists them, with `running` (boxes
-  creating, starting, awake, saving or waking) and `asleep`. Owner key
-  only.
-- **Starting a thread on one.** `boxes:startThread({ key, serviceId,
-  threadId, repo: { origin, subfolder, baseBranch }, login, text, model?,
-  effort?, permissionMode?, plan? })` (an action, owner key) makes, in one
-  mutation, the thread's runner (a `runners` row marked `box: { serviceId
-  }`, with a runner id of its own for life, 12 hex characters, and
-  `lastSeenAt` 0 until its box heartbeats), its `boxes` row and its
-  `create` command for that runner, naming the thread, with what
-  `queueCommand`'s `create` takes and `from: "mac"`; then the service
-  makes its box. It answers `{ runnerId, commandId }`. Past the virtual
-  runner's `maxBoxes` it's refused at once (`kind: "limit"`, saying how
-  many are up), and nothing is written. From API 94 it also takes `cwd`
-  and `accountId` (the folder and login on the Mac it was started from,
-  for show only) and writes the thread's sidebar row (`threadIndex`,
-  under the box's runner id: its first line, scrubbed of secrets as a
-  runner's writes are, as the title and preview,
-  `status: "starting"`), so the thread is listed everywhere at once and
-  stays listed while it waits, before its box has written anything.
-- **Waiting for a cloud token** (API 94). A thread whose login has no
-  cloud token, or only one a box has refused (below), starts
-  in the box state `needsToken`: nothing is asked of the provider, its
-  `create` waits in the queue, and it counts toward nothing. Setting a
-  valid token for that login (`setCloudToken`) releases the boxes waiting
-  on it (`TOKEN_SET`) into their virtual runner's queue for room
-  (`waitingForRoom`: no box, nothing billed, shown `waiting`), which starts
-  them by when each thread started, oldest first, whatever released them,
-  so a token never passes a thread already waiting: at once while there's
-  room under `maxBoxes`, else as room frees (a box sleeps, fails or is
-  archived, or at the idle check: `wakeWaiting`, `ROOM`). One whose login's
-  token was refused while it waited goes back to `needsToken` when its turn
-  comes, using none of the room. Archiving one that hasn't started
-  (`needsToken` or `waitingForRoom`) ends it (`expired`: it never ran, so
-  nothing's kept): the archive command is done at once by the backend
-  (`boxes:archiveUnstarted`), the thread's sidebar row gets `archivedAt`,
-  and its other waiting commands (its `create`) fail, saying it can't come
-  back. Deleting another runner's thread from the Mac isn't a command
-  (`threads.delete` on one is refused), so there's no delete to handle.
-- **Cloud tokens' lifecycle** (API 94). A `cloudTokens` row is a state
-  machine (`convex/cloudTokenMachine.ts`, `tokenState`):
-  `valid` once set; `dead` is only ever read from rows an older backend
-  wrote. No row is a login with none. `setCloudToken` sends `SET` (and
-  releases the boxes waiting on the login). A box's refusal doesn't touch
-  the login's token: `boxes:tokenRefused({ key, setAt })` sends `REFUSED`
-  (or `QUARANTINE`) to that box's own grant in `boxTokenGrants`, so one
-  box's 401 never stalls the other boxes on the login (boxes.md, the
-  wait for a token). `boxes:cloudTokens` adds each one's `state`.
-- **Cloud tokens on the Mac.** The app asks its own runner (owner key):
-  `cloudTokens.make { login }` runs `claude setup-token` for this Mac's
-  login with that email, in a pseudo-terminal with no window, as that
-  login (`CLAUDE_CONFIG_DIR` for any but claude-main). It opens claude.ai
-  in the browser; once Mike approves, the CLI gets its code on a localhost
-  callback and prints the token, which the runner takes from its output
-  (escapes and whitespace stripped, as it wraps) and sends to
-  `setCloudToken` with `madeAt` now. It answers `{}` once the token is
-  set, or an error, and gives up after 10 minutes (the CLI is stopped).
-  `cloudTokens.set { login, token }` sets one Mike pasted, and
-  `cloudTokens.useMac { login }` sets the login's year-long token on this
-  Mac (Accounts, "Year-long tokens") with its `madeAt`, when Mike picks
-  it on the card: the one place that token leaves the login's CLI. A
-  token is never logged, written to disk, put in an event or sent
-  anywhere but `setCloudToken`; the runner's scrubber knows it from the
-  moment it's read. `cloudTokens.list {}` answers `{ tokens: { login,
-  madeAt, setAt, state }[] }`. Each needs the `virtualRunners`
-  experiment and a backend of 94; otherwise `-32602`.
-- **Starting from the Mac.** `threads.create` with `serviceId` (a virtual
-  runner's id from `RemoteThreads.services`) starts the thread on it:
-  the runner reads the repo from `cwd` on this Mac (`origin` without
-  credentials, which it must have, and which a box must be able to clone:
-  a box clones over https with no ssh key, so an https address, or GitHub's
-  ssh forms sent as their https address. The box accepts only a direct
-  HTTPS clone, with redirects disabled. Use the final URL for a renamed
-  repository. A folder, `file://`, http, git://
-  or another host's ssh is refused, `-32602`, before anything is started,
-  and the app keeps the draft; the subfolder from the repo's top; the
-  base branch the current branch's upstream on `origin`, else `origin`'s
-  default branch, else `main`), takes the login's email from `accountId`
-  (a Claude login on this Mac; a pool's pick when only `poolId` is
-  given), makes the thread's id and calls `boxes:startThread`. It answers
-  as a create on another runner does (`thread.runnerId` the box's runner,
-  `status: "starting"`). Pictures aren't taken yet (`-32602`, saying so).
-  The thread then waits on its box, and on a cloud token if its login has
-  none, which the app shows from `RemoteRunner.box`. Commands for it
-  (`queueCommand`) reach its box's runner before the box has written the
-  thread's row, by its `boxes` row; an archive of one waiting for a token
-  ends it. Neither this nor `cloudTokens.*` is taken from a thread's own
-  key, whatever its access (rpc-gate.ts): they're the user's, from the app.
-- **The box.** The provider starts it from the image with only
-  `THREADBEAR_SYNC_URL` (the deployment's address),
-  `THREADBEAR_BOX_BOOT` (its boot token, Box keys) and, for a provider that
-  declares one, `THREADBEAR_MACHINE_ID_ENV` (the name of the variable that
-  holds the machine's own id, `BoxProvider.machineIdEnv`) in its environment,
-  tagged `tb_box` (its `boxes` row), `tb_attempt` and `tb_service`. Each
-  create is one attempt, made once however often it's tried. Its state
-  is its machine's (docs/machines.md, `box`).
-- **Sleeping and saving.** A box whose thread has been idle
-  `idleSleepMinutes` with no command waiting for it, or that has been up
-  `maxAwakeHoursPerDay` today whatever's waiting, is sent a `save` command
-  for its thread (never by a client); a thread that's moving is neither.
-  Its runner saves the thread and calls `boxSaved`;
-  the box is then paused if it can be (Fly up to 2 GB, by the size it was
-  made at, not the virtual runner's size now), else deleted. One past its
-  day's hours that hasn't saved in 10 minutes sleeps anyway, paused with
-  its memory; a message meanwhile doesn't stop that (it waits, as for an
-  asleep box past its hours). A box is never deleted with work newer than
-  its save in it, unless its days run out or the thread is deleted: one
-  that can't pause (or whose pause is refused) with unsaved work is kept
-  running, its time counting toward its day's hours and its runner toward
-  `maxBoxes`, and asked to save
-  again on a backoff (10 minutes, doubling, 6 hours at most) until it
-  does. Waking it takes it up as it is.
-- **Waking.** Any command queued for a box's runner (`queueCommand`, or
-  any of the phone's), or a move to or from it (`startMove`), while its
-  box is asleep, saving or failed wakes it: the same box resumed if it
-  was paused, else a new box that restores the last save. Two quick
-  messages make one wake. The command waits in the queue meanwhile. A
-  wake past its day's hours waits for the next UTC day, and one that
-  would take its virtual runner past `maxBoxes` waits for room
-  (`RemoteRunner.box.waiting` for either; they're kept apart, so one
-  waiting for room is never stuck behind those waiting for tomorrow): the
-  oldest waiting for room wakes when a box sleeps, fails or is archived,
-  or at an idle check.
-  `boxes:wakePastHours({ key, threadId })` (owner) wakes one past its
-  hours now, for the rest of the day. A thread that's moving wakes past
-  its hours, and each step of a move wakes a sleeping box on either side;
-  a move with no step for an hour no longer counts as moving.
-  A box that goes asleep, gone or shelved with a waking command already
-  waiting (one sent while it was being deleted) wakes then.
-- **Archived threads.** Archiving a box that's up, or a kept box that's
-  waking, asks it to save first (`archiving`, with a `save` command, 10
-  minutes), so unarchiving comes back to where it was; the box is then
-  deleted and the thread is `gone`, its save kept for `deleteAfterDays`.
-  If the save doesn't come (or the box stops heartbeating), the box is
-  kept (`shelved`: paused, or kept running if it can't pause) until then. One
-  that slept unsaved at its day's hours is shelved the same way.
-  Unarchiving it (an `update` with `unarchive`), a message, a reply to a
-  card or a move brings it back: a shelved box resumed, else a new box
-  from the save; marking it seen or renaming it doesn't. Once its days
-  are up (or if it never saved), it's `expired`: everything waiting for
-  its runner, and anything sent after, fails at once with a note that the
-  thread can't come back.
-- **Given up only on the provider's word.** A box is treated as lost
-  (its key revoked, a new box made from the save) only when the provider
-  says it no longer has it, or that it has lost its disk (a stopped Fly
-  Machine). Not for errors, timeouts or missed heartbeats: a box that
-  stops heartbeating is marked unreachable (`RemoteRunner.box.unreachable`)
-  and keeps its key and its awake time while the provider is asked
-  (`checkBox`: a paused one is resumed); a resume that fails is tried
-  again a minute later, and the boot timer doesn't give up a kept box. A
-  box that may hold work newer than the save (one that has run since)
-  isn't deleted, by the reaper or an archive, until a save covers it, the
-  provider says it's gone, or its thread's days run out.
-- **One provider call at a time.** Each of the service's actions holds
-  the box row's `op` lease (3 minutes) while it calls the provider for
-  that box, so a sleep's suspend and a wake's start never overlap; another
-  waits 5 seconds and tries again. Every provider call checks and renews
-  the lease before and after it and is given up after 40 seconds, and
-  every report it makes is refused once it has lost the lease, so a run
-  that lost it does nothing more. After its calls it reads the row and
-  the provider again, putting the machine right (a box woken while it
-  paused is resumed), until they match or the lease goes.
-- **Reachable.** A box's runner counts as online wherever that's checked
-  (`startMove`, and a runner's `RemoteRunner.online`, Other runners'
-  threads) in every state but `destroying` and `expired`, as a message
-  starts or wakes it; `otherRunnersList` gives its `box: { state }`. A box
-  takes only its own thread: `queueCommand` and `phone:create` refuse a
-  `create` for its runner (`kind: "badArgs"`), the phone never picks one
-  for a new thread, and `startMove` moves only its own thread to it.
-- **Archiving.** A thread with a box that goes to the den or is
-  removed has its box deleted a minute later (unless it's back out of the
-  den), every box the provider has for it, older attempts' too.
-  `archiveBox` does it at once.
-- **The billing guard** (invariant M, docs/virtual-runners.md "The two
-  invariants"): every 5 minutes the reaper pauses any machine the provider
-  shows running that isn't entitled to run (not the current attempt, not
-  in a running state, silent 15 minutes, waking past 15 minutes, or past
-  its day's hours), counts and charges any machine it sees running while
-  its row isn't up, and the thread of a paused box sleeps as it was.
-  Retention ends an asleep thread's box too, `deleteAfterDays` after it
-  slept: the thread is `retiring` (a message waits) until the provider
-  confirms its boxes gone, then comes back from its last save.
-- **The crons** (`convex/crons.ts`): sleep idle boxes every 2 minutes;
-  every 5, guard and reap what the provider has that nobody wants (no row, an older
-  attempt than the row's, an archived, expired or failed thread's), take
-  in a box whose create never reported, sleep an asleep box still running,
-  lose one that stopped (under its op lease, asking the provider again),
-  and delete again one stuck being deleted; every 6 hours, delete archived
-  threads' saves past `deleteAfterDays`. Each goes through its rows or
-  the provider's boxes a page at a time, carrying on in a run of its own
-  from where it stopped. A reaper step is checked again against its row
-  as it is when it runs, and dropped if the row has moved on.
-- **Internal.** `boxService:createBox`, `wakeBox`, `sleepBox`,
-  `destroyBox` (the actions; each reads the row again and acts on its
-  newest attempt only), `claimOp`, `holdOp`, `releaseOp`, `claimAttempt`,
-  `boxFor`, `sleepIdleBoxes`, `reapBoxes`, `reapService`, `reapPlan`,
-  `reapStep`, `observe`, `driftPage`, `driftLost`, `servicesToReap`,
-  `serviceProvider`, `retryDestroying`, `reapOne`, `driftOne`, `deleteFailed`, `deleteDone`, `backedOff`, `queueReaps`, `reapDone`, `pruneSaves`, `retireBox`,
-  `retireFence`, `retryRetiring`, `deleteFence`, `mayRunNow`, `checkBox`, `retryKeptSaves`,
-  `markKept`, `suspendFailed`; `boxes:beginThread`, `wakeFor`, `wakeWaiting`,
-  `wakeAllWaiting`, `failExpired`, `archiveIfStill`. `report` takes the
-  reporting run's `op`.
-- **Its first command.** The `create` that `startThread` queues names its
-  thread, which has no row until the box's runner writes it: the box's
-  key, and only for its own thread's `create`, takes it all the same.
-
 Runner removal calls accept at most 100 valid, distinct thread IDs after deduplication. Index writes accept 100 rows, 100 removals and 20,000 keep IDs per call. Invalid or oversized input fails before database lookups; runners split large writes into batches.
 
 ### Archive text
 
 The archive's text in Convex (API 151; `convex/archive.ts`,
 `runner/src/archive-upload.ts`, docs/archive-search-plan.md stage 2). Only
-a runner with the `archiveSearch` and `archiveShare` experiments on calls any of
-it to send, or to say it doesn't any more; an older runner, the phone and the
+a runner with the `archiveSearch` experiment on calls any of it to send, or
+one that did, to say it doesn't any more; an older runner, the phone and the
 website never do, and see no change.
 
 - **The files.** One stretch of one thread's events (`fromSeq..toSeq`) as
@@ -849,9 +630,14 @@ website never do, and see no change.
   characters) and inflates a block to no more than its row's length
   allows (12 MB at most).
 - **Uploading.** `archive:textUploadUrl({ key, runnerId })` gives a
-  one-use URL on `/archive/upload` (any key but a box's; a runner key's
-  only once the owner has called `archive:allowTextUploads({ key,
-  runnerId, allowed })`). The route claims the ticket before reading the
+  one-use URL on `/archive/upload`. A runner key's is
+  `forbidden` until its own `heartbeat` has said `sendsThreads: true` with that
+  key (API 195): the user turned Thread search on at that computer. That ends an
+  earlier no of the owner's, and nothing else allows it; until 195 the owner did,
+  with `archive:allowTextUploads`, now gone, and one allowed then stays so. A new
+  key starts with nothing taken. Someone who holds a computer's own runner key
+  can say it too, which gets them that runner's own text and no other's: revoke
+  the key. The route claims the ticket before reading the
   body, stores the file, records it (`archiveUploads`) and counts its real
   size, at least 4 KB, in `archiveUsage` (the archive's own allowance:
   never `runnerStorage`, the pictures'). An empty body is refused. 429 at
@@ -874,22 +660,25 @@ website never do, and see no change.
   the 600 an hour. `archive:discardText({ key, runnerId, storageIds })`
   deletes the runner's own uploads no row names at once (a stretch whose
   other files didn't go up), and leaves any other. Replacing, revoking or auditing away a runner key clears
-  its `allowTextUploads` and `allowSearch`, as it does its memory switch. With the switch off,
-  however it came to be, its last `indexReport` goes too (180).
+  that, and its last `indexReport` goes too (180), so nothing it sent is found until it reports
+  with a key that works. A runner with another key than it last reported with
+  looks through all it sent, for the secrets it knows by then, before it does.
 - **Clearing one runner's (API 180).** `archive:clearRunnerArchive({ key,
   runnerId })`, called till it says `done`, deletes the runner's text, index
   segments, marks, numbers, upload tickets and report. Its threads, messages,
-  schedules and key stay. Every call first sets its `allowTextUploads` to
-  false, so nothing is shown or added from the first one, and stopping half
-  way leaves that as it is. Marks go before the text they are of, so none
+  schedules and key stay. Refused (`badArgs`, 195) while the runner is
+  sending: its text is taken and its last heartbeat says `shared`. Every call
+  first ends the first of those, so nothing is shown or added from then on,
+  however long until the next, nor sent again by an older runner.
+  Marks go before the text they are of, so none
   ever says it holds text that has gone. A thread that is with another runner
   by now keeps its text and its number, counted against that runner (a purge
   does the same). Text of a thread that moved to the cleared runner goes, the
   part from before the move too, and that part isn't sent again: a runner
   only uploads what comes after its move-in note. Its `archiveUsage` row
   stays, at nothing, with `taken` one higher from each call: a report its
-  runner made before then says something may be missing, and the runner, let
-  share again, hears of it. It asks for its usage every 15 minutes, with
+  runner made before then says something may be missing, and the runner,
+  switched on again, hears of it. It asks for its usage every 15 minutes, with
   nothing to send too, and at a `taken` it hasn't heard of reads its marks
   again, though the clear was cut off or it never saw that it was off. One
   that didn't see it may send one look's new text first. It finds no marks
@@ -910,8 +699,9 @@ website never do, and see no change.
   `packFiles` makes, an id that isn't a thread's); `{ closed }` while the
   thread's rows are being cleared, only once it's known to be the
   caller's (a runner key's thread on its way out is no longer its own, so
-  refused: whether another's id is closed is never told); `{ notAllowed }` for a runner key
-  the owner hasn't allowed, files or none; `{ over }` when the cap or
+  refused: whether another's id is closed is never told); `{ notAllowed }` for
+  a runner key whose text isn't taken, files or none; `{ over }`
+  when the cap or
   allowance, looked at again then, is passed. Every answer deletes the
   files it doesn't keep. No files: the mark moves alone (a stretch whose
   events make no text). `usage.total`, the deployment's, is only shown to a
@@ -978,7 +768,7 @@ website never do, and see no change.
   it lets new text go at the runner's next read of its usage
   (`archive:textUsage({ key, runnerId })`, within 15 minutes). The default
   leaves room on Convex's free plan (1,000,000,000 bytes of files for
-  everything): 450 MiB + the 64 MiB re-send margin + 150 MiB of pictures
+  everything): 450 MiB + the 64 MiB re-send margin + the default 150 MiB of pictures
   for each of two runners + a move's 120 MiB come to 934 MiB, 979,369,984
   bytes. A backend older than 152 has the fixed 700 MB cap and none of
   this; the runner calls none of the new functions or arguments there,
@@ -993,8 +783,14 @@ website never do, and see no change.
   badly could fill it with new text once (upload a little, drop it, send
   more back in its place). That is accepted: it's bounded, it's the
   owner's own allowed runner, and stage 6's eviction makes room.
-- **Marks.** `archive:textMarks({ key, runnerId, cursor? })`: the runner's
-  marks a page at a time, with its usage and the deployment's total and cap.
+- **Marks.** `archive:textMarks({ key, runnerId, cursor?, since? })`: the runner's
+  marks a page at a time, with its usage and the deployment's total and cap,
+  and Convex's time as `at`. With `since` (192) only those changed from then
+  on; one deleted or moved off isn't said. The runner keeps what it read
+  (`archive-marks.json`) and asks each hour, and as it starts, from ten
+  minutes before its last read. It reads all of them once a day, when `taken`
+  isn't what it knows of, when `gone` (marks deleted, or become another
+  runner's, other than by its own drop) has moved, and after a refused drop.
   `archive:textThread({ key, runnerId, threadId })`: one thread's `{
   throughSeq, rules?, high?, holes?, rev?, num?, moved? }` (-1 for none; `high`,
   `holes`, `rev`, `num` and `moved` (178: it came from another computer, and
@@ -1072,9 +868,10 @@ website never do, and see no change.
   text is read and again after: the segment is live, or was replaced under
   30 s ago; its number is a thread's, not being cleared; the seq is at or
   under the thread's mark; the runner the thread is with shares its
-  archive (one that has a key of its own, or ever had, only while the owner
-  allows it: revoking a key takes that back; one whose last `indexReport`
-  was null doesn't; one that never sent any shares only what its own
+  archive (one that has a key of its own, or ever had, only once it has said
+  so in an `indexReport` with the key it has now, and while its text is
+  taken; one whose last `indexReport` was null doesn't; the main Mac's that
+  never sent any shares only what its own
   segments hold, not a thread that moved to it, as it may have put that in a
   private folder without saying so); and the stored stretch holding the seq was uploaded by the
   segment's runner, its `rev` no higher than the segment's `builtRev`.
@@ -1094,11 +891,10 @@ website never do, and see no change.
   or `{ cant: 'unsure' }` in place of a report: it's up and shares its
   threads, but can't say (its threads are being read in, or for a reason of
   its own; and a runner on a key of its own before API 179, which has no
-  segments). Null: its search is switched off. No row: not known. A runner the
-  owner hasn't let share says nothing (180): its row goes as the switch goes
-  off, with the threads it names, and only null is taken from it until it's on
-  again, as with its search off it wouldn't hear of that. A row that says its
-  search is off stays. Any word
+  segments). Null: its search is switched off. No row: not known. A runner's
+  row goes as its key does, or as its text stops being taken, with the threads
+  it names, but one that says its search is off stays. From one whose text isn't
+  taken only null is. Any word
   but null waits until the threads made private while search was off are out
   of Convex.
   - The row is true at every moment. What makes it untrue (a `keep` drop
@@ -1193,14 +989,16 @@ website never do, and see no change.
     no read goes on past it.
   - `computers` has every active one: also (181) those that never sent
     anything, as `off`, after the rest. Active is a runner key that works, or
-    a runner on the owner's; never a box. `archive:others` names the same ones
+    a runner on the owner's. `archive:others` names the same ones
     and says which `shares`, so a runner that knows none does makes no search.
   - Another computer's agents (182): a runner key may call `search` (with
     `elsewhere`, so with `asker`), `readText` and `others`, for its own runner
-    alone, once the owner has called `archive:allowSearch({ key, runnerId,
-    allowed: true })` for it. The switch is a field of its own beside
-    `allowTextUploads`: whether that computer shares has no part in it, and a
-    heartbeat, an upload or a clear leaves it as it is. Without it the
+    alone, while that runner sends its own threads (202): its heartbeat has said
+    `sendsThreads: true` with that key, and its last one says `threadSearch:
+    "shared"`. So Thread search, turned on by the user there, is the one switch
+    for both. Before 202 the owner let each one, with `archive:allowSearch`,
+    now gone; where that said no (`searches: false`), it stands until the
+    runner has a new key. Otherwise the
     first two throw `searchOff`, with nothing counted or read, and `others`
     answers `{ computers: [], notLet: true }`. `asker` mustn't be
     another runner's thread (`forbidden`). The key, the switch and `asker`
@@ -1208,7 +1006,7 @@ website never do, and see no change.
     before the answer: any of them gone by then gives the refusal and nothing
     else. The main Mac's threads are one of "the others" there, shown and
     hidden as any computer's: never a private one, which has no text in
-    Convex, and none while its thread search or its sharing is off.
+    Convex, and none while it doesn't send them.
   - Thrown, with no word of the query in any: `searchOff` (182), `rateLimited` (`per`: `hour` or
     `day`; `again`: when, in ms), `tooManyWords` (over 32 words and phrases in
     `exact`), `outside`, `badArgs`, and `failed` for anything that broke.

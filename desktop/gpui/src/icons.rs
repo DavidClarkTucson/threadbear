@@ -117,7 +117,7 @@ pub fn runner_symbol(icon: Option<&str>) -> &'static str {
     }
 }
 
-/// A virtual runner's symbol: its Runs on entry and its threads' tiles.
+/// Cloud's symbol: its Runs on entry and its threads' tiles.
 pub const VIRTUAL_RUNNER: &str = "cloud.bolt";
 
 /// The bundled icon for one of the app's SF Symbol names.
@@ -255,8 +255,8 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         // The symbols a runner can name for itself (`RunnerInfo.icon`).
         "laptopcomputer" => IconName::Laptop,
         "cloud" => IconName::Cloud,
-        // A virtual runner (Runs on, a box thread's row): a machine made on
-        // demand, so not the plain cloud a Hetzner runner names for itself.
+        // Cloud (Runs on, its threads' rows): a machine Threadbear sets up,
+        // so not the plain cloud a Hetzner runner names for itself.
         "cloud.bolt" => IconName::CloudLightning,
         "server.rack" => IconName::Server,
         "smartphone" => IconName::Smartphone,
@@ -344,7 +344,7 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "arrow.right.circle" => IconName::CircleArrowRight,
         "minus.circle" => IconName::CircleMinus,
         "plus.square.on.square" => IconName::CopyPlus,
-        // The pane beside the thread: Highlights, previews, Patches, folders.
+        // The pane beside the thread: Highlights, previews, folders.
         "doc.text" => IconName::FileText,
         "doc.richtext" => IconName::FileText,
         "doc" => IconName::File,
@@ -403,7 +403,6 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
         "sparkle.magnifyingglass" => IconName::Search,
         "text.quote" => IconName::TextQuote,
         "arrow.up.circle.fill" => IconName::CircleArrowUp,
-        // A list panel row's switch when its patch names no icon.
         "power" => IconName::Power,
         _ if name.starts_with("task.") => return task_mark(name),
         _ if name.starts_with(BUNDLED_PREFIX) => return draw_bundled(name),
@@ -417,7 +416,7 @@ pub fn try_symbol(name: &str) -> Option<Icon> {
     Some(Icon::new(lucide))
 }
 
-/// What only plugins and patches name, for their tiles, panels and rows.
+/// What only plugins name, for their tiles, panels and rows.
 fn plugin_symbol(name: &str) -> Option<IconName> {
     Some(match name {
         "app.badge" => IconName::SquareDot,

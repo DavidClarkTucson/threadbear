@@ -1,19 +1,17 @@
-// Setting Cloud up from the thread that wants it (docs/protocol/cloud-start.md,
-// docs/cloud-runner.md). A thread for Cloud is held on this Mac while Cloud is
-// set up, then while it starts there, with one card on its composer, as the
-// token card and the limit box have: Connect Fly, who pays, whether it gets
-// this Mac's Claude logins, and a spinner while it's made. Mike picked this in
-// Dec 2026 (option A) over a setup page of its own. The new-thread box has the
-// same card as soon as Cloud is picked in Runs on, so its blue Set up… leads
-// to a setup (Mike, 24 Dec), and sending part-way carries it into the thread.
-// In the calls here no thread means that box. What the card says and its
-// buttons are threadbear_core::cloud's; the calls they make are here, with
-// what's known of Cloud for Runs on and Settings > Runners.
+// The owner's cloud runner, and the threads waiting for it
+// (docs/protocol/cloud-start.md, docs/cloud-runner.md). A thread for Cloud is
+// held on this Mac while Cloud is set up, then while it starts there, with a
+// card on its composer, as the limit box has: one line
+// while Cloud's being set up, as that's done in a window of its own
+// (cloud_setup.rs), then what this thread needs (GitHub, Codex, or trying again).
+// What it says and its buttons are threadbear_core::cloud's; the calls they
+// and the window's make are here, with what's known of Cloud for Runs on and
+// Settings > Runners. In them no thread means the window or Settings.
 //
 // Each click shows at once: a spinner in its button with the rest off until
-// the runner has answered and said how Cloud is now. Every waiting thread's
-// card is about the same Cloud, so they share how the setup's going; only
-// what's asked for one thread (run here, try again, GitHub) is that thread's.
+// the runner has answered and said how Cloud is now. There's one Cloud, so
+// how its setup's going is shared; only what's asked for one thread (run
+// here, try again, a sign-in) is that thread's.
 //
 // Once it's on Cloud the runner deletes the thread here and names the new one
 // (`thread.deleted`'s `movedTo`): `follow_moved` puts that in its place, its
@@ -22,31 +20,46 @@
 use crate::a11y::A11yRole as _;
 use crate::app::Threadbear;
 use crate::composer::Composer;
+use crate::settings_window::Tab;
 use crate::style::{self, px};
 use crate::thread::ThreadPane;
 use crate::tips::Tip as _;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogButtonProps;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use threadbear_core::cloud::{self, Answer, Card, CloudRunner, CloudState, Mark, Picks, Press};
+use threadbear_core::cloud::{
+    self, Answer, Card, CardButton, CloudRunner, CloudState, CodexSignIn, Mark, Page, Picks, Press,
+    Size,
+};
 use threadbear_core::inbox::ThreadSummary;
 
+/// Where another provider is asked for.
+const ISSUES: &str = "https://github.com/mikecann/threadbear/issues/new";
 /// How long the old thread stays up while the new one's transcript is read.
 const FOLLOW_WAIT: Duration = Duration::from_secs(4);
 /// How long it waits for the new one to be listed at all: the runner has it
 /// by then, but its row comes by way of the backend.
 const LISTED_WAIT: Duration = Duration::from_secs(30);
+/// How often, and how many times, Cloud's logins are asked for after a sign-in.
+const CODEX_LOOK: Duration = Duration::from_secs(3);
+const CODEX_LOOKS: usize = 20;
 
 /// What the app knows of the owner's cloud runner (`Threadbear::cloud`).
 #[derive(Default)]
 pub(crate) struct Cloud {
     pub(crate) answer: Answer,
     pub(crate) picks: Picks,
+    /// The setup window is open (cloud_setup.rs), and whether that was from a
+    /// waiting thread.
+    pub(crate) setup: Option<bool>,
     /// The setup's click the runner hasn't answered.
     pub(crate) busy: Option<Press>,
     /// What went wrong with the last one.
@@ -118,18 +131,32 @@ impl Threadbear {
             return;
         }
         let offered = self.cloud_offered();
+        let codex = self.cloud_codex().cloned();
+        let going = |t: &Self| {
+            let state = t.cloud.answer.state();
+            state.is_some_and(|s| s.being_made() || s.is_ready())
+        };
+        let was_going = going(self);
         self.cloud.answer = answer;
+        let codex_now = self.cloud_codex().cloned();
+        if codex_now != codex {
+            if let Some(CodexSignIn::SignedIn { email }) = codex_now {
+                self.await_cloud_codex(email, cx);
+            }
+        }
         let state = self.cloud.answer.state();
         // Who pays is asked again at the next sign-in.
+        // Another made after this one is asked how big, not told what it is.
+        if state.is_some_and(CloudState::is_ready) {
+            self.cloud.picks.page = Page::Where;
+        }
         if !state.is_some_and(|s| matches!(s.fly, cloud::Fly::Choose { .. })) {
             self.cloud.picks.org = None;
             self.cloud.picks.org_settled = false;
         }
-        // It got going after all: what went wrong before is over.
-        if state
-            .and_then(|s| s.runner.as_ref())
-            .is_some_and(|r| r.being_made() || r.is_ready())
-        {
+        // It got going after all: what went wrong before is over. (Going
+        // already, what's wrong is something asked of it since.)
+        if !was_going && going(self) {
             self.cloud.error = None;
         }
         if offered != self.cloud_offered() {
@@ -141,6 +168,70 @@ impl Threadbear {
             self.apply_default_runner(cx);
         }
         cx.notify();
+    }
+
+    fn cloud_codex(&self) -> Option<&CodexSignIn> {
+        self.cloud.answer.state()?.codex.as_ref()
+    }
+
+    /// Cloud has just been signed in to Codex: its logins are asked for until
+    /// that one's among them, as they come by way of the backend, for the
+    /// pickers of its threads.
+    fn await_cloud_codex(&mut self, email: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for _ in 0..CODEX_LOOKS {
+                let there = this.update(cx, |t, cx| {
+                    let Some(id) = t.cloud_runner_id().map(str::to_owned) else {
+                        return true;
+                    };
+                    if t.cloud_codex_logins()
+                        .is_some_and(|l| cloud::has_email(&l, &email))
+                    {
+                        return true;
+                    }
+                    t.remote.logins_at.remove(&id);
+                    t.load_remote_logins(id, cx);
+                    false
+                });
+                if there.unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor().timer(CODEX_LOOK).await;
+            }
+        })
+        .detach();
+    }
+
+    /// The emails of the Codex logins Cloud has, once its logins are known.
+    fn cloud_codex_logins(&self) -> Option<Vec<String>> {
+        let logins = self.remote.logins.get(self.cloud_runner_id()?)?;
+        Some(
+            logins
+                .accounts
+                .iter()
+                .filter(|a| a.provider == "codex")
+                .filter_map(|a| a.email.clone())
+                .filter(|e| cloud::plain_email(e))
+                .collect(),
+        )
+    }
+
+    /// Codex's row in Settings, while there's a Cloud to sign in to it.
+    pub(crate) fn cloud_codex_card(&self) -> Option<Card> {
+        let state = self.cloud.answer.state().filter(|s| s.is_ready())?;
+        Some(cloud::codex_settings(
+            state.codex.as_ref(),
+            self.cloud_codex_logins().as_deref(),
+        ))
+    }
+
+    /// Settings > Runners shows which Codex logins Cloud has.
+    pub(crate) fn load_cloud_logins(&mut self, cx: &mut Context<Self>) {
+        if self.cloud.answer.state().is_some_and(CloudState::is_ready) {
+            if let Some(id) = self.cloud_runner_id().map(str::to_owned) {
+                self.load_remote_logins(id, cx);
+            }
+        }
     }
 
     /// Runs on has Cloud: the runner says how it is.
@@ -164,31 +255,31 @@ impl Threadbear {
     pub(crate) fn runs_on_machines(&self) -> Vec<threadbear_core::remote::RemoteRunner> {
         let cloud = self.cloud_runner_id();
         self.remote
-            .machines()
-            .into_iter()
-            .filter(|r| Some(r.id.as_str()) != cloud)
-            .collect()
-    }
-
-    /// Runs on's lines after the machines, as (id, name, note): each virtual
-    /// runner, then Cloud.
-    pub(crate) fn runs_on_services(&self) -> Vec<(String, String, Option<&'static str>)> {
-        let cloud = self.cloud.answer.state().map(|s| {
-            (
-                cloud::CLOUD.to_owned(),
-                cloud::NAME.to_owned(),
-                s.menu_note(),
-            )
-        });
-        self.remote
-            .services()
+            .runners
             .iter()
-            .map(|s| (s.id.clone(), s.name.clone(), None))
-            .chain(cloud)
+            .filter(|r| Some(r.id.as_str()) != cloud)
+            .cloned()
             .collect()
     }
 
-    /// The default runner and virtual runner, with the cloud runner's own id,
+    /// Runs on's line after the machines, as (id, name, note): Cloud, once
+    /// the runner offers it.
+    pub(crate) fn runs_on_services(&self) -> Vec<(String, String, Option<&'static str>)> {
+        self.cloud
+            .answer
+            .state()
+            .map(|s| {
+                (
+                    cloud::CLOUD.to_owned(),
+                    cloud::NAME.to_owned(),
+                    s.menu_note(),
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// The default runner, or Cloud, with the cloud runner's own id,
     /// starred as a machine before Cloud was offered, read as Cloud.
     pub(crate) fn runs_on_default(&self) -> (Option<String>, Option<String>) {
         let kept = &self.new_thread.prefs.remembered;
@@ -200,60 +291,65 @@ impl Threadbear {
 
     // ---- The card ----
 
-    /// The card of a thread waiting for Cloud, or the new-thread box's.
-    pub(crate) fn cloud_card_for(&self, thread_id: Option<&str>) -> Option<Card> {
-        let Some(thread_id) = thread_id else {
-            return (self.new_thread.picks.service.as_deref() == Some(cloud::CLOUD))
-                .then(|| cloud::new_card(&self.cloud.answer, &self.cloud.picks))
-                .flatten();
-        };
+    /// The card of a thread waiting for Cloud.
+    pub(crate) fn cloud_card_for(&self, thread_id: &str) -> Option<Card> {
         let thread = self.threads.get(thread_id)?;
         if thread.is_archived() {
             return None;
         }
         let start = thread.cloud_start.as_ref()?;
-        Some(cloud::start_card(
-            start,
-            &self.cloud.answer,
-            &self.cloud.picks,
-        ))
+        Some(cloud::start_card(start, &self.cloud.answer))
     }
 
-    /// The click under way on a thread's card, and what went wrong: its own,
-    /// or the setup every waiting thread shares.
-    fn cloud_card_ask(&self, thread_id: Option<&str>) -> (Option<Press>, Option<String>) {
-        let Some(thread_id) = thread_id else {
-            return (self.cloud.busy.clone(), self.cloud.error.clone());
-        };
-        let own = self
-            .cloud
-            .threads
-            .get(thread_id)
-            .cloned()
-            .unwrap_or_default();
-        // The setup's belong to the setup's card, not to a start that failed.
-        let setup = self
-            .threads
-            .get(thread_id)
-            .and_then(|t| t.cloud_start.as_ref())
-            .is_some_and(|s| s.step == "setup");
-        let shared = |v: Option<Press>| v.filter(|_| setup);
-        (
-            own.busy.or_else(|| shared(self.cloud.busy.clone())),
-            own.error
-                .or_else(|| self.cloud.error.clone().filter(|_| setup)),
-        )
+    /// The click under way on a thread's card, and what went wrong.
+    fn cloud_card_ask(&self, thread_id: &str) -> (Option<Press>, Option<String>) {
+        let own = self.cloud.threads.get(thread_id).cloned();
+        own.map(|a| (a.busy, a.error)).unwrap_or_default()
     }
 
     /// Who pays: a row clicked.
-    fn pick_cloud_org(&mut self, org: String, cx: &mut Context<Self>) {
+    pub(crate) fn pick_cloud_org(&mut self, org: String, cx: &mut Context<Self>) {
         if self.cloud.busy.is_none() {
             self.cloud.picks.org = Some(org);
             cx.notify();
         }
     }
 
-    /// A button on a waiting thread's card, or on the new-thread box's or in
+    /// How big its machine is: one clicked.
+    pub(crate) fn pick_cloud_size(&mut self, size: Size, cx: &mut Context<Self>) {
+        if self.cloud.busy.is_none() {
+            self.cloud.picks.size = size;
+            cx.notify();
+        }
+    }
+
+    /// A new thread in this copy of Threadbear, with the words for adding
+    /// another provider after any already in the box, for the person to send.
+    fn start_provider_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(checkout) = self.own_checkout() else {
+            return;
+        };
+        self.close_cloud_setup(window, cx);
+        self.start_thread_about(self.cloud.picks.agent_brief(), window, cx);
+        self.choose_new_thread_runner(None, true, cx);
+        self.new_thread.picks.cwd = Some(checkout);
+        self.main_context_maybe_changed(cx);
+        cx.notify();
+    }
+
+    /// Cloud picked in Runs on. Set up… opens the setup rather than ticking
+    /// it, as a new thread goes on starting where it would until there's a
+    /// Cloud being made.
+    pub(crate) fn pick_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.cloud.answer.state();
+        if state.is_some_and(|s| s.is_ready() || s.being_made()) {
+            self.choose_new_thread_service(cloud::CLOUD.to_owned(), true, cx);
+        } else {
+            self.open_cloud_setup(false, window, cx);
+        }
+    }
+
+    /// A button on a waiting thread's card, or in the setup window or
     /// Settings (no thread).
     /// Deleting Cloud asks first, in `window`.
     pub(crate) fn press_cloud(
@@ -263,25 +359,41 @@ impl Threadbear {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Press::Remove(id) = press {
-            return self.ask_to_delete_cloud(id, window, cx);
+        match press {
+            Press::Remove(id) => return self.ask_to_delete_cloud(id, window, cx),
+            Press::Move(to) => return self.ask_to_move_cloud(to, window, cx),
+            Press::Settings => return self.open_settings(Some(Tab::Runners), cx),
+            Press::Show => return self.open_cloud_setup(thread.is_some(), window, cx),
+            Press::Close => return self.close_cloud_setup(window, cx),
+            Press::StartAgent => return self.start_provider_thread(window, cx),
+            Press::Start => {
+                self.close_cloud_setup(window, cx);
+                return self.choose_new_thread_service(cloud::CLOUD.to_owned(), true, cx);
+            }
+            _ => {}
         }
         self.do_cloud(thread, press, cx);
     }
 
     pub(crate) fn do_cloud(&mut self, thread: Option<&str>, press: Press, cx: &mut Context<Self>) {
-        let action = match &press {
-            Press::Here => Some("here"),
-            Press::Retry => Some("retry"),
-            Press::GitHub => Some("github"),
+        let ask = match &press {
+            Press::Here => Some(json!({ "action": "here" })),
+            Press::Retry => Some(json!({ "action": "retry" })),
+            Press::GitHub => Some(json!({ "action": "github" })),
+            Press::Codex => Some(json!({ "action": "codex" })),
+            Press::UseOther(email) => Some(json!({ "action": "other", "email": email })),
             _ => None,
         };
-        if let (Some(action), Some(id)) = (action, thread) {
-            return self.start_cloud_action(id.to_owned(), press, action, cx);
-        }
-        // Nothing's been sent, so it's only Runs on that changes.
-        if press == Press::Here {
-            return self.choose_new_thread_runner(None, true, cx);
+        if let Some(id) = thread {
+            if let Some(mut ask) = ask {
+                ask["threadId"] = json!(id);
+                return self.ask_for_thread(id.to_owned(), press, "threads.cloudStart", ask, cx);
+            }
+            // Cloud's one sign-in, stopped from this thread's card.
+            if press == Press::StopCodex {
+                let ask = json!({ "action": "cancel" });
+                return self.ask_for_thread(id.to_owned(), press, "cloudRunner.codex", ask, cx);
+            }
         }
         let (method, params) = match &press {
             // These are the app's own: nothing to wait for.
@@ -297,14 +409,32 @@ impl Threadbear {
                 return cx.notify();
             }
             Press::Back => {
-                self.cloud.picks.org_settled = false;
+                self.cloud.picks.go_back();
                 self.cloud.error = None;
                 return cx.notify();
             }
+            Press::Go(page) => {
+                self.cloud.picks.page = *page;
+                self.cloud.error = None;
+                return cx.notify();
+            }
+            Press::OpenIssue => {
+                let (title, body) = self.cloud.picks.issue();
+                let escaped = crate::web_runtime::percent_encode;
+                let url = format!("{ISSUES}?title={}&body={}", escaped(&title), escaped(&body));
+                return crate::files::open_web(&url, cx);
+            }
             Press::Connect => ("cloudRunner.connect", json!({})),
             Press::Cancel => ("cloudRunner.cancel", json!({})),
-            Press::Create { org, share } => {
+            Press::Allow => ("cloudRunner.allow", json!({})),
+            Press::Move(to) => ("cloudRunner.move", json!({ "to": to })),
+            Press::Stay => ("cloudRunner.move", json!({})),
+            Press::Create { org, share, size } => {
                 let mut params = json!({ "orgId": org });
+                // Small is what a runner from before there was a choice makes.
+                if *size != Size::Small {
+                    params["size"] = json!(size.id());
+                }
                 if *share {
                     params["shareLogins"] = json!(true);
                 }
@@ -315,11 +445,20 @@ impl Threadbear {
                 "cloudRunner.remove",
                 json!({ "runnerId": id, "gone": true }),
             ),
-            Press::Here | Press::Retry | Press::GitHub => return,
+            Press::Codex => ("cloudRunner.codex", json!({ "action": "start" })),
+            Press::StopCodex => ("cloudRunner.codex", json!({ "action": "cancel" })),
+            // One thread's, or the window's.
+            Press::Here | Press::Retry | Press::GitHub | Press::UseOther(_) => return,
+            Press::Show | Press::Close | Press::Start | Press::StartAgent | Press::Settings => {
+                return
+            }
         };
         if self.cloud.busy.is_some() {
             return;
         }
+        // Set up from the new-thread box: that's what it's for, even with the
+        // window closed before the answer comes.
+        let for_box = self.cloud.setup == Some(false) && matches!(press, Press::Create { .. });
         self.cloud.busy = Some(press.clone());
         self.cloud.error = None;
         cx.notify();
@@ -335,8 +474,12 @@ impl Threadbear {
                             t.cloud.error = Some(cloud::STILL_SIGNED_IN.to_owned());
                         }
                     }
-                    if let (Press::Connect, Some(url)) = (&press, v["url"].as_str()) {
+                    if let (Press::Connect | Press::Allow, Some(url)) = (&press, v["url"].as_str())
+                    {
                         crate::files::open_web(url, cx);
+                    }
+                    if for_box {
+                        t.choose_new_thread_service(cloud::CLOUD.to_owned(), true, cx);
                     }
                 }
                 Err(e) => t.cloud.error = Some(e.message.clone()),
@@ -353,32 +496,31 @@ impl Threadbear {
         .detach();
     }
 
-    /// `threads.cloudStart`, for one thread.
-    fn start_cloud_action(
+    /// `threads.cloudStart`, or what else one thread's card asks for: that
+    /// card shows it under way, and what went wrong.
+    fn ask_for_thread(
         &mut self,
         id: String,
         press: Press,
-        action: &'static str,
+        method: &'static str,
+        params: Value,
         cx: &mut Context<Self>,
     ) {
         let ask = self.cloud.threads.entry(id.clone()).or_default();
         if ask.busy.is_some() {
             return;
         }
+        // The code comes, and goes, in Cloud's state, for every waiting thread.
+        let read = matches!(press, Press::GitHub | Press::Codex | Press::StopCodex);
         *ask = ThreadAsk {
             busy: Some(press),
             error: None,
         };
         cx.notify();
-        let going = crate::call_action(
-            self.client.clone(),
-            "threads.cloudStart",
-            json!({ "threadId": id, "action": action }),
-        );
+        let going = crate::call_action(self.client.clone(), method, params);
         cx.spawn(async move |this, cx| {
             let res = going.await;
-            // The code is in Cloud's state, for every waiting thread.
-            if action == "github" && res.is_ok() {
+            if read && res.is_ok() {
                 Self::read_cloud(&this, cx).await;
             }
             this.update(cx, |t, cx| {
@@ -411,7 +553,7 @@ impl Threadbear {
     }
 
     /// Cancel and delete it, and Settings' Delete Cloud…: there's no going
-    /// back, so it asks.
+    /// back, so it asks, once it knows how many machines its threads have.
     fn ask_to_delete_cloud(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let runner = self
             .cloud
@@ -419,18 +561,88 @@ impl Threadbear {
             .state()
             .and_then(|s| s.runner.as_ref())
             .filter(|r| r.runner_id == id);
-        let (title, text, ok) = cloud::delete_question(runner);
+        if runner.is_none_or(|r| r.sprites.is_none() || !r.is_ready()) {
+            return self.confirm_delete_cloud(id, None, window, cx);
+        }
+        if self.cloud.busy.is_some() {
+            return;
+        }
+        self.cloud.busy = Some(Press::Remove(id.clone()));
+        self.cloud.error = None;
+        cx.notify();
+        let going = crate::call(self.client.clone(), "cloudRunner.sprites", json!({}));
+        cx.spawn_in(window, async move |this, cx| {
+            // Fly not answering doesn't stop them deleting it.
+            let count = going.await.ok().and_then(|v| v["count"].as_u64());
+            this.update_in(cx, |t, window, cx| {
+                t.cloud.busy = None;
+                t.confirm_delete_cloud(id, count, window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn confirm_delete_cloud(
+        &mut self,
+        id: String,
+        machines: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let runner = self
+            .cloud
+            .answer
+            .state()
+            .and_then(|s| s.runner.as_ref())
+            .filter(|r| r.runner_id == id);
         let no = if runner.is_some_and(cloud::CloudRunner::being_made) {
             "Keep Going"
         } else {
             "Cancel"
         };
+        let (title, text, ok) = cloud::delete_question(runner, machines);
+        self.confirm_cloud(
+            (title.into(), text.into(), ok),
+            no,
+            window,
+            cx,
+            move |t, cx| t.delete_cloud(id.clone(), cx),
+        );
+    }
+
+    fn ask_to_move_cloud(&mut self, to: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(runner) = self.cloud.answer.state().and_then(|s| s.runner.as_ref()) else {
+            return;
+        };
+        let (title, text, ok) = cloud::move_question(runner, &to);
+        self.confirm_cloud(
+            (title.into(), text.into(), ok),
+            "Cancel",
+            window,
+            cx,
+            move |t, cx| t.do_cloud(None, Press::Move(to.clone()), cx),
+        );
+    }
+
+    /// Asks before `yes`: a title, its words and the button that says it, and
+    /// the one that says `no`.
+    fn confirm_cloud(
+        &mut self,
+        (title, text, ok): (SharedString, SharedString, &'static str),
+        no: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        yes: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         let app = cx.entity().downgrade();
+        let yes = std::rc::Rc::new(yes);
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (app, id) = (app.clone(), id.clone());
+            let (app, yes) = (app.clone(), yes.clone());
             alert
-                .title(title)
-                .description(text)
+                .title(title.clone())
+                .description(text.clone())
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(ok)
@@ -438,11 +650,21 @@ impl Threadbear {
                         .show_cancel(true),
                 )
                 .on_ok(move |_, _, cx| {
-                    app.update(cx, |t, cx| t.do_cloud(None, Press::Remove(id.clone()), cx))
-                        .ok();
+                    app.update(cx, |t, cx| yes(t, cx)).ok();
                     true
                 })
         });
+    }
+
+    /// Deletes it. A new thread that was to start there goes back to where
+    /// they start.
+    fn delete_cloud(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.new_thread.picks.service.as_deref() == Some(cloud::CLOUD) {
+            self.new_thread.picks.service = None;
+            self.new_thread.picks.runner_picked = false;
+            self.apply_default_runner(cx);
+        }
+        self.do_cloud(None, Press::Remove(id), cx);
     }
 
     /// The runner Settings > Runners has a Cloud section for. With the
@@ -455,8 +677,11 @@ impl Threadbear {
         if matches!(self.cloud.answer, Answer::Asking) {
             return None;
         }
-        let listed = self.remote.machines();
-        let runner = listed.iter().find(|r| cloud::is_cloud_runner(&r.id))?;
+        let runner = self
+            .remote
+            .runners
+            .iter()
+            .find(|r| cloud::is_cloud_runner(&r.id))?;
         Some(CloudRunner {
             runner_id: runner.id.clone(),
             ..CloudRunner::default()
@@ -613,17 +838,17 @@ impl Threadbear {
 
 #[cfg(feature = "automation")]
 impl Threadbear {
-    /// The card in front as `dump` says it: the open thread's, or the
-    /// new-thread box's.
+    /// The open thread's card as `dump` says it.
     pub(crate) fn cloud_card_dump(&self) -> Value {
         let id = self.open_thread().map(|t| t.id.as_str());
-        let Some(card) = self
-            .cloud_card_for(id)
-            .filter(|_| id.is_some() || self.selected.is_none())
-        else {
+        let Some((id, card)) = id.and_then(|id| Some((id, self.cloud_card_for(id)?))) else {
             return Value::Null;
         };
         let (busy, error) = self.cloud_card_ask(id);
+        Self::card_dump(&card, busy.as_ref(), error.as_deref())
+    }
+
+    pub(crate) fn card_dump(card: &Card, busy: Option<&Press>, error: Option<&str>) -> Value {
         json!({
             "title": card.title,
             "text": card.text,
@@ -633,7 +858,7 @@ impl Threadbear {
             )).collect::<Vec<_>>(),
             "code": card.code,
             "buttons": card.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
-            "busy": busy.and_then(|p| card.buttons.iter().find(|b| b.press == p).map(|b| b.label.clone()).or(Some(String::new()))),
+            "busy": busy.and_then(|p| card.buttons.iter().find(|b| b.press == *p).map(|b| b.label.clone()).or(Some(String::new()))),
             "error": error,
         })
     }
@@ -649,9 +874,22 @@ impl Threadbear {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let id = self.open_thread().map(|t| t.id.clone());
-        let id = id.as_deref();
+        let id = id.as_deref().ok_or("no thread open")?;
         let card = self.cloud_card_for(id).ok_or("no cloud card in front")?;
-        if self.cloud_card_ask(id).0.is_some() {
+        let busy = self.cloud_card_ask(id).0.is_some();
+        self.press_on_card(&card, Some(id), busy, cmd, window, cx)
+    }
+
+    pub(crate) fn press_on_card(
+        &mut self,
+        card: &Card,
+        id: Option<&str>,
+        busy: bool,
+        cmd: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if busy {
             return Err("the card is busy".to_owned());
         }
         if let Some(label) = cmd["org"].as_str() {
@@ -673,9 +911,7 @@ impl Threadbear {
             .find(|b| b.label == label)
             .ok_or_else(|| format!("the card has no {label:?}"))?;
         match &button.press {
-            Press::Remove(_) if cmd["answer"] == true => {
-                self.do_cloud(id, button.press.clone(), cx)
-            }
+            Press::Remove(runner) if cmd["answer"] == true => self.delete_cloud(runner.clone(), cx),
             press => self.press_cloud(id, press.clone(), window, cx),
         }
         Ok(())
@@ -685,7 +921,7 @@ impl Threadbear {
 impl Composer {
     /// The card, at the top of the box over a line, as the limit box is.
     pub(crate) fn render_cloud_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let thread_id = self.thread_id.as_deref();
+        let thread_id = self.thread_id.as_deref()?;
         let app = self.app.upgrade()?;
         let (card, (busy, error)) = {
             let t = app.read(cx);
@@ -706,53 +942,44 @@ impl Composer {
                 .text_color(style::needs_you(cx))
                 .into_any_element(),
         };
+        // While Cloud's being set up it's one line, its buttons at the end.
+        let line = card.buttons.iter().any(|b| b.press == Press::Show);
+        let mut buttons = h_flex().flex_wrap().gap(px(8.)).items_center();
+        for (ix, b) in card.buttons.iter().enumerate() {
+            buttons = buttons.child(cloud_button(
+                &self.app,
+                ix,
+                b,
+                Some(thread_id),
+                busy.as_ref(),
+            ));
+        }
+        let mut buttons = (!card.buttons.is_empty()).then_some(buttons);
+        let words = v_flex()
+            .flex_1()
+            .min_w(px(180.))
+            .gap(px(3.))
+            .child(
+                div()
+                    .id("cloud-card-title")
+                    .text_color(style::label_text(cx))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tip("This thread is waiting to start on Cloud")
+                    .child(card.title.clone()),
+            )
+            .when(!card.text.is_empty(), |s| {
+                s.child(div().text_color(secondary).child(card.text.clone()))
+            });
         let mut body = v_flex().flex_1().min_w_0().gap(px(8.)).child(
-            v_flex()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .id("cloud-card-title")
-                        .text_color(style::label_text(cx))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tip(if thread_id.is_some() {
-                            "This thread is waiting to start on Cloud"
-                        } else {
-                            "Cloud has to be set up once, before it can run a thread"
-                        })
-                        .child(card.title.clone()),
-                )
-                .when(!card.text.is_empty(), |s| {
-                    s.child(div().text_color(secondary).child(card.text.clone()))
-                }),
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(words)
+                .children(buttons.take_if(|_| line)),
         );
-        if !card.orgs.is_empty() {
-            body = body.child(self.render_cloud_orgs(&card, busy.is_some(), cx));
-        }
-        if let Some(code) = &card.code {
-            body = body.child(
-                h_flex().child(
-                    div()
-                        .id("cloud-code")
-                        .test_support()
-                        .a11y_role(Role::GenericContainer)
-                        .aria_label(code.clone())
-                        .px(px(12.))
-                        .py(px(7.))
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(style::hairline(cx))
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_size(px(20.))
-                        .line_height(px(26.))
-                        .text_color(style::label_text(cx))
-                        .tip("GitHub's one-time code for Cloud")
-                        .child(code.clone()),
-                ),
-            );
-        }
-        if !card.buttons.is_empty() {
-            body = body.child(self.render_cloud_buttons(&card, thread_id, busy.as_ref()));
-        }
+        body = body.children(card.code.as_deref().map(|code| cloud_code(code, cx)));
+        body = body.children(buttons);
         if let Some(error) = error {
             body = body.child(
                 div()
@@ -790,115 +1017,72 @@ impl Composer {
                 .into_any_element(),
         )
     }
+}
 
-    /// Who pays: a radio row each, the ones with no card on file off.
-    fn render_cloud_orgs(&self, card: &Card, busy: bool, cx: &App) -> AnyElement {
-        let mut rows = v_flex()
-            .id("cloud-orgs")
-            .a11y_role(Role::RadioGroup)
-            .aria_label("Who pays for Cloud")
-            .gap(px(6.));
-        for org in &card.orgs {
-            let tip = if org.can_pay {
-                format!("{} pays Fly for Cloud", org.label)
-            } else {
-                format!("{} has no card on Fly yet", org.label)
-            };
-            let on = org.can_pay && !busy;
-            let (app, id) = (self.app.clone(), org.id.clone());
-            rows = rows.child(
-                h_flex()
-                    .id(SharedString::from(format!("cloud-org-{}", org.id)))
-                    .test_support()
-                    .role(Role::RadioButton)
-                    .aria_label(org.label.clone())
-                    .aria_selected(org.picked)
-                    .w_full()
-                    .gap(px(9.))
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if org.picked {
-                        style::accent(cx)
+/// A one-time code, large.
+pub(crate) fn cloud_code(code: &str, cx: &App) -> AnyElement {
+    h_flex()
+        .child(
+            div()
+                .id("cloud-code")
+                .test_support()
+                .a11y_role(Role::GenericContainer)
+                .aria_label(code.to_owned())
+                .px(px(12.))
+                .py(px(7.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(style::hairline(cx))
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_size(px(20.))
+                .line_height(px(26.))
+                .text_color(style::label_text(cx))
+                .tip("The one-time code that signs Cloud in")
+                .child(code.to_owned()),
+        )
+        .into_any_element()
+}
+
+/// A button of the card's, or of the setup window's (no thread).
+pub(crate) fn cloud_button(
+    app: &WeakEntity<Threadbear>,
+    ix: usize,
+    b: &CardButton,
+    thread: Option<&str>,
+    busy: Option<&Press>,
+) -> AnyElement {
+    let (app, press) = (app.clone(), b.press.clone());
+    let thread = thread.map(str::to_owned);
+    let spinning = busy == Some(&b.press);
+    div()
+        .id(("cloud-press", ix))
+        .test_support()
+        .a11y_role(Role::GenericContainer)
+        .aria_label(b.tip.clone())
+        .child(
+            Button::new(("cloud-press-button", ix))
+                .label(b.label.clone())
+                .small()
+                .map(|s| {
+                    if b.primary {
+                        s.primary()
                     } else {
-                        style::hairline(cx)
+                        s.secondary()
+                    }
+                })
+                // The kit turns only an icon into its spinner.
+                .when(spinning, |s| {
+                    s.icon(gpui_kit::assets::IconName::LoaderCircle)
+                })
+                .loading(spinning)
+                .disabled(busy.is_some())
+                .tooltip(b.tip.clone())
+                .on_click(move |_, window, cx| {
+                    app.update(cx, |t, cx| {
+                        t.press_cloud(thread.as_deref(), press.clone(), window, cx)
                     })
-                    .when(!org.can_pay, |s| s.opacity(0.5))
-                    .child(crate::composer_card::radio_circle(org.picked, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(style::label_text(cx))
-                            .child(org.label.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(style::secondary_text(cx))
-                            .child(org.note),
-                    )
-                    .tip(tip)
-                    .when(on, |s| {
-                        s.cursor_pointer()
-                            .hover(|s| s.bg(style::chip_hover_fill(cx)))
-                            .on_click(move |_, _, cx| {
-                                app.update(cx, |t, cx| t.pick_cloud_org(id.clone(), cx))
-                                    .ok();
-                            })
-                    }),
-            );
-        }
-        rows.into_any_element()
-    }
-
-    fn render_cloud_buttons(
-        &self,
-        card: &Card,
-        thread_id: Option<&str>,
-        busy: Option<&Press>,
-    ) -> AnyElement {
-        use gpui_kit::component::button::{Button, ButtonVariants as _};
-        use gpui_kit::component::Disableable as _;
-        let mut row = h_flex().flex_wrap().gap(px(8.)).items_center();
-        for (ix, b) in card.buttons.iter().enumerate() {
-            let (app, press) = (self.app.clone(), b.press.clone());
-            let thread = thread_id.map(str::to_owned);
-            row = row.child(
-                div()
-                    .id(("cloud-press", ix))
-                    .test_support()
-                    .a11y_role(Role::GenericContainer)
-                    .aria_label(b.tip.clone())
-                    .child(
-                        Button::new(("cloud-press-button", ix))
-                            .label(b.label.clone())
-                            .small()
-                            .map(|s| {
-                                if b.primary {
-                                    s.primary()
-                                } else {
-                                    s.secondary()
-                                }
-                            })
-                            // The kit turns only an icon into its spinner.
-                            .when(busy == Some(&b.press), |s| {
-                                s.icon(gpui_kit::assets::IconName::LoaderCircle)
-                            })
-                            .loading(busy == Some(&b.press))
-                            .disabled(busy.is_some())
-                            .tooltip(b.tip.clone())
-                            .on_click(move |_, window, cx| {
-                                app.update(cx, |t, cx| {
-                                    t.press_cloud(thread.as_deref(), press.clone(), window, cx)
-                                })
-                                .ok();
-                            }),
-                    ),
-            );
-        }
-        row.into_any_element()
-    }
+                    .ok();
+                }),
+        )
+        .into_any_element()
 }

@@ -1,22 +1,25 @@
 import SwiftUI
 import ThreadbearKit
 
-/// Inbox shortcuts open the existing sheets or push Settings. None stays
-/// selected. They share one glass bar on the left, and New is its own round
+/// Inbox shortcuts open the existing sheets and pages. None stays selected.
+/// Settings is in the menu under your picture (AvatarMenu.swift). They share one glass bar on the left, and New is its own round
 /// button at the right, where Mail and Notes put compose (Mike picked A,
 /// review 34f32d25, 19 Dec 2026, over the raised New of the day before): with
 /// Tasks on it's a menu of New thread and New task.
 struct InboxActionBar: View {
     @Environment(AppModel.self) private var model
-    let settings: () -> Void
     let tasks: () -> Void
     let projects: () -> Void
+    let livePages: () -> Void
     let newThread: () -> Void
     let newTask: () -> Void
 
     /// The bar and New are the same height, so they read as one row. The
     /// Tasks page's bar (TasksThumbBar) is too.
     static let height: CGFloat = 62
+    private static let margin: CGFloat = 8
+    /// What it takes off the bottom of the page.
+    static let room = height + 2 * margin
 
     var body: some View {
         let shown = model.tasksRunner
@@ -29,10 +32,9 @@ struct InboxActionBar: View {
         let pressing = shown?.taskBadge?.count ?? 0
         let late = shown?.taskBadge?.tone == "red"
         HStack(spacing: 0) {
-            // Each shortcut takes up to a third of the bar, so all three fill
-            // it and one or two leave a gap before New rather than stretching.
+            // Up to three shortcuts share the bar evenly; one or two leave a gap
+            // before New rather than stretching.
             HStack(spacing: 0) {
-                shortcut("Settings", symbol: "gearshape", action: settings)
                 if hasTasks {
                     shortcut("Tasks", symbol: "checklist", count: pressing, late: late, pills: pills, action: tasks)
                         .accessibilityHint("Your tasks, without starting a thread")
@@ -40,6 +42,10 @@ struct InboxActionBar: View {
                 if model.hasProjectTasks {
                     shortcut("Projects", symbol: "square.stack", action: projects)
                         .accessibilityHint("Each project's State and tasks")
+                }
+                if model.hasLivePages {
+                    shortcut("Live pages", symbol: "macwindow", action: livePages)
+                        .accessibilityHint("The pages your agents made")
                 }
             }
             .padding(.horizontal, 5)
@@ -52,7 +58,7 @@ struct InboxActionBar: View {
         }
         .frame(maxWidth: 380)
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, Self.margin)
     }
 
     private func shortcut(_ title: String, symbol: String, count: Int = 0, late: Bool = false, pills: [PhoneTaskBadgeCount]? = nil, action: @escaping () -> Void) -> some View {
@@ -152,9 +158,13 @@ struct InboxBarBackground: ViewModifier {
 struct InboxSearchField: View {
     @Binding var query: String
     @FocusState.Binding var focused: Bool
+    /// Your picture at its left opens these, on the Inbox. Live pages' search has none.
+    var open: ((AvatarMenu.Page) -> Void)?
 
     var body: some View {
         HStack(spacing: 8) {
+            // Out of the way while you search, where Cancel needs the room.
+            if let open, !focused, query.isEmpty { AvatarMenu(open: open) }
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .accessibilityHidden(true)

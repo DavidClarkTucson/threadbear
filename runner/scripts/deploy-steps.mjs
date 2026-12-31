@@ -117,7 +117,8 @@ export function step(name, cmd, args, opts, io = {}) {
   try {
     checkSlept(sleepsBefore, slept(), `${name} (${why}; the output is in ${logFile})`);
   } catch (e) {
-    if (e instanceof SleptThrough) e.logFile = logFile;
+    // Only a run that got to its end says which files failed.
+    if (e instanceof SleptThrough && r.status === 1) e.logFile = logFile;
     throw e;
   }
   throw new StepFailed(`${name} failed (${why}); the whole output is in ${logFile}`, logFile, r.status);
@@ -245,10 +246,11 @@ export function unitTests(c, opts, io = {}) {
     const slept = e instanceof SleptThrough;
     if (!(e instanceof StepFailed) && !slept) throw e;
     const files = failedTestFiles(readOr(e.logFile));
-    // Slept through, the files that failed get their go alone too: a laptop
-    // whose lid shut once in an hour's run threw away 11,000 passes each time
+    // After a sleep too, the files that failed get their go alone: a laptop
+    // whose lid shut once in an hour's run threw away every pass each time
     // and never got onto main (28 Dec 2026). With no file named, the whole
-    // suite waits for later. A sleep in the rerun is SleptThrough again.
+    // suite waits for later, as it does if they fail alone: the first run,
+    // slept through, didn't count, so that's one failure and not two.
     if (slept && !files.length) throw e;
     if (!files.length) {
       say(`The unit tests failed without naming a test file; running them once more.`);
@@ -256,7 +258,11 @@ export function unitTests(c, opts, io = {}) {
       say(`The second run passed (first run's output: ${e.logFile})`);
       return;
     }
-    step(`Rerunning ${files.join(', ')}`, c.node ?? process.execPath, ['--import=./test/helpers/clean-env.ts', '--test', '--test-reporter=spec', '--test-concurrency=1', ...TEST_LIMITS, ...files], opts, io);
+    try {
+      step(`Rerunning ${files.join(', ')}`, c.node ?? process.execPath, ['--import=./test/helpers/clean-env.ts', '--test', '--test-reporter=spec', '--test-concurrency=1', ...TEST_LIMITS, ...files], opts, io);
+    } catch (again) {
+      throw slept ? e : again;
+    }
     say(`Flaky: ${files.join(', ')} failed in the full run and passed alone (first run's output: ${e.logFile})`);
   }
 }

@@ -1,5 +1,9 @@
 # Threadbear: the look, and the patches (2026-10-27)
 
+History. The bear and the look below are still how the app is drawn, and its
+pictures are used from here. The patches aren't: plugins took their place and
+they were taken out on 29 Dec 2026 (`docs/plugins-plan.md`).
+
 Where this came from: Mike wasn't sold on "Threadbare" as a name but
 liked "Threadbear", wanted the app to be whimsical, and hadn't found the
 thing that makes it special. The cat pass (`docs/cat-herder/`) gave it a
@@ -54,6 +58,7 @@ Mike picked this over a plain green bear and one with small machine hints.
 Every sprite, both Home page pictures (`shared/art/`) and the workbench
 were redrawn from the brown ones with OpenAI's image model through Codex;
 asleep, the robot eye is off. A new pose or picture follows the same design.
+Cloud's setup window has one for each step, and one for trouble (`shared/art/cloud/`, 28 Dec 2026).
 
 Colour rule, from Mike: keep it quiet. Greys for structure, the accent
 blue only on the primary button and a running time, orange only for

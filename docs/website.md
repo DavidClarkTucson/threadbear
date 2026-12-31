@@ -20,9 +20,8 @@ Built 28 Oct 2026 (thread 66935d23).
   newest, oldest); the search looks through every section's titles, last
   replies, places and the librarian's search words, and asks `phone:search`
   once typing pauses (`web/src/search-once.ts`, not a live query) for threads
-  with the words in a message and archived ones past the newest 100, each put
-  in the section its own state gives (`placeFound`), and says so when it
-  couldn't ask; the filter beside it picks needs you, unread, shared, or one
+  with the words in a message and archived ones past the newest 100 (below,
+  "Inside threads"); the filter beside it picks needs you, unread, shared, or one
   project or folder; and the arrow keys walk the rows. Folds, the sort and
   the width are kept in this browser's localStorage. Down the left edge
   is a rail, as on the Mac (`web/src/rail.tsx`): Threads, Scheduled and
@@ -269,8 +268,8 @@ A thread can be shared by link (docs/protocol/runners.md, "Sharing"): from the
 share button beside the Mac app's ... menu, Share… in a thread's menu in the
 iPhone and Android apps, or from the website, where
 Mike's own thread page and the shared page (when he's signed in) have a
-Share button: Share with a link, Copy, Stop sharing, and on his thread
-page New link. Those queue a `share` command (`phone:share`) the runner
+Share button: Share with a link, Include pictures, Copy, Stop sharing, and on
+his thread page New link. Those queue a `share` command (`phone:share`) the runner
 applies, as the Mac's button does. The phones (since 22 Nov:
 `ios/Threadbear/ShareThreadSheet.swift`, Android's `ShareThreadSheet.kt`)
 add the system share sheet to Copy, and build the link from `phone:me`'s
@@ -293,10 +292,34 @@ schedule and other-thread cards, and slim 38 px header bar. Public shared pages
 add the model and date in the header, a light/dark toggle, Copy link top right,
 and a quiet "Made with Threadbear" footer at the end.
 
+**Inside threads.** A search's last section: the threads `phone:search` found
+that don't match by name, so its answer coming in moves nothing above it
+(`insideThreads` in `web/src/sections.ts`). By name is the search in the title,
+last reply, search words or place, or all its words apart in the first three
+(`matches`); those stay in their own sections, an old archived one from the
+answer included (`placeFound`).
+
+- A row has the thread's title and place, when it was said, and up to two lines
+  of it with who said it: the `hit` that `why: true` gives, from API 185
+  (`searchArgs`). Its link opens the thread at that message. The words marked
+  are the ones the search matches (`wordSpans`).
+- Those whose line has every word searched for come first, then those with only
+  some, as Convex's search finds a message by any one of them. Within each it's
+  the answer's order, and nothing that happens in a thread moves them.
+- One with no `hit` goes last, without a line, and opens as usual: all of them
+  on an older backend, else a thread whose name has only some of the words.
+  Those are left out, and out of the count, once a row's line has every one of
+  several words.
+- "Searching messages" until the first answer, then "Offline, so older messages
+  weren't searched" or "Couldn't search older messages" when there's none to
+  wait for.
+
+`/inbox-fixture.html`, searching for "walnut", shows them.
+
 **A thread opened at a message.** `/t/<id>#m=<number>&q=<words>` opens a thread
 at one message, by its number, with the words searched for marked in it. They
 come after the `#` so they never go to the server with the page's address.
-Nothing on the site links to it yet: it's for search results.
+The rows under "Inside threads" link to it.
 
 - `web/src/transcript.ts` reads older pages until the message is in, ten at
   most (`findNext` in `web/src/open-at.ts`), with "Finding the message" at the
@@ -338,28 +361,38 @@ too (`phone:messages` returns them), with what he pasted into his own messages
 it's sent, never for a shared page. A Markdown picture that wasn't
 uploaded shows as its alt text, not a broken image.
 
+With Include pictures off (backend API 191), `share:view` gives no pictures
+and `pictures: false`, and the page draws a "Private picture" box where a
+reply's Markdown has one and under a message that came with some
+(`PicturesHidden` in `web/src/messages.tsx`). The rules are in
+docs/protocol/runners.md, "Sharing".
+
 Sharing with specific people (an emailed code, through Resend) was built
 on 28 Oct and taken out on 29 Oct: Mike wanted a public link and nothing
 else for now, and it needed a Resend key Threadbear doesn't have.
 
 ## Design reviews
 
-A thread's design reviews open as the comparison board, over the whole
-window (since 27 Nov 2026, thread 5e71442b): from the header's Reviews
-button while the thread has pending ones, a `review:<id>` link in a reply,
-or an ask's review link. It's a port of the iPhone's board
-(`ios/Threadbear/ReviewBoard.swift`), which ports the Mac's: the logic
-(layout, tour, camera, ink, the draft and its marks) is
-`web/src/review-model.ts` with its tests, the drawing
-`web/src/review-board.tsx`, and the calls `web/src/review-backend.ts`:
+A thread's design reviews open over the whole window: from the header's
+Reviews button while the thread has pending ones, a `review:<id>` link in a
+reply, or an ask's review link. They show one option at a time, as the
+desktop's pane does (since 26 Dec 2026, in place of the comparison board): the
+option's shots down the page, and along the bottom a strip of the options, or
+from 900px wide the desktop's answer tray when there are several questions. The
+logic (the questions, the draft and its marks, the ink) is
+`web/src/review-model.ts` with its tests, the pane `web/src/review-board.tsx`
+with `review-shot.tsx` (a shot, its marks, drawing and players),
+`review-tray.tsx` (the strip and the question rows) and `picture-viewer.tsx`
+(a picture full screen), and the calls `web/src/review-backend.ts`:
 `phone:designReviews` and `phone:respondReview` as commands followed with
 `phone:command`, the stills and media through `phone:reviewImages`, and each
 mark's cut-out cropped in a canvas and uploaded with `phone:imageUploadUrl`
 (fresh every attempt, discarded with `phone:discardImage` if the send
 fails). The browser token works for all of these, as for the rest of
-`phone:*`. The board follows the site's light or dark theme, with the Mac's
-colours for each, and the notes' handwriting is Caveat, served from
-`web/public/fonts/` with its licence (no font CDN).
+`phone:*`. It follows the site's light or dark theme. None of these and Decide
+later for one question are offered only when the review says `perQuestion`
+(API 189). Pictures with marks are held off screen until the answer is sent, as
+one scrolled away is otherwise unloaded and couldn't be cut from.
 
 Cut-outs read the stills from file storage on `.convex.cloud`, which
 answers with CORS for the site, so the canvas stays readable. The upload
@@ -367,10 +400,11 @@ goes to `/phone/upload` on `.convex.site`, the site's own origin, so it
 only works on the hosted site, not from Vite on localhost (no CORS there):
 from localhost a send with marks fails and keeps the answer.
 
-To check the board without a runner, `web/review-fixture.html` (dev only;
+To check it without a runner, `web/review-fixture.html` (dev only;
 the build takes `index.html` alone) draws it with sample data and a
 pretend backend: `npm run web:dev`, then `/review-fixture.html`
-(`?fail=1`, `?answered=1`, `?id=` for the list; what it would have sent is
+(`?tabs=1` for two questions, `?tabs=3` to `9` for more, `?clip=1`, `?fail=1`,
+`?answered=1`, `?id=` for the list; what it would have sent is
 in `window.__reviewSent`).
 
 ## Signing in

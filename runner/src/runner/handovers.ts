@@ -85,6 +85,7 @@ export const handoversPart = {
     // New threads start on the new runner, so a CLI started ahead of one here
     // would never be used.
     this.dropSpare('handing over');
+    for (const id of d.keep) this.holdCouncilHere(this.threads.get(id)!);
     // Accounts, PR watches, CI timers and waits are the primary's now; live
     // patch polling stays on for kept threads (via markSummaryDirty, never
     // writing thread.json) and stops if the drain file disappears.
@@ -371,11 +372,6 @@ export const handoversPart = {
   adopt(this: Runner, threadId: string, opts: { crashed?: boolean } = {}): ThreadSummary | undefined {
     const had = this.threads.get(threadId);
     if (had) return this.summary(had);
-    // A box takes in no thread but its own (box-mode.ts).
-    if (this.boxThread !== undefined && threadId !== this.boxThread) {
-      this.log.warn("box: won't take in a thread that isn't its own", { threadId });
-      return undefined;
-    }
     // A thread handed over while this runner is still connecting to the old
     // one comes before start: which worktrees are held is worked out first,
     // from every thread on disk, and before this one's record, if it can't

@@ -2318,8 +2318,8 @@ test('end_turn asks once for a try at a step a card hands over, in both forms', 
 // The plain-card note (needs.ts, plainCardNudge): on by default, once a turn.
 test('end_turn asks once for a card with answers to be read as the user will, in both forms', async () => {
   const forms = [
-    { oneReply: true, card: { asks: [{ question: "Which design for Let's Build It's Apple subscriptions?", options: [{ label: 'B: thin machine', does: 'I use a small state machine' }, { label: 'C: no machine', does: 'I omit the state machine' }] }] }, step: { asks: [{ question: 'Is the Hetzner box still worth keeping?' }] } },
-    { oneReply: false, card: { summary: ['Assessed it.'], asks: [{ action: 'Which design?', why: 'Three ways to go.', options: [{ label: 'B: thin machine', does: 'I use a small state machine' }, { label: 'C: no machine', does: 'I omit the state machine' }] }] }, step: { summary: ['Built it.'], asks: [{ action: 'Is the Hetzner box still worth keeping?', why: 'It costs $5 a month.' }] } },
+    { oneReply: true, card: { asks: [{ question: "Which design for Let's Build It's Apple subscriptions?", options: [{ label: 'B: thin machine', does: 'I use a small state machine' }, { label: 'C: no machine', does: 'I omit the state machine' }] }] }, step: { asks: [{ question: 'What is the Hetzner box still for?' }] } },
+    { oneReply: false, card: { summary: ['Assessed it.'], asks: [{ action: 'Which design?', why: 'Three ways to go.', options: [{ label: 'B: thin machine', does: 'I use a small state machine' }, { label: 'C: no machine', does: 'I omit the state machine' }] }] }, step: { summary: ['Built it.'], asks: [{ action: 'What is the Hetzner box still for?', why: 'It costs $5 a month.' }] } },
   ];
   const endTurnOf = (h: ReturnType<typeof makeHarness>, id: string, oneReply: boolean) => {
     const t = buildThreadbearTools(h.runner, id, Date.now, undefined, undefined, undefined, { oneReply: () => oneReply, sleep: async () => undefined }).find((x) => x.name === 'end_turn')!;
@@ -2962,6 +2962,9 @@ test('end_turn checks each approval even after a retry with a link and answers o
     const file = path.join(h.home, 'example.png');
     fs.writeFileSync(file, makePng(10, 10));
     const { review } = h.runner.createReview(thread.id, { title: 'Compare', options: ['A', 'B'].map((id) => ({ id, title: id, path: file })) });
+    // The window's picks answer the comparison, not a yes or no asked beside it.
+    const feel = await submit({ ...ask('Try the test review on your iPhone. Does it feel right?'), links: [{ title: 'Open it', url: 'review:' + review.id }] });
+    assert.match(feel.text, /asks\[1\]\.options/);
     for (const second of [
       { ...merge, options: choices }, { ...ask('What should I change?'), links },
       ask('Can I get your address?'), ask('Can I see the error message?'), ask('Send me the URL?'), ask('Send a screenshot of the error?'),
@@ -3110,29 +3113,17 @@ test('the guide line names the guide and the repo, and is left out when the guid
   assert.equal(guideLine('/nowhere/docs/guide.md', () => false), '');
 });
 
-test('the patches line sends button and panel asks to a patch file, by the protocol beside the guide', async () => {
-  const { patchesLine } = await import('../../src/threadbear-mcp.ts');
-  const line = patchesLine('/Users/someone/threadbear/docs/guide.md', () => true);
-  assert.match(line, /\.threadbear\/patches\/<name>\.ts/);
-  assert.ok(line.includes(path.join('/Users/someone/threadbear', 'docs', 'protocol', 'patches.md')), line);
-  assert.match(line, /Edit or Write/);
-  assert.match(line, /not a pin/);
-  assert.equal(patchesLine('/nowhere/docs/guide.md', () => false), '');
-});
-
-test('with the plugins experiment on, those asks go to a plugin instead, in no more words', async () => {
-  const { patchesLine, pluginsLine, serverInstructions } = await import('../../src/threadbear-mcp.ts');
-  const guide = '/Users/someone/threadbear/docs/guide.md';
-  const line = pluginsLine(guide, () => true);
+test('the plugins line sends button, panel and check asks to a plugin, by the guide to writing one', async () => {
+  const { pluginsLine, serverInstructions } = await import('../../src/threadbear-mcp.ts');
+  const line = pluginsLine('/Users/someone/threadbear/docs/guide.md', () => true);
   assert.ok(line.includes(path.join('/Users/someone/threadbear', 'docs', 'writing-plugins.md')), line);
   assert.match(line, /Only the user can turn it on/);
-  assert.ok(line.length <= patchesLine(guide, () => true).length, String(line.length));
+  assert.match(line, /Not a Claude Code plugin, .* or pin\./);
   assert.equal(pluginsLine('/nowhere/docs/guide.md', () => false), '');
-  const said = (plugins: boolean) => serverInstructions('self', { one: true, bulletReplies: true, projects: true, plugins });
-  assert.match(said(true), /tb plugin new/);
-  assert.doesNotMatch(said(true), /Threadbear patch:/);
-  assert.match(said(false), /Threadbear patch:/);
-  assert.doesNotMatch(said(false), /tb plugin/);
+  // Every thread is told it: nothing has to be switched on first.
+  const said = serverInstructions('self', { one: true, bulletReplies: true, projects: true });
+  assert.match(said, /tb plugin new/);
+  assert.doesNotMatch(said, /\.threadbear\/patches|Threadbear patch/);
 });
 
 test("a Claude or Codex thread's instructions point at the guide", async () => {
@@ -3867,3 +3858,18 @@ test('end_turn nudges at most once per turn even when tool.result text is empty,
   assert.match(third.text, /read this card as the user will/);
 });
 
+
+// 55 calls in 43 threads, 26 Nov to 26 Dec 2026, all refused: the tool was offered to threads that may never use it.
+test('a thread started from outside, or by one that was, is known as its session starts', () => {
+  const h = makeHarness();
+  const make = (startedBy?: Record<string, unknown>) => h.runner.create({ text: 'Look into it', accountId: 'claude-3', ...(startedBy ? { startedBy: startedBy as never } : {}) }).thread.id;
+  const mine = make();
+  const email = make({ kind: 'runner', label: 'Email' });
+  assert.equal(h.runner.startedOutside(mine), false);
+  assert.equal(h.runner.startedOutside(email), true);
+  assert.equal(h.runner.startedOutside(make({ kind: 'tool', label: 'Sentry' })), true);
+  assert.equal(h.runner.startedOutside(make({ kind: 'thread', label: 'Agent', threadId: email })), true);
+  assert.equal(h.runner.startedOutside(make({ kind: 'schedule', label: 'Nightly', scheduledBy: email })), true);
+  assert.equal(h.runner.startedOutside(make({ kind: 'thread', label: 'Agent', threadId: mine })), false);
+  assert.equal(h.runner.startedOutside('not-loaded'), false);
+});

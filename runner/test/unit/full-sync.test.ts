@@ -637,8 +637,8 @@ test('tb archive search asks Convex only from API 178 and on the owner key, as t
   }
 });
 
-test('the other computers are asked of only from API 181, or 182 on a runner key, once it has said so since the start, and never on a box key, its refusals as they come', async () => {
-  for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [182, `tbr_${'a'.repeat(64)}`, undefined], [181, `tbr_${'a'.repeat(64)}`, 'tooOld'], [182, `tbb_${'a'.repeat(64)}`, 'off']] as const) {
+test('the other computers are asked of only from API 181, or 182 on a runner key, once it has said so since the start, its refusals as they come', async () => {
+  for (const [api, key, cant] of [[181, undefined, undefined], [180, undefined, 'tooOld'], [182, `tbr_${'a'.repeat(64)}`, undefined], [181, `tbr_${'a'.repeat(64)}`, 'tooOld']] as const) {
     const { sync, calls } = setup({ apiVersion: api });
     let heard = 0;
     (sync as unknown as { deps: { backendHeard?: () => void } }).deps.backendHeard = () => void (heard += typeof sync.archiveElsewhere() === 'string' ? 100 : 1);
@@ -669,6 +669,27 @@ test('the other computers are asked of only from API 181, or 182 on a runner key
       deps.key = undefined;
       assert.equal(sync.archiveElsewhere(), 'off');
     }
+    await sync.stop();
+  }
+});
+
+test("a computer Convex doesn't let search yet is told what to do about it, and never to ask for leave", async () => {
+  const key = `tbr_${'a'.repeat(64)}`;
+  for (const [api, byUser, said] of [
+    [202, true, /^Convex hasn't heard yet that Thread search is on here\. Try again in half a minute; if it's still so then, tb runner archive on the main computer says why$/],
+    [202, false, /^the user has to turn Thread search off and on here first/],
+    [201, true, /^the backend is to be updated first$/],
+  ] as const) {
+    const { sync } = setup({ apiVersion: api });
+    sync.start();
+    await sync.flushNow();
+    const deps = (sync as unknown as { deps: { key?: string; threadSearch?: unknown } }).deps;
+    const owners = sync.archiveElsewhere();
+    assert.ok(typeof owners !== 'string' && owners.keyed === undefined, "the main Mac's own is never refused");
+    Object.assign(deps, { key, threadSearch: { here: () => 'shared', byUser: () => byUser } });
+    const b = sync.archiveElsewhere();
+    assert.ok(typeof b !== 'string');
+    assert.match(b.keyed!, said);
     await sync.stop();
   }
 });

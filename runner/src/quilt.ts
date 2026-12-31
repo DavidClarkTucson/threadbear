@@ -10,8 +10,7 @@
 //     are earned here as they happen.
 // There are two quilts of 16. The second counts from the day it's first worked
 // out (Ledger.second), so it starts empty however long the history is.
-// Everything is a no-op while the experiment is off, and nothing here may
-// throw into the runner: it's called from the middle of its work.
+// Nothing here may throw into the runner: it's called from the middle of its work.
 import fs from 'node:fs';
 import type { Clock, TimerHandle } from './clock.ts';
 import type { Logger } from './log.ts';
@@ -197,9 +196,7 @@ export function moveSquare(was: Square | undefined, move: Move, at: string, now 
 
 // ---- the ledger ------------------------------------------------------------------
 
-export type QuiltAnswer =
-  | { on: false }
-  | { on: true; squares: ({ id: string; progress?: Progress } & Partial<Square>)[]; stats: QuiltStats };
+export type QuiltAnswer = { on: true; squares: ({ id: string; progress?: Progress } & Partial<Square>)[]; stats: QuiltStats };
 
 // What only the code doing it knows of: a thread moved to or from another
 // computer, a page shared, a pull request merged with the app's button, a
@@ -210,7 +207,6 @@ export type QuiltDeps = {
   file: string;
   clock: Clock;
   log: Logger;
-  on: () => boolean;
   threads: () => readonly QuiltThread[];
   eventsFile: (threadId: string) => string;
   // How many threads the Inbox has, or undefined when that can't be told yet
@@ -245,7 +241,6 @@ export class Quilt {
   // are across every runner, and what's earned by then is past.
   private ledger?: Ledger;
   private countGiven = 0;
-  private wasOn: boolean;
   private known = new Set<string>();
   private inboxWatch = NEW_WATCH;
   private workTimer?: TimerHandle;
@@ -262,7 +257,6 @@ export class Quilt {
 
   constructor(deps: QuiltDeps) {
     this.deps = deps;
-    this.wasOn = deps.on();
     this.ledger = this.read();
   }
 
@@ -287,15 +281,12 @@ export class Quilt {
 
   answer(count?: number): QuiltAnswer {
     this.countGiven = Math.max(this.countGiven, count ?? 0);
-    this.heedSwitch();
-    if (!this.deps.on()) return { on: false };
     const { answer, changed } = this.work();
     if (changed) this.tell(answer);
     return answer;
   }
 
   mark(move: 'show' | 'see', ids: readonly string[]): QuiltAnswer {
-    if (!this.deps.on()) return { on: false };
     const now = this.isoNow();
     const { answer, changed } = this.work(() => ids.filter((id) => SQUARES.includes(id) && this.move(id, move, now)).length > 0);
     if (changed) this.tell(answer);
@@ -330,9 +321,6 @@ export class Quilt {
           return;
         case 'accounts.updated':
           if (!this.isEarned('allowance') && n.params.accounts.some((a) => weekIsGone(a, this.deps.clock.now()))) this.earnNow('allowance');
-          return;
-        case 'settings.updated':
-          this.heedSwitch();
           return;
         default:
       }
@@ -396,8 +384,7 @@ export class Quilt {
     if (changed) this.tell(answer);
   }
 
-  // Threads the user started today on another of their computers, which a
-  // cloud box isn't.
+  // Threads the user started today on another of their computers.
   private lookElsewhere(remote: RemoteThreads): void {
     const second = this.ledger?.second;
     const now = this.deps.clock.now();
@@ -405,8 +392,7 @@ export class Quilt {
     if (!second || this.elsewhere === today || !this.isLive()) return;
     const midnight = new Date(new Date(now).setHours(0, 0, 0, 0)).toISOString();
     const from = midnight > second.since ? midnight : second.since;
-    const boxes = new Set(remote.runners.filter((r) => r.box).map((r) => r.id));
-    if (!remote.threads.some((t) => t.createdAt >= from && !t.startedBy && !boxes.has(t.runnerId))) return;
+    if (!remote.threads.some((t) => t.createdAt >= from && !t.startedBy)) return;
     this.elsewhere = today;
     this.noteActive();
     this.workSoon();
@@ -415,7 +401,7 @@ export class Quilt {
   // ---- earning
 
   private isLive(): boolean {
-    return !this.stopped && this.ledger !== undefined && this.deps.on();
+    return !this.stopped && this.ledger !== undefined;
   }
 
   private isEarned(name: string): boolean {
@@ -468,20 +454,6 @@ export class Quilt {
         if (changed) this.tell(answer);
       });
     }, WORK_AFTER_MS);
-  }
-
-  private heedSwitch(): void {
-    const on = this.deps.on();
-    if (this.stopped || on === this.wasOn) return;
-    this.wasOn = on;
-    // Days it was off for weren't days off.
-    if (on && this.ledger?.second) this.ledger.second.lastActive = dayOf(this.deps.clock.now());
-    if (!on) this.tell({ on: false });
-    // Nobody has asked, so there's no app to tell and no count to start from.
-    else if (this.ledger || this.countGiven) {
-      this.tell(this.work().answer);
-      this.startScan();
-    }
   }
 
   // Works everything out, keeps it, and says whether a square moved. `also`

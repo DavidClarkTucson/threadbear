@@ -63,7 +63,7 @@ function desktopKinds(): string[] {
   const event = read('reducer/event.rs');
   const sidebar = read('sidebar.rs');
   const kinds: Record<string, string[]> = {
-    task: all(read('../../gpui/src/task_receipts.rs') + read('../../gpui/src/task_activity.rs') + read('../../gpui/src/task_ready.rs'), /fn render_(?:task|thread)_(receipt|tasks|suggestion)\(/g),
+    task: all(read('../../gpui/src/task_receipts.rs') + read('../../gpui/src/task_activity.rs'), /fn render_(?:task|thread)_(receipt|tasks)\(/g),
     // And a running council's stage bar, which comes on the thread's summary.
     row: [...all(block(row, /impl RowKind \{/, 'reducer/row.rs'), /RowKind::\w+ => "(\w+)"/g), ...(/pub struct CouncilProgress\b/.test(read('council_bar.rs')) ? ['councilBar'] : [])],
     origin: all(row, /origin\.as_deref\(\) == Some\("(\w+)"\)/g),
@@ -72,7 +72,8 @@ function desktopKinds(): string[] {
     // A turn's end: the footer, the needs-you and done cards, and the done
     // card's loose ends (which come on the thread's summary, not the event).
     turn: [...decodedKeys(block(event, /impl TurnCompletion \{/, 'reducer/event.rs')), ...(/pub struct LooseEnds\b/.test(event) ? ['looseEnds'] : [])],
-    section: all(read('inbox.rs'), /\("(\w+)", "[A-Z][\w ]*", \w+\)/g),
+    // And a plugin's, whose rows aren't threads.
+    section: [...all(read('inbox.rs'), /\("(\w+)", "[A-Z][\w ]*", \w+\)/g), ...(/pub struct PluginSection\b/.test(read('plugin_sections.rs')) ? ['plugin'] : [])],
     status: variants(sidebar, 'RowStatus', 'sidebar.rs'),
     look: all(block(sidebar, /pub struct RowLook \{/, 'sidebar.rs'), /pub (\w+): bool/g),
     block: [...all(read('rich_block.rs'), /RichKind::\w+ => "([a-z]+)"/g), ...all(read('draft_block.rs'), /DraftKind::\w+ => "([a-z]+)"/g)],

@@ -650,14 +650,14 @@ function indexTree(tree) {
 // can use guidePath to read it. Either needs the normal content key.
 function linksGuideOnly(text) {
   const line = text.match(/^export function guideLine\(file = guidePath\(\), exists: [^\n]* = fs\.existsSync\).*?^\}/ms)?.[0];
-  const patches = text.match(/^export function patchesLine\(guide = guidePath\(\), exists: [^\n]* = fs\.existsSync\).*?^\}/ms)?.[0];
-  if (!line || !patches) return false;
-  const other = text.replace(line, '').replace(patches, '').replace('function guidePath(', '(');
+  const plugins = text.match(/^export function pluginsLine\(guide = guidePath\(\), exists: [^\n]* = fs\.existsSync\).*?^\}/ms)?.[0];
+  if (!line || !plugins) return false;
+  const other = text.replace(line, '').replace(plugins, '').replace('function guidePath(', '(');
   const link = line.replace('file = guidePath()', '').replace('!exists(file)', '')
     .replace(/return\s*\(?\s*`[^`$]*\$\{file\}([^`$]*\$\{path\.dirname\(path\.dirname\(file\)\)\})?[^`$]*`/, '');
-  const protocol = patches.replace('guide = guidePath()', '')
-    .replace("const protocol = path.join(path.dirname(guide), 'protocol', 'patches.md');", '');
-  return !/\bguidePath\b/.test(other) && !/\b(?:file|guidePath)\b/.test(link) && !/\b(?:guide|guidePath)\b/.test(protocol);
+  const writing = plugins.replace('guide = guidePath()', '')
+    .replace("const how = path.join(path.dirname(guide), 'writing-plugins.md');", '');
+  return !/\bguidePath\b/.test(other) && !/\b(?:file|guidePath)\b/.test(link) && !/\b(?:guide|guidePath)\b/.test(writing);
 }
 
 export function makeReader(root, tree) {
@@ -685,8 +685,8 @@ export function makeReader(root, tree) {
   //         that a test reaches: every name in it counts, and the names in
   //         the data it reads
   //   code  the app's own code (runner/src and the like), reached by an
-  //         import or started as a script beside it (patches.ts's
-  //         patch-child.ts): its imports count, and what it names beside
+  //         import or started as a script beside it (archive-search.ts's
+  //         archive-worker.ts): its imports count, and what it names beside
   //         itself or by a whole path, only as files it reads (it names
   //         scripts and docs all over, mostly to tell an agent or a person
   //         about them, and following those made nearly every test read
@@ -729,7 +729,7 @@ export function makeReader(root, tree) {
       out.set(f, m);
       if (testSide && !had && !runsAsProgram(f)) named(f, out);
     };
-    if (/\bguidePath\b|\b(?:guideLine|patchesLine)\(\s*undefined\s*,/.test(text)) {
+    if (/\bguidePath\b|\b(?:guideLine|pluginsLine)\(\s*undefined\s*,/.test(text)) {
       const link = "return path.join(release?.checkout ?? sourceRepo, 'docs', 'guide.md');";
       if (file === 'runner/src/threadbear-mcp.ts' && text.includes(link) && linksGuideOnly(text)) {
         text = text.replace(link, '');
@@ -820,7 +820,7 @@ export function makeReader(root, tree) {
         if (lit.every((x) => x !== undefined)) for (const x of lit) byPath(path.posix.normalize(x), true);
       }
       // A test that runs a command in the checkout itself (git grep, git
-      // ls-files, a patch's command) can read any file of it: all of them.
+      // ls-files, a plugin's command) can read any file of it: all of them.
       // Blank string interiors first so fixture strings like "cwd: REPO" in
       // check-cache.test.ts don't trip wildcard detection.
       const codeText = MODULE.test(file) ? blankStrings(text) : text;

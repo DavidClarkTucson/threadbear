@@ -25,7 +25,6 @@ import { buildThreadbearTools, threadbearMcpServer, type RemoteControl } from '.
 import { pickRunner, stillRunner } from '../../src/moves.ts';
 import { REAL_COPY_FILE, cloneRealHome } from '../../src/real-copy.ts';
 import { diffLines } from '../../src/diff.ts';
-import { WELCOME_PATCH } from '../../src/samples.ts';
 
 describe('approval-reason', () => {
   // David, 8 Nov 2026: a card says why the CLI asked (Auto's safety check, a
@@ -594,6 +593,40 @@ describe('default-mode', () => {
     assert.equal(h.runner.get(startOwnThread(h.runner, { text: 'x', title: 'x', why: 'x' }, undefined)).permissionMode, 'full');
     assert.equal(h.runner.get(h.runner.noticeOnMac(undefined, 'A dialog', 'x')).permissionMode, 'full');
   });
+
+  // The What's new tour's late check (whats-new-tour.ts) asks one again.
+  test('a failed thread of its own may be asked again until the user touches it', async () => {
+    const h = makeHarness();
+    const id = startOwnThread(h.runner, { text: 'Check', title: 'x', why: 'x' }, undefined);
+    const fail = async () => {
+      h.adapter.last.init();
+      h.adapter.last.result('failed', undefined, 'boom');
+      await tick();
+      assert.equal(h.runner.get(id).status, 'error');
+    };
+    assert.equal(h.runner.ownThreadFailed(id), false, 'still working');
+    await fail();
+    assert.equal(h.runner.ownThreadFailed(id), true);
+    assert.equal(h.runner.ownThreadFailed(id, 60_000), false, 'only just');
+    h.runner.update({ threadId: id, snoozedUntil: new Date(h.clock.now() + 3_600_000).toISOString() });
+    assert.equal(h.runner.ownThreadFailed(id), false, 'snoozed');
+    h.runner.update({ threadId: id, snoozedUntil: null });
+    h.runner.send(id, 'Again', [], { queue: true, origin: 'runner' });
+    await fail();
+    assert.equal(h.runner.ownThreadFailed(id), true, "the runner's own message isn't the user's");
+    h.runner.send(id, 'What is this?');
+    await fail();
+    assert.equal(h.runner.ownThreadFailed(id), false, 'the user wrote in it');
+    const kept = startOwnThread(h.runner, { text: 'Check', title: 'x', why: 'x' }, undefined);
+    h.adapter.last.init();
+    h.adapter.last.result('failed', undefined, 'boom');
+    await tick();
+    assert.equal(h.runner.ownThreadFailed(kept), true);
+    h.runner.update({ threadId: kept, archived: true });
+    h.runner.update({ threadId: kept, archived: false });
+    assert.equal(h.runner.ownThreadFailed(kept), false, 'the user brought it back');
+    assert.equal(h.runner.ownThreadFailed('nope'), false);
+  });
 });
 
 describe('fix-update-read', () => {
@@ -627,11 +660,9 @@ describe('fix-update-read', () => {
     assert.deepEqual(r?.through, ['through']);
   });
 
-  test('only the main Mac\'s own key reads them: a runner key or a box key gets nothing', async () => {
-    for (const key of ['tbr_mini', 'tbb_box']) {
-      const { sync } = setup(key, (now) => [{ runnerId: 'x', name: 'X', lastSeenAt: now, updateFailed: failed }]);
-      assert.equal(await sync.readFailedRunners(), undefined, key);
-    }
+  test('only the main Mac\'s own key reads them: a runner key gets nothing', async () => {
+    const { sync } = setup('tbr_mini', (now) => [{ runnerId: 'x', name: 'X', lastSeenAt: now, updateFailed: failed }]);
+    assert.equal(await sync.readFailedRunners(), undefined);
   });
 });
 
@@ -876,11 +907,11 @@ describe('samples', () => {
   // finished exchanges with no CLI, there for someone new to hibernate,
   // archive and look round, and all removed when the tour ends.
 
-  test('samples are finished threads with no CLI, the first needing you, in a folder with the example patch', async () => {
+  test('samples are finished threads with no CLI, the first needing you, in an empty folder', async () => {
     const h = makeHarness();
     const folder = path.join(h.cfg.home, 'Welcome');
     h.runner.samples({ cwd: folder });
-    assert.equal(fs.readFileSync(path.join(folder, '.threadbear/patches/welcome.ts'), 'utf8'), WELCOME_PATCH);
+    assert.deepEqual(fs.readdirSync(folder), []);
     h.runner.samples({ cwd: folder, remove: true });
     const { threads } = h.runner.samples({ cwd: h.cfg.defaults.cwd });
     await tick();
@@ -898,17 +929,17 @@ describe('samples', () => {
     assert.ok(Date.parse(flaky.createdAt) >= Date.parse(notes.createdAt));
   });
 
-  test('asking again makes them afresh, with the patch back; remove deletes them, archived ones too', () => {
+  test('asking again makes them afresh; remove deletes them, archived ones too', () => {
     const h = makeHarness();
     const folder = path.join(h.cfg.home, 'Welcome');
     const first = h.runner.samples({ cwd: folder }).threads.map((t) => t.id);
     h.runner.update({ threadId: first[2], archived: true });
-    // A tour left unfinished, and the patch gone (or never trusted).
-    fs.rmSync(path.join(folder, '.threadbear'), { recursive: true });
+    // A tour left unfinished, and its folder gone.
+    fs.rmSync(folder, { recursive: true });
     const again = h.runner.samples({ cwd: folder }).threads;
     assert.equal(again.length, 3);
     assert.ok(again.every((t) => !first.includes(t.id) && !t.archivedAt), 'fresh ones, none archived');
-    assert.ok(fs.existsSync(path.join(folder, '.threadbear/patches/welcome.ts')));
+    assert.ok(fs.existsSync(folder));
     const real = h.runner.create({ text: 'A real one', accountId: 'claude-3' }).thread.id;
     assert.deepEqual(h.runner.samples({ cwd: folder, remove: true }).threads, []);
     assert.deepEqual(h.runner.list(['inbox', 'snoozed', 'archived']).map((t) => t.id), [real]);

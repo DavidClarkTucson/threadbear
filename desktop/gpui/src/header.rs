@@ -4,6 +4,7 @@
 // transcript (ConnectionBanner, ErrorBanner, LimitBanner, SignInBanner,
 // RefusalOffer) and the notes that float over the panel (ArchivedToast,
 // InboxEndToast).
+use crate::a11y::A11yRole as _;
 use crate::app::Threadbear;
 use crate::shell;
 use crate::sidebar::{MenuAction, MenuRow};
@@ -19,6 +20,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::navigation::history_tip;
 use threadbear_core::reducer::{RowContent, TurnCompletion, TurnErrorKind, TurnOutcome};
@@ -646,6 +648,40 @@ impl Threadbear {
         self.update_thread(id, move |t| t.title = local, json!({ "title": title }), cx);
     }
 
+    /// Regenerate title: a small model names the thread from what's in it
+    /// now, which takes a few seconds, so its row shows a spinner meanwhile.
+    /// When it can't, the title stays and the app says why.
+    pub(crate) fn regenerate_title(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.title_busy.insert(id.clone()) {
+            return;
+        }
+        // Not `call_for_thread`: a rename typed meanwhile would wait for it.
+        let going = crate::call(
+            self.client.clone(),
+            "threads.regenerateTitle",
+            json!({ "threadId": id }),
+        );
+        cx.spawn(async move |this, cx| {
+            let res = going.await;
+            this.update(cx, |this, cx| {
+                this.title_busy.remove(&id);
+                // The new title comes with the runner's next summary.
+                match res {
+                    Ok(_) => {}
+                    Err(e) if e.code == -32601 => this.show_error(
+                        "The runner can't regenerate titles yet. It will once it updates.".into(),
+                        cx,
+                    ),
+                    Err(e) => this.show_error(e.message, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     // The bar's buttons: back, forward, share, the ... menu.
 
     pub(crate) fn render_header_buttons(
@@ -820,6 +856,7 @@ impl Threadbear {
     /// Puts the share popover away, giving the keyboard back if it still has it.
     pub(crate) fn close_share_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.share_popover = None;
+        self.share_copied = None;
         crate::sidebar::give_back_focus(
             &self.share_focus,
             self.share_before.take().as_ref(),
@@ -827,6 +864,89 @@ impl Threadbear {
             cx,
         );
         cx.notify();
+    }
+
+    /// Puts the share link on the clipboard, and has the button say Copied
+    /// for a moment: it copied without a sign of it (Mike, 30 Dec 2026).
+    fn copy_share_link(&mut self, link: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+        // A second click drops the first one's timer, so it gets its full time.
+        let back = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1500))
+                .await;
+            this.update(cx, |this, cx| {
+                this.share_copied = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.share_copied = Some((link, back));
+        cx.notify();
+    }
+
+    /// Whether `link` was copied a moment ago. A new link made since wasn't.
+    fn share_just_copied(&self, link: &str) -> bool {
+        self.share_copied.as_ref().is_some_and(|(l, _)| l == link)
+    }
+
+    /// Include pictures, in the share popover: whether the thread's pictures
+    /// are shared with it.
+    fn render_share_pictures(
+        id: &str,
+        with: bool,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tip = if with {
+            "Leave this thread's pictures off the page and the link's preview"
+        } else {
+            "Put this thread's pictures on the page and the link's preview"
+        };
+        let id = id.to_string();
+        let secondary = style::secondary_text(cx);
+        v_flex()
+            .gap(px(4.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(style::size::LABEL))
+                            .child("Include pictures"),
+                    )
+                    .child(
+                        div()
+                            .id("share-pictures-tip")
+                            .test_support()
+                            .a11y_role(Role::GenericContainer)
+                            .aria_label(tip)
+                            .tip(tip)
+                            .child(
+                                crate::mac_switch::MacSwitch::new("share-pictures", with)
+                                    .disabled(busy)
+                                    .on_change({
+                                        let me = cx.entity().downgrade();
+                                        move |with, _, cx| {
+                                            me.update(cx, |this, cx| {
+                                                this.set_share_pictures(id.clone(), with, cx)
+                                            })
+                                            .ok();
+                                        }
+                                    }),
+                            ),
+                    ),
+            )
+            .when(!with, |s| {
+                s.child(
+                    div()
+                        .text_size(px(style::size::DETAIL))
+                        .text_color(secondary)
+                        .child("The page says \u{201c}Private picture\u{201d} where one was. File names and what's written about a picture still show."),
+                )
+            })
+            .into_any_element()
     }
 
     /// Who can read the thread, the link, and Copy (`SharePopover`).
@@ -898,9 +1018,16 @@ impl Threadbear {
             )
             .into_any_element(),
         ];
+        // Only for a thread whose runner can leave them out: an older one
+        // says nothing of `pictures`, and would go on sharing them.
+        let pictures = share_pictures(thread)
+            .filter(|_| on)
+            .map(|with| Self::render_share_pictures(&id, with, busy, cx));
         let id_for_new = id;
         let link_row = link.map(|link| {
             let (copy, open) = (link.clone(), link.clone());
+            let copied = self.share_just_copied(&link);
+            let green = crate::activity_panels::system_green(cx);
             h_flex()
                 .gap(px(6.))
                 .items_center()
@@ -937,6 +1064,13 @@ impl Threadbear {
                     tipped!(
                         div()
                             .id("share-copy")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.))
+                            // As wide either way, so nothing beside it moves.
+                            .min_w(px(76.))
                             .px(px(8.))
                             .py(px(3.))
                             .rounded(px(6.))
@@ -944,10 +1078,13 @@ impl Threadbear {
                             .text_size(px(style::size::DETAIL)),
                         "Copy the link to paste anywhere"
                     )
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.copy_share_link(copy.clone(), cx)
                     }))
-                    .child("Copy link"),
+                    .when(copied, |s| {
+                        s.text_color(green).child(icon("checkmark", 11., green))
+                    })
+                    .child(if copied { "Copied" } else { "Copy link" }),
                 )
         });
         // Under the button, its right edge on the button's, kept in the
@@ -1009,6 +1146,7 @@ impl Threadbear {
                                         ),
                                     )
                                 })
+                                .when_some(pictures, |s, p| s.child(p))
                                 .when_some(link_row, |s, l| s.child(l)),
                         ),
                 ),
@@ -1066,12 +1204,22 @@ impl Threadbear {
         new_link: bool,
         cx: &mut Context<Self>,
     ) {
+        let params = json!({ "threadId": id, "access": access, "newLink": new_link });
+        self.call_share(id, params, cx);
+    }
+
+    /// Whether a thread shared by link shares its pictures too.
+    pub(crate) fn set_share_pictures(&mut self, id: String, with: bool, cx: &mut Context<Self>) {
+        let params = json!({ "threadId": id, "pictures": with });
+        self.call_share(id, params, cx);
+    }
+
+    fn call_share(&mut self, id: String, params: Value, cx: &mut Context<Self>) {
         // One at a time per thread: a second New link while the first is on its
         // way made two, and the link shown first stopped working.
         if !self.share_busy.insert(id.clone()) {
             return;
         }
-        let params = json!({ "threadId": id, "access": access, "newLink": new_link });
         let going = crate::call_action(self.client.clone(), "threads.share", params);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1159,6 +1307,7 @@ impl Threadbear {
         // the row's menu ends with that divider and item.
         rows.truncate(rows.len().saturating_sub(2));
         rows.push(MenuRow::separator());
+        rows.extend(self.setup_hooks_row(Some(&id)));
         rows.push(
             MenuRow::item(
                 "Copy transcript as Markdown",
@@ -1181,6 +1330,30 @@ impl Threadbear {
             ));
         }
         self.open_menu(Some(id), rows, position, false, window, cx);
+    }
+
+    /// Setup and hooks, in the ... menu of the thread it's for, or of the
+    /// project whose page is open (None): only while there's any, and only
+    /// where the pane shows that one's.
+    pub(crate) fn setup_hooks_row(&self, thread: Option<&str>) -> Option<MenuRow> {
+        let here = self.pane_thread().filter(|t| match thread {
+            Some(id) => self.projects.open.is_none() && t.id == id,
+            None => self.projects.open.is_some(),
+        })?;
+        let of = here.setup_and_hooks();
+        if of.is_empty() {
+            return None;
+        }
+        let row = MenuRow::item(
+            threadbear_core::highlights::setup_hooks::TITLE,
+            "lock.shield",
+            MenuAction::SetupHooks,
+        );
+        Some(if of.iter().any(|p| p.can_trust()) {
+            row.with_detail("Waiting for you")
+        } else {
+            row
+        })
     }
 
     pub(crate) fn thread_web_link(&self, id: &str) -> Option<String> {
@@ -2273,50 +2446,21 @@ impl Threadbear {
     /// The CLI's path is the runner's (Codex is often Threadbear's own copy,
     /// not on the PATH), asked for now so it's the one in use.
     pub(crate) fn sign_in(&mut self, account: SignInAccount, cx: &mut Context<Self>) {
-        self.sign_in_as(account, false, cx);
+        self.sign_in_as(account, SignInKind::Plain, cx);
     }
 
     /// Sign in…, then a year-long token for the same Claude login in the
     /// same Terminal window: the setup cards' Sign in… and Add.
     pub(crate) fn sign_in_for_a_year(&mut self, account: SignInAccount, cx: &mut Context<Self>) {
-        self.sign_in_as(account, true, cx);
+        self.sign_in_as(account, SignInKind::ForAYear, cx);
     }
 
-    fn sign_in_as(&mut self, account: SignInAccount, year: bool, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let command = self.logins.login_command(&account.provider).to_owned();
-        let name = self.logins.provider_title(&account.provider);
+    fn sign_in_as(&mut self, account: SignInAccount, kind: SignInKind, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let clis = call(client, "clis.list", json!({})).await.ok();
-            let path = clis
-                .as_ref()
-                .and_then(|v| v["clis"].as_array())
-                .and_then(|list| {
-                    list.iter()
-                        .find(|c| c["provider"].as_str() == Some(account.provider.as_str()))
-                })
-                .and_then(|c| c["path"].as_str())
-                .unwrap_or("")
-                .to_owned();
-            let file = std::env::temp_dir().join(format!(
-                "threadbear-sign-in-{}.command",
-                sign_in::file_safe(&account.id)
-            ));
-            let script = if year {
-                sign_in::sign_in_for_a_year_script(
-                    &account,
-                    &path,
-                    &command,
-                    &name,
-                    &threadbear_client::config::RunnerConfig::from_env().home,
-                )
-            } else {
-                sign_in::script_named(&account, &path, &command, &name)
-            };
-            let written = write_script(&file, &script);
+            let written = write_sign_in(&this, &account, kind, cx).await;
             this.update(cx, |this, cx| match written {
                 // The script this app just wrote, every word of it quoted.
-                Ok(()) => crate::open_gate::open_own(&file, cx),
+                Ok(file) => crate::open_gate::open_own(&file, cx),
                 Err(e) => this.show_error(format!("Couldn't open Terminal to sign in: {e}"), cx),
             })
             .ok();
@@ -2620,7 +2764,7 @@ impl Threadbear {
     /// (`ownCheckout`): the one the runner follows main in, or a fork's
     /// release checkout, or for a debug build the one it was compiled from,
     /// when the file is there. None when there's nowhere to work.
-    fn own_checkout(&self) -> Option<String> {
+    pub(crate) fn own_checkout(&self) -> Option<String> {
         if let Some(checkout) = self
             .runner_checkout
             .clone()
@@ -3080,11 +3224,21 @@ impl Threadbear {
         let link = self.share_link(t).unwrap_or_else(|| "none".into());
         let web = self.thread_web_link(&t.id).unwrap_or_else(|| "none".into());
         format!(
-            "ok access {access} link {link} popover {} web {web}",
+            "ok access {access} link {link} pictures {} popover {} copy {} web {web}",
+            match share_pictures(t) {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "none",
+            },
             if self.share_popover.as_deref() == Some(t.id.as_str()) {
                 "shown"
             } else {
                 "closed"
+            },
+            if self.share_just_copied(&link) {
+                "copied"
+            } else {
+                "ready"
             }
         )
     }
@@ -3171,6 +3325,12 @@ fn best_refusal_target(accounts: &[threadbear_core::logins::Account]) -> Option<
 /// `RefusalRecovery.continuation`.
 const REFUSAL_CONTINUATION: &str = "Please continue with the task from where it stopped.";
 
+/// Whether its pictures are shared with it. None from a runner that can't
+/// leave them out.
+fn share_pictures(thread: &ThreadSummary) -> Option<bool> {
+    thread.share.as_ref()?["pictures"].as_bool()
+}
+
 fn share_is_on(thread: &ThreadSummary) -> bool {
     thread.share.as_ref().is_some_and(|s| s["access"] == "link")
 }
@@ -3195,6 +3355,67 @@ fn icon(name: &str, size: f32, color: Hsla) -> Icon {
 /// `abbreviatingHome`, for tooltips.
 fn abbreviate(path: &str) -> String {
     threadbear_core::new_thread::abbreviate_home(path, &crate::files::home_dir())
+}
+
+/// What a sign-in's script does besides the CLI's own sign-in.
+pub(crate) enum SignInKind {
+    Plain,
+    ForAYear,
+    /// For a year too, holding this marker of the new login's (add_login.rs).
+    NewLogin(std::path::PathBuf),
+}
+
+/// Writes a sign-in's script and says where. Each run has a file of its own,
+/// which it takes away as it starts, so a Terminal slow to open never runs a
+/// later one's.
+pub(crate) async fn write_sign_in(
+    this: &WeakEntity<Threadbear>,
+    account: &SignInAccount,
+    kind: SignInKind,
+    cx: &mut AsyncApp,
+) -> Result<std::path::PathBuf, String> {
+    static RUNS: AtomicU64 = AtomicU64::new(1);
+    let (client, command, name) = this
+        .read_with(cx, |this, _| {
+            (
+                this.client.clone(),
+                this.logins.login_command(&account.provider).to_owned(),
+                this.logins.provider_title(&account.provider),
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    let clis = call(client, "clis.list", json!({})).await.ok();
+    let path = clis
+        .as_ref()
+        .and_then(|v| v["clis"].as_array())
+        .and_then(|list| {
+            list.iter()
+                .find(|c| c["provider"].as_str() == Some(account.provider.as_str()))
+        })
+        .and_then(|c| c["path"].as_str())
+        .unwrap_or("");
+    let file = std::env::temp_dir().join(format!(
+        "threadbear-sign-in-{}-{}-{}.command",
+        sign_in::file_safe(&account.id),
+        std::process::id(),
+        RUNS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let home = threadbear_client::config::RunnerConfig::from_env().home;
+    let script = match kind {
+        SignInKind::Plain => sign_in::once(
+            &sign_in::script_named(account, path, &command, &name),
+            &file,
+        ),
+        SignInKind::ForAYear => sign_in::once(
+            &sign_in::sign_in_for_a_year_script(account, path, &command, &name, &home),
+            &file,
+        ),
+        SignInKind::NewLogin(marker) => {
+            sign_in::sign_in_new_login_script(account, path, &command, &name, &home, &marker, &file)
+        }
+    };
+    write_script(&file, &script).map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
 /// The sign-in script, readable and runnable by Mike only, written whole:

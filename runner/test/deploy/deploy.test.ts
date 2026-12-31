@@ -168,9 +168,8 @@ async function version(dataDir = home): Promise<string | null> {
   }
 }
 
-// A minute, not 20 s: a whole practice deploy runs inside some of these, and
-// on a busy Intel Mac one ran out, which failed every test after it
-// (28 and 29 Dec 2026).
+// Whole practice deploys run inside some of these: at 20 s one ran out on a
+// busy Mac, and its deploy, still going, failed every test after it.
 async function waitFor<T>(what: string, fn: () => T | Promise<T>, ms = PATIENCE_MS): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {

@@ -32,7 +32,7 @@ const BATTERY_EVERY_MS = 2 * 60_000;
 export type Power = { onBattery: boolean; percent?: number };
 
 export type KeepAwakeDeps = {
-  busy: () => number; // threads working now, and a build of main
+  busy: () => number; // threads working now, and a build of main (update.ts)
   on: () => boolean; // the setting, read each sweep
   clock: Clock;
   log: Logger;

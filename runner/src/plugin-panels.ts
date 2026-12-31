@@ -1,23 +1,24 @@
 // The buttons and panels a thread gets from plugins (docs/protocol/plugins.md):
-// what's on for its project, a panel's rows from the plugin's script, and
+// what works where it is, a panel's rows from the plugin's script, and
 // the badge, summary and showing that come with them. They go in the thread's
-// summary as Actions and Panels like a patch's, so every app draws them
-// already (runner/patches.ts adds them).
+// summary as Actions and Panels (runner/patches.ts adds them).
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ActivePluginUi } from './agent-plugins.ts';
 import type { Logger } from './log.ts';
 import { realpath, repoTop } from './module-scan.ts';
-import { badgeCount, isInside, panelItem, projectRoots, summaryText, type PanelRender, type PatchSet } from './patches.ts';
+import { badgeCount, isInside, panelItem, projectRoots, summaryText, type CommandOutcome, type PanelRender } from './patches.ts';
 import { isLocalPath } from './platform.ts';
-import { engineProblem, PluginReadError, type PluginEngine } from './plugin-engine.ts';
+import { PluginReadError, type EngineAsk, type PluginEngine } from './plugin-engine.ts';
+import { siteAnswer, type SiteKeys, type SiteSend } from './plugin-fetch.ts';
 import { gitAnswer, runWords } from './plugin-host.ts';
-import { mainProject, projectHas, repoCheckouts } from './plugin-projects.ts';
-import { commandLine, LIVE_MIN_MS, namesOwnFile, needsProject, PLUGIN_FEATURES, portIsRead, shownLine, type PluginContribution } from './plugin-ui.ts';
-import type { Action, Hook, Panel, PanelItem } from './protocol.ts';
+import type { PluginServers, RunningServer, ServerOf } from './plugin-servers.ts';
+import { mainProject, projectHas, repoCheckouts, whereFinder } from './plugin-projects.ts';
+import type { PluginSignIns } from './plugin-sign-ins.ts';
+import { checkWaits, commandLine, LIVE_MIN_MS, namesOwnFile, PLUGIN_FEATURES, portIsRead, readsWait, runsByItself, serverLine, shownLine, sitesOf, type PluginContribution } from './plugin-ui.ts';
+import type { Action, HookTell, Panel, PanelItem } from './protocol.ts';
 import { untrustedGit } from './safe-git.ts';
-import { globMatch, pathMatch } from './plugin-words.ts';
-import { folderHolding } from './worktree-json.ts';
+import { pathMatch } from './plugin-words.ts';
 
 const ITEMS_KEPT = 200;
 const ANSWERS_KEPT = 500;
@@ -32,6 +33,13 @@ const LIVE_AT_ONCE = 2;
 // one of what it was: a press says only which button, and an app on a slow
 // line may not have drawn the new one.
 const JUST_CHANGED_MS = 5_000;
+// Start turns into Stop as its server comes up, and back. Only as long as the
+// second click of a double click takes: people do press one, then the other.
+const JUST_SWAPPED_MS = 700;
+// A panel's Start or Stop: a colon, which no plugin's or contribution's id has.
+const SERVER_PRESS = /^(.*):(start|stop)$/;
+// The Start of a whole plugin, for what it runs by itself ("Where it's on").
+const BEGIN = ':begin';
 // How long matching a turn's files may take, over every plugin's patterns.
 const MATCH_MS = 200;
 
@@ -40,7 +48,7 @@ export type PluginThread = {
   cwd: string;
   title: string;
   projects: string[];
-  /** Its Threadbear projects' folders: a plugin on for one of those is on here too, and runs there. */
+  /** Its Threadbear projects' folders: a plugin that works in one of those is here too, and runs there. */
   folders?: string[];
   /** In the inbox: live panels are read by themselves. */
   live: boolean;
@@ -51,9 +59,10 @@ export type PluginThread = {
 };
 type InThread = Omit<PluginThread, 'live' | 'full'>;
 /** A plugin's afterTurn, as it runs in one thread's checkout. */
-export type PluginCheck = { id: string; title: string; patch: string; plugin: string; command: string; edited?: string[]; tell: Hook['tell']; cwd: string };
-// One thing a plugin gives a thread, and the folder it's on for: the thread's own, or one of its projects'.
-type Given = { plugin: ActivePluginUi; c: PluginContribution; cwd: string };
+export type PluginCheck = { id: string; title: string; patch: string; plugin: string; command: string; edited?: string[]; tell: HookTell; cwd: string };
+// One thing a plugin gives a thread, and the folder it works in: the thread's
+// own, or one of its projects'. `waits` for Start there, or `never` can.
+type Given = { plugin: ActivePluginUi; c: PluginContribution; cwd: string; waits: boolean; never: boolean };
 // A read that's going, and whether anyone opened the panel meanwhile.
 type Reading = { answer: Promise<Answer>; opened: boolean };
 type Output = { at: number; out: string };
@@ -62,11 +71,18 @@ type Running = { output: Promise<Output>; stop: AbortController; waiting: number
 
 // `at` for what was read before a press that may have changed it: old whatever the time.
 const OVERTAKEN = -Infinity;
-type Answer = { at: number; items: PanelItem[]; badge?: number; summary?: string; port?: number; show: boolean; error?: string };
+export type PanelAnswer = { items: PanelItem[]; badge?: number; summary?: string; port?: number; show: boolean };
+type Answer = PanelAnswer & { at: number; error?: string; signIn?: string[] };
 
 export type PluginPanelsDeps = {
-  plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string, picked?: boolean): boolean; noteRead(id: string, problem: string | undefined): void };
+  plugins: { activeUi(): ActivePluginUi[]; stillOn(id: string, digest: string, cwd: string): boolean; startedIn(id: string, cwd: string): boolean; canStartIn(cwd: string): boolean; startIn(id: string, digest: string, cwd: string): boolean; noteRead(id: string, problem: string | undefined, contribution: string): void };
   engine: Pick<PluginEngine, 'read' | 'stop'>;
+  /** What a panel with a server has started. Without it, none of those are given. */
+  servers?: Pick<PluginServers, 'port' | 'start' | 'stop' | 'sweep'>;
+  /** The accounts of yours their scripts can use. Without it, none is signed in to. */
+  signIns?: Pick<PluginSignIns, 'keys' | 'of'>;
+  /** What asks a site, once it may be: a test's own. */
+  send?: SiteSend;
   log: Logger;
   /** What a live read changed shows in this folder's threads. */
   changed: (cwd: string) => void;
@@ -76,18 +92,37 @@ export type PluginPanelsDeps = {
 
 const patchOf = (p: ActivePluginUi) => `plugin:${p.id}`;
 const itemId = (p: ActivePluginUi, c: PluginContribution) => `plugin.${p.id}.${c.id}`;
+const baseOf = (p: ActivePluginUi, c: PluginContribution) => ({ id: itemId(p, c), title: c.title, patch: patchOf(p), ...(c.icon ? { icon: c.icon } : {}), ...(c.picture ? { iconFile: path.join(p.root, c.picture) } : {}), ...(c.note ? { note: c.note } : {}) });
+const saysOf = (c: PluginContribution, had: Answer | undefined) => ({ ...(had?.badge ? { badge: had.badge } : {}), ...(c.kind === 'panel' && had?.summary ? { summary: had.summary } : {}) });
+// A page something on this computer has to be up for.
+const isThisComputers = (url: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(?=[:/?#]|$)/i.test(url);
+const beginId = (p: ActivePluginUi) => `plugin.${p.id}${BEGIN}`;
+function waitsNote(p: ActivePluginUi, start: boolean): string {
+  const runs = Object.keys(p.ui.run).length > 0;
+  if (start) return `Press Start ${p.title} above the message box to fill this. It runs ${runs ? 'a command' : 'git'} in this project.`;
+  return `${p.title} runs ${runs ? "a project's commands" : 'git in a project'}, so it needs a thread in a project's own folder.`;
+}
+const GONE = { ok: false, text: 'Did nothing: its plugin has just changed or been turned off.' };
+// A panel's server is its checkout's, whichever folder of it a thread is in.
+const serverOf = (p: ActivePluginUi, c: PluginContribution, cwd: string): ServerOf => ({ plugin: p.id, panel: c.id, cwd: repoTop(realpath(cwd)) });
 
 const checkOf = (p: ActivePluginUi, c: PluginContribution, cwd: string): PluginCheck => ({ id: itemId(p, c), title: c.title, patch: patchOf(p), plugin: p.name, command: commandLine(c.run!), ...(c.edited ? { edited: c.edited } : {}), tell: c.tell!, cwd });
 // How old an answer of something `live` gets before it's read again.
 const often = (c: PluginContribution, had: Answer | undefined) => Math.max(LIVE_MIN_MS, c.read!.cacheMs, had?.error ? FAILED_MS : 0);
 // Whether a kept answer's key, or a kept output's, is this plugin's here.
 const isFor = (key: string, id: string, cwd: string) => key.startsWith(`${JSON.stringify([id, cwd]).slice(0, -1)},`);
+function once<T>(had: Map<string, T>, key: string, get: () => T): T {
+  if (!had.has(key)) had.set(key, get());
+  return had.get(key)!;
+}
 const same = (a: PluginCheck | undefined, b: PluginCheck | undefined) => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
 
 export class PluginPanels {
   private readonly deps: PluginPanelsDeps;
   private answers = new Map<string, Answer>();
   private reading = new Map<string, Reading>();
+  // Every read that's going, by whose, one a press has since overtaken too.
+  private stops = new Map<AbortController, string>();
   private outputs = new Map<string, Output>();
   private running = new Map<string, Running>();
   private liveNow = 0;
@@ -105,56 +140,44 @@ export class PluginPanels {
 
   /**
    * The folders a thread has plugins from: its own, then its projects'. One in
-   * the repo it has a worktree of is the worktree's copy, as for patches.
+   * the repo it has a worktree of is the worktree's copy.
    */
   places(t: Pick<InThread, 'cwd' | 'folders'>): string[] {
     const others = (t.folders ?? []).filter((f) => path.isAbsolute(f) && isLocalPath(f)).map((folder) => ({ folder, projectId: '' }));
     return [t.cwd, ...projectRoots(t.cwd, others).map((r) => r.folder)];
   }
 
-  // What the plugins on for the thread's folder give it, then those on for
-  // its projects' folders, as patches do: a thread about Bruce has Bruce's
+  // What plugins give the thread where they work: its own folder, else one of
+  // its projects' folders: a thread about Bruce has Bruce's
   // panel wherever it works. Each once, from the first folder that has it.
   private here(t: Pick<InThread, 'cwd' | 'folders'>): Given[] {
     const active = this.deps.plugins.activeUi();
     if (!active.length) return [];
-    const platform = this.deps.platform ?? process.platform;
-    const names = new Map<string, string[]>();
-    const atTop = (cwd: string) => {
-      let had = names.get(cwd);
-      if (had) return had;
-      try {
-        had = fs.readdirSync(repoTop(realpath(cwd)));
-      } catch {
-        had = [];
-      }
-      names.set(cwd, had);
-      return had;
-    };
+    const hasFiles = whereFinder();
+    const can = new Map<string, boolean>();
+    const has = new Map<string, boolean>();
     const places = this.places(t);
     const out: Given[] = [];
     for (const plugin of active) {
-      const on = places.filter((cwd) => (plugin.everywhere ? !needsProject(plugin.ui) : projectHas(plugin.projects, cwd)));
+      const on = places.filter((cwd) => !plugin.only || projectHas([plugin.only], cwd));
       if (!on.length) continue;
       for (const c of plugin.ui.contributions) {
-        if (c.off || (c.platform && !c.platform.includes(platform))) continue;
+        // Those are in the thread list, or beside every thread (plugin-sections.ts, plugin-app-panels.ts).
+        if (c.off || c.kind === 'section' || c.app || (c.platform && !c.platform.includes(this.platform))) continue;
         // A turn's changes are to the thread's own checkout.
-        const cwd = on.find((at) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || atTop(at).some((n) => c.files!.some((g) => globMatch(g, n)))));
-        if (cwd !== undefined) out.push({ plugin, c, cwd });
+        const works = (at: string) => (c.kind !== 'afterTurn' || at === t.cwd) && (!c.files || hasFiles(at, c.files));
+        const needs = this.needsStart(plugin, c);
+        // A check runs at the top of its checkout, whichever folder of it the thread is in.
+        const runsAt = (at: string) => (c.kind === 'afterTurn' ? repoTop(realpath(at)) : at);
+        const never = (at: string) => needs && !once(can, runsAt(at), () => this.deps.plugins.canStartIn(runsAt(at)));
+        // A thread in your home folder that's about a project has it from there.
+        const cwd = on.find((at) => works(at) && !never(at)) ?? on.find(works);
+        if (cwd === undefined) continue;
+        const waits = needs && !once(has, JSON.stringify([plugin.id, runsAt(cwd)]), () => this.deps.plugins.startedIn(plugin.id, runsAt(cwd)));
+        out.push({ plugin, c, cwd, waits, never: never(cwd) });
       }
     }
     return out;
-  }
-
-  /**
-   * What the thread gets from plugins that takes the place of a patch's, by the
-   * patch's own ids for it, and where the plugin is: only that repo's patches
-   * (or the ones it's beside) are its to replace. Not by one whose script
-   * can't run on this computer, nor by one from the directory.
-   */
-  replaced(t: InThread): { item: string; dir: string }[] {
-    const unread = engineProblem() !== undefined;
-    return this.here(t).flatMap(({ plugin, c }) => (plugin.shared || (c.read && unread) ? [] : (c.replaces ?? []).map((item) => ({ item, dir: plugin.dir }))));
   }
 
   /** What the thread gets now. A live panel's badge and the rest are from its last read, and a new one starts when that's old. */
@@ -165,13 +188,15 @@ export class PluginPanels {
     // under a pointer.
     const comeAndGo: Action[] = [];
     let live = false;
-    for (const { plugin, c, cwd } of this.here(t)) {
+    const here = this.here(t);
+    for (const { plugin, c, cwd, waits: before } of here) {
       const at = { ...t, cwd };
-      const base = { id: itemId(plugin, c), title: c.title, patch: patchOf(plugin), ...(c.icon ? { icon: c.icon } : {}), ...(c.picture ? { iconFile: path.join(plugin.root, c.picture) } : {}), ...(c.note ? { note: c.note } : {}) };
+      const base = baseOf(plugin, c);
       const place = cwd === t.cwd ? {} : { folder: cwd };
       let had: Answer | undefined;
       if (c.read) {
-        had = this.answers.get(this.key(plugin, c, at));
+        // Nothing while it waits for Start, whatever it said before.
+        had = before ? undefined : this.answers.get(this.key(plugin, c, at));
         if (c.read.live) {
           live = true;
           this.readByItself(plugin, c, at, had);
@@ -182,7 +207,7 @@ export class PluginPanels {
           if (!there) continue;
         } else if (had && !had.show) continue;
       }
-      const says = { ...(had?.badge ? { badge: had.badge } : {}), ...(c.kind === 'panel' && had?.summary ? { summary: had.summary } : {}) };
+      const says = saysOf(c, had);
       if (c.kind === 'button') {
         if (!c.read) this.noteButton(plugin, c, at);
         const button = { ...base, ...place, ...says };
@@ -197,33 +222,123 @@ export class PluginPanels {
         if (!waits || !same(waits, this.check(t, base.id))) continue;
         this.noteButton(plugin, c, at);
         fixed.push({ ...base, note: c.note ?? "Checks the agent's last changes. It's waiting for you to press it.", kind: 'command', command: commandLine(c.run!) });
+      } else if (c.server) {
+        if (!this.deps.servers) continue;
+        const page = this.page(plugin, c, at, had);
+        const up = page !== undefined;
+        this.noteButton(plugin, c, at);
+        this.noteSwap(plugin, c, cwd, up);
+        if (page) panels.push(page);
+        comeAndGo.push({ ...base, ...place, id: `${base.id}:${up ? 'stop' : 'start'}`, title: `${up ? 'Stop' : 'Start'} ${c.title}`, icon: up ? 'stop.circle' : (c.icon ?? 'play'), kind: 'command', command: serverLine(c.run!) });
       } else if (c.url !== undefined) {
-        const url = c.url.replaceAll('{threadId}', encodeURIComponent(t.id));
-        if (!portIsRead(url)) panels.push({ ...base, kind: 'url', url, ...says });
-        else if (had?.port) panels.push({ ...base, kind: 'url', url: url.replace('{port}', String(had.port)), ...says });
+        const page = this.page(plugin, c, at, had);
+        if (page) panels.push(page);
       } else if (c.read) {
         panels.push({ ...base, kind: 'list', ...says });
       }
     }
+    for (const { plugin, cwd } of this.begins(t, here)) {
+      this.noteBegin(plugin, t, cwd);
+      comeAndGo.push({ id: beginId(plugin), title: `Start ${plugin.title}`, patch: patchOf(plugin), icon: 'play', note: `Lets ${plugin.title} run this by itself in this project`, ...(cwd === t.cwd ? {} : { folder: cwd }), kind: 'command', command: this.byItselfLine(plugin) });
+    }
     return { panels, actions: [...fixed, ...comeAndGo], live };
   }
 
+  // A web page panel as it is now: not there while its port isn't known, which
+  // for one with a server is while that isn't up.
+  private page(plugin: ActivePluginUi, c: PluginContribution, t: Pick<InThread, 'id' | 'cwd'>, had: Answer | undefined): Panel | undefined {
+    const url = c.url!.replaceAll('{threadId}', encodeURIComponent(t.id));
+    const panel = { ...baseOf(plugin, c), kind: 'url' as const, ...saysOf(c, had) };
+    if (!portIsRead(url)) return { ...panel, url };
+    const port = c.server ? this.deps.servers?.port(serverOf(plugin, c, t.cwd), c.run!) : had?.port;
+    return port === undefined ? undefined : { ...panel, url: url.replace('{port}', String(port)) };
+  }
+
+  /** The panels a folder's threads have from plugins, for a panel button to name one: whatever they show just now. */
+  panelsIn(cwd: string): Pick<Panel, 'id' | 'title' | 'kind'>[] {
+    return this.here({ cwd }).filter(({ c }) => c.kind === 'panel').map(({ plugin, c }) => ({ id: itemId(plugin, c), title: c.title, kind: c.url === undefined ? 'list' : 'url' }));
+  }
+
+  /**
+   * A folder's web panel, for a thread somewhere else (a panel button). What it
+   * reads runs in that folder by the same rules as in a thread there, for this
+   * thread's access. Its page is told of no thread, as this one isn't the
+   * folder's. `pressed`: it's read again before it's shown, which is what
+   * starts the server of a page that has its own.
+   */
+  async lend(to: PluginThread, cwd: string, panelId: string, pressed: boolean): Promise<Panel | undefined> {
+    const t = { ...to, id: '', cwd, folders: [] };
+    const found = this.find(t, panelId);
+    if (!found || found.c.kind !== 'panel' || found.c.url === undefined) return undefined;
+    const { plugin, c } = found;
+    if (found.waits && isThisComputers(c.url!)) return undefined;
+    const itself = this.byItself(plugin, c, t);
+    if (c.read && pressed && itself()) {
+      this.pressed(patchOf(plugin), cwd);
+      await this.read(plugin, c, t, itself);
+    }
+    const had = c.read && !found.waits ? this.answers.get(this.key(plugin, c, t)) : undefined;
+    if (c.read) this.readByItself(plugin, c, t, had);
+    return had && !had.show ? undefined : this.page(plugin, c, t, had);
+  }
+
+  /** Why a folder's panel isn't there for a panel button, when there's something to do about it. */
+  whyNotLent(cwd: string, panelId: string): string | undefined {
+    const found = this.find({ id: '', cwd, title: '', projects: [] }, panelId);
+    if (!found?.waits) return undefined;
+    return found.never ? waitsNote(found.plugin, false) : `Press Start ${found.plugin.title} in a thread in ${path.basename(cwd)} first. It runs a command in that project.`;
+  }
+
+  private get platform(): NodeJS.Platform {
+    return this.deps.platform ?? process.platform;
+  }
+
+  // What a plugin's Start lets it run by itself, whole: what it reads with, and those checks.
+  private byItselfLine(p: ActivePluginUi): string {
+    return runsByItself(p.ui, this.platform).join(' ; ') || 'git, only to read';
+  }
+
+  // Whether something runs with no press of yours, so waits for Start (plugin-ui.ts waitsForStart).
+  private needsStart(plugin: ActivePluginUi, c: PluginContribution): boolean {
+    return c.read ? readsWait(plugin.ui, this.platform) : checkWaits(c, this.platform);
+  }
+
+  // Whether a read is still waiting for that here, asked as it's about to run something.
+  private waits(plugin: ActivePluginUi, c: PluginContribution, cwd: string): boolean {
+    return this.needsStart(plugin, c) && !this.deps.plugins.startedIn(plugin.id, cwd);
+  }
+
+  // The plugins with something that waits for Start, once each for where it
+  // is. Below Full access only what Start would change there counts: a panel
+  // you open, or git.
+  private begins(t: Pick<PluginThread, 'full'>, here: Given[]): { plugin: ActivePluginUi; cwd: string }[] {
+    const full = t.full();
+    const out = new Map<string, { plugin: ActivePluginUi; cwd: string }>();
+    for (const { plugin, c, cwd, waits, never } of here) {
+      const changes = full || (c.read && (!Object.keys(plugin.ui.run).length || (c.kind === 'panel' && c.url === undefined)));
+      if (waits && !never && changes && !out.has(plugin.id)) out.set(plugin.id, { plugin, cwd });
+    }
+    return [...out.values()];
+  }
+
+  // Since when a plugin's Start has been for this in this thread: one press
+  // starts the project for good, and a thread can move to another as you press.
+  private noteBegin(p: ActivePluginUi, t: Pick<InThread, 'id'>, cwd: string): number {
+    return Math.max(this.note(JSON.stringify([beginId(p), cwd]), this.byItselfLine(p)), this.note(JSON.stringify([beginId(p), 'thread', t.id]), cwd));
+  }
+
   // Whether its scripts may be read here with nobody having opened anything,
-  // asked again as each goes on.
-  // What a command runs is whatever the project's files say, and an agent
-  // that asks first may have written those: there, only opening the panel
-  // runs one. On Windows git is read where it is, not from a copy of the
-  // repo's settings (safe-git.ts), so one on everywhere waits for you to open
-  // it in a project you haven't picked.
-  private byItself(plugin: ActivePluginUi, t: Pick<PluginThread, 'cwd' | 'full'>): () => boolean {
-    const onWindows = (this.deps.platform ?? process.platform) === 'win32';
-    return () => (t.full() || !Object.keys(plugin.ui.run).length) && !(onWindows && plugin.ui.git && !this.deps.plugins.stillOn(plugin.id, plugin.digest, t.cwd, true));
+  // asked again as each goes on: an agent that asks first may have written
+  // the files its commands run, so in its thread only you opening the panel
+  // runs one.
+  private byItself(plugin: ActivePluginUi, c: PluginContribution, t: Pick<PluginThread, 'cwd' | 'full'>): () => boolean {
+    return () => (t.full() || !readsWait(plugin.ui, this.platform)) && !this.waits(plugin, c, t.cwd);
   }
 
   // Starts a read of something `live`, if what it said last is old.
   private readByItself(plugin: ActivePluginUi, c: PluginContribution, t: PluginThread, had: Answer | undefined): void {
-    const itself = this.byItself(plugin, t);
-    if (!t.live || !itself() || (had && this.now() - had.at < often(c, had)) || this.reading.has(this.key(plugin, c, t))) return;
+    const itself = this.byItself(plugin, c, t);
+    if (!t.live || (had && this.now() - had.at < often(c, had)) || this.reading.has(this.key(plugin, c, t)) || !itself()) return;
     if (this.liveNow >= LIVE_AT_ONCE) return void this.held.add(t.cwd);
     this.liveNow++;
     this.read(plugin, c, t, itself).finally(() => this.liveNow--).then((a) => {
@@ -244,7 +359,7 @@ export class PluginPanels {
   // A button that depends on an answer isn't there without one, nor by an old
   // one nothing here will bring up to date.
   private there(plugin: ActivePluginUi, c: PluginContribution, t: PluginThread, had: Answer | undefined): boolean {
-    return this.shown(had) && (this.now() - had!.at < often(c, had) || (t.live && this.byItself(plugin, t)()));
+    return this.shown(had) && (this.now() - had!.at < often(c, had) || (t.live && this.byItself(plugin, c, t)()));
   }
 
   // `there`: whether one that comes and goes is there. As it comes, a press
@@ -253,7 +368,7 @@ export class PluginPanels {
   private noteButton(p: ActivePluginUi, c: PluginContribution, t: InThread, there = true): number {
     // One that comes and goes can be there in one thread and not in another beside it.
     const id = JSON.stringify([itemId(p, c), t.cwd, ...(c.read ? [t.id] : [])]);
-    const does = JSON.stringify([c.kind, c.title, c.prompt, c.url, c.run, c.tell, there]);
+    const does = JSON.stringify([c.kind, c.title, c.prompt, c.url, c.run, c.server, c.tell, there]);
     // The thread can come to have it from another of its folders too.
     return Math.max(this.note(id, does), this.note(JSON.stringify([itemId(p, c), t.id]), t.cwd));
   }
@@ -305,23 +420,102 @@ export class PluginPanels {
     return this.here(t).find(({ plugin, c }) => itemId(plugin, c) === id);
   }
 
+  // When a panel's Start last turned into Stop, or back.
+  private noteSwap(p: ActivePluginUi, c: PluginContribution, cwd: string, up: boolean): number {
+    return this.note(JSON.stringify([itemId(p, c), cwd, 'up']), String(up));
+  }
+
+  /** Whether it's a plugin's Start, which every thread hears of by itself. */
+  starts(actionId: string): boolean {
+    return actionId.endsWith(BEGIN);
+  }
+
+  private findBegin(t: PluginThread, actionId: string): { plugin: ActivePluginUi; cwd: string } | undefined {
+    return this.starts(actionId) ? this.begins(t, this.here(t)).find((x) => beginId(x.plugin) === actionId) : undefined;
+  }
+
+  // The panel whose server a Start or Stop button is for.
+  private findServer(t: InThread, actionId: string): (Given & { stops: boolean }) | undefined {
+    const [, id, does] = SERVER_PRESS.exec(actionId) ?? [];
+    const found = id === undefined || !this.deps.servers ? undefined : this.find(t, id);
+    return found?.c.server ? { ...found, stops: does === 'stop' } : undefined;
+  }
+
+  /** What pressing a Start or Stop of Threadbear's own does, once `gives` has said it still stands. Nothing for any other button. */
+  press(t: PluginThread, actionId: string): (() => Promise<CommandOutcome>) | undefined {
+    if (this.starts(actionId)) {
+      const found = this.findBegin(t, actionId);
+      const { id, digest } = found?.plugin ?? {};
+      return async () => ({ ...(found && this.deps.plugins.startIn(id!, digest!, found.cwd) ? { ok: true, text: '' } : GONE), truncated: false, durationMs: 0 });
+    }
+    if (!SERVER_PRESS.test(actionId)) return undefined;
+    const found = this.findServer(t, actionId);
+    // Gone since `gives` looked. Never as a plain command, which a Stop's words are too.
+    if (!found) return async () => ({ ...GONE, truncated: false, durationMs: 0 });
+    const of = serverOf(found.plugin, found.c, found.cwd);
+    return async () => {
+      // A double click's second, which lands on what its first turned the button into.
+      const swapped = this.noteSwap(found.plugin, found.c, found.cwd, this.deps.servers!.port(of, found.c.run!) !== undefined);
+      if (this.now() - swapped < JUST_SWAPPED_MS) return { ok: true, text: 'A second click of the press before it, so it did nothing.', truncated: false, durationMs: 0 };
+      // Asked again just before it runs, with its port in the words, and where it runs.
+      const may = (said: string[]) => this.deps.plugins.stillOn(found.plugin.id, found.plugin.digest, found.cwd) && !this.ownFile(found.plugin, said, of.cwd);
+      if (!found.stops) return this.deps.servers!.start(of, found.c.run!, may);
+      const at = Date.now();
+      await this.deps.servers!.stop(of);
+      return { ok: true, text: '', truncated: false, durationMs: Date.now() - at };
+    };
+  }
+
+  /** Whether any of these threads has a panel this server is still what's behind: with none, it's ended. */
+  wantsServer(threads: Iterable<InThread>, of: RunningServer): boolean {
+    const is = ({ plugin, c, cwd }: Given) => c.server && plugin.id === of.plugin && c.id === of.panel && serverOf(plugin, c, cwd).cwd === of.cwd && JSON.stringify(c.run) === JSON.stringify(of.words);
+    for (const t of threads) if (this.here(t).some(is)) return true;
+    return false;
+  }
+
+  /** Whether a plugin that's on still starts this server, with these words. */
+  startsServer(of: RunningServer): boolean {
+    return this.deps.plugins.activeUi().some((p) => p.id === of.plugin && p.ui.contributions.some((c) => c.server && c.id === of.panel && JSON.stringify(c.run) === JSON.stringify(of.words)));
+  }
+
+  /** Ends the servers in a folder that's about to be cleaned up. Another thread there can press Start again. */
+  async endServersIn(folder: string): Promise<void> {
+    const top = realpath(folder);
+    await this.deps.servers?.sweep((of) => !isInside(of.cwd, top));
+  }
+
   has(panelId: string): boolean {
     return panelId.startsWith('plugin.');
   }
 
-  /** Whether opening this panel can run a command. */
+  /** Whether a check may run after a turn by itself: one that waits for no file to change waits for Start. */
+  checksItself(check: PluginCheck): boolean {
+    return check.edited !== undefined || this.deps.plugins.startedIn(check.patch.slice('plugin:'.length), check.cwd);
+  }
+
+  /** Whether opening this panel can run a command, or ask a site something as you. */
   runsCommands(t: InThread, panelId: string): boolean {
     const found = this.find(t, panelId);
-    return Boolean(found?.c.read && found.c.url === undefined && Object.keys(found.plugin.ui.run).length);
+    return Boolean(found?.c.read && found.c.url === undefined && (readsWait(found.plugin.ui, this.platform) || sitesOf(found.plugin.ui).size));
   }
 
   /** Whether an action it gave still stands, as its thread's list can be some seconds old when it's pressed. */
   gives(t: PluginThread, action: Action): boolean {
+    const begin = this.findBegin(t, action.id);
+    if (begin) return (action.folder ?? t.cwd) === begin.cwd && action.command === this.byItselfLine(begin.plugin) && this.now() - this.noteBegin(begin.plugin, t, begin.cwd) >= JUST_CHANGED_MS;
+    const server = this.findServer(t, action.id);
+    if (server) {
+      const { plugin, c, cwd, stops } = server;
+      if ((action.folder ?? t.cwd) !== cwd || serverLine(c.run!) !== action.command || (!stops && this.ownFile(plugin, c.run!, serverOf(plugin, c, cwd).cwd))) return false;
+      // Whether it's up doesn't matter: starting one that is, or stopping one that isn't, does nothing.
+      return this.now() - this.noteButton(plugin, c, { ...t, cwd }) >= JUST_CHANGED_MS;
+    }
     const found = this.find(t, action.id);
-    if (!found || (action.folder ?? t.cwd) !== found.cwd) return false;
-    const { plugin, c, cwd } = found;
+    // A server's words are only ever run by its Start, never as a plain command.
+    if (!found || found.c.server || (action.folder ?? t.cwd) !== found.cwd) return false;
+    const { plugin, c, cwd, waits } = found;
     const at = { ...t, cwd };
-    const there = !c.read || this.there(plugin, c, at, this.answers.get(this.key(plugin, c, at)));
+    const there = !c.read || this.there(plugin, c, at, waits ? undefined : this.answers.get(this.key(plugin, c, at)));
     if (this.now() - this.noteButton(plugin, c, at, there) < JUST_CHANGED_MS || !there) return false;
     if (c.kind === 'afterTurn') return same(t.waiting?.get(action.id), this.check(t, action.id));
     if (action.kind === 'command') return c.run !== undefined && commandLine(c.run) === action.command && !this.ownFile(plugin, c.run, cwd);
@@ -333,12 +527,35 @@ export class PluginPanels {
     const found = this.find(from, panelId);
     if (!found?.c.read || found.c.kind !== 'panel' || found.c.url !== undefined) return undefined;
     const t = { ...from, cwd: found.cwd };
+    // It's shown as you go from thread to thread, so that's no word from you about this project.
+    if (found.waits) return { note: waitsNote(found.plugin, !found.never) };
     const had = this.answers.get(this.key(found.plugin, found.c, t));
     const fresh = had && !had.error && this.now() - had.at < found.c.read.cacheMs;
     const a = fresh ? { ...had, items: had.items.map(stillThere) } : await this.read(found.plugin, found.c, t);
     // Turned off, or changed, while it was being read.
     if (!this.deps.plugins.stillOn(found.plugin.id, found.plugin.digest, t.cwd)) return { note: 'This plugin was turned off or updated. Open the panel again.' };
-    return a.error ? { note: `Couldn't fill this panel: ${a.error}` } : { items: a.items, ...(a.items.length ? {} : { note: 'Nothing to show just now.' }) };
+    // Signed in or out, or a command of its pressed, while it was read.
+    if (!fresh && a.at === OVERTAKEN) return this.render(from, panelId);
+    const signIn = this.deps.signIns?.of(found.plugin).filter((s) => a.signIn?.includes(s.name));
+    const wants = signIn?.length ? { signIn } : {};
+    if (a.error) return { note: a.signIn ? 'Sign in to fill this.' : `Couldn't fill this panel: ${a.error}`, ...wants };
+    return { items: a.items, ...(a.items.length ? {} : { note: 'Nothing to show just now.' }), ...wants };
+  }
+
+  /** You signed in to something of this plugin's, or out of it: what it read before, or is reading, was somebody else's to see. */
+  accountChanged(id: string): void {
+    const cwds = new Set<string>();
+    for (const kept of [this.answers, this.reading]) {
+      for (const k of kept.keys()) {
+        const [of, cwd, , panel] = JSON.parse(k) as [string, string, string, string];
+        if (of !== id) continue;
+        cwds.add(cwd);
+        kept.delete(k);
+        this.deps.plugins.noteRead(id, undefined, panel);
+      }
+    }
+    for (const [stop, of] of this.stops) if (of === id) stop.abort();
+    for (const cwd of cwds) this.deps.changed(cwd);
   }
 
   /** A command of this plugin's was pressed here: what it said before may not hold, so it's read again. */
@@ -368,9 +585,11 @@ export class PluginPanels {
       if (!itself) going.opened = true;
       return going.answer;
     }
+    const stop = new AbortController();
+    this.stops.set(stop, p.id);
     const reading = { opened: !itself } as Reading;
-    const still = () => this.deps.plugins.stillOn(p.id, p.digest, t.cwd) && (reading.opened || itself!());
-    reading.answer = this.readNow(p, c, t, still).then((a) => {
+    const still = () => !stop.signal.aborted && this.deps.plugins.stillOn(p.id, p.digest, t.cwd) && !this.waits(p, c, t.cwd) && (reading.opened || itself!());
+    reading.answer = this.readNow(p, c, t, still, stop.signal).then((a) => {
       if (this.reading.get(key) !== reading) return { ...a, at: OVERTAKEN };
       this.reading.delete(key);
       // Turned off meanwhile, or its thread asks first now: that isn't a read that failed.
@@ -381,15 +600,19 @@ export class PluginPanels {
         if (this.answers.size <= ANSWERS_KEPT) break;
         this.answers.delete(k);
       }
-      this.deps.plugins.noteRead(p.id, a.error);
+      this.deps.plugins.noteRead(p.id, a.error === undefined ? undefined : c.kind === 'button' ? `“${c.title}” isn't there, as what it goes by couldn't be read.` : `“${c.title}” couldn't be read. Open it to see why.`, c.id);
       return a;
-    });
+    }).finally(() => this.stops.delete(stop));
     this.reading.set(key, reading);
     return reading.answer;
   }
 
-  private async readNow(p: ActivePluginUi, c: PluginContribution, t: InThread, still: () => boolean): Promise<Answer> {
+  private async readNow(p: ActivePluginUi, c: PluginContribution, t: InThread, still: () => boolean, stop: AbortSignal): Promise<Answer> {
     let oldest = Infinity;
+    const wanted = new Set<string>();
+    // Once for the whole read, which is one account's all through.
+    const keys = this.deps.signIns?.keys(p, wanted);
+    const signIn = () => (wanted.size ? { signIn: [...wanted] } : {});
     try {
       const script = p.scripts.get(c.read!.script);
       if (script === undefined) throw new PluginReadError('its script is missing');
@@ -401,8 +624,9 @@ export class PluginPanels {
         script,
         ctx: { panel: c.id, thread, features: PLUGIN_FEATURES },
         still,
+        stop,
         host: async (kind, arg, signal) => {
-          const got = await this.answer(p, t.cwd, kind, arg, { signal, still, maxAge: c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)) });
+          const got = await this.answer(p, t.cwd, kind, arg, { signal, still, maxAge: c.read!.cacheMs, used: (at) => (oldest = Math.min(oldest, at)), keys });
           // Turned off while that ran: what it found isn't the script's to have.
           if (!still()) throw new Error('it was turned off');
           return got;
@@ -411,23 +635,28 @@ export class PluginPanels {
       const answer = await readAnswer(value, p.ui.links, t.cwd);
       // As old as what it was made from, or one read just before this would
       // have shown for up to twice as long as it said.
-      return { at: Math.min(this.now(), oldest), ...answer };
+      return { at: Math.min(this.now(), oldest), ...answer, ...signIn() };
     } catch (e) {
       const error = shownLine((e as Error)?.message, 300) ?? 'it failed';
-      this.deps.log.info('a plugin panel could not be read', { plugin: p.id, panel: c.id, error });
-      return { at: this.now(), items: [], show: true, error };
+      // Not why: that can be anybody's words.
+      if (still()) this.deps.log.info('a plugin panel could not be read', { plugin: p.id, panel: c.id });
+      return { at: this.now(), items: [], show: true, error, ...signIn() };
     }
   }
 
-  // The gate: what a script asks for is looked up in the list you allowed,
-  // here and now, never taken from what it says.
-  private async answer(p: ActivePluginUi, cwd: string, kind: 'run' | 'git', arg: string, o: { signal: AbortSignal; still: () => boolean; maxAge: number; used: (at: number) => void }): Promise<unknown> {
+  /**
+   * The gate: what a script asks for in a project is looked up in the list you
+   * allowed, here and now, never taken from what it says. A panel that's in no
+   * thread asks here too (plugin-app-panels.ts), so what a command printed is shared.
+   */
+  async answer(p: ActivePluginUi, cwd: string, kind: EngineAsk, arg: string, o: { signal: AbortSignal; still: () => boolean; maxAge: number; used: (at: number) => void; keys?: SiteKeys }): Promise<unknown> {
     const { signal } = o;
     if (!o.still()) throw new Error('it was turned off');
     if (kind === 'git') {
       if (!p.ui.git) throw new Error("reading git isn't in its reach");
       return gitAnswer(arg, { cwd, signal });
     }
+    if (kind === 'fetch') return siteAnswer(p.ui, arg, { keys: o.keys, signal, still: o.still, send: this.deps.send });
     const words = Object.hasOwn(p.ui.run, arg) ? p.ui.run[arg] : undefined;
     if (!words) throw new Error(`"${shownLine(arg, 40) ?? ''}" isn't a command in its reach`);
     const own = this.ownFile(p, words, cwd);
@@ -503,30 +732,6 @@ export class PluginPanels {
   }
 }
 
-/**
- * A thread's patches without what plugins on for it take over
- * (`PluginPanels.replaced`). A plugin's own neighbours only: a patch in the
- * same repo, whichever checkout of it the thread is in, or in the same
- * `.threadbear` folder where there's no repo, and for your home folder's.
- */
-export function withoutReplaced(set: PatchSet, replaced: { item: string; dir: string }[]): PatchSet {
-  if (!replaced.length) return set;
-  const beside = (dir: string, file: string, home: boolean) => {
-    const holds = realpath(folderHolding(file));
-    const top = repoTop(holds);
-    return !home && fs.existsSync(path.join(top, '.git')) ? projectHas([mainProject(top)], dir) : isInside(realpath(dir), path.join(holds, '.threadbear'));
-  };
-  const patches = new Map(set.patches.map((p) => [p.id, p]));
-  const stays = (x: { id: string; patch: string }) => {
-    const { id, file, source } = patches.get(x.patch) ?? {};
-    if (!id || !file) return true;
-    // By its file's name: one that shares it with another folder's goes by more here.
-    const item = path.basename(file, path.extname(file)) + x.id.slice(id.length);
-    return !replaced.some((r) => r.item === item && beside(r.dir, file, source === 'home'));
-  };
-  return { ...set, panels: set.panels.filter(stays), actions: set.actions.filter(stays), hooks: set.hooks.filter(stays) };
-}
-
 // As the disk spells it, links and capitals followed: nothing if it isn't there.
 function trueName(file: string): string | undefined {
   try {
@@ -537,37 +742,51 @@ function trueName(file: string): string | undefined {
 }
 
 // A row kept from before: a folder on the way to its file could be a link out by now.
-function stillThere(item: PanelItem): PanelItem {
+export function stillThere(item: PanelItem): PanelItem {
   if (item.path === undefined || trueName(item.path) === item.path) return item;
   const { path: _gone, ...rest } = item;
   return rest;
 }
 
-/** A script's answer, held to what a panel can have: every part of it is a stranger's. */
-export async function readAnswer(value: unknown, links: string[], cwd: string): Promise<Omit<Answer, 'at'>> {
+/** A script's answer as it came, once it's the right shape. */
+export function answerOf(value: unknown): Record<string, unknown> & { items: unknown[] } {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PluginReadError("its answer isn't an object with items");
   const v = value as Record<string, unknown>;
   if (v.items !== undefined && !Array.isArray(v.items)) throw new PluginReadError("its items aren't a list");
+  return { ...v, items: (v.items as unknown[] | undefined) ?? [] };
+}
+
+/** One row of it, each part one clean line, and the file it names as it said it. */
+export function rowOf(raw: unknown, links: string[]): { item: PanelItem; file?: string } | undefined {
+  const read = panelItem(raw);
+  if (!read) return undefined;
+  const { url, path: file, icon, ...rest } = read;
+  const item: PanelItem = { ...rest, title: shownLine(rest.title, 300) ?? '' };
+  if (!item.title) return undefined;
+  for (const [k, max] of [['detail', 2000], ['section', 80], ['trailing', 24]] as const) {
+    const s = shownLine(item[k], max);
+    if (s) item[k] = s;
+    else delete item[k];
+  }
+  if (icon && /^[a-z0-9][a-z0-9.]{0,79}$/i.test(icon)) item.icon = icon;
+  const page = url && allowedLink(url, links);
+  if (page) item.url = page;
+  return { item, ...(file ? { file } : {}) };
+}
+
+/** A script's answer, held to what a panel can have: every part of it is a stranger's. `cwd`: the project's folder. With none a row has no file. */
+export async function readAnswer(value: unknown, links: string[], cwd: string | undefined): Promise<PanelAnswer> {
+  const v = answerOf(value);
   let folders: string[] | undefined;
   const items: PanelItem[] = [];
-  for (const raw of ((v.items as unknown[] | undefined) ?? []).slice(0, ITEMS_KEPT)) {
-    const read = panelItem(raw);
-    if (!read) continue;
-    const { toggle: _toggle, url, path: file, icon, ...rest } = read;
-    const item: PanelItem = { ...rest, title: shownLine(rest.title, 300) ?? '' };
-    if (!item.title) continue;
-    for (const [k, max] of [['detail', 2000], ['section', 80], ['trailing', 24]] as const) {
-      const s = shownLine(item[k], max);
-      if (s) item[k] = s;
-      else delete item[k];
-    }
-    if (icon && /^[a-z0-9][a-z0-9.]{0,79}$/i.test(icon)) item.icon = icon;
-    const page = url && allowedLink(url, links);
-    if (page) item.url = page;
+  for (const raw of v.items.slice(0, ITEMS_KEPT)) {
+    const row = rowOf(raw, links);
+    if (!row) continue;
+    const { item, file } = row;
     // One that isn't whole is from the folder its commands run in, as they print them.
-    const at = file ? path.resolve(cwd, file) : undefined;
+    const at = file && cwd !== undefined ? path.resolve(cwd, file) : undefined;
     // On Windows only looking at a network path sends that computer your login.
-    if (at && isLocalPath(at)) {
+    if (at && cwd !== undefined && isLocalPath(at)) {
       if (!folders) {
         const listed = await untrustedGit(cwd, ['worktree', 'list', '--porcelain'], { timeoutMs: 10_000 });
         folders = [repoTop(realpath(cwd)), ...repoCheckouts(cwd, listed.stdout).map((c) => c.path)].flatMap((f) => trueName(f) ?? []);

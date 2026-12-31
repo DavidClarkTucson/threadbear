@@ -44,6 +44,23 @@ host start, except for the runner allowlist, which is checked on every request.
   **Disconnect**, and set it up again. Agents can read and search public channels and save
   drafts; sending or scheduling a message asks you first. A workspace that
   only lets admins add apps needs an admin's OK first.
+- Google Drive, Docs and Sheets go through [Google's own MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers)
+  and need a Google Cloud client you make, so their rows offer **Set up with
+  an agent** too. One client (`secrets/clients/google-drive.json`) and one
+  sign-in cover all three, apart from Gmail and Calendar's. The sign-in asks
+  for `drive.readonly` and `drive.file` and nothing wider: read everything,
+  change only files made through it. On top of that the host never lets
+  an agent share, move or bin a file or change who can reach it, whatever
+  your policy says. Google leaves out encrypted files and ones whose owner
+  has blocked downloads, and a file over about 7 MB is too big to download
+  this way. On a work account, Google may also leave files shared from
+  outside your organisation out of a search. On a host with its own `config/upstreams.json`, add the
+  three entries from the bundled list, put the client file there yourself
+  (its redirect URI is as for Gmail) and add their IDs to the lists in
+  `choices.json`, `runners.json` and `provider-access.json`. The three hold
+  about 25,000 tokens of tool descriptions, which an agent that loads every
+  tool at the start pays for in each thread. Leave Docs or Sheets out if you
+  don't need them.
 - A built-in service with `"client":"static"` in its `auth` takes a client
   you made yourself from `secrets/clients/<id>.json`: `{"client_id":"…",
   "client_secret":"…"}`, with the redirect URI as above.
@@ -123,6 +140,17 @@ Older versions had a third action, `ask`, which held a call until you
 approved it. That's gone. A policy that still says `ask` still loads, reads
 it as `deny` so nothing gets wider access, and the host logs a warning
 naming the file. Change each `ask` to `allow` or `deny`.
+
+## Files on an email
+
+Gmail's `get_attachment` tool gives an agent a file attached to an email. The
+host fetches it from Google (up to 15 MB), keeps it in `state/downloads`, and
+answers with a link under its own address, `/downloads/<id>`, which the agent
+saves it from. The link needs no sign-in, so whoever has it has the file: its
+id is 256 random bits, it works once, and it and the file are gone after ten
+minutes. The file always goes out as plain bytes to save, never as a page.
+Your policy decides who may call the tool, as for any other: one that blocks
+`gmail__get_message` by name should name this one too.
 
 ## One search across your services
 

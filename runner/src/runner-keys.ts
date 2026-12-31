@@ -16,6 +16,7 @@ import type { Config } from './config.ts';
 import { CONVEX_BIN } from './convex-keys.ts';
 import { convexEnv, localOnly, readConvexAdmin, SELF_HOSTED_ENV_FILE, type ConvexAdmin } from './convex-admin.ts';
 import { convexPoster, forbiddenText, readSyncKey, type Post } from './sync.ts';
+import { runnerPictures } from './storage-full.ts';
 
 type Run = { ok: boolean; out: string; err: string };
 type Ssh = (host: string, command: string, input?: string) => Run;
@@ -275,7 +276,7 @@ export async function runnerKeysCommand(cfg: Pick<Config, 'home' | 'sync'>, args
     } catch (e) {
       const refused = forbiddenText(e);
       if (refused) throw new Error(`${refused} Run tb runner on the main Mac.`);
-      if (/could not find (public )?function/i.test(String((e as Error)?.message))) throw new Error("The Convex backend is older than this runner (it has no runner keys yet). It deploys with the runner's next update; try again in a few minutes.");
+      if (/could not find (public )?function/i.test(String((e as Error)?.message))) throw new Error("The Convex backend is older than this runner (it has no such command yet). It deploys with the runner's next update; try again in a few minutes.");
       throw e;
     }
   };
@@ -316,12 +317,16 @@ export async function runnerKeysCommand(cfg: Pick<Config, 'home' | 'sync'>, args
     if (sub === 'add') return await add(rest[0], f, call, deps.ssh ?? realSsh, print, fail, url, cfg.sync.runnerId, cfg.sync.site);
     if (sub === 'logins') return await logins(rest, f, call, print, fail);
     if (sub === 'memory') return await memory(rest, f, call, print, fail, cfg.sync.runnerId);
+    if (sub === 'pictures') return await runnerPictures(rest, f, call, print, fail);
     // After a rotation, what the old key could have left (auditCommand).
-    return fail('tb runner add <name> --ssh <host> | --out <file> [--id <runnerId>], tb runner list, tb runner logins [<runnerId> <provider:email>... | none], tb runner memory [<runnerId> on|off], tb runner revoke <runnerId>, tb runner check [--ssh <host>], or tb runner rotate-owner [--finish].');
+    return fail('tb runner add <name> --ssh <host> | --out <file> [--id <runnerId>], tb runner list, tb runner logins [<runnerId> <provider:email>... | none], tb runner memory [<runnerId> on|off], tb runner pictures [<size>|default], tb runner revoke <runnerId>, tb runner check [--ssh <host>], or tb runner rotate-owner [--finish].');
   } catch (e) {
     return fail((e as Error).message);
   }
 }
+
+// Said as a key is made: that runner has its copy a second after it starts.
+const memoryNote = (runnerId: string) => `It gets this Mac's rules and memory notes as it starts, unless you say no. To say no, before you start it: tb runner memory ${runnerId} off`;
 
 async function add(name: string | undefined, f: Flags, call: (kind: 'query' | 'mutation', fn: string, a: Record<string, unknown>) => Promise<unknown>, ssh: Ssh, print: (s: string) => void, fail: (s: string) => number, url: string, ownId: string | undefined, site?: string): Promise<number> {
   if (!name?.trim()) return fail('tb runner add <name>: what to call the runner ("mac-mini").');
@@ -389,6 +394,7 @@ async function add(name: string | undefined, f: Flags, call: (kind: 'query' | 'm
     fs.writeFileSync(file, made.key + '\n', { mode: 0o600 });
     fs.chmodSync(file, 0o600);
     print(`Made a key for runner ${made.runnerId} (${name.trim()}) and wrote it to ${file}. Put it on that Mac as secrets/convex-key in Threadbear's data folder (owner only), then delete this copy and restart that runner (tb restart there).`);
+    print(memoryNote(made.runnerId));
     return 0;
   }
   // stdin, never the command line, so it's in no process list on either Mac.
@@ -404,6 +410,7 @@ async function add(name: string | undefined, f: Flags, call: (kind: 'query' | 'm
       'Its runner reads the key when it starts: restart it there once no thread is busy (tb restart on that Mac waits for them).',
       `Any runner key ${made.runnerId} had before is revoked, and the main key no longer acts as ${made.runnerId}. A copy of the main key that Mac had still works for everything else until you rotate it: tb runner rotate-owner.`,
       `It gets no logins' usage readings from this Mac until you say which it's signed in to: tb runner logins ${made.runnerId} <provider:email>... (tb runner logins lists what it says it has once it's running).`,
+      memoryNote(made.runnerId),
     ].join('\n'),
   );
   const admin = remoteAdmin(ssh, f.ssh!);
@@ -454,19 +461,18 @@ async function logins(rest: string[], f: Flags, call: (kind: 'query' | 'mutation
 // `tb runner memory`: which runners with a key of their own get this Mac's
 // memory (its rules and memory notes: CLAUDE.md and the memory vault's files), as the switch on each card in Settings > Runners sets it
 // (memory-access.ts; convex/sync.ts setRunnerMemoryAccess). The backend takes
-// only this Mac's word, and gives a runner the files only once it's `on`.
-// `off` also has that runner remove the copy it has, so it's how one never
-// chosen is cleared: the app's switch shows both as off.
+// only this Mac's word, and gives every runner the files but one that's `off`,
+// which also removes the copy it has. `unset` is a backend's from before API 202.
 type MemoryRow = { runnerId: string; name: string; access: string };
 async function memory(rest: string[], f: Flags, call: (kind: 'query' | 'mutation', fn: string, a: Record<string, unknown>) => Promise<unknown>, print: (s: string) => void, fail: (s: string) => number, ownId: string | undefined): Promise<number> {
   const [id, word, ...more] = rest;
   if (id === undefined) {
     const rows = ((await call('query', 'sync:listRunnerMemoryAccess', {})) ?? []) as MemoryRow[];
     if (f.json) return print(JSON.stringify(rows, null, 2)), 0;
-    if (!rows.length) return print('No other runner with a key of its own has connected, so there is nobody to give memory to.'), 0;
+    if (!rows.length) return print('No other runner has a key of its own, so there is nobody to give memory to.'), 0;
     const said = (a: string) => (a === 'on' ? 'on' : a === 'off' ? 'off' : 'not chosen (gets nothing, and keeps any copy it already has)');
     for (const r of rows) print(`${clean(r.runnerId, 64)}  ${clean(r.name, 60)}  ${said(r.access)}`);
-    print("tb runner memory <runnerId> on gives that runner this Mac's rules and memory notes; off stops that and has it remove its copy.");
+    print("Each gets this Mac's rules and memory notes unless you say otherwise: tb runner memory <runnerId> off stops that and has it remove its copy, on starts it again.");
     return 0;
   }
   if (!validRunnerId(id)) return fail(`${JSON.stringify(clean(id, 80))} isn't a runner id: tb runner memory lists them.`);

@@ -88,7 +88,7 @@ export const hibernationPart = {
     // Its agent's own words wake it later (wakeForTopic): kept to the access
     // it had as it wrote them (runner/ceiling.ts).
     if (by) {
-      st.rec.wakeCeiling = { said, ceiling: ceilingMode(leastAuthority(params.askedBy, this.authoritySaved(st.rec.id)).mode) };
+      st.rec.wakeCeiling = { said, ceiling: ceilingMode(leastAuthority(params.askedBy, st.rec.confined ? LEAST : { mode: heldMode(st.rec) }).mode) };
       this.markDirty(st);
     }
     const input = { said, now: this.clock.now(), timeZone, title: st.rec.title, first: gist.first, brief: st.rec.brief?.text, ...(by ? { by } : {}) };
@@ -284,7 +284,7 @@ export const hibernationPart = {
       this.log.error('could not send a woken thread its check', { threadId: rec.id, error: String(e) });
     }
     if (how !== 'started') {
-      rec.forceUnread = true;
+      this.markUnread(rec);
       // The wake left what it had queued for the check's send to start.
       try {
         this.kickQueue(st);
@@ -471,6 +471,22 @@ export const hibernationPart = {
     if (said.slice(1).some((m) => (!m.origin || m.origin === 'phone') && !m.notOwner && !sentByAgent(m.text))) return false;
     const laterQueued = said.length === 0 ? rec.queue.slice(1) : rec.queue;
     return !laterQueued.some((q) => fromMike(q.text, q));
+  },
+
+  // Whether a thread the runner started by itself (own-threads.ts) failed at
+  // least quietMs ago and may be put away for another try: in the inbox, not
+  // starred or brought back by hand, not carrying on by itself once there's room or a network (or told
+  // not to), not on its way to another machine, and with nothing said in it by
+  // the user, whose conversation it is from then on.
+  ownThreadFailed(this: Runner, threadId: string, quietMs = 0): boolean {
+    const st = this.threads.get(threadId);
+    if (!st || st.rt.deleted || st.rt.turn || st.rt.moving || st.rt.editing || st.rt.holds?.size || this.bucket(st.rec) !== 'inbox') return false;
+    const { rec } = st;
+    if (rec.status !== 'error' || rec.startedBy?.kind !== 'runner' || rec.waitingForRoom || rec.waitingForNetwork || rec.carryOnAtReset === false || rec.starredAt || rec.keptOut || rec.queue.length) return false;
+    if (this.clock.now() - Date.parse(rec.lastActivityAt) < quietMs) return false;
+    const log = this.store.log(rec.id);
+    const said = log.read(1, log.lastSeq).filter((e) => e.type === 'user.message');
+    return !said.slice(1).some((m) => (!m.origin || m.origin === 'phone') && !m.notOwner && !sentByAgent(m.text));
   },
 
   // Drops an in-flight lab review (Mike wrote to the thread, or the thread was
@@ -692,7 +708,7 @@ export const hibernationPart = {
         this.wake(st, { why: one ? `${names} finished` : 'the threads it was waiting on finished', alone: true });
         this.armSnoozeTimer();
       } else {
-        st.rec.forceUnread = true;
+        this.markUnread(st.rec);
         st.rec.updatedAt = this.isoNow();
         this.markDirty(st);
       }
@@ -737,14 +753,14 @@ export const hibernationPart = {
     return !above(me, them);
   },
 
-  // What a thread's agent is held to as a sender: its saved mode, as
+  // What a thread's agent is held to as a sender: how far it reaches, as
   // send_message goes by (threadbear-mcp.ts, restricted), not the more a
   // running turn may still have after it was lowered (Codex's review of
   // Daybreak finding 111). One not here counts as the least.
   authoritySaved(this: Runner, threadId: string): Authority {
     const st = this.threads.get(threadId);
     if (!st || st.rec.confined) return LEAST;
-    return { mode: heldMode(st.rec) };
+    return { mode: this.reach(st.rec) };
   },
 
   // Whether what a waited-on thread said may go to the waiting thread's
@@ -962,26 +978,47 @@ export const hibernationPart = {
     return wakesOnStart(placeOf(rec), this.release);
   },
 
+  // Whether a thread whose time has passed sleeps on for now, to be looked at again.
+  sleepsOn(this: Runner, st: ThreadState): boolean {
+    // A check turn starts a CLI: not while main.ts is still starting (its
+    // tools aren't ready, holdWaits), nor on a runner that's handing its
+    // threads over or waiting to restart (the turn belongs to the next one).
+    if ((this.holdWaits || Boolean(this.draining) || Boolean(this.refusing)) && this.checksAtLatest(st)) return true;
+    // Its agent's snooze, while main.ts is starting: not before the
+    // schedules are in, as one booked keeps its wake quiet (wake).
+    if (this.holdWaits && this.agentTimeSnooze(st)) return true;
+    // Waiting on a council held for the handover that brought it here:
+    // its deadline is about to be moved on (reconcileCouncil).
+    return Boolean(st.rec.council?.held && this.parkedOnCouncil(st.rec));
+  },
+
+  // Cloud has done what was asked of it while it slept, in order: whatever is
+  // still over its time wakes, and what slept until it started, if it still does.
+  letSnoozesEnd(this: Runner): void {
+    this.holdSnoozes = false;
+    for (const id of this.heldRestarts) {
+      const st = this.threads.get(id);
+      try {
+        if (st && this.wakesOnStart(st.rec)) this.wake(st, 'restart');
+      } catch (e) {
+        this.log.error("couldn't wake a thread that slept until a restart", { threadId: id, error: String(e) });
+      }
+    }
+    this.heldRestarts.clear();
+    this.armSnoozeTimer();
+  },
+
   armSnoozeTimer(this: Runner): void {
     this.snoozeTimer?.cancel();
     this.snoozeTimer = undefined;
     if (this.stopping || this.draining) return;
     const now = this.clock.now();
     let next = Infinity;
-    // A check turn starts a CLI: not while main.ts is still starting (its
-    // tools aren't ready, holdWaits), nor on a runner that's handing its
-    // threads over or waiting to restart (the turn belongs to the next
-    // one). The thread sleeps on, its time passed, and is looked at again.
-    const noTurns = this.holdWaits || Boolean(this.draining) || Boolean(this.refusing);
     for (const st of this.threads.values()) {
       if (!st.rec.snoozedUntil) continue;
       const t = Date.parse(st.rec.snoozedUntil);
       if (t > now) next = Math.min(next, t);
-      else if (noTurns && this.checksAtLatest(st)) next = Math.min(next, now + 60_000);
-      // Its agent's snooze, while main.ts is starting: not before the
-      // schedules are in, as one booked keeps its wake quiet (wake). Looked
-      // at again once it has started.
-      else if (this.holdWaits && this.agentTimeSnooze(st)) next = Math.min(next, now + 60_000);
+      else if (this.holdSnoozes || this.sleepsOn(st)) next = Math.min(next, now + 60_000);
       else {
         // One thread that can't be woken (its log can't be written) doesn't
         // stop the others' wakes or the timer: it's tried again in an hour.
@@ -1203,7 +1240,7 @@ export const hibernationPart = {
     // Its "Woke up" mark, until Mike looks (place.ts, wake).
     this.park(st, { kind: 'wake' });
     if (quiet) st.rec.quietWake = true;
-    else if (!check) st.rec.forceUnread = true;
+    else if (!check) this.markUnread(st.rec);
     st.rec.updatedAt = this.isoNow();
     this.markDirty(st);
     if (!check) this.kickQueue(st);
@@ -1235,8 +1272,12 @@ export const hibernationPart = {
       this.log.warn('a thread move refused', { threadId: st.rec.id, event: e.kind, why: res.reason });
       return false;
     }
-    // A new sleep: why it last woke by itself is old news (wakeAtTime).
-    if (e.kind === 'snooze') delete st.rec.wakeNews;
+    // A new sleep: why it last woke by itself is old news (wakeAtTime), and
+    // this start isn't the one it's until (letSnoozesEnd).
+    if (e.kind === 'snooze') {
+      delete st.rec.wakeNews;
+      this.heldRestarts.delete(st.rec.id);
+    }
     // A quiet wake (wake) lasts until Mike looks, a turn starts (startTurn)
     // or it's put away again: left on a thread hibernated or archived
     // since, it would bring it back unread when its schedule went. Not on
@@ -1251,7 +1292,7 @@ export const hibernationPart = {
     // 28 Nov 2026).
     if (this.bucket(st.rec) !== 'inbox') this.withdrawNudge(st);
     // Archived, it waited: Cloud is looked for again (cloud-starts.ts).
-    if (st.rec.cloudStart && !st.rec.archivedAt) queueMicrotask(() => this.onCloudStart?.());
+    if (st.rec.cloudStart && !st.rec.archivedAt) queueMicrotask(() => this.onCloudStart?.(st.rec.id));
     return true;
   },
 };

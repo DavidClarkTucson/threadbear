@@ -99,15 +99,15 @@ export function experimentOn(home: string, id: ExperimentId, list: readonly Expe
 // `experiments` for them: listed as on for everyone, so updating the runner
 // before the app doesn't take the feature away. Take one out once those
 // apps have updated (a few days).
-export const STANDARD_NOW: readonly ExperimentId[] = [
-  'svgPreviews', // 23 Dec 2026
-];
+export const STANDARD_NOW: readonly ExperimentId[] = [];
 
-// Experiments taken out with their feature. An app from before may still
+// Experiments taken out, with their feature or made standard. An app from before may still
 // send its switch and runner.json may still hold its key: neither is an
-// error, and neither does anything.
+// error, and neither does anything but where one says so.
 export const REMOVED_EXPERIMENTS: readonly ExperimentId[] = [
   'coordinators', // 16 Dec 2026: project coordinators
+  'whatsNewTour', // 30 Dec 2026: standard for everyone
+  'archiveShare', // 29 Dec 2026: part of Thread search now; its key still says whether this computer sends (archive-share.ts)
 ];
 
 // hello's `experiments`: the ones on here, then the ones made standard.

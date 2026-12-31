@@ -96,7 +96,8 @@ fun rememberInline(seq: Int?): InlineStyle {
     val accent = LocalSignals.current.accent
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val link = LocalThreadLink.current
-    return remember(accent, codeBg, link, seq) { InlineStyle(accent, codeBg) { link(it, seq) } }
+    val linksOn = LocalLinksOn.current
+    return remember(accent, codeBg, link, linksOn, seq) { if (linksOn) InlineStyle(accent, codeBg) { link(it, seq) } else InlineStyle(accent, codeBg, onLink = null) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -105,7 +106,7 @@ private fun Block(block: MarkdownBlock, inline: InlineStyle, style: TextStyle, s
     val colors = MaterialTheme.colorScheme
     when (block) {
         is MarkdownBlock.Paragraph -> TextLine(block.text, inline, style, buttons)
-        is MarkdownBlock.Heading -> Text(
+        is MarkdownBlock.Heading -> SaidText(
             inline.parse(block.text),
             style = style.copy(fontWeight = FontWeight.SemiBold, fontSize = if (block.level <= 2) 17.sp else style.fontSize),
         )
@@ -158,11 +159,11 @@ private fun TextLine(written: String, inline: InlineStyle, style: TextStyle, but
     val text = remember(written, buttons) { ReplyButtons.unlinking(written, buttons.orEmpty().map { it.id }.toSet()) }
     val split = remember(text) { ReplyButtons.trailing(text) }
     if (split.links.isEmpty()) {
-        Text(inline.parse(text), style = style)
+        SaidText(inline.parse(text), style = style)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (split.text.isNotEmpty()) Text(inline.parse(split.text), style = style)
+        if (split.text.isNotEmpty()) SaidText(inline.parse(split.text), style = style)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (link in split.links) {
                 buttons?.firstOrNull { it.id == link.id }?.let { ReplyButtonPill(it) }
@@ -200,7 +201,7 @@ private fun MarkdownTable(table: MarkdownBlock.Table, inline: InlineStyle, style
         Layout(content = {
             rows.forEachIndexed { r, row ->
                 for (c in 0 until columns) {
-                    Text(
+                    SaidText(
                         inline.parse(row.getOrElse(c) { "" }),
                         style = if (r == 0) small.copy(fontWeight = FontWeight.SemiBold) else small,
                         maxLines = MAX_CELL_LINES,

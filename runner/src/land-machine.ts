@@ -38,7 +38,7 @@ export type QueueEntry = {
   path: string; // its worktree
   base: string; // the main it was rebased on
   commit: string; // what it asked to land
-  // The check its patch asks for (null for none): only landings asking for
+  // The check its worktree.json asks for (null for none): only landings asking for
   // the same one are checked together.
   check?: string | null;
   checkFrom?: string; // where its check was looked up, from its root
@@ -99,9 +99,11 @@ export const CARRIED_MAX_FAILS = 2;
 
 // Explicit timeouts for every active landing phase.
 export const CHECK_MAX_MS = 45 * 60_000;
-// `tb land --here`: the whole check on a machine that usually sends it away,
-// so slower than any host (53 min for the unit tests alone on an Intel Mac).
-export const CHECK_HERE_MAX_MS = 2 * 3600_000;
+// With no check host set, the check runs on the machine someone's working on,
+// for one landing by itself: the unit tests alone took 29 to 33 minutes on
+// three forks' busy Macs in a week (Dec 2026), and 45 ran out. Each step has
+// limits of its own there (check.sh), and it fits an agent's two hours.
+export const CHECK_HERE_MAX_MS = 90 * 60_000;
 export const CHECK_WALL_MAX_MS = 4 * 3600_000;
 export const WAIT_LOCK_MAX_MS = 3 * 3600_000;
 export const WAIT_LOCK_WALL_MAX_MS = 12 * 3600_000;

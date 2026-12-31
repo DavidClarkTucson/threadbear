@@ -102,5 +102,7 @@ Feature: Projects: the list, the page of cards and a project's own page
   @panel.projectpage
   Scenario: A project's page has the panels its folders give, and no Highlights
     When I open the project "Walkies"
-    Then the right rail has a "Patches" button
+    Then the right rail has a "Convex" button
     And the right rail has no "Highlights" button
+    When I choose "Setup and hooks" from the ... menu
+    Then Setup and hooks is open

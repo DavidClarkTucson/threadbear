@@ -932,7 +932,7 @@ test("a runner key's plan row goes whole up to a plan's cap, only an agent's tex
   assert.ok(bytes(row(3)) <= 84_000 + 1_000);
 });
 
-test('den threads and pushes have per-key budgets, and old thread tombstones go', async () => {
+test('den threads and pushes have per-key budgets', async () => {
   const s = await setup();
   const before = s.scheduled.length;
   for (let i = 0; i < 30; i++) {
@@ -941,9 +941,35 @@ test('den threads and pushes have per-key budgets, and old thread tombstones go'
   }
   const pushes = s.scheduled.length - before;
   assert.ok(pushes > 0 && pushes <= 10, `${pushes} pushes in a minute`);
-  await s.ctx.db.insert('threadTombstones', { threadId: 'old', runnerId: LAPTOP, at: Date.now() - 60 * 86_400_000 });
+});
+
+test('cleanup keeps deleted thread ids with their runners even after 60 days', async () => {
+  const s = await setup();
+  await s.owner.upsert(thread('removed', LAPTOP), thread('pruned', LAPTOP));
+  await call(s.ctx, sync.removeThreads, { key: OWNER, threadIds: ['removed'] });
+  await call(s.ctx, sync.prune, { key: OWNER, runnerId: LAPTOP, keep: [] });
+  await s.mini.upsert(thread('mine', MINI));
+  await call(s.ctx, sync.removeThreads, { key: MINI_KEY, threadIds: ['mine'] });
+  const at = Date.now() - 60 * 86_400_000;
+  for (const t of s.rows('threadTombstones')) await s.ctx.db.patch(t._id, { at });
+  for (const t of s.rows('threadGone')) await s.ctx.db.patch(t._id, { at });
   await call(s.ctx, sync.pruneOld, {});
-  assert.ok(!s.rows('threadTombstones').some((t) => t.threadId === 'old'));
+  assert.equal(s.rows('threadGone').length, 0);
+
+  const token = 'phone';
+  await s.ctx.db.insert('tokens', { hash: await sha256(token), name: 'phone', expiresAt: Date.now() + 100_000, createdAt: 1 });
+  for (const threadId of ['removed', 'pruned']) {
+    assert.equal(await outcome(s.mini.upsert(thread(threadId, MINI))), 'forbidden');
+    await call(s.ctx, sync.setThreadIndex, { key: MINI_KEY, runnerId: MINI, rows: [indexRow(threadId)], removed: [] });
+    assert.equal(await outcome(call(s.ctx, phone.send, { token, threadId, text: 'late reply' })), 'notFound');
+  }
+  assert.equal(s.rows('threadIndex').length, 0);
+  assert.equal(s.rows('commands').length, 0);
+  await s.mini.upsert(thread('mine', MINI), thread('fresh', MINI));
+  assert.deepEqual(s.rows('threads').filter((t) => t.runnerId === MINI).map((t) => t.threadId).sort(), ['fresh', 'mine']);
+  await s.owner.upsert(thread('removed', LAPTOP));
+  await call(s.ctx, phone.send, { token, threadId: 'removed', text: 'reply after restore' });
+  assert.deepEqual(s.rows('commands').map((c) => c.runnerId), [LAPTOP]);
 });
 
 test('the audit pages through live credentials directly, section by section, with exact rows and versions', async () => {
@@ -1625,4 +1651,28 @@ test('a request binding is bounded, rechecked transactionally on claim, and clea
   assert.equal(await call(s.ctx, sync.claimSchedule, { ...claim, expect: 'again' }), true);
   await call(s.ctx, sync.scheduleRan, { key: OWNER, scheduleId: schedule.id, holder: 'h', lastRun: { at: 'z', outcome: 'sent' }, sent: true, expectUpdatedAt: 'same', request: 'again' });
   for (const field of ['runRequestedAt', 'runRequestedAuthority', 'runRequestedBy']) assert.equal(row()[field], undefined, field);
+});
+
+// Codex's third review (18 Nov 2026): a message's turn and time are a runner
+// key's to fill, and share:view hands them to anyone with the link, so they
+// must be what a runner sends: a short turn id and an ISO time.
+test("Mac mini's message turn and time are held to their real shapes, so no key is stored in one", async () => {
+  const s = await setup();
+  await s.mini.upsert(thread('M1', MINI));
+  const at = new Date().toISOString();
+  const secret = JSON.stringify({ threadKey: 'q8Zr3vT1yLmN0pXc5bWd7eFa9gH=' });
+  const boxKey = `tbb_${'a1'.repeat(32)}`;
+  await call(s.ctx, sync.appendMessages, {
+    key: MINI_KEY,
+    messages: [
+      { threadId: 'M1', seq: 1, role: 'assistant', text: 'hi', turn: secret, at: secret },
+      { threadId: 'M1', seq: 2, role: 'assistant', text: 'hi', turn: boxKey, at },
+      { threadId: 'M1', seq: 3, role: 'assistant', text: 'ok', turn: 'ae376077', at },
+    ],
+  });
+  const rows = s.rows('messages').sort((a, b) => a.seq - b.seq);
+  assert.doesNotMatch(JSON.stringify(rows), /q8Zr3vT1|a1a1a1a1/);
+  assert.equal(rows[0]!.turn, undefined);
+  assert.ok(!Number.isNaN(Date.parse(rows[0]!.at)));
+  assert.deepEqual([rows[2]!.turn, rows[2]!.at], ['ae376077', at]);
 });

@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { reviewDraft, reviewReply, sameDraft } from '../runner/src/reviews.ts';
 import { authProof, isNonce, newNonce } from '../runner/src/rpc-auth.ts';
 import { wellFormedJson } from '../runner/src/well-formed-json.ts';
+import { pluginSignIns, signInAppPanels, signInFiles } from './plugin-sign-ins.mjs';
 
 // Outgoing JSON must have no lone UTF-16 surrogates (serde_json drops the
 // whole WebSocket message), and text cuts / streaming deltas shouldn't split
@@ -48,9 +49,6 @@ function safeSlice(text, start, end = text.length) {
   const to = splitsPair(text, end) ? end - 1 : end;
   return to <= from ? '' : text.slice(from, to);
 }
-
-// What a waiting (untrusted) demo patch gives once it's trusted, by file.
-const waitingPatchGives = new Map();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // What ps and Activity Monitor call it, so anyone finding it running sees
@@ -221,7 +219,8 @@ function seeded(seed) {
 function mockUsageStats(days) {
   const HOUR = 3_600_000;
   const now = Date.now();
-  const since = now - days * 24 * HOUR;
+  // It has been going for 200 days.
+  const since = now - Math.min(days, 200) * 24 * HOUR;
   const firstHour = Math.floor(since / HOUR) * HOUR;
   const tokens = [];
   const limits = [];
@@ -314,6 +313,31 @@ const publicAccounts = () => (oldRunner
   ? accounts.filter((a) => a.provider !== 'codex').map(({ usage: _u, note: _n, plan: _p, email: _e, defaultEffort: _d, ...rest }) => rest)
   : accounts);
 const providerOf = (accountId) => accounts.find((a) => a.id === accountId)?.provider ?? 'claude';
+// Claude logins being added (accounts.add), as runner/src/new-logins.ts has
+// them: a folder in <data-dir>/accounts with a marker in it, and no login until
+// it's signed in to (mock.signIn).
+const newLoginsDir = path.join(path.resolve(dataDir), 'accounts');
+const addingFile = (id) => path.join(newLoginsDir, id, '.threadbear-adding');
+function addLogin() {
+  fs.mkdirSync(newLoginsDir, { recursive: true });
+  const folders = fs.readdirSync(newLoginsDir);
+  let accountId = folders.find((id) => fs.existsSync(addingFile(id)));
+  if (!accountId) {
+    const numbers = [...folders, ...accounts.map((a) => a.id)].map((id) => Number(/^claude-(\d+)$/.exec(id)?.[1] ?? 0));
+    accountId = `claude-${Math.max(0, ...numbers) + 1}`;
+    fs.mkdirSync(path.join(newLoginsDir, accountId));
+    fs.writeFileSync(addingFile(accountId), Date.now().toString(16));
+  }
+  return { accountId, configDir: path.join(newLoginsDir, accountId), marker: fs.readFileSync(addingFile(accountId), 'utf8') };
+}
+function signInNewLogin({ accountId, email }) {
+  fs.unlinkSync(addingFile(accountId));
+  const login = { id: accountId, provider: 'claude', title: email, email, configDir: path.join(newLoginsDir, accountId), defaultModel: 'claude-opus-5-5', models };
+  accounts.splice(accounts.findLastIndex((a) => a.provider === 'claude') + 1, 0, login);
+  pools.find((p) => p.id === 'claude' && p.builtIn)?.accountIds.push(accountId);
+  broadcast('pools.updated', { pools });
+  broadcast('accounts.updated', { accounts: publicAccounts() });
+}
 // The synthetic fixtures live under a made-up /Users/alex, so the default
 // folder does too: the app only shows a folder chip away from the default.
 const defaults = {
@@ -434,12 +458,17 @@ if (process.env.TB_MOCK_REVIEWERS) {
   settings.labPanel = [{ provider: 'codex', effort: 'high' }, { provider: 'opencode', model: 'google/gemini-4-neon', effort: 'high' }];
 }
 
+// TB_MOCK_SAID=off: thread search there to switch on in Settings.
+if (process.env.TB_MOCK_SAID === 'off') settings.experiments = [{ id: 'archiveSearch', name: 'Thread search', does: 'Finds threads by what was said in them.', on: false }];
+const saidOn = () => (settings.experiments ? settings.experiments[0].on : Boolean(process.env.TB_MOCK_SAID));
+
 /** threadId -> { summary, events: [], inProgress: Map(itemId -> {type,text}), timers: [] } */
 const threads = new Map();
 // A reconnect spec's deliberately unreadable list, without damaging its
 // transcripts or real summaries. No live runner implements this method.
 let summaryListOverride;
 loadFixtures();
+addSaidDemo();
 addFillers(fillerCount);
 addDemoPanels();
 addDemoPools();
@@ -475,6 +504,7 @@ let moveLeftBehind = ['1 background job, which gets stopped'];
 let moveClone;
 let lastMove;
 let lastSendSpeed = {};
+let lastReply;
 // The last archive's thread and verdict, for the specs (mock.lastArchive).
 let lastArchive;
 // The last follow-up started in a new thread, for the specs (mock.lastCarryOn).
@@ -490,9 +520,6 @@ let refuseWrongHide = false;
 // mock.releaseMovePreview), as the real one over the relay can take a
 // quarter of a minute (18 Nov 2026).
 let moveHold;
-// The same for the cloud token requests (mock.holdTokens, mock.releaseTokens),
-// so the token card's in-progress state can be looked at.
-let tokenHold;
 // Every threads.moveCancel's params, for the specs (mock.moveCancels).
 const moveCancels = [];
 const MORE_RUNNERS = process.env.MOCK_MORE_RUNNERS ? [
@@ -531,20 +558,6 @@ let remotePicturesUp = true;
 // A picture pasted into a message of one of `runnerId`'s threads.
 const pastedOn = (runnerId, file) => [...threads.values()].some((t) => t.runnerId === runnerId && t.events.some((e) => e.type === 'user.message' && e.images?.some((i) => i.path === file)));
 if (!process.env.TB_MOCK_NO_REMOTE) addRemoteDemo();
-// Virtual runners (docs/virtual-runners.md, docs/protocol/keys.md "Virtual
-// runners"), with MOCK_VIRTUAL_RUNNERS=1 only, so the usual demo stays as it
-// is: one virtual runner, "Cloud (Fly)", and a thread on a box of it in each
-// state worth seeing. `boxes` is each box's runner's `box` as the backend
-// says it; `cloudTokens` the logins with a token, and whether Claude
-// refused it.
-const VIRTUAL = Boolean(process.env.MOCK_VIRTUAL_RUNNERS);
-const SERVICES = VIRTUAL ? [{ id: 'svc_fly', name: 'Cloud (Fly)', provider: 'fly' }] : [];
-const boxes = new Map();
-const cloudTokens = new Map([
-  ['work@example.com', { state: 'dead', madeAt: Date.now() - 200 * 86_400_000, setAt: Date.now() - 200 * 86_400_000 }],
-  ['alex+4@example.com', { state: 'valid', madeAt: Date.now() - 20 * 86_400_000, setAt: Date.now() - 20 * 86_400_000 }],
-]);
-if (VIRTUAL) addVirtualDemo();
 // The owner's cloud runner (docs/protocol/cloud-start.md), with MOCK_CLOUD:
 // not set up at first. Nothing moves on by itself, so each step can be looked
 // at: mock.cloud says how it is now, mock.cloudStart where the waiting threads
@@ -556,9 +569,11 @@ const CLOUD_ORGS = [
 ];
 const cloud = {
   on: Boolean(process.env.MOCK_CLOUD),
-  state: { fly: { step: 'idle' }, logins: ['sam@example.com', 'sam@work.example'], sharing: false },
+  state: { fly: { step: 'idle' }, sizes: true, logins: ['sam@example.com', 'sam@work.example'], sharing: false },
   calls: [],
   hold: undefined,
+  // The Codex logins it has, by email.
+  codexLogins: [],
 };
 /** The schedules (docs/protocol/projects.md, "Schedules"), soonest first. */
 let schedules = [];
@@ -590,6 +605,8 @@ function mockExperiments() {
     ...(process.env.TB_MOCK_NESTED && !process.env.TB_MOCK_NESTED_OFF ? ['nestedThreads'] : []),
     // Agent Archive in the sidebar's search, with TB_MOCK_ARCHIVE (ARCHIVE_SESSIONS).
     ...(process.env.TB_MOCK_ARCHIVE ? ['archive'] : []),
+    // What was said in the threads in the same search, with TB_MOCK_SAID (saidRequest).
+    ...(saidOn() ? ['archiveSearch'] : []),
   ];
 }
 
@@ -696,6 +713,77 @@ async function archiveRequest(method, p) {
     },
     items: session.items.map(([sequence, role, text]) => ({ sequence, role, text })),
   };
+}
+
+// TB_MOCK_SAID: what was said in the mock's own threads, for the sidebar's
+// search (docs/protocol/threads.md, "Searching what was said"): every word
+// whole, the last the start of one, in the newest event with them all. A
+// search with "partial" in it finds what the other words do and runs out of
+// time, the first one with "stumble" fails, as in an update, and one with
+// "broken" always does.
+// TB_MOCK_SAID_MS slows every answer. `mock.said` says what was asked.
+const saidAsked = [];
+const SAID_WORD = /[\p{L}\p{N}]+/gu;
+
+function saidText(e) {
+  if (e.type === 'user.message') return ['you', e.text];
+  if (e.type === 'assistant.text') return ['agent', e.text];
+  if (e.type === 'reasoning') return ['agent', e.text];
+  if (e.type === 'tool.call') return ['tool', JSON.stringify(e.input ?? '')];
+  if (e.type === 'tool.result') return ['tool', e.text];
+  return undefined;
+}
+
+// A thread for it with what the demo ones haven't: another thread's message
+// under some work, and a reply, both too long to be parsed as they're drawn.
+function addSaidDemo() {
+  const like = threads.get('demo_tunnel');
+  if (!process.env.TB_MOCK_SAID || !like) return;
+  const id = 'demo_stock';
+  const events = [];
+  const push = (turnId, e) => events.push({ seq: events.length + 1, ts: new Date(Date.parse(like.summary.updatedAt) - 60_000 + events.length * 1000).toISOString(), threadId: id, turnId, ...e });
+  const lines = (n) => Array.from({ length: n }, (_, i) => `Shelf ${i + 1} has *all* of its boards, **counted twice**, and nothing on it is short.`).join('\n\n');
+  const work = (id) => {
+    for (const shelf of [1, 2, 3]) {
+      push('s0', { type: 'tool.call', itemId: `${id}_c${shelf}`, name: 'Bash', kind: 'command', title: `cat shelf-${shelf}.csv`, input: { command: `cat shelf-${shelf}.csv` } });
+      push('s0', { type: 'tool.result', itemId: `${id}_c${shelf}`, ok: true, text: `shelf ${shelf}: full`, truncated: false, images: [] });
+    }
+  };
+  push('s0', { type: 'user.message', text: "Count what's on the shelves and tell me what's short.", images: [] });
+  push('s0', { type: 'turn.started' });
+  work('first');
+  push('s0', { type: 'user.message', text: '[Sent by the agent in the thread "Order the timber" (a1b2c3d4)]\n\nThe walnut is on its way.\n\n' + lines(400), images: [] });
+  work('second');
+  push('s0', { type: 'assistant.text', itemId: 'stock_m', text: `${lines(1500)}\n\nOnly the brass hinges are short.\n\n${lines(1500)}` });
+  push('s0', { type: 'turn.completed', outcome: 'completed', durationMs: 42_000 });
+  const summary = { ...structuredClone(like.summary), id, title: 'Count the stock', preview: 'Counted.', lastSeq: events.length, lastSeenSeq: events.length };
+  threads.set(id, { ...like, summary, events, inProgress: new Map(), timers: [] });
+}
+
+async function saidRequest(p) {
+  if (oldRunner) throw rpcError(-32601, 'Unknown method threads.said');
+  const query = String(p.query ?? '').toLowerCase();
+  saidAsked.push(query);
+  await sleep(Number(process.env.TB_MOCK_SAID_MS ?? 60));
+  if (!saidOn()) return { threads: [], off: 'experiment' };
+  if (query.includes('broken')) throw rpcError(-32000, 'The search stopped.');
+  if (query.includes('stumble') && saidAsked.filter((q) => q === query).length === 1) throw rpcError(-32000, 'The search stopped.');
+  const words = (query.match(SAID_WORD) ?? []).filter((w) => w !== 'partial' && w !== 'stumble');
+  const found = [];
+  for (const t of words.length ? threads.values() : []) {
+    for (const e of t.events.toReversed()) {
+      const [who, text] = saidText(e) ?? [];
+      const has = [...String(text ?? '').matchAll(SAID_WORD)].map((m) => ({ at: m.index, word: m[0].toLowerCase() }));
+      const at = words.map((w, i) => has.find((h) => h.word === w || (i === words.length - 1 && h.word.startsWith(w)))?.at);
+      if (!has.length || at.includes(undefined)) continue;
+      const from = Math.max(0, Math.min(...at) - 40);
+      const line = safeSlice(text, from, from + 200).replace(/\s+/g, ' ').trim();
+      found.push({ threadId: t.summary.id, seq: e.seq, who, line: `${from > 0 ? '\u2026' : ''}${line}${from + 200 < text.length ? '\u2026' : ''}`, at: e.ts });
+      break;
+    }
+  }
+  found.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return { threads: found.slice(0, Math.min(Number(p.limit ?? 30), 50)), ...(query.includes('partial') ? { partial: true } : {}) };
 }
 
 // TB_MOCK_ASK: a model to ask for a thread (docs/protocol/threads.md, "Asking
@@ -957,7 +1045,7 @@ function livePagesRequest(method, p) {
       if (off || typeof p.url !== 'string') throw rpcError(-32602, 'Choose a live page.');
       const page = livePagesNow().find((row) => row.url === p.url);
       if (!page) throw rpcError(-32602, 'Page no longer available.');
-      return { html: `<!doctype html><style>body{background:#171d26;color:white;font:18px system-ui;margin:44px}</style><h1>${page.title}</h1><p>Saturday at six in the courtyard.</p><script>document.title = 'Party invite ready'</script>` };
+      return { html: `<!doctype html><style>body{background:#171d26;color:white;font:18px system-ui;margin:44px}</style><h1>${page.title}</h1><p>Saturday at six in the courtyard.</p><a id="map" href="https://maps.example/courtyard?at=six" target="_blank">Map</a> <a id="rsvp" href="https://rsvp.example/party">RSVP</a><script>document.title = 'Party invite ready'</script>` };
     }
     case 'artifacts.list':
       return off ? { on: false, pages: [] } : { on: true, pages: livePagesNow() };
@@ -1060,12 +1148,33 @@ function manageLivePage(p) {
 // plugins. Walkies suggests two and Threadbear one with Full access. Added
 // already: Rust checks, whose 1.4.0 wants to reach more; Worktrees, which
 // updated itself; Tandem, with Full access; and Dev server, a folder that's
-// never been allowed and has to be told its projects. `off` lists the added
-// ones without `ui`, as a runner with the experiment off does. Other people
-// share five more (`listed`), of which one can't be fetched. Without the
+// never been allowed and has to be told its projects. Two folders have old
+// patches. `off` lists the added ones without `ui`, as a runner from before
+// the page does. Other people share five more (`listed`), of which one can't
+// be fetched. Without the
 // switch there's no `plugins.list` at all, as on a runner from before it.
+// TB_MOCK_PLUGIN_SECTIONS as well: PR reviews, on already with two sections in
+// the thread list, and Handoffs, one of your own to turn on.
+// TB_MOCK_PLUGIN_APP_PANELS as well: two that are on with panels in no thread.
+// Channel has a list and a page for northwind, both waiting for its Start, and
+// Server health is in no project, so it needs none.
+// TB_MOCK_PLUGIN_SIGN_INS as well: two that use an account of yours
+// (plugin-sign-ins.mjs).
 const pluginDigest = (name, version) => crypto.createHash('sha256').update(`${name} ${version}`).digest('hex');
+// The page of the one that shows a page, tall enough to scroll.
+const appPage = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><title>Video numbers</title><style>body{margin:0;padding:20px;font:14px system-ui;background:#1c1c1e;color:#eee}h1{font-size:18px}section{padding:14px;margin:12px 0;border-radius:8px;background:#2c2c2e}b{display:block;font-size:24px}</style><h1>Video numbers</h1>${['Views today|4,218', 'Watch time|311 h', 'New subscribers|86', 'Comments|12', 'Likes|402', 'Shares|57', 'Average watch|4:12', 'Returning viewers|61%'].map((x) => x.split('|')).map(([name, n]) => `<section>${name}<b>${n}</b></section>`).join('')}`)}`;
 const mockPlugins = process.env.TB_MOCK_PLUGINS ? pluginsDemo() : null;
+const mockSignIns = process.env.TB_MOCK_PLUGIN_SIGN_INS
+  ? pluginSignIns({ added: () => mockPlugins?.added ?? [], changed: signInChanged, badParams: (message) => rpcError(-32602, message), busy: (message) => rpcError(-32020, message) })
+  : null;
+// A panel in no thread is asked for again, as what it said isn't yours to see now.
+function signInChanged(id) {
+  broadcast('plugins.updated', {});
+  if (!mockPlugins.appPanels[id]) return;
+  mockPlugins.appAgain.add(id);
+  mockPlugins.appAccounts[id] = (mockPlugins.appAccounts[id] ?? 0) + 1;
+  broadcast('plugins.panelsUpdated', { panels: appPanelsNow() });
+}
 function pluginsDemo() {
   const reach = (kind, text, code) => ({ key: `${kind}:${code ?? text}`, kind, text, ...(code ? { code } : {}) });
   const run = (command) => reach('run', 'Run, by itself,', command);
@@ -1078,6 +1187,8 @@ function pluginsDemo() {
   const version = (name, v, days, how) => ({ digest: pluginDigest(name, v), version: v, at: at(days), how });
   const walkies = '/Users/alex/dev/walkies';
   const threadbear = '/Users/alex/code/threadbear';
+  // Any picture will do: what it's called is what the specs go by.
+  const shot = (file, width, height, text) => ({ path: fileURLToPath(new URL(file, import.meta.url)), width, height, text });
   const files = {
     // What each folder holds now, and what it can reach.
     stats: {
@@ -1108,9 +1219,9 @@ function pluginsDemo() {
       name: 'storybook', title: 'Storybook', version: '1.8.0', description: 'Your Storybook beside the thread',
       adds: [
         { id: 'book', kind: 'panel', title: 'Storybook', detail: 'shows localhost:6006' },
-        { id: 'stories', kind: 'afterTurn', title: 'Story tests', detail: 'runs after a turn that changes “src/**/*.stories.tsx”' },
+        { id: 'stories', kind: 'afterTurn', title: 'Story tests', detail: 'runs by itself when an agent finishes, if it changed “src/**/*.stories.tsx”' },
       ],
-      reach: [reach('page', 'Show the page', 'http://localhost:6006'), reach('turn', 'Run “Story tests” after a turn that changes “src/**/*.stories.tsx”, and tell the agent if it fails:', 'npx test-storybook')],
+      reach: [reach('page', 'Show the page', 'http://localhost:6006'), reach('turn', 'Run “Story tests” by itself when an agent finishes, if it changed “src/**/*.stories.tsx”, and send the agent back to work if it fails:', 'npx test-storybook')],
       page: { icon: 'book', color: 'pink', about: "Shows this project's Storybook next to the conversation, so you can watch a component change as the agent works on it.", use: [{ icon: 'sidebar.right', text: 'Open Storybook on the right of the thread' }, { icon: 'arrow.clockwise', text: 'It redraws as the agent saves' }, { icon: 'arrow.uturn.backward', text: 'A story test that fails after a turn goes back to the agent' }] },
     },
     release: {
@@ -1130,9 +1241,12 @@ function pluginsDemo() {
       name: 'worktrees', title: 'Worktrees', version: '2.0.2', description: 'Which worktrees have work left',
       adds: [{ id: 'trees', kind: 'panel', title: 'Worktrees', detail: 'reads by itself, at most every minute' }],
       reach: [git, title],
+      repoAt: { name: 'northwind-labs/worktrees', url: 'https://github.com/northwind-labs/worktrees/tree/HEAD' },
       page: {
         icon: 'arrow.triangle.branch', color: 'green', about: "When a few agents are working on the same repo, it's easy to lose track of what's finished. This lists every worktree beside your thread and marks the ones that still have work to land.",
-        use: [{ icon: 'sidebar.right', text: 'Open Worktrees on the right of a thread' }, { icon: 'pencil', text: 'Marked ones have changes nobody has committed' }, { icon: 'arrow.triangle.merge', text: 'Ticked ones have nothing left to land' }],
+        pictures: [shot('../features/support/sample.png', 48, 48, 'Worktrees beside a thread'), shot('../shared/icons/threadbear.png', 1024, 1024, 'The ones with work left are marked')],
+        use: [{ text: 'Open **Worktrees** on the right of a thread' }, { text: 'Marked ones have changes nobody has committed' }, { text: 'Ticked ones have nothing left to land' }],
+        how: ['It reads `git worktree list` and each branch, and changes nothing.', "While a thread shows it, that's about once a minute."],
         sample: [{ panel: 'trees', title: 'Worktrees', summary: '2 with work not on main', items: [
           { title: 'fix-login', detail: '3 ahead of main · 2 uncommitted', icon: 'folder', tone: 'attention' },
           { title: 'dark-mode', detail: '1 ahead of main', icon: 'folder' },
@@ -1153,8 +1267,8 @@ function pluginsDemo() {
         { id: 'page', kind: 'panel', title: 'Page', detail: 'shows localhost:5173' },
         { id: 'log', kind: 'panel', title: 'Server log', detail: "reads while it's open" },
       ],
-      // Its log runs one of the project's own commands by itself, so it's
-      // turned on a project at a time.
+      // Its log runs one of the project's own commands by itself, which
+      // waits in each for Start.
       reach: [run('npm run --silent log'), reach('press', 'Run, when you press “Start”,', 'npm run dev'), reach('page', 'Show the page', 'http://localhost:5173')],
       page: { icon: 'play', color: 'blue', about: 'Starts this project and shows its page beside the thread, so you see each change as it lands.', use: [{ icon: 'play', text: 'Press Start over the message box' }, { icon: 'sidebar.right', text: 'Open Page on the right to see it' }] },
     },
@@ -1165,12 +1279,12 @@ function pluginsDemo() {
       name: 'page-weight', title: 'Page weight', version: '1.2.0', description: 'Weighs each page after a change, and tells the agent if one got heavier',
       adds: [
         { id: 'weight', kind: 'panel', title: 'Page weight', detail: "reads while it's open" },
-        { id: 'heavier', kind: 'afterTurn', title: 'Page weight', detail: 'runs after a turn that changes “src/**”' },
+        { id: 'heavier', kind: 'afterTurn', title: 'Page weight', detail: 'runs by itself when an agent finishes, if it changed “src/**”' },
       ],
-      reach: [run('npx vite build --mode weigh'), reach('turn', 'Run “Page weight” after a turn that changes “src/**”, and tell the agent if it fails:', 'npx vite build --mode weigh')],
+      reach: [run('npx vite build --mode weigh'), reach('turn', 'Run “Page weight” by itself when an agent finishes, if it changed “src/**”, and send the agent back to work if it fails:', 'npx vite build --mode weigh')],
       page: {
         icon: 'gauge.with.dots.needle.33percent', color: 'orange', about: 'Weighs each page after the agent changes the site. If one got a lot heavier, the agent hears about it straight away and can fix it before you look.',
-        use: [{ icon: 'arrow.clockwise', text: 'It runs after a turn that changes the site' }, { icon: 'bell', text: 'Orange means a page got heavier' }, { icon: 'sidebar.right', text: 'Open Page weight to see each one' }],
+        use: [{ icon: 'arrow.clockwise', text: 'It runs when an agent changes the site' }, { icon: 'bell', text: 'Orange means a page got heavier' }, { icon: 'sidebar.right', text: 'Open Page weight to see each one' }],
         sample: [{ panel: 'weight', title: 'Page weight', summary: '412 KB, 31 KB more than main', items: [
           { title: '/pricing', detail: '188 KB · 29 KB more', tone: 'attention' }, { title: '/', detail: '142 KB · 2 KB more' }, { title: '/docs', detail: '82 KB · no change', tone: 'done' },
         ] }],
@@ -1194,13 +1308,43 @@ function pluginsDemo() {
     },
     'sol-ito': {
       name: 'spelling', title: 'Spelling', version: '1.1.0', description: 'Checks the spelling after an agent edits the docs',
-      adds: [{ id: 'spell', kind: 'afterTurn', title: 'Spelling', detail: 'runs after a turn that changes “docs/**”' }], reach: [reach('turn', 'Run “Spelling” after a turn that changes “docs/**”, and tell the agent if it fails:', 'npx cspell docs')],
+      adds: [{ id: 'spell', kind: 'afterTurn', title: 'Spelling', detail: 'runs by itself when an agent finishes, if it changed “docs/**”' }], reach: [reach('turn', 'Run “Spelling” by itself when an agent finishes, if it changed “docs/**”, and send the agent back to work if it fails:', 'npx cspell docs')],
       page: { icon: 'textformat', color: 'green' },
     },
   };
+  const sections = Boolean(process.env.TB_MOCK_PLUGIN_SECTIONS);
+  if (sections) {
+    const section = (name) => reach('section', `Add “${name}” to your thread list`);
+    const by = (command) => reach('sectionRun', 'Run by itself every 5 minutes while Threadbear is open, in no project,', command);
+    files.reviews = {
+      name: 'pr-reviews', title: 'PR reviews', version: '1.0.0', description: 'Pull requests waiting on you, and yours that were reviewed',
+      adds: [{ id: 'waiting', kind: 'section', title: 'Review requests', icon: 'arrow.triangle.pull', detail: 'runs a command by itself every 5 minutes, in no project' }, { id: 'mine', kind: 'section', title: 'Your reviewed PRs', icon: 'arrow.triangle.pull', detail: 'runs a command by itself every 5 minutes, in no project' }],
+      reach: [section('Review requests'), section('Your reviewed PRs'), by('gh search prs --review-requested=@me --state=open'), by('gh search prs --author=@me --state=open'), links('github.com')],
+      page: { icon: 'arrow.triangle.pull', color: 'purple', about: 'The pull requests waiting on your review, over the threads you work in.', sample: [{ panel: 'waiting', items: [{ title: 'Fewer approvals when a fork updates', detail: 'acme/app #72 · ian', trailing: '3d', icon: 'arrow.triangle.pull', tone: 'attention' }] }] },
+    };
+    files.handoffs = {
+      name: 'handoffs', title: 'Handoffs', version: '1.0.0', description: 'Threads your team left for you',
+      adds: [{ id: 'left', kind: 'section', title: 'Left for you', icon: 'person.2', detail: 'runs a command by itself every 5 minutes, in no project' }], reach: [section('Left for you'), by('handoffs list --mine')],
+    };
+  }
+  const appPanels = Boolean(process.env.TB_MOCK_PLUGIN_APP_PANELS);
+  if (appPanels) {
+    const panel = (name) => reach('appPanel', `Show “${name}” on the right of every thread, and with none open`);
+    files.channel = {
+      name: 'channel', title: 'Channel', version: '1.0.0', description: 'Comments and numbers from your videos',
+      adds: [{ id: 'comments', kind: 'panel', title: 'Video comments', icon: 'bubble.left', detail: 'reads by itself, at most every 5 minutes, beside every thread, for the project with “scripts/comments.mjs”' }, { id: 'studio', kind: 'panel', title: 'Video numbers', icon: 'play', detail: 'shows localhost:6427, beside every thread, for the project with “scripts/numbers.mjs”' }],
+      reach: [panel('Video comments'), panel('Video numbers'), run('node scripts/comments.mjs --waiting'), run('node scripts/numbers.mjs'), reach('page', 'Show the page', 'http://localhost:6427')],
+    };
+    files.health = {
+      name: 'server-health', title: 'Server health', version: '1.0.0', description: 'Whether your servers are up',
+      adds: [{ id: 'servers', kind: 'panel', title: 'Server health', icon: 'cloud', detail: 'reads by itself every 5 minutes, beside every thread' }],
+      reach: [panel('Server health'), reach('appRun', 'Run by itself every 5 minutes while Threadbear is open, in no project,', 'uptime-check --json')],
+    };
+  }
+  if (process.env.TB_MOCK_PLUGIN_SIGN_INS) Object.assign(files, signInFiles(reach, appPanels));
   for (const f of [...Object.values(files), ...Object.values(listed)]) f.digest = pluginDigest(f.name, f.version);
-  const allowed = (file, { without = [], versions, projects }) => ({
-    allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), projects, everywhere: false, versions, runs: versions[0].digest,
+  const allowed = (file, { without = [], versions }) => ({
+    allowed: file.reach.filter((r) => !without.includes(r.code)).map((r) => r.key), versions, runs: versions[0].digest,
   });
   return {
     files,
@@ -1209,30 +1353,77 @@ function pluginsDemo() {
       return { id: `${by}/${file.name}`, by, url: `https://github.com/${by}/${file.name}/tree/${'a'.repeat(40)}/plugin`, listedAt: at(i + 1), file, gone: by === 'sol-ito' };
     }),
     suggested: [
-      { repo: walkies, repoName: 'Walkies', path: 'tools/walkies-stats', why: 'How many walks are on right now', file: files.stats },
+      { repo: walkies, repoName: 'Walkies', path: '.threadbear/plugins/walkies-stats', only: walkies, why: 'How many walks are on right now', file: files.stats },
       { repo: threadbear, repoName: 'Threadbear', path: 'tools/storybook', why: 'Our component gallery', file: files.storybook },
       { repo: threadbear, repoName: 'Threadbear', path: 'tools/release', why: 'How we cut a release', file: files.release },
+      ...(sections ? [{ repo: '/Users/alex', repoName: '', path: 'plugins/handoffs', own: true, file: files.handoffs }] : []),
     ],
+    // What each section's next read says, and how many times each was read.
+    reads: {
+      waiting: { rows: [
+        { title: 'Fewer approvals when a fork updates', detail: 'acme/app #72 · ian', trailing: '3d', icon: 'arrow.triangle.pull', tone: 'attention', url: 'https://github.com/acme/app/pull/72' },
+        { title: 'Pricing page copy', detail: 'acme/site #31 · ann', trailing: '2h', icon: 'arrow.triangle.pull', url: 'https://github.com/acme/site/pull/31' },
+      ] },
+      mine: { rows: [
+        { title: 'Faster uploads on slow wifi', detail: 'Changes requested by ian', trailing: '1d', icon: 'pencil', url: 'https://github.com/acme/app/pull/70' },
+        { title: 'Remember the last tab', detail: 'Approved by ann', trailing: '4h', icon: 'arrow.triangle.merge', url: 'https://github.com/acme/app/pull/69' },
+      ] },
+      left: { rows: [{ title: 'Pick up the dark mode work', detail: 'from ann', trailing: '1h', thread: 'demo_dark_mode' }] },
+    },
+    readCounts: {},
+    // The panels in no thread, by plugin: what each has to run before it's
+    // read, what its next read says, and how many times each was read (and by
+    // your opening it).
+    appPanels: appPanels ? {
+      channel: [
+        { id: 'comments', kind: 'list', title: 'Video comments', icon: 'bubble.left', badge: 3, summary: '3 waiting for a reply', folder: '/Users/alex/dev/northwind', folderName: 'northwind', says: { items: [
+          { title: 'Which keyboard is that?', detail: 'ann, on Faster builds', trailing: '4m', icon: 'bubble.left', tone: 'attention', section: 'Waiting for a reply', url: 'https://videos.example/c/1' },
+          { title: 'Could you do one on testing?', detail: 'ian, on Faster builds', trailing: '1h', icon: 'bubble.left', tone: 'attention', section: 'Waiting for a reply', url: 'https://videos.example/c/2' },
+          { title: 'The link in the notes is broken', detail: 'mira, on Small tools', trailing: '3h', icon: 'bubble.left', tone: 'attention', section: 'Waiting for a reply', url: 'https://videos.example/c/3' },
+          { title: 'Thanks, this helped a lot', detail: 'jo, on Small tools', trailing: '1d', icon: 'bubble.left', section: 'Answered', url: 'https://videos.example/c/4' },
+        ] } },
+        { id: 'studio', kind: 'url', title: 'Video numbers', icon: 'play', badge: 12, folder: '/Users/alex/dev/northwind', folderName: 'northwind', url: appPage, says: { items: [] } },
+      ],
+      'server-health': [
+        { id: 'servers', kind: 'list', title: 'Server health', icon: 'cloud', badge: 1, summary: '1 of 4 is slow', says: { items: [
+          { title: 'api', detail: '1.9 s, usually 0.2 s', trailing: 'slow', tone: 'attention' }, { title: 'web', detail: '0.1 s', trailing: 'up', tone: 'done' },
+          { title: 'docs', detail: '0.1 s', trailing: 'up', tone: 'done' }, { title: 'mail', detail: '0.3 s', trailing: 'up', tone: 'done' },
+        ] } },
+      ],
+      ...(files.issues ? signInAppPanels : {}),
+    } : {},
+    appStarted: [],
+    // Those whose panels are to be asked for again.
+    appAgain: new Set(),
+    // How often you've signed in to each, or out.
+    appAccounts: {},
+    appReads: {},
     added: [
       { id: 'rust-checks', dir: '/Users/alex/plugins/rust-checks', enabled: true, file: files.rust,
-        mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], projects: [threadbear], versions: [version('rust-checks', '1.3.0', 13, 'you')] }) },
+        mine: allowed(files.rust, { without: ['github.com', 'cargo audit --json'], versions: [version('rust-checks', '1.3.0', 13, 'you')] }) },
       { id: 'worktrees', dir: '/Users/alex/plugins/worktrees', enabled: true, file: files.worktrees,
-        mine: allowed(files.worktrees, { projects: [walkies, threadbear], versions: [version('worktrees', '2.0.2', 2, 'itself'), version('worktrees', '2.0.1', 13, 'you')] }) },
+        mine: allowed(files.worktrees, { versions: [version('worktrees', '2.0.2', 2, 'itself'), version('worktrees', '2.0.1', 13, 'you')] }) },
       { id: 'tandem', dir: '/Users/alex/plugins/tandem', enabled: true, file: files.tandem,
-        mine: { ...allowed(files.tandem, { projects: [walkies], versions: [version('tandem', '3.1.0', 20, 'you')] }), full: true } },
+        mine: { ...allowed(files.tandem, { versions: [version('tandem', '3.1.0', 20, 'you')] }), full: true } },
       { id: 'dev-server', dir: '/Users/alex/plugins/dev-server', enabled: false, file: files.dev },
+      ...(appPanels ? ['channel', 'health'].map((key) => ({ id: files[key].name, dir: `/Users/alex/plugins/${files[key].name}`, enabled: true, file: files[key], mine: allowed(files[key], { versions: [version(files[key].name, '1.0.0', 4, 'you')] }) })) : []),
+      ...(sections ? [{ id: 'pr-reviews', dir: '/Users/alex/plugins/pr-reviews', enabled: true, file: files.reviews, mine: allowed(files.reviews, { versions: [version('pr-reviews', '1.0.0', 4, 'you')] }) }] : []),
+      ...[files.issues, files.films].filter(Boolean).map((file) => ({ id: file.name, dir: `/Users/alex/plugins/${file.name}`, enabled: true, file, mine: allowed(file, { versions: [version(file.name, file.version, 3, 'you')] }) })),
+    ],
+    oldPatches: [
+      { repo: '/Users/alex', repoName: 'alex', home: true, files: ['.threadbear/patches/notes.ts'] },
+      { repo: walkies, repoName: 'walkies', files: ['.threadbear/patches/release.ts', '.threadbear/patches/stats.ts'] },
     ],
   };
 }
-const eachProject = (file) => file.reach.some((r) => r.kind === 'run' || r.kind === 'turn');
 // Other people's you haven't added, as plugins.directory has them.
-const listedPlugin = ({ id, by, url, listedAt, file: { name, title, version, description, adds, page }, file }) => ({
-  id, by, name, title, version, description, adds, ...(eachProject(file) ? { needsProject: true } : {}), page, listedAt, url,
+const listedPlugin = ({ id, by, url, listedAt, file: { name, title, version, description, adds, page } }) => ({
+  id, by, name, title, version, description, adds, page, listedAt, url,
 });
 const pluginsListed = () => mockPlugins.listed.filter((l) => !mockPlugins.added.some((a) => a.from?.listing === l.id));
 function pluginsNow() {
   const off = process.env.TB_MOCK_PLUGINS === 'off';
-  const plugins = mockPlugins.added.map(({ id, dir, enabled, file, mine, trusted, later, from }) => {
+  const plugins = mockPlugins.added.map(({ id, dir, only, enabled, file, mine, trusted, later, from }) => {
     // `trusted`: for its skills alone, with nothing it adds allowed.
     const full = file.access === 'full';
     const runs = trusted ?? mine?.runs;
@@ -1250,10 +1441,11 @@ function pluginsNow() {
     const held = mine?.held?.digest === file.digest ? mine.held : undefined;
     return {
       ...base, access: full ? 'full' : 'limited', ...(full ? { fullWhy: file.fullWhy } : {}), adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}),
-      ...(more.length ? { more } : {}), needsProject: eachProject(file), projects: mine?.projects ?? [], everywhere: mine?.everywhere ?? false,
+      ...(file.repoAt ? { repoAt: file.repoAt } : {}),
+      ...(more.length ? { more } : {}), ...(only ? { only } : {}), everywhere: true,
       ...(running ? { running: { digest: running.digest, version: running.version, at: running.at } } : {}),
       ...((trusted && !mine) || (mine && mine.runs !== file.digest && !held) ? { waiting: { digest: file.digest, version: file.version, ...(later === file.digest ? { later: true } : {}) } } : {}),
-      ...(held ? { held } : {}),
+      ...(held ? { held } : {}), ...(mockSignIns?.of(id) ?? {}),
       versions: (mine?.versions ?? []).map((v) => ({ ...v, ...(v === running ? { running: true } : {}), ...(mine.full ? { gone: true } : {}) })),
     };
   });
@@ -1263,7 +1455,21 @@ function pluginsNow() {
     access: file.access ?? 'limited', ...(file.fullWhy ? { fullWhy: file.fullWhy, skills: file.skills ?? [], mcpCommands: file.mcpCommands ?? [] } : {}),
     adds: file.adds, reach: file.reach, ...(file.page ? { page: file.page } : {}), digest: file.digest,
   }));
-  return { enabled: true, plugins, ui: true, find: true, suggested };
+  const { oldPatches } = mockPlugins;
+  return { enabled: true, plugins, ui: true, find: true, suggested, sections: sectionsNow(), panels: appPanelsNow(), ...(oldPatches.length ? { oldPatches } : {}) };
+}
+// The panels in no thread now: those of a plugin that's on, each with nothing
+// said till its project is started.
+const APP_COMMANDS = { channel: ['node scripts/comments.mjs --waiting', 'node scripts/numbers.mjs'] };
+function appPanelsNow() {
+  return mockPlugins.added.filter((a) => a.enabled && a.mine).flatMap((a) => (mockPlugins.appPanels[a.id] ?? []).filter((p) => !p.hidden).map(({ says: _, hidden: __, opens, badge, summary, ...p }) => {
+    const waits = p.folder && !mockPlugins.appStarted.includes(a.id);
+    return { ...p, key: `plugin.${a.id}.${p.id}`, plugin: a.id, digest: a.mine.runs, everyMs: 5 * 60_000, ...(waits ? { start: { commands: APP_COMMANDS[a.id], ...(opens ? { opens: true } : {}) } } : { ...(badge ? { badge } : {}), ...(summary ? { summary } : {}) }), ...(mockPlugins.appAgain.has(a.id) ? { again: true } : {}), ...(mockPlugins.appAccounts[a.id] ? { account: mockPlugins.appAccounts[a.id] } : {}) };
+  }));
+}
+// The sections in the thread list now: those of a plugin that's on.
+function sectionsNow() {
+  return mockPlugins.added.filter((a) => a.enabled && a.mine && !a.from?.blocked).flatMap((a) => a.file.adds.filter((x) => x.kind === 'section').map((x) => ({ key: `plugin.${a.id}.${x.id}`, plugin: a.id, digest: a.mine.runs, title: x.title, icon: x.icon, everyMs: 5 * 60_000 })));
 }
 function pluginsChanged() {
   broadcast('plugins.updated', {});
@@ -1277,7 +1483,7 @@ async function pluginsRequest(method, p) {
   if (method !== 'plugins.list') await sleep(150);
   const bad = (message) => rpcError(-32602, message);
   const now = Date.now();
-  const allow = (entry, digest, folder, everywhere, seen, picked) => {
+  const allow = (entry, digest, seen) => {
     const { file } = entry;
     const full = file.access === 'full';
     if (file.adds.length && digest === undefined) throw bad('Say which version was shown (digest).');
@@ -1292,12 +1498,8 @@ async function pluginsRequest(method, p) {
     if (file.reach.some((r) => !entry.mine?.allowed.includes(r.key) && !seen?.includes(r.key))) throw bad('It wants to do things that were not on the screen. Look at it in Plugins, on the left bar.');
     delete entry.trusted;
     const had = entry.mine;
-    const projects = [...new Set(picked ?? [...(had?.projects ?? []), ...(folder ? [folder] : [])])];
-    const all = everywhere ?? (folder || picked ? false : had?.everywhere ?? false);
-    if (all && eachProject(file)) throw bad("It runs a project's commands by itself, so it can't be on everywhere. Pick the projects to turn it on for.");
-    if (!full && !all && !projects.length) throw bad('Pick a project to turn it on for.');
     entry.mine = {
-      allowed: [...new Set([...(had?.allowed ?? []), ...file.reach.map((r) => r.key)])], projects, everywhere: all, runs: digest, ...(full ? { full } : {}),
+      allowed: [...new Set([...(had?.allowed ?? []), ...file.reach.map((r) => r.key)])], runs: digest, ...(full ? { full } : {}),
       versions: [{ digest, version: file.version, at: now, how: 'you' }, ...(had?.versions ?? []).filter((v) => v.digest !== digest)].slice(0, 10),
     };
   };
@@ -1310,6 +1512,12 @@ async function pluginsRequest(method, p) {
     case 'plugins.list':
     case 'plugins.reload':
       return pluginsNow();
+    case 'plugins.signIn':
+    case 'plugins.signOut':
+    case 'mock.pluginSignInBack':
+    case 'mock.pluginSignInBusy':
+      if (!mockSignIns) throw bad('No such plugin.');
+      return mockSignIns.request(method, p);
     case 'plugins.add': {
       if (typeof p.dir !== 'string' || !path.posix.isAbsolute(p.dir)) throw bad('Pick a folder.');
       const suggested = mockPlugins.suggested.find((s) => path.posix.join(s.repo, s.path) === p.dir);
@@ -1329,10 +1537,10 @@ async function pluginsRequest(method, p) {
       if (p.digest !== s.file.digest) throw bad('The plugin changed since it was shown. Look at it again.');
       // The runner takes no notice of these. Here one is a request that isn't this plugin's.
       if (p.reach.some((k) => !s.file.reach.some((r) => r.key === k))) throw bad("It isn't on that plugin's list.");
-      const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file };
+      const entry = { id: path.posix.basename(s.path), dir: p.dir, enabled: false, file: s.file, only: s.only };
       // Full access is only added: it's trusted on its own page.
       if (s.file.access !== 'full') {
-        allow(entry, p.digest, p.repo, p.everywhere, p.reach, p.projects);
+        allow(entry, p.digest, p.reach);
         entry.enabled = true;
       }
       mockPlugins.added.push(entry);
@@ -1340,21 +1548,13 @@ async function pluginsRequest(method, p) {
     }
     case 'plugins.trust': {
       const entry = mustGet();
-      allow(entry, p.digest, p.folder, p.everywhere, p.reach, p.projects);
+      allow(entry, p.digest, p.reach);
       if (p.enable !== false) entry.enabled = true;
       return pluginsChanged();
     }
     case 'plugins.setEnabled':
       mustGet().enabled = p.enabled === true;
       return pluginsChanged();
-    case 'plugins.setProjects': {
-      const entry = mustGet();
-      if (!entry.mine) throw bad('Turn this plugin on first.');
-      if (p.everywhere && eachProject(entry.file)) throw bad("It runs a project's commands by itself, so it can't be on everywhere.");
-      entry.mine.projects = [...new Set(p.projects)];
-      entry.mine.everywhere = p.everywhere === true;
-      return pluginsChanged();
-    }
     case 'plugins.later': {
       const entry = mustGet();
       if (pluginsNow().plugins.find((x) => x.id === entry.id)?.waiting?.digest !== p.digest) throw bad('The plugin changed since it was shown. Look at it again.');
@@ -1394,7 +1594,17 @@ async function pluginsRequest(method, p) {
           .map((l) => ({ listing: listedPlugin(l), sure: l.file.title === 'Page weight' })),
       ] };
     }
+    case 'plugins.hideOldPatches':
+      if (mockPlugins.keepsOldPatches) throw rpcError(-32000, mockPlugins.keepsOldPatches);
+      mockPlugins.oldPatches = mockPlugins.oldPatches.filter((o) => o.repo !== p.repo);
+      pluginsChanged();
+      return {};
     case 'plugins.brief':
+      if (p.oldPatches !== undefined) {
+        const old = mockPlugins.oldPatches.find((o) => o.repo === p.oldPatches);
+        if (!old) throw bad('That folder has no old patches now.');
+        return { cwd: old.home ? '/Users/alex/.threadbear' : old.repo, text: `Make Threadbear plugins that do what these old patches did: ${old.files.join(', ')}` };
+      }
       if (typeof p.text !== 'string' || !p.text.trim()) throw bad('Say what you would like first.');
       if (p.project?.includes('gone')) throw bad("That project's folder isn't on this computer.");
       return { cwd: p.project ?? '/Users/alex/.threadbear', text: `Make me a Threadbear plugin: ${p.text}\n\nIt's for ${p.project ?? 'every project'}, and just for me.` };
@@ -1414,10 +1624,71 @@ async function pluginsRequest(method, p) {
       if (p.which !== `which:${l.id}`) throw bad('It changed on the list since it was shown. Look at it again.');
       if (p.digest !== file.digest) throw bad('The plugin changed since it was shown. Look at it again.');
       const entry = { id: file.name, dir: `/Users/alex/.threadbear/plugin-downloads/${file.name}`, enabled: true, file, from: { listing: l.id, by: l.by, url: l.url } };
-      allow(entry, p.digest, undefined, p.everywhere, p.reach, p.projects);
+      allow(entry, p.digest, p.reach);
       mockPlugins.added.push(entry);
       return pluginsChanged();
     }
+    case 'plugins.readSection': {
+      const on = sectionsNow().find((s) => s.key === p.key);
+      if (!on) throw bad("That section isn't on now.");
+      const id = p.key.split('.').at(-1);
+      mockPlugins.readCounts[id] = (mockPlugins.readCounts[id] ?? 0) + 1;
+      return { ageMs: 0, nextMs: on.everyMs, ...mockPlugins.reads[id] };
+    }
+    // Specs only: what a section's next read says (`count` made-up rows), and
+    // how many times it's been read.
+    case 'mock.sectionSays':
+      // One that failed has the rows it had, as the runner keeps them.
+      mockPlugins.reads[p.id] = p.error ? { ...mockPlugins.reads[p.id], ageMs: 12 * 60_000, error: p.error } : p.never ? { rows: [], ageMs: undefined, error: p.never }
+        : { rows: Array.from({ length: p.count }, (_, i) => ({ title: `Pull request ${i + 1}`, detail: `acme/app #${i + 1}`, url: `https://github.com/acme/app/pull/${i + 1}` })) };
+      return {};
+    case 'mock.sectionReads':
+      return { count: mockPlugins.readCounts[p.id] ?? 0 };
+    case 'plugins.readPanel': {
+      const on = appPanelsNow().find((x) => x.key === p.key);
+      if (!on) throw bad("That panel isn't on now.");
+      if (on.start) return { items: [], nextMs: on.everyMs };
+      const reads = (mockPlugins.appReads[on.title] ??= { count: 0, opened: 0 });
+      reads.count += 1;
+      if (p.opened) reads.opened += 1;
+      mockPlugins.appAgain.delete(on.plugin);
+      const panel = mockPlugins.appPanels[on.plugin].find((x) => x.id === on.id);
+      const { show, ...says } = panel.says;
+      // Nothing to open after all, so it goes from the list.
+      if (show === false) {
+        panel.hidden = true;
+        broadcast('plugins.panelsUpdated', { panels: appPanelsNow() });
+        return { items: [], ageMs: 0, nextMs: on.everyMs };
+      }
+      return { ageMs: 0, nextMs: on.everyMs, ...(on.badge ? { badge: on.badge } : {}), ...(on.summary ? { summary: on.summary } : {}), ...says, ...mockSignIns?.readPanel(p.key) };
+    }
+    case 'plugins.startPanel': {
+      const on = appPanelsNow().find((x) => x.key === p.key);
+      if (!on?.start || on.digest !== p.digest || on.folder !== p.folder || JSON.stringify(on.start.commands) !== JSON.stringify(p.commands)) throw bad('It changed since it was shown. Look at it again.');
+      if (p.opened && (!on.start.opens || mockPlugins.appAsks)) {
+        for (const x of mockPlugins.appPanels[on.plugin]) delete x.opens;
+        throw bad(`Press Start to let it run in ${on.folderName}.`);
+      }
+      mockPlugins.appStarted.push(on.plugin);
+      const panels = appPanelsNow();
+      broadcast('plugins.panelsUpdated', { panels });
+      return { panels };
+    }
+    // Specs only: what a panel in no thread says next (`says` over what it
+    // said), what's new of the panel itself, and how often it's been read.
+    case 'mock.appPanelSays': {
+      const panel = Object.values(mockPlugins.appPanels).flat().find((x) => x.title === p.title);
+      Object.assign(panel.says, p.says);
+      Object.assign(panel, p.panel);
+      if (p.panel) broadcast('plugins.panelsUpdated', { panels: appPanelsNow() });
+      return {};
+    }
+    // Specs only: one that asks first is at work there, which the app hasn't heard yet.
+    case 'mock.appPanelAsks':
+      mockPlugins.appAsks = true;
+      return {};
+    case 'mock.appPanelReads':
+      return { count: 0, opened: 0, ...mockPlugins.appReads[p.title] };
     // Specs only: the list says the version you have is blocked.
     case 'mock.pluginBlocked': {
       const entry = mustGet();
@@ -1426,8 +1697,12 @@ async function pluginsRequest(method, p) {
       pluginsChanged();
       return {};
     }
-    // Specs only: trusted with the experiment off, so what it adds to
-    // threads has never been allowed.
+    // Specs only: hiding old patches is refused from now on.
+    case 'mock.keepOldPatches':
+      mockPlugins.keepsOldPatches = p.why;
+      return {};
+    // Specs only: trusted by a runner from before the page, so what it adds
+    // to threads has never been allowed.
     case 'mock.pluginUnseen': {
       const entry = mustGet();
       entry.trusted = entry.file.digest;
@@ -1472,8 +1747,10 @@ function addLivePageDemo(page) {
 // GitHub for the PR tab, made up: one open PR whose checks
 // have a failure, which Close turns closed a moment later, as gh would.
 const MOCK_PR_URL = 'https://github.com/acme/app/pull/72';
-// One in each other state, for the pills in a reply: a state and title only.
+// One in each other state, for the pills in a reply, and one for a link with
+// no title of its own: a state and title only.
 const MOCK_OTHER_PRS = {
+  'https://github.com/acme/app/pull/84': { state: 'open', title: 'Uploads resume after a crash' },
   'https://github.com/acme/app/pull/73': { state: 'draft', title: 'Tidy the imports' },
   'https://github.com/acme/app/pull/74': { state: 'merged', title: 'Faster search' },
   'https://github.com/acme/app/pull/75': { state: 'closed', title: 'Bring back the old sidebar' },
@@ -1578,8 +1855,11 @@ let pendingRestart;
 // a stalled event loop does; `queueMs` answers threads.send at once but
 // starts its turn (and its user.message) that much later, as a message
 // queued behind a running turn is. closingMs delays a tick so an archive
-// can finish before the tick arrives. All 0 by default.
-let slow = { ms: 0, queueMs: 0, closingMs: 0 };
+// can finish before the tick arrives. settingsMs is settings.update's. All 0
+// by default.
+let slow = { ms: 0, queueMs: 0, closingMs: 0, settingsMs: 0 };
+let heldTaskWrites;
+let heldSubscriptions;
 // A send to another runner whose confirmation Convex loses (mock.unconfirmed),
 // answered as relay.ts does: 'arrives' shows it in the thread first, 'lost' doesn't.
 let unconfirmed = '';
@@ -1671,7 +1951,7 @@ async function handle(client, { id, method, params = {} }) {
     // answering, on the same connection and with the same shapes. Events
     // come to whoever subscribed, whichever runner's connection they used.
     const owner = ownerOf(params.threadId);
-    if (client.as !== null || !(runners.some((r) => !r.self && r.id === owner) || boxes.has(owner) || (owner && owner === cloud.state.runner?.runnerId))) {
+    if (client.as !== null || !(runners.some((r) => !r.self && r.id === owner) || (owner && owner === cloud.state.runner?.runnerId))) {
       return reply(client, id, null, { code: -32004, message: 'Thread not found' });
     }
     caller = { ...client, as: ownerOf(params.threadId) };
@@ -1688,10 +1968,14 @@ async function handle(client, { id, method, params = {} }) {
     const jitter = Number(process.env.THREADBEAR_MOCK_JITTER_MS ?? 0);
     // Not the specs' own mock.* calls: they set up a scenario in order, and a
     // real runner never sees them.
-    if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
+    // Hold in arrival order until the spec has made its second click.
+    if (heldTaskWrites && (method === 'tasks.create' || method === 'tasks.update')) {
+      await heldTaskWrites.promise;
+    } else if (jitter > 0 && method !== 'hello' && !method.startsWith('mock.')) await new Promise((resolve) => setTimeout(resolve, Math.random() * jitter));
     if (slow.closingMs > 0 && method === 'tasks.update' && params?.closing === true) {
       await new Promise((resolve) => setTimeout(resolve, slow.closingMs));
     }
+    if (slow.settingsMs > 0 && method === 'settings.update') await sleep(slow.settingsMs);
     if (slow.ms > 0 && ['threads.send', 'threads.create', 'threads.update'].includes(method)) {
       await new Promise((resolve) => setTimeout(resolve, slow.ms));
     }
@@ -1798,15 +2082,28 @@ async function dispatch(client, method, p) {
     case 'plugins.addSuggested':
     case 'plugins.trust':
     case 'plugins.setEnabled':
-    case 'plugins.setProjects':
     case 'plugins.goBack':
     case 'plugins.later':
     case 'plugins.remove':
     case 'plugins.find':
     case 'plugins.brief':
+    case 'plugins.hideOldPatches':
     case 'plugins.directory':
     case 'plugins.look':
     case 'plugins.addListed':
+    case 'plugins.readSection':
+    case 'plugins.readPanel':
+    case 'plugins.startPanel':
+    case 'plugins.signIn':
+    case 'plugins.signOut':
+    case 'mock.pluginSignInBack':
+    case 'mock.pluginSignInBusy':
+    case 'mock.sectionSays':
+    case 'mock.sectionReads':
+    case 'mock.keepOldPatches':
+    case 'mock.appPanelSays':
+    case 'mock.appPanelAsks':
+    case 'mock.appPanelReads':
     case 'mock.pluginBlocked':
     case 'mock.pluginFilesChanged':
     case 'mock.pluginUnseen':
@@ -1866,7 +2163,7 @@ async function dispatch(client, method, p) {
       }
       return {
         runnerVersion, protocol: 1, accounts: publicAccounts(),
-        defaults: oldRunner ? { ...defaults, poolId: undefined } : defaults, ...(oldRunner ? {} : { clis, updates, pools, supportsPersistentOnce: true, experiments: mockExperiments() }),
+        defaults: oldRunner ? { ...defaults, poolId: undefined } : defaults, ...(oldRunner ? {} : { accountsDir: newLoginsDir, clis, updates, pools, supportsPersistentOnce: true, experiments: mockExperiments() }),
       };
     // Moving a thread to another runner (docs/protocol.md): a guess from
     // "that runner", and a move that only marks the row, for the app's
@@ -1933,6 +2230,13 @@ async function dispatch(client, method, p) {
       }
       return readFile(client, p);
     case 'files.list':
+      // Another machine's folder asked of this one, as the relay passes it on
+      // (listFolder in runner/src/relay.ts): only mac-mini has any.
+      if (!client.as && typeof p.runnerId === 'string') {
+        await sleep(400);
+        if (p.runnerId !== BRUCE) throw rpcError(-32602, `No such folder: ${p.path}`);
+        return listFolder({ as: BRUCE }, p);
+      }
       if (client.as) await sleep(400);
       return listFolder(client, p);
     case 'pools.list':
@@ -1966,7 +2270,7 @@ async function dispatch(client, method, p) {
     case 'usage.stats': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       const days = p.days ?? 8;
-      if (!Number.isInteger(days) || days < 1 || days > 92) throw rpcError(-32602, 'days must be a whole number from 1 to 92');
+      if (!Number.isInteger(days) || days < 1 || days > 36600) throw rpcError(-32602, 'days must be a whole number from 1 to 36600');
       return mockUsageStats(days);
     }
     // The Usage panel's refresh (docs/protocol/settings.md): a moment's wait
@@ -1977,7 +2281,7 @@ async function dispatch(client, method, p) {
     case 'usage.refresh': {
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       const days = p.days ?? 8;
-      if (!Number.isInteger(days) || days < 1 || days > 92) throw rpcError(-32602, 'days must be a whole number from 1 to 92');
+      if (!Number.isInteger(days) || days < 1 || days > 36600) throw rpcError(-32602, 'days must be a whole number from 1 to 36600');
       if (!p.force) await new Promise((r) => setTimeout(r, 20_000));
       if (p.force) {
         await new Promise((r) => setTimeout(r, 1200));
@@ -2037,10 +2341,8 @@ async function dispatch(client, method, p) {
       return { threads: newestFirst(list).slice(0, p.limit ?? 50) };
     }
     case 'threads.samples': {
-      // As the runner makes them (runner/src/samples.ts), each with the
-      // Welcome folder's Roll a die chip, as the runner would read it from
-      // the patch file the app wrote there.
-      // As the runner does: any there are go, and fresh ones are made.
+      // As the runner makes them (runner/src/samples.ts): any there are go,
+      // and fresh ones are made.
       for (const t of [...threads.values()].filter((t) => t.summary.sample)) {
         threads.delete(t.summary.id);
         broadcast('thread.deleted', { threadId: t.summary.id });
@@ -2055,8 +2357,6 @@ async function dispatch(client, method, p) {
           id: threadId, title: sample.title, cwd: p.cwd, accountId: defaults.accountId, provider,
           model: defaults.models[provider], permissionMode: 'full', status: 'idle', live: false, needsYou: false, sample: true,
           createdAt: now, updatedAt: now, lastActivityAt: now, preview: '', lastSeq: 0, lastSeenSeq: 0,
-          actions: [{ id: 'welcome.roll-a-die', title: 'Roll a die', kind: 'command', command: 'echo "You rolled a $(( RANDOM % 6 + 1 ))."', patch: 'welcome', icon: 'dice' }],
-          patches: [{ id: 'welcome', source: 'project', file: path.join(p.cwd, '.threadbear/patches/welcome.ts'), icon: 'dice' }],
         };
         threads.set(threadId, { summary, events: [], inProgress: new Map(), timers: [] });
         const turnId = 'turn_' + crypto.randomBytes(4).toString('hex');
@@ -2073,34 +2373,11 @@ async function dispatch(client, method, p) {
     }
     case 'threads.create': {
       if (!p.text) throw rpcError(-32602, 'text is required');
-      // On a virtual runner (Virtual runners, "Starting from the Mac"): a box
-      // of its own, waiting on a token if its login has none.
-      if (typeof p.serviceId === 'string') {
-        if (!SERVICES.some((s) => s.id === p.serviceId)) throw rpcError(-32602, 'No such virtual runner.');
-        if (p.images?.length) throw rpcError(-32602, "Pictures can't go with a thread's first message on a virtual runner yet.");
-        await sleep(400);
-        const runnerId = 'box_' + crypto.randomBytes(6).toString('hex');
-        const threadId = crypto.randomUUID();
-        const accountId = p.accountId ?? defaults.accountId;
-        const login = accounts.find((a) => a.id === accountId)?.email ?? accountId;
-        const now = iso();
-        const summary = {
-          id: threadId, title: safeSlice(p.text.split('\n')[0], 0, 60), cwd: p.cwd ?? defaults.cwd, accountId, provider: 'claude',
-          model: p.model ?? defaults.models.claude, permissionMode: p.permissionMode ?? 'full', status: 'starting', live: false, needsYou: false,
-          createdAt: now, updatedAt: now, lastActivityAt: now, preview: safeSlice(p.text, 0, 140), lastSeq: 1, lastSeenSeq: 1,
-        };
-        threads.set(threadId, { summary, events: [{ seq: 1, ts: now, threadId, turnId: 'box_t0', type: 'user.message', text: p.text, images: [] }], inProgress: new Map(), timers: [], runnerId });
-        const token = cloudTokens.get(login);
-        boxes.set(runnerId, { state: token?.state === 'valid' ? 'creating' : 'needsToken', service: p.serviceId, login });
-        if (token?.state === 'valid') bootBox(runnerId);
-        broadcastRemote();
-        return { thread: { ...summary, runnerId } };
-      }
       // For Cloud: held here, its message in its queue and no turn, until
       // Cloud has it (cloud-start.md).
       if (p.cloud === true) {
         if (!cloud.on) throw rpcError(-32060, 'Cloud is an experiment that is off here.');
-        if (p.runnerId || p.serviceId) throw rpcError(-32602, "cloud doesn't go with another runner.");
+        if (p.runnerId) throw rpcError(-32602, "cloud doesn't go with another runner.");
         const threadId = 'th_' + crypto.randomBytes(6).toString('hex');
         const accountId = p.accountId ?? defaults.accountId;
         const provider = providerOf(accountId);
@@ -2209,6 +2486,16 @@ async function dispatch(client, method, p) {
       }
       return {};
     }
+    case 'accounts.add':
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      return addLogin();
+    case 'accounts.recheck':
+      if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      return { accounts: publicAccounts() };
+    // Somebody finishing the sign-in Terminal has open: { accountId, email }.
+    case 'mock.signIn':
+      signInNewLogin(p);
+      return { ok: true };
     case 'accounts.findWork': {
       const accountId = p.accountId;
       if (!accounts.some((a) => a.id === accountId)) throw rpcError(-32010, `No login ${accountId} on this runner.`);
@@ -2263,6 +2550,7 @@ async function dispatch(client, method, p) {
         unconfirmedAnswers++;
         throw Object.assign(rpcError(-32000, "Convex didn't confirm that, so mac-mini may still get it: look there before trying again."), { data: { mayHaveArrived: true } });
       }
+      lastReply = { text: p.text, answers: p.answers ?? [], images: p.images ?? [] };
       lastSendSpeed = { text: p.text, speed: p.persistentOnce ? 'persistent' : p.fastOnce ?? 'ordinary' };
       // A message declines any secret card still open, first (docs/
       // protocol/threads.md, "Secrets"), as the real runner does.
@@ -2279,6 +2567,10 @@ async function dispatch(client, method, p) {
       // As the runner has it once the CLI starts a session (the app's
       // Finish setting up counts that as a login that works).
       t.summary.nativeSessionId ??= 'mock-session-' + t.summary.id;
+      if (t.steppedTurn) {
+        persist(t.summary.id, { type: 'user.message', text: p.text ?? '', images: p.images ?? [], ...extra }, t.steppedTurn);
+        return { turnId: t.steppedTurn };
+      }
       setTimeout(() => fakeTurn(t.summary.id, p.text ?? '', p.images ?? [], turnId, p.origin === 'phone' ? 'phone' : undefined, extra), 10 + slow.queueMs);
       wakeForTopics(t.summary.id, p.text ?? '');
       return { turnId };
@@ -2327,6 +2619,8 @@ async function dispatch(client, method, p) {
       if (t.interrupt) t.interrupt();
       return {};
     }
+    case 'mock.deleteThread':
+      return dispatch(client, 'threads.delete', p);
     case 'mock.vanishOnUpdate':
       need(p.threadId).vanishOnUpdate = true;
       return {};
@@ -2445,6 +2739,7 @@ async function dispatch(client, method, p) {
     }
     case 'threads.subscribe': {
       const t = need(p.threadId);
+      if (heldSubscriptions) await heldSubscriptions.promise;
       client.subs.add(t.summary.id);
       const after = p.afterSeq ?? t.summary.lastSeq;
       const inProgress = [...t.inProgress.entries()].map(([itemId, v]) => ({ itemId, type: v.type, text: v.text }));
@@ -2480,10 +2775,11 @@ async function dispatch(client, method, p) {
       // docs/protocol/runners.md, "Sharing". The mock keeps it on the summary; no
       // website reads it.
       const t = need(p.threadId);
-      if (p.access !== 'off' && p.access !== 'link') throw rpcError(-32602, 'access is "off" or "link"');
       const old = t.summary.share;
+      const access = p.access ?? (p.pictures === undefined ? undefined : old?.access);
+      if (access !== 'off' && access !== 'link') throw rpcError(-32602, p.access === undefined && p.pictures !== undefined ? "This thread isn't shared." : 'access is "off" or "link"');
       const slug = !old || p.newLink ? crypto.randomBytes(16).toString('base64url') : old.slug;
-      t.summary.share = { access: p.access, slug, updatedAt: new Date().toISOString() };
+      t.summary.share = { access, slug, updatedAt: new Date().toISOString(), pictures: p.pictures ?? old?.pictures ?? true };
       broadcastSummary(t.summary.id);
       return { thread: t.summary };
     }
@@ -2644,10 +2940,14 @@ async function dispatch(client, method, p) {
       if (!action) throw rpcError(-32602, `This thread has no action called ${p.actionId}`);
       if (action.kind === 'prompt') return dispatch(client, 'threads.send', { threadId: t.summary.id, text: action.prompt });
       await new Promise((r) => setTimeout(r, 900));
-      const ok = action.id !== 'tools.typecheck';
-      const text = action.patch === 'welcome'
-        ? `You rolled a ${1 + Math.floor(Math.random() * 6)}.\n`
-        : ok
+      // A plugin's Start (mock.pluginWaits): its panel may run from now on.
+      if (action.id.endsWith(':begin')) {
+        t.summary.actions = t.summary.actions.filter((x) => x !== action);
+        for (const panel of t.summary.panels ?? []) if (panel.patch === action.patch) delete panel.mockWaits;
+        broadcastSummary(t.summary.id);
+      }
+      const ok = action.id !== 'plugin.tools.typecheck';
+      const text = ok
         ? `$ ${action.command}\nDone in 2.1s.\n`
         : 'src/dashboard/UsageCard.tsx(42,7): error TS2322: Type \'string\' is not assignable to type \'number\'.\n\nFound 1 error in src/dashboard/UsageCard.tsx:42\n';
       const event = persist(t.summary.id, {
@@ -2657,14 +2957,14 @@ async function dispatch(client, method, p) {
       return { ok, exitCode: ok ? 0 : 2, durationMs: 2100, seq: event.seq };
     }
     case 'patches.trust': {
-      // As the real runner: the waiting files load, and give what they give.
+      // As the real runner: a repo's setup stays listed once it's trusted,
+      // and a folder's Claude Code settings, which are used from then on, go.
       const t = need(p.threadId);
       for (const { file, hash } of p.files ?? []) {
         const patch = (t.summary.patches ?? []).find((x) => x.file === file && x.untrusted);
-        if (!patch || patch.hash !== hash) throw rpcError(-32602, `${file} isn't one of this thread's patches waiting to be trusted`);
-        delete patch.untrusted;
-        delete patch.hash;
-        t.summary.actions = [...(t.summary.actions ?? []), ...(waitingPatchGives.get(file) ?? [])];
+        if (!patch || patch.hash !== hash) throw rpcError(-32602, `${file} isn't waiting to be trusted in this thread`);
+        for (const key of ['untrusted', 'hash', 'helpers', 'changes']) delete patch[key];
+        if (patch.source === 'claude') t.summary.patches = t.summary.patches.filter((x) => x !== patch);
       }
       broadcastSummary(t.summary.id);
       return { trusted: (p.files ?? []).map((f) => f.file) };
@@ -2747,12 +3047,27 @@ async function dispatch(client, method, p) {
       return { keyRequests: need(p.threadId).convexKeyRequests ?? [] };
     }
     case 'mock.urlPanel': {
-      // A patch's url panel showing any page (a local server playing media,
+      // A plugin's url panel showing any page (a local server playing media,
       // say), for its links and its closing to be tried.
       const t = need(p.threadId);
-      t.summary.panels = [{ id: 'mock.page', title: p.title ?? 'Page', kind: 'url', patch: 'mock', url: p.url }];
+      t.summary.panels = [{ id: 'mock.page', title: p.title ?? 'Page', kind: 'url', patch: 'plugin:mock', url: p.url }];
       broadcastSummary(t.summary.id);
       return { panels: t.summary.panels };
+    }
+    // Specs only: the thread has a plugin's list, waiting for its Start.
+    case 'mock.pluginWaits': {
+      const t = need(p.threadId);
+      const patch = 'plugin:walkies-stats';
+      t.summary.panels = [{ id: 'plugin.walkies-stats.stats', title: 'Walkies stats', kind: 'list', icon: 'chart.bar', patch, mockItems: [{ title: 'On now', trailing: '128', section: 'Walks' }], mockWaits: 'Press Start Walkies stats above the message box to fill this. It runs a command in this project.' }];
+      t.summary.actions = [{ id: 'plugin.walkies-stats:begin', title: 'Start Walkies stats', kind: 'command', icon: 'play', patch, command: 'npm run -s stats' }];
+      broadcastSummary(t.summary.id);
+      return {};
+    }
+    // Specs only: the thread has the panels of the plugins that sign in.
+    case 'mock.pluginSignInPanels': {
+      need(p.threadId).summary.panels = mockSignIns.panels();
+      broadcastSummary(p.threadId);
+      return {};
     }
     case 'panels.convexDeployments': {
       const t = need(p.threadId);
@@ -2792,24 +3107,15 @@ async function dispatch(client, method, p) {
       if (!panel) throw rpcError(-32602, `This thread has no panel called ${p.panelId}`);
       if (panel.kind === 'list') {
         await new Promise((r) => setTimeout(r, 200));
+        const signIn = mockSignIns?.render(panel.id);
+        if (signIn) return signIn;
+        if (panel.mockWaits) return { note: panel.mockWaits };
         return { items: panel.mockItems ?? [] };
       }
       if (panel.kind !== 'image') return { note: 'This panel has nothing to render.' };
       const file = path.join(here, 'fixtures/demo-upload-resume/media/progress-after.png');
       await new Promise((r) => setTimeout(r, 300));
       return { image: { path: file, mediaType: 'image/png', ...imageSize(file) } };
-    }
-    case 'panels.toggle': {
-      // A list row's switch: a moment's wait, as a patch's function takes,
-      // then the rows again. The Docs preview has nothing to watch.
-      const t = need(p.threadId);
-      const panel = (t.summary.panels ?? []).find((x) => x.id === p.panelId && x.kind === 'list');
-      const item = panel?.mockItems?.find((i) => i.toggle?.id === p.toggleId);
-      if (!item) throw rpcError(-32602, 'This panel has no switches.');
-      await new Promise((r) => setTimeout(r, 1500));
-      if (p.toggleId === 'docs') throw rpcError(-32000, "Couldn't switch it: the Docs build has no preview to watch");
-      item.toggle = { ...item.toggle, on: p.on === true };
-      return { items: panel.mockItems };
     }
     case 'threads.hibernateWhen': {
       // Away at once, then a canned answer a moment later, as the real
@@ -2840,6 +3146,14 @@ async function dispatch(client, method, p) {
       await new Promise((r) => setTimeout(r, 400));
       waitForPerson(t.summary, t.lastWait.wakeWhen, t.lastWait.until);
       persist(t.summary.id, { type: 'system.note', text: `Back to waiting for ${t.summary.wakeWhen.person}.` });
+      broadcastSummary(t.summary.id);
+      return { thread: t.summary };
+    }
+    case 'threads.regenerateTitle': {
+      // A canned title after a moment, like the small model's few seconds.
+      const t = need(p.threadId);
+      await new Promise((r) => setTimeout(r, 1500));
+      t.summary.title = 'Plan the morning';
       broadcastSummary(t.summary.id);
       return { thread: t.summary };
     }
@@ -2969,11 +3283,13 @@ async function dispatch(client, method, p) {
       const t = need(p.threadId);
       const list = highlights.get(t.summary.id) ?? { highlights: [], edited: [] };
       highlights.set(t.summary.id, list);
-      const kind = p.path ? 'file' : 'link';
+      // A PR's link is a PR, called by its number unless the pin has a title (highlights.ts, linkItem).
+      const pr = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(p.url ?? '');
+      const kind = p.path ? 'file' : pr ? 'pr' : 'link';
       const id = `${kind}:${p.path ?? p.url}`;
       list.highlights = list.highlights.filter((h) => h.id !== id);
       list.highlights.unshift({
-        id, kind, title: p.title ?? (p.path ? path.basename(p.path) : p.url), path: p.path, url: p.url, how: 'pinned',
+        id, kind, title: p.title ?? (p.path ? path.basename(p.path) : pr ? `${pr[1]}/${pr[2]}#${pr[3]}` : p.url), path: p.path, url: p.url, how: 'pinned',
         note: p.note, seq: t.summary.lastSeq, lastSeq: t.summary.lastSeq, at: iso(),
       });
       t.summary.highlightsAt = iso();
@@ -2986,7 +3302,7 @@ async function dispatch(client, method, p) {
       // As the agent's show_panel tool would: {threadId, panel, where?, reload?}
       // (docs/protocol/panels.md, "Showing panels"). The panel isn't checked.
       const t = need(p.threadId);
-      const named = { highlights: 'Highlights', patches: 'Patches', usage: 'Usage', updates: 'Updates' };
+      const named = { highlights: 'Highlights', patches: 'Setup and hooks', usage: 'Usage', updates: 'Updates' };
       const title = named[p.panel] ?? t.summary.panels?.find((x) => x.id === p.panel)?.title ?? String(p.panel);
       t.summary.panelRequest = { id: 'pr_' + crypto.randomBytes(4).toString('hex'), panel: String(p.panel), title, ...(p.where ? { where: p.where } : {}), ...(p.reload ? { reload: true } : {}), at: iso() };
       broadcastSummary(t.summary.id);
@@ -3043,29 +3359,20 @@ async function dispatch(client, method, p) {
     case 'remoteThreads.list':
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
       return remoteThreads(client);
-    // A virtual runner's cloud tokens (docs/protocol/keys.md, "Cloud tokens on
-    // the Mac"): Make one takes a few seconds here, as if Mike approved it on
-    // claude.ai straight away; mock.holdTokens holds it until released.
-    case 'cloudTokens.make':
-    case 'cloudTokens.set':
-    case 'cloudTokens.useMac': {
-      if (!VIRTUAL) throw rpcError(-32602, 'Virtual runners are an experiment that is off here.');
-      const login = String(p.login ?? '');
-      if (!login) throw rpcError(-32602, 'login is required');
-      if (method === 'cloudTokens.set' && !/^sk-ant-oat01-[A-Za-z0-9_-]{40,}$/.test(String(p.token ?? '').trim())) throw rpcError(-32602, "That doesn't look like a token from claude setup-token (sk-ant-oat01-…).");
-      if (method === 'cloudTokens.useMac' && !accounts.some((a) => a.email === login && a.yearToken)) throw rpcError(-32602, `${login} has no year-long token on this Mac.`);
-      if (method !== 'cloudTokens.make' && !accounts.some((a) => a.email === login)) throw rpcError(-32010, `No login ${login} on this Mac.`);
-      await sleep(method === 'cloudTokens.make' ? 3000 : 700);
-      if (tokenHold) await tokenHold.promise;
-      tokenSet(login);
-      return {};
-    }
-    case 'cloudTokens.list':
-      return { tokens: [...cloudTokens].map(([login, t]) => ({ login, madeAt: t.madeAt, setAt: t.setAt, state: t.state })) };
     case 'remoteThreads.logins': {
       // That runner's logins through this one, from the backend (no pools,
       // and its default folder), as mac-mini's own hello has them.
       if (oldRunner) throw rpcError(-32601, `Unknown method ${method}`);
+      if (p.runnerId === cloud.state.runner?.runnerId) {
+        const codex = publicAccounts().find((a) => a.id === 'codex-main');
+        return {
+          accounts: [
+            ...publicAccounts().filter((a) => a.id === 'claude-main'),
+            ...cloud.codexLogins.map((email, i) => ({ ...codex, id: i ? `codex-${i + 1}` : 'codex-main', title: `Codex · ${email}`, email })),
+          ],
+          pools: [], defaults: { ...defaults, poolId: undefined, accountId: 'claude-main', cwd: '/data/work' },
+        };
+      }
       if (p.runnerId !== BRUCE) throw rpcError(-32000, `No logins known for ${p.runnerId}`);
       return { accounts: publicAccounts().filter((a) => a.id === 'claude-main' || a.id === 'codex-main'), pools: [], defaults: { ...defaults, poolId: undefined, accountId: 'claude-main', cwd: '/Users/alex/code/misc' } };
     }
@@ -3306,6 +3613,8 @@ async function dispatch(client, method, p) {
     case 'archive.search':
     case 'archive.read':
       return archiveRequest(method, p);
+    case 'threads.said':
+      return saidRequest(p);
     // Describing a thread to the librarian in Open Anything, with TB_MOCK_ASK.
     case 'ask.warm':
     case 'ask.threads':
@@ -3365,6 +3674,14 @@ async function dispatch(client, method, p) {
         }
         return { states, titles };
       }
+    case 'github.prStatus': {
+      const prs = {};
+      for (const url of p.urls ?? []) {
+        const pr = url === MOCK_PR_URL ? { ...mockPr, ci: 'failed' } : MOCK_OTHER_PRS[url];
+        if (pr) prs[url] = { title: pr.title, state: pr.state, ci: pr.ci ?? 'passed', review: pr.review ?? '', mergeable: 'yes', unresolved: 0, updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() };
+      }
+      return { prs };
+    }
     case 'github.repoPrs': {
       const folders = Array.isArray(p.folders) ? p.folders : [];
       if (!folders.length) return { prs: [], repos: [] };
@@ -3748,9 +4065,12 @@ async function dispatch(client, method, p) {
       return { clone: moveClone ?? null };
     case 'mock.lastMove':
       return { params: lastMove ?? null };
+    case 'mock.lastReply': return lastReply ?? {};
     case 'mock.lastSendSpeed': return lastSendSpeed;
     case 'mock.lastArchive':
       return { params: lastArchive ?? null };
+    case 'mock.said':
+      return saidAsked;
     case 'mock.asked':
       return asked;
     case 'mock.quietArchive': {
@@ -3806,6 +4126,7 @@ async function dispatch(client, method, p) {
       return { ok: true };
     // The owner's cloud runner (docs/protocol/connection.md, cloudRunner.*).
     case 'cloudRunner.state':
+      if (cloud.hold?.stateOnly) await cloud.hold.promise;
       if (!cloud.on) throw rpcError(-32060, 'A cloud runner is set up from the main Mac, with its experiment on.');
       return cloud.state;
     case 'cloudRunner.connect':
@@ -3814,13 +4135,25 @@ async function dispatch(client, method, p) {
       return { url: 'https://fly.io/app/auth/cli/mock' };
     case 'cloudRunner.cancel':
       await cloudAsk(method, p);
-      setCloud({ fly: { step: 'idle' } });
+      setCloud({ fly: { step: 'idle' }, allow: undefined });
       return { flySignedOut: true };
+    // It stays at the sign-in until mock.cloud says what Fly said.
+    case 'cloudRunner.allow':
+      await cloudAsk(method, p);
+      setCloud({ allow: { step: 'signIn', url: 'https://fly.io/app/auth/cli/mock' } });
+      return { url: 'https://fly.io/app/auth/cli/mock' };
+    case 'cloudRunner.move':
+      await cloudAsk(method, p);
+      setCloud({ runner: { ...cloud.state.runner, move: p.to ? { to: p.to, step: 'waiting' } : undefined } });
+      return { changed: true };
+    case 'cloudRunner.sprites':
+      await cloudAsk(method, p);
+      return { count: cloud.sprites ?? 0 };
     case 'cloudRunner.create': {
       await cloudAsk(method, p);
       const org = CLOUD_ORGS.find((o) => o.id === p.orgId);
       if (cloud.state.fly.step !== 'choose' || !org?.canPay) throw rpcError(-32602, 'Choose who pays first.');
-      setCloud({ fly: { step: 'idle' }, runner: cloudRunner({ org: org.name }), sharing: p.shareLogins === true });
+      setCloud({ fly: { step: 'idle' }, runner: cloudRunner({ org: org.name, size: p.size ?? 'small' }), sharing: p.shareLogins === true });
       return { flySignedOut: true };
     }
     case 'cloudRunner.remove': {
@@ -3830,6 +4163,12 @@ async function dispatch(client, method, p) {
       setCloud({ runner: p.gone || runner.state === 'failed' ? undefined : { ...runner, state: 'removing' } });
       return {};
     }
+    // One code at a time: with one out, start gives another.
+    case 'cloudRunner.codex':
+      await cloudAsk(method, p);
+      if (p.action === 'cancel') setCodex(undefined);
+      else codexCode();
+      return {};
     case 'threads.cloudStart': {
       await cloudAsk(method, p);
       const t = need(p.threadId);
@@ -3839,20 +4178,32 @@ async function dispatch(client, method, p) {
         const { text, images } = t.held;
         delete t.held;
         setTimeout(() => fakeTurn(p.threadId, text, images), 10);
-      } else if (p.action === 'retry') t.summary.cloudStart = { step: 'starting', repo: 'acme/website' };
+      } else if (p.action === 'other' && p.email !== t.summary.cloudStart?.other) throw rpcError(-32020, 'That just changed. Look again.');
+      else if (p.action === 'retry' || p.action === 'other') t.summary.cloudStart = { step: 'starting', repo: 'acme/website' };
       // One code for every waiting thread, in Cloud's state only.
+      else if (p.action === 'codex') codexCode();
       else setCloud({ github: { code: 'WDJB-MJHT', url: 'https://github.com/login/device' } });
       broadcastSummary(p.threadId);
-      return { thread: t.summary };
+      // Like CloudStarts.act, only "here" returns a thread. A snapshot
+      // with the code could overwrite an expiry sent while the app reads Cloud.
+      return p.action === 'here' ? { thread: t.summary } : {};
     }
     // `state` over how Cloud is now; `runner: { state }` makes one or moves it
-    // on, null takes it away; `orgs: true` for the signed-in account's.
+    // on, null takes it away; `codex` is how signing in to Codex there is, and
+    // signedIn gives it that login too.
     case 'mock.cloud': {
       if (p.on !== undefined) cloud.on = p.on;
       if (p.refuse !== undefined) cloud.refuse = p.refuse;
       const next = {};
       if (p.fly) next.fly = p.fly.step === 'choose' ? { email: 'sam@example.com', orgs: CLOUD_ORGS, ...p.fly } : p.fly;
       if (p.logins) next.logins = p.logins;
+      if (p.sizes !== undefined) next.sizes = p.sizes;
+      if (p.codex !== undefined) setCodex(p.codex ?? undefined);
+      if (p.codex?.email && !cloud.codexLogins.includes(p.codex.email)) cloud.codexLogins.push(p.codex.email);
+      if (p.canAllow !== undefined) next.canAllow = p.canAllow;
+      // null takes these away, as undefined isn't sent.
+      if (p.allow !== undefined) next.allow = p.allow ?? undefined;
+      if (p.sprites !== undefined) cloud.sprites = p.sprites;
       if (p.runner === null) next.runner = undefined;
       else if (p.runner) next.runner = { ...(cloud.state.runner ?? cloudRunner({})), ...p.runner };
       setCloud(next);
@@ -3886,23 +4237,13 @@ async function dispatch(client, method, p) {
     case 'mock.holdCloud': {
       let release;
       const promise = new Promise((r) => { release = r; });
-      cloud.hold = { promise, release };
+      cloud.hold = { promise, release, stateOnly: p.stateOnly };
       return {};
     }
     case 'mock.releaseCloud':
       cloud.hold?.release();
       cloud.hold = undefined;
       return {};
-    case 'mock.holdTokens': {
-      let release;
-      const promise = new Promise((r) => { release = r; });
-      tokenHold = { promise, release };
-      return { ok: true };
-    }
-    case 'mock.releaseTokens':
-      tokenHold?.release();
-      tokenHold = undefined;
-      return { ok: true };
     case 'mock.moveCancels':
       return { cancels: moveCancels };
     case 'mock.releaseMovePreview':
@@ -3916,8 +4257,24 @@ async function dispatch(client, method, p) {
       broadcastSummary(p.threadId);
       return { ok: true };
     }
+    case 'mock.holdSubscriptions': {
+      if (p.hold) heldSubscriptions ??= Promise.withResolvers();
+      else {
+        heldSubscriptions?.resolve();
+        heldSubscriptions = undefined;
+      }
+      return { ok: true };
+    }
+    case 'mock.holdTaskWrites': {
+      if (p.hold) heldTaskWrites ??= Promise.withResolvers();
+      else {
+        heldTaskWrites?.resolve();
+        heldTaskWrites = undefined;
+      }
+      return { ok: true };
+    }
     case 'mock.slow': {
-      slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)), closingMs: Math.max(0, Number(p.closingMs ?? 0)) };
+      slow = { ms: Math.max(0, Number(p.ms ?? 0)), queueMs: Math.max(0, Number(p.queueMs ?? 0)), closingMs: Math.max(0, Number(p.closingMs ?? 0)), settingsMs: Math.max(0, Number(p.settingsMs ?? 0)) };
       return slow;
     }
     case 'mock.unconfirmed': {
@@ -4020,16 +4377,27 @@ async function dispatch(client, method, p) {
       }
       return { thread: t.summary };
     }
+    case 'mock.project': {
+      // A project (by `title`) changed on the runner: `folders` gives it
+      // real ones (temp folders the spec made, as the demo projects' are
+      // on nobody's machine), `links` its links, `archived` puts it away and
+      // `deleted` takes it out, as another app or its agent would.
+      const project = projects.find((x) => x.title === p.title);
+      if (!project) throw rpcError(-32602, `No project "${p.title}"`);
+      if (p.deleted) return projectRequest('projects.delete', { projectId: project.id });
+      return projectRequest('projects.update', { projectId: project.id, folders: p.folders, links: p.links, archived: p.archived });
+    }
     case 'mock.background': {
       // What a thread's CLI is running in the background, as the real
       // runner reports it between turns: `tasks` is the summary's
-      // `background` list ([{ kind, description, finished? }]); empty or
+      // `background` list ([{ kind, description, finished?, state? }]); empty or
       // missing clears it.
       const t = need(p.threadId);
       const tasks = Array.isArray(p.tasks) ? p.tasks.filter((b) => b && typeof b === 'object').map((b) => ({
         kind: ['agent', 'shell', 'monitor', 'other'].includes(b.kind) ? b.kind : 'other',
         description: String(b.description ?? ''),
         ...(b.finished ? { finished: true } : {}),
+        ...(b.state ? { state: { is: String(b.state.is), since: String(b.state.since) } } : {}),
       })) : [];
       if (tasks.length) t.summary.background = tasks;
       else delete t.summary.background;
@@ -4096,6 +4464,29 @@ async function dispatch(client, method, p) {
     }
     case 'mock.stream':
       return startStream(need(p.threadId).summary.id, p);
+    // A turn a step at a time, for what happens while one runs. `start`
+    // ({ text, origin }) is the message that starts it, a schedule's or the
+    // phone's, and `end` what it ends with, as `completed` is above. A message
+    // sent in between goes into it, as the runner steers a running turn.
+    case 'mock.turn': {
+      const t = need(p.threadId);
+      const { id } = t.summary;
+      if (p.start) {
+        t.steppedTurn = 'turn_' + crypto.randomBytes(4).toString('hex');
+        const { text = '', origin } = p.start;
+        persist(id, { type: 'user.message', text, images: [], ...(origin ? { origin } : {}) }, t.steppedTurn);
+        persist(id, { type: 'turn.started', turnId: t.steppedTurn }, t.steppedTurn);
+        setStatus(id, 'running');
+      }
+      const turnId = t.steppedTurn;
+      if (p.end) {
+        delete t.steppedTurn;
+        persist(id, { type: 'assistant.text', itemId: 'm_' + crypto.randomBytes(4).toString('hex'), text: 'The agreement is sorted.' }, turnId);
+        persist(id, { type: 'turn.completed', turnId, outcome: 'completed', durationMs: 1000, ...p.end }, turnId);
+        setStatus(id, 'idle');
+      }
+      return { turnId };
+    }
     // A thread's state changed by itself, for the live marks before links to
     // it (thread_link_marks.rs): `status`, and `needsYou` and `needs` when given,
     // and `reviewed` for a waiting design review that's been answered.
@@ -5078,23 +5469,12 @@ function remoteThreads(client) {
     }, ...MORE_RUNNERS, ...runners.filter((r) => !r.self && r.id !== BRUCE && !MORE_RUNNERS.some((m) => m.id === r.id)).map((r) => ({ ...r, online: true, lastSeenAt: iso() })),
     // The cloud runner, a machine like any other here.
     ...(cloud.state.runner && cloud.state.runner.state !== 'failed' ? [{ id: cloud.state.runner.runnerId, name: 'Cloud', icon: 'cloud', online: true, lastSeenAt: iso() }] : []),
-    // A box's runner: named for its virtual runner, never heartbeating, and
-    // online in every state a message reaches it in.
-    ...[...boxes].map(([id, b]) => ({ id, name: SERVICES.find((s) => s.id === b.service)?.name ?? 'Cloud', online: true, lastSeenAt: new Date(0).toISOString(), box: boxView(b) }))],
+    ],
     threads: rows,
     order: runnerOrder,
-    ...(SERVICES.length ? { services: SERVICES } : {}),
   };
 }
 
-
-// A box as RemoteRunner.box has it: its login always, and its token's word
-// only while its login has none or a refused one.
-function boxView(b) {
-  const token = cloudTokens.get(b.login);
-  const need = !token ? 'none' : token.state === 'dead' ? 'dead' : undefined;
-  return { state: b.state, service: b.service, ...(b.login ? { login: b.login } : {}), ...(need ? { token: need } : {}) };
-}
 
 function broadcastRemote() {
   for (const c of clients) if (c.authed && c.as === null) send(c, 'remoteThreads.updated', remoteThreads(c));
@@ -5103,7 +5483,7 @@ function broadcastRemote() {
 function cloudRunner(over) {
   return {
     runnerId: 'cloud-0a1b2c3d', name: 'Cloud', org: 'Personal', region: 'lhr', createdAt: Date.now(), keyExpiresAt: Date.now() + 365 * 86_400_000,
-    app: 'threadbear-5f0c2a9b71de4c3aa812', state: 'creating', ...over,
+    app: 'threadbear-5f0c2a9b71de4c3aa812', size: 'small', state: 'creating', ...over,
   };
 }
 
@@ -5113,65 +5493,32 @@ async function cloudAsk(method, params) {
   if (!cloud.on && method !== 'cloudRunner.remove') throw rpcError(-32060, 'A cloud runner is set up from the main Mac, with its experiment on.');
   cloud.calls.push({ method, params });
   await sleep(150);
-  await cloud.hold?.promise;
+  if (!cloud.hold?.stateOnly) await cloud.hold?.promise;
   const { refuse } = cloud;
   cloud.refuse = undefined;
   if (refuse) throw rpcError(-32602, refuse);
+}
+
+function codexCode() {
+  const code = cloud.state.codex?.code === 'WXYZ-12345' ? 'QRST-67890' : 'WXYZ-12345';
+  setCodex({ step: 'code', code, url: 'https://auth.openai.com/codex/device' });
+}
+
+// One that failed is said by the threads waiting for it now, until the next.
+function setCodex(codex) {
+  for (const [id, { held, summary: s }] of threads) {
+    if (!held || s.cloudStart?.step !== 'codex') continue;
+    const { signIn: _, ...rest } = s.cloudStart;
+    s.cloudStart = codex?.step === 'failed' ? { ...rest, signIn: { message: codex.message, ...(codex.setting ? { setting: true } : {}) } } : rest;
+    broadcastSummary(id);
+  }
+  setCloud({ codex });
 }
 
 function setCloud(next) {
   cloud.state = { ...cloud.state, ...next };
   if (cloud.on) broadcast('cloudRunner.changed', { state: cloud.state });
   broadcastRemote();
-}
-
-// A box on its way up: up a few seconds later, its thread's first turn run.
-function bootBox(runnerId) {
-  const b = boxes.get(runnerId);
-  b.state = 'starting';
-  broadcastRemote();
-  setTimeout(() => {
-    if (b.state !== 'starting') return;
-    b.state = 'awake';
-    const t = [...threads.values()].find((x) => x.runnerId === runnerId);
-    if (t) {
-      t.summary.status = 'idle';
-      broadcastSummary(t.summary.id);
-    }
-    broadcastRemote();
-  }, 5000);
-}
-
-// A token set for a login: every box waiting on it goes, as the backend's
-// TOKEN_SET does, and a refused one's thread carries on.
-function tokenSet(login) {
-  cloudTokens.set(login, { state: 'valid', madeAt: Date.now(), setAt: Date.now() });
-  for (const [id, b] of boxes) if (b.login === login && b.state === 'needsToken') bootBox(id);
-  broadcastRemote();
-}
-
-// One thread on a box in each state: booting, asleep, waking, waiting on a
-// token for a login with a year-long token on this Mac and one without, and
-// awake with its token refused.
-function addVirtualDemo() {
-  accounts.find((a) => a.id === 'claude-main').yearToken = { madeAt: new Date(Date.now() - 30 * 86_400_000).toISOString() };
-  const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
-  const make = (runnerId, id, title, state, login, minutes, ask) => {
-    boxes.set(runnerId, { state, service: 'svc_fly', login });
-    const summary = {
-      id, title, cwd: '/Users/alex/code/threadbear', accountId: 'claude-main', provider: 'claude', model: 'claude-opus-5-5', permissionMode: 'full',
-      status: state === 'starting' || state === 'needsToken' ? 'starting' : 'idle', live: false, needsYou: false,
-      createdAt: ago(minutes + 5), updatedAt: ago(minutes), lastActivityAt: ago(minutes), preview: ask, lastSeq: 1, lastSeenSeq: 1,
-    };
-    const events = [{ seq: 1, ts: ago(minutes), threadId: id, turnId: `${id}_t0`, type: 'user.message', text: ask, images: [] }];
-    threads.set(id, { summary, events, inProgress: new Map(), timers: [], runnerId });
-  };
-  make('box_start', 'box_starting', 'Tidy the sync retries', 'starting', 'alex+4@example.com', 1, 'Tidy up the retry loop in sync.ts and add a test for the backoff.');
-  make('box_sleep', 'box_asleep', 'Port the usage chart', 'asleep', 'alex+4@example.com', 90, 'Port the usage chart to the GPUI app.');
-  make('box_wake', 'box_waking', 'Check the landing page copy', 'waking', 'alex+4@example.com', 30, 'Read the landing page copy and tighten it.');
-  make('box_mac', 'box_token_mac', 'Write the changelog entry', 'needsToken', 'alex@example.com', 2, 'Write the changelog entry for this week\'s release.');
-  make('box_new', 'box_token_new', 'Fix the flaky move test', 'needsToken', 'alex+3@example.com', 3, 'The move test fails one run in ten. Find out why and fix it.');
-  make('box_dead', 'box_token_dead', 'Bump Claude Code in the box image', 'awake', 'work@example.com', 5, 'Bump Claude Code in the box image to the latest.');
 }
 
 function bruceFile(file) {
@@ -5224,6 +5571,7 @@ function listFolder(client, p) {
   if (client.as === BRUCE) {
     const files = Object.values(BRUCE_FILES);
     const within = files.filter((f) => f.startsWith(`${p.path.replace(/\/$/, '')}/`)).map((f) => f.slice(p.path.replace(/\/$/, '').length + 1));
+    if (files.includes(p.path)) throw rpcError(-32602, `Not a folder: ${p.path}`);
     if (!within.length) throw rpcError(-32602, `No such folder: ${p.path}`);
     const names = [...new Set(within.map((f) => f.split('/')[0]))];
     return {
@@ -5748,10 +6096,6 @@ function demoTasks() {
     t(5, 'Relay keys', 'waiting', { list: 'Backlog', priority: 'medium', kind: 'chore', owner: { kind: 'person', name: 'Wayne' } }),
     t(6, 'Compare SQLite and plain files', 'todo', { list: 'Backlog', priority: 'low', threadIds: ['demo_sqlite_vs_files'], due: day(0) }),
     t(7, 'Ship the release notes', 'done', { list: 'Milestone 1', closedAt: iso() }),
-    ...(process.env.TB_MOCK_TASK_READY === '1' ? [
-      t(8, 'Verify the watcher after Bruce switches hosts', 'todo', { threadIds: ['demo_sqlite_vs_files'], ready: { id: 'example-report', why: 'The migration thread confirmed the switch.', expiresAt: Date.now() + 3600000 } }),
-      t(9, 'Message the tea room when on the bus', 'todo', { list: 'Backlog', ready: { id: 'example-chat', why: 'You mentioned you’re on the bus.', inlineThreadId: 'demo_sqlite_vs_files', expiresAt: Date.now() + 3600000 } }),
-    ] : []),
   ];
 }
 // The Close rows on the done card of a thread the user archived: they go,
@@ -5825,11 +6169,6 @@ function taskRequest(method, p) {
   } else {
     task = projectTasks.find((x) => x.id === p.taskId);
     if (!task) throw rpcError(-32602, `No task ${p.taskId}.`);
-    if (p.dismissReady && p.dismissReady === task.ready?.id) {
-      delete task.ready;
-      broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
-      return { task };
-    }
     if (typeof p.closing === 'boolean') {
       // Like the runner: a tick closes the task there and then, and an
       // untick opens it again as it was.
@@ -5848,10 +6187,7 @@ function taskRequest(method, p) {
       broadcast('tasks.updated', { projectId: task.projectId, tasks: tasksOf(task.projectId) });
       return { task };
     }
-    if (p.state) {
-      delete task.ready;
-      delete task.closing;
-    }
+    if (p.state) delete task.closing;
     if (p.rev !== undefined && p.rev !== task.rev) throw rpcError(-32000, `Task #${task.number} changed meanwhile. Load it again.`);
     for (const key of ['title', 'type', 'state', 'owner', 'parentId', 'details', 'answer', 'due', 'list', 'priority', 'kind', 'links', 'projectIds', 'tags']) {
       if (p[key] === null) delete task[key];
@@ -6011,30 +6347,26 @@ function membersOf(projectId) {
   return [...threads.values()].map((t) => t.summary).filter((s) => s.projects?.some((x) => x.id === projectId));
 }
 
-/** Made-up patches, panels, actions and hooks of a real summary's size. */
+/** Made-up panels and actions of a real summary's size. */
 function perfExtras(project, i) {
   const slug = project.title.toLowerCase().replace(/ /g, '-');
-  const file = (id) => `/Users/alex/code/${slug}/.threadbear/patches/${id}.ts`;
   return {
     keywords: `${slug} task ${i + 1} build release fix tidy`,
     patches: [
       { id: 'convex', source: 'builtin' },
-      { id: 'store', source: 'project', file: file('store'), icon: 'pawprint', liveError: 'node scripts/status.mjs failed (exit 1): "links" was not found' },
-      { id: 'checks', source: 'project', file: file('checks'), icon: 'pawprint' },
-      { id: 'worktree', source: 'builtin' },
+      { id: 'worktree-setup', source: 'project', file: `/Users/alex/code/${slug}/.threadbear/worktree.json` },
     ],
     panels: [
       { id: 'convex.dashboard', title: 'Convex', kind: 'url', url: 'https://dashboard.convex.dev', icon: 'cylinder.split.1x2', patch: 'convex', note: 'No deployment in .env.local yet' },
-      { id: 'checks.worktrees', title: 'Worktrees', kind: 'list', patch: 'checks', icon: 'arrow.triangle.branch' },
-      { id: 'store.status', title: 'Store status', kind: 'url', url: `https://example.com/${slug}/status`, icon: 'app.badge', patch: 'store', summary: 'Waiting for review since Tuesday' },
+      { id: 'plugin.checks.worktrees', title: 'Worktrees', kind: 'list', patch: 'plugin:checks', icon: 'arrow.triangle.branch' },
+      { id: 'plugin.store.status', title: 'Store status', kind: 'url', url: `https://example.com/${slug}/status`, icon: 'app.badge', patch: 'plugin:store' },
     ],
     actions: [
-      { id: 'store.website', title: 'Website', kind: 'url', patch: 'store', url: `https://example.com/${slug}/`, icon: 'safari' },
-      { id: 'store.console', title: 'Console', kind: 'url', patch: 'store', url: `https://example.com/${slug}/console/distribution`, icon: 'app.badge' },
-      { id: 'store.errors', title: 'Errors', kind: 'url', patch: 'store', url: `https://example.com/${slug}/issues/?project=${1000 + i}`, icon: 'exclamationmark.triangle' },
+      { id: 'plugin.store.website', title: 'Website', kind: 'url', patch: 'plugin:store', url: `https://example.com/${slug}/`, icon: 'safari' },
+      { id: 'plugin.store.console', title: 'Console', kind: 'url', patch: 'plugin:store', url: `https://example.com/${slug}/console/distribution`, icon: 'app.badge' },
+      { id: 'plugin.store.errors', title: 'Errors', kind: 'url', patch: 'plugin:store', url: `https://example.com/${slug}/issues/?project=${1000 + i}`, icon: 'exclamationmark.triangle' },
       { id: 'worktree.land', title: 'Land', kind: 'command', command: 'tb land', patch: 'worktree', icon: 'arrow.down.to.line' },
     ],
-    hooks: [{ id: 'checks.typecheck', title: 'Typecheck', on: 'turn.end', command: 'npx tsc --noEmit -p .', tell: 'failures', patch: 'checks', edited: 'src/**/*.ts' }],
     startedBy: { kind: 'thread', threadId: `th_perf_${i + 1}`, title: `${project.title} task ${i + 2}` },
   };
 }
@@ -6069,8 +6401,8 @@ function addPerfProjects(count) {
       ...(open ? {} : { archivedAt: at }),
       ...(asking ? { needs: 'you', asks, asksSeq: 2 } : {}),
       // What a real summary carries besides (3.5 KB each on Mike's install,
-      // 13 Nov): its folder's patches, panels, actions and hooks. The app
-      // copies summaries about as it draws, so a light one hides that cost.
+      // 13 Nov): its folder's setup, panels and actions. The app copies
+      // summaries about as it draws, so a light one hides that cost.
       ...perfExtras(project, i),
     };
     join(summary, project, 'librarian', false, at);
@@ -6224,21 +6556,28 @@ function addDemoProjects() {
   put('demo_dark_mode', walkies, 'mike', true, 60 * 24 * 2);
 
   // Walkies' backend folder gives the dark mode thread (which is in misc)
-  // its Convex panel, and a patch of its own.
+  // its Convex panel, and a plugin's button.
   const dark = threads.get('demo_dark_mode');
   if (dark) {
     for (const panel of dark.summary.panels ?? []) if (panel.patch === 'convex') panel.projectId = walkies.id;
     dark.summary.actions = [
       ...(dark.summary.actions ?? []),
-      { id: 'walkies.seed-walks', title: 'Seed walks', kind: 'command', command: 'npx convex run seed:walks', patch: 'walkies',
-        folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id },
+      { id: 'plugin.walkies-tools.seed-walks', title: 'Seed walks', kind: 'command', command: 'npx convex run seed:walks', patch: 'plugin:walkies-tools',
+        folder: '/Users/alex/dev/walkies-backend' },
     ];
     dark.summary.patches = [
-      { id: 'tools', source: 'project', file: '/Users/alex/code/misc/.threadbear/patches/tools.ts', folder: '/Users/alex/code/misc' },
       { id: 'convex', source: 'builtin', folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id },
-      { id: 'walkies', source: 'project', file: '/Users/alex/dev/walkies-backend/.threadbear/patches/walkies.ts', folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id },
     ];
   }
+
+  // The button colour thread's Convex panel is Walkies' too, with its other
+  // folder's setup for new threads, trusted already.
+  const colour = threads.get('demo_button_colour')?.summary;
+  for (const x of [...(colour?.panels ?? []), ...(colour?.patches ?? [])]) if (x.patch === 'convex' || x.id === 'convex') x.projectId = walkies.id;
+  colour?.patches?.push({
+    id: 'walkies-backend:worktree-setup', source: 'project', file: '/Users/alex/dev/walkies-backend/.threadbear/worktree.json',
+    folder: '/Users/alex/dev/walkies-backend', projectId: walkies.id,
+  });
 
   // The librarian's note in the thread it has just put somewhere.
   const tabs = threads.get('demo_settings_tabs');
@@ -6410,17 +6749,15 @@ ${process.env.MOCK_SCRIPTED_TURNS ? '' : "<p>The mock runner's stand-in for the 
       id: 'convex.dashboard', title: 'Convex', kind: 'url', patch: 'convex',
       url: 'data:text/html;charset=utf-8,' + encodeURIComponent(page), note: 'happy-otter-123 (dev)',
     }];
-    // As a project's .threadbear/patches/tools.ts would give it.
+    // As a plugin of the project's own would give them.
+    const button = (name, rest) => ({ id: `plugin.tools.${name}`, patch: 'plugin:tools', ...rest });
     convex.summary.actions = [
-      { id: 'tools.typecheck', title: 'Typecheck', kind: 'command', command: 'npx tsc --noEmit', patch: 'tools' },
-      { id: 'tools.open-logs', title: 'Open logs', kind: 'prompt', prompt: 'Tail the Convex logs and tell me about any errors.', patch: 'tools' },
-      { id: 'tools.deploy-to-prod', title: 'Deploy to prod', kind: 'command', command: 'npx convex deploy', patch: 'tools', note: 'Asks nothing; be sure' },
-      { id: 'tools.reseed-dev-db', title: 'Reseed dev DB', kind: 'command', command: 'npx convex run seed:reset && npx convex import --replace fixtures/dev.zip', patch: 'tools' },
+      button('typecheck', { title: 'Typecheck', kind: 'command', command: 'npx tsc --noEmit' }),
+      button('open-logs', { title: 'Open logs', kind: 'prompt', prompt: 'Tail the Convex logs and tell me about any errors.' }),
+      button('deploy-to-prod', { title: 'Deploy to prod', kind: 'command', command: 'npx convex deploy', note: 'Asks nothing; be sure' }),
+      button('reseed-dev-db', { title: 'Reseed dev DB', kind: 'command', command: 'npx convex run seed:reset && npx convex import --replace fixtures/dev.zip' }),
     ];
-    convex.summary.patches = [
-      { id: 'convex', source: 'builtin' },
-      { id: 'tools', source: 'project', file: '/Users/alex/code/misc/.threadbear/patches/tools.ts' },
-    ];
+    convex.summary.patches = [{ id: 'convex', source: 'builtin' }];
   }
   const hooked = threads.get('demo_build_scripts');
   if (hooked) {
@@ -6433,24 +6770,18 @@ ${process.env.MOCK_SCRIPTED_TURNS ? '' : "<p>The mock runner's stand-in for the 
   }
   const ios = threads.get('demo_button_colour');
   if (ios) {
-    // A patch that came with a pull, not trusted yet: listed, not loaded.
     ios.summary.patches = [
       { id: 'xcode', source: 'builtin' },
       { id: 'convex', source: 'builtin' },
-      { id: 'release', source: 'project', file: '/Users/alex/dev/walkies/.threadbear/patches/release.ts', folder: '/Users/alex/dev/walkies',
-        untrusted: 'new', hash: 'a'.repeat(64) },
-      // One trusted before, asked about again after a merge changed the
-      // package.json it runs from: it says what changed and where from.
-      { id: 'stats', source: 'project', file: '/Users/alex/dev/walkies/.threadbear/patches/stats.ts', folder: '/Users/alex/dev/walkies',
-        untrusted: 'changed', hash: 'b'.repeat(64), helpers: ['/Users/alex/dev/walkies/package.json'],
+      // The repo's setup for new threads, trusted before and asked about again
+      // after a merge changed its script: it says what changed and where from.
+      { id: 'worktree-setup', source: 'project', file: '/Users/alex/dev/walkies/.threadbear/worktree.json', folder: '/Users/alex/dev/walkies',
+        untrusted: 'changed', hash: 'b'.repeat(64), helpers: ['/Users/alex/dev/walkies/.threadbear/setup.sh'],
         changes: { since: '2026-11-18T01:33:17.000Z', files: [
-          { path: 'package.json', was: 'changed', commits: [{ sha: '5c3fc77', subject: 'Upgrade fluent-convex to 0.15 (#57)' }],
-            diff: '    "dependencies": {\n-     "fluent-convex": "^0.13.0",\n+     "fluent-convex": "^0.15.0",\n      "react": "^19.3.1"' },
+          { path: '.threadbear/setup.sh', was: 'changed', commits: [{ sha: '5c3fc77', subject: 'Copy the simulator settings into new worktrees (#57)' }],
+            diff: '  npm ci\n- cp ../walkies/.env.local .\n+ cp ../walkies/.env.local ../walkies/.env.simulator .\n  npx convex codegen' },
         ] } },
     ];
-    waitingPatchGives.set('/Users/alex/dev/walkies/.threadbear/patches/release.ts', [
-      { id: 'release.upload-build', title: 'Upload build', kind: 'command', command: './scripts/upload.sh', patch: 'release' },
-    ]);
     ios.summary.panels = [
       { id: 'xcode.simulator', title: 'Simulator', kind: 'image', patch: 'xcode', note: 'Walkies' },
       { id: 'convex.dashboard', title: 'Convex', kind: 'url', patch: 'convex', url: 'data:text/html;charset=utf-8,' + encodeURIComponent(page), note: 'walkies-dev (dev)' },
@@ -6596,17 +6927,15 @@ The new hero is shorter, and every page now leads with what the app does.
         .map((rel) => path.join(root, rel)),
       brief: { text: 'The home page is rebuilt and pushed. Pricing and docs are still with their sub-agents, and the plan prices are placeholders until Alex sends the real ones.', at: iso() },
     });
-    // A list panel, as a project's patch with an `items` function gives one.
+    // A list panel, as a plugin's `read` gives one.
     site.summary.panels = [{
-      id: 'deploys.previews', title: 'Previews', kind: 'list', icon: 'paperplane', patch: 'deploys', note: 'landing-rebuild',
+      id: 'plugin.deploys.previews', title: 'Previews', kind: 'list', icon: 'paperplane', patch: 'plugin:deploys', note: 'landing-rebuild',
       mockItems: [
         // Grouped under headings, with a date at the end of the line and a
         // sentence long enough to wrap onto its second line.
         { title: 'Home', detail: 'Ready, with the new hero, the three plan cards and the footer links all pointing at the rebuilt pages', url: 'https://site-git-landing-rebuild.vercel.app', icon: 'globe', tone: 'done', section: 'This branch', trailing: '4m' },
-        // Pricing and Docs have a switch (`toggle`, panels.toggle): watch
-        // the preview. Docs' press fails, so its switch goes back off.
-        { title: 'Pricing', detail: 'Waiting on the plan prices', url: 'https://site-git-landing-rebuild.vercel.app/pricing', icon: 'globe', tone: 'attention', section: 'This branch', trailing: '12m', toggle: { id: 'pricing', on: false, icon: 'eye', title: 'Watch the Pricing preview' } },
-        { title: 'Docs', detail: 'Build failed: no image at /docs/hero.png', path: path.join(root, 'logs/docs-build.txt'), icon: 'globe', tone: 'failed', section: 'This branch', trailing: '20m', toggle: { id: 'docs', on: false, icon: 'eye', title: 'Watch the Docs preview' } },
+        { title: 'Pricing', detail: 'Waiting on the plan prices', url: 'https://site-git-landing-rebuild.vercel.app/pricing', icon: 'globe', tone: 'attention', section: 'This branch', trailing: '12m' },
+        { title: 'Docs', detail: 'Build failed: no image at /docs/hero.png', path: path.join(root, 'logs/docs-build.txt'), icon: 'globe', tone: 'failed', section: 'This branch', trailing: '20m' },
         { title: 'Local', detail: 'astro dev on port 4321', url: 'http://localhost:4321/', icon: 'laptopcomputer', section: 'Elsewhere' },
         { title: 'Production', detail: 'main, deployed 2 days ago', url: 'https://example.com', icon: 'globe', section: 'Elsewhere', trailing: '2d' },
         // One row of each tone with no icon of its own, so each shows its
@@ -6618,7 +6947,6 @@ The new hero is shorter, and every page now leads with what the app does.
         { title: 'Deploy', tone: 'done', section: 'Checks', trailing: '5m' },
       ],
     }];
-    site.summary.patches = [{ id: 'deploys', source: 'project', file: path.join(root, '.threadbear/patches/deploys.ts') }];
   }
   // The thread with open asks: Highlights lists them under Needs you.
   const beta = threads.get('demo_testflight_beta');
@@ -6679,7 +7007,7 @@ header p{color:var(--muted);margin:0 0 18px;max-width:30em}
 <section class="cards">
 <div class="card"><h3>Threads</h3><p>Claude and Codex side by side, on any of your accounts.</p></div>
 <div class="card"><h3>Highlights</h3><p>Files, links and commits stay put while the transcript scrolls.</p></div>
-<div class="card"><h3>Patches</h3><p>Buttons and panels your project gives its threads.</p></div>
+<div class="card"><h3>Plugins</h3><p>Buttons and panels your project gives its threads.</p></div>
 </section>`;
 }
 

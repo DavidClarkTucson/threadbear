@@ -460,7 +460,8 @@
 //    sidebar row; the exchange gives tokenSetAt; a box says a refused token
 //    (boxes:tokenRefused) and fetches the new one (boxes:boxCloudToken);
 //    otherRunnersList's box carries service, token and login. A runner
-//    offers virtual runners only on a backend of 94 or later.
+//    offers virtual runners only on a backend of 94 or later. All taken out
+//    28 Dec 2026, with 119's deleteThread and 166's `box`.
 // 95: sync:addReplyImage takes a live page, mediaType text/html (the
 //    livePages experiment, docs/live-pages-design), uploaded as plain bytes;
 //    phoneImage carries `mediaType` for a reply's media, so the phones run
@@ -968,4 +969,102 @@
 //    runner's thread's access in the main Mac's app. One not taken
 //    within ACCESS_TAKE_MS (sync.ts) fails, so none applies late. The command's `result` is { permissionMode }, what that runner
 //    applied. Sent only to 187 or later.
-export const API_VERSION = 187;
+// 188: Live pages on the phones. phone:livePages lists every page with a web
+//    copy (link, title, who can open it, whether it holds data, when it was
+//    saved), and phone:livePage gives one page, as sync:artifactPreview does,
+//    with the frame guard Android runs before it. An app shows its Live pages
+//    button only from 188.
+// 189: phone:respondReview's draft takes `noneFor` and `later`, the names of
+//    the questions answered None of these or Decide later. The runner says
+//    `perQuestion` on a review only to 189 or later, and an app sends them
+//    only for a review that says it.
+// 190: a hosted page's project, for the phones' Live pages list.
+//    sync:fileArtifacts sets it (each page's path hash and project id),
+//    sync:artifactsList gives it back as `projectId`, and phone:livePages
+//    gives the project's title now as `project`. A runner sends it only to
+//    190 or later; an app shows it when it's there.
+// 191: sharing a thread without its pictures. A row's `share` carries
+//    `pictures`; false, share:view gives no pictures and says so (`pictures`
+//    false, and how many each of the user's messages came with), the link's
+//    card has none and /share/image serves none. phone:share and
+//    relay:queueCommand's `share` take `pictures`, with no `access` when only
+//    that changes, and phone:share only for a row that says it: a runner from before 191 would ignore it. An app shows
+//    the switch only for those. A runner sends it only to 191 or later.
+// 192: archive:textMarks takes `since` and then gives only the marks changed
+//    from then on, and says Convex's time as `at` (docs/protocol/keys.md,
+//    "Marks"). A runner sends it only to 192 or later.
+// 193: whose Threadbear it is, for the phones: a name and a picture.
+//    phone:profile gives both (the picture as an address), and
+//    phone:setProfilePicture takes a photo this phone uploaded, or none to
+//    take the picture away. sync:profileMissing and sync:fillProfile, the
+//    owner's alone: the main Mac fills what has never been set. An app shows
+//    Change picture only from 193.
+// 194: how big the owner's cloud runner is. cloudHost:setUpCloud takes `size`
+//    (small, medium or large; none is small, as every one before was), and
+//    cloudHost:cloud says its `size`. A runner offers the choice, and sends
+//    it, only to 194 or later (CLOUD_SIZE_API_VERSION).
+// 195: whether a runner key's archive text is taken is its own user's to
+//    say: sync:heartbeat takes `sendsThreads`, true once they switched it on
+//    at that computer, and only that allows it (an older runner never says
+//    it; archive:allowTextUploads is gone). It ends an earlier no of the main
+//    Mac's. One allowed before stays so. archive:clearRunnerArchive refuses
+//    (`badArgs`) a runner that's sending.
+// 196: the owner's cloud runner keeps itself on a current release.
+//    cloudHost:offerRelease({ key, commit }), the owner's alone, says which
+//    release the main Mac runs; the backend moves the machine to it while
+//    it's asleep, and back if it doesn't come up. cloudHost:cloud says its
+//    `commit` and `failedCommit`, `updating` while it changes, and `error` when
+//    it can't be put back. A runner offers one only to 196 or later
+//    (CLOUD_RELEASE_API_VERSION).
+// 197: cloud.prepare takes the new thread's `id`, so Cloud gives it a copy
+//    of the repo of its own (docs/protocol/cloud-start.md). The main Mac
+//    always sends it: a backend before 197 drops it, and an older Cloud
+//    ignores it, and the thread then shares the one copy as before.
+// 198: Codex's sign-in on the owner's cloud runner. relay:queueCommand takes
+//    the `call` codex.signIn (start, check or cancel), the owner key's alone,
+//    whose answer carries ChatGPT's one-time code and never a token; start
+//    wakes it, as github.signIn's does. `attempt` and `replaces` say which go
+//    it's about. Either sign-in's answer is cleared from its command after two
+//    minutes, and one not taken by then fails (cloudRunner:tidySignIn). A
+//    runner sends it only to 198 or later (CLOUD_CODEX_API_VERSION).
+// 199: tidying a Cloud thread (archiving, hibernating to a time, starring,
+//    renaming, marking seen) shows at once and is said to be done, whether
+//    Cloud has done it yet or not (convex/cloudTidy.ts). sync:finishCommand
+//    takes `rowsSent`, Cloud's for an `update`: whether its thread's rows went
+//    since it did it; sync:setThreadIndex answers which rows it left out as too
+//    big (`skipped`); a Cloud thread's row can have `newsAt`; a heartbeat's
+//    `cloudIdle` has `changing` until Cloud is on the release it's moving to and
+//    has been given all it's to do; and Cloud is started when a hibernation until
+//    a set time runs out there (cloudRunner:due). A runner sends `rowsSent` and
+//    `newsAt` only to 199 or later.
+// 200: the owner's cloud runner can use Fly's Sprites, and moves.
+//    cloudHost:setUpCloud takes `sprites` (a key for its threads' own
+//    Sprites), cloudHost:renewCloudKeys puts new keys on one that's there in
+//    the turn cloudHost:keysTurn gives (both answer why the Sprites key
+//    wasn't kept, if so; keysTurn answers which one it has, for a runner that
+//    never heard),
+//    cloudHost:moveCloud asks for it to be moved to a region (or not to be),
+//    and cloudHost:cloudSprites lists its Sprites by name: all the owner's
+//    alone. cloudHost:spritesKey gives the key to that cloud runner's own
+//    key and to nobody else. cloudHost:cloud says `sprites` (never the key),
+//    `move` and `kept`. A runner uses any of it only with 200 or later
+//    (CLOUD_SPRITES_API_VERSION); a Cloud on an older release can be moved too.
+// 201: a runner key's storage being full is said. /runner/upload's 429 then
+//    carries `full` ({ held, limit }, bytes) beside `error`: an older runner
+//    keeps the picture and tries again, as for the hour's allowance. The
+//    owner's heartbeat answers `storageFull`, the runners whose pictures wait
+//    for room, and sync:storedFiles and sync:setStoredLimit (the owner's
+//    alone) see and set what each may keep, 150 MiB unless set. A runner asks
+//    for those only when `tb runner pictures` is run.
+// 202: adding a computer is trusting it. A runner key's agents search the
+//    others' threads while Thread search is on at its computer: its text is
+//    taken (`allowed`) and its last heartbeat said `threadSearch: 'shared'`.
+//    archive:allowSearch is gone, and archive:listRunnerArchives says
+//    `noSearch` in place of `searches`, of one told no by it, which stands until
+//    its key is replaced. Every runner with a live key gets the main Mac's
+//    memory unless switched off: sync:memorySince and
+//    sync:listRunnerMemoryAccess answer `on` for one never chosen, so an older
+//    runner or app is right too. An `off` is kept in memoryOff, through a purge,
+//    a new key and a rollback, and can be set (and is listed) before a runner
+//    first connects.
+export const API_VERSION = 202;

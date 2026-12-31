@@ -324,6 +324,10 @@ Claude, Codex and Gemini are working on it alone, ..."), then
   waits, one of them finishing wakes nobody: the runner reads the
   replies itself. No note opens each stage (until 20 Dec 2026 one did):
   the summary's `council` says where it is (below).
+- **A runner handover holds it.** While the old runner still has the
+  asking thread, no stage begins and the clock stops; if one was due, a
+  `system.note` ("Council · waiting: Threadbear is updating, ...") says
+  so once. The next runner carries on with the time that was left.
 - **A message from the user meanwhile is a fact.** Until the chair is
   deciding, `threads.send` to the asking thread is answered by the
   runner: `user.message`, `turn.started`, a `system.note` ("Council ·
@@ -739,19 +743,19 @@ first place with the most of them, when several were typed), with "…" where it
 cut and no character split. `who` is `you`, `agent` (another thread's agent too)
 or `tool`, and is left out for a schedule's message and Threadbear's own. A
 thread found by name has a `hit` only when its message was among those read
-anyway, so its lack says nothing. Without `why` the answer is as before. No app
-sends it yet.
+anyway, so its lack says nothing. Without `why` the answer is as before. The website,
+the iPhone and Android send it.
 
 The iPhone, the website and Android send `everywhere`, once typing pauses (300
 ms, the website 250), one call for each search, never a live query: any message
 written anywhere would run that again. An answer to words since changed is
 dropped. All three match the librarian's words in the threads they have, and
-draw a thread they have from their own row. One they don't have goes in the
-section its own state gives on the website and Android; the iPhone puts it
-after its archived ones. An app that sends no `everywhere` gets archived
-threads by name, as before.
+draw a thread they have from their own row. One they don't have that matches by
+name goes in the section its own state gives, and the rest in a section of
+their own at the end, "Inside threads" (docs/website.md). An app that sends no
+`everywhere` gets archived threads by name, as before.
 
-The answer has a thread as it was when asked, so on the website and Android
+The answer has a thread as it was when asked, so on all three
 its row is used only while none of the lists has the thread. When a found
 thread leaves the lists, or a move made on that phone (archive, hibernate, wake,
 unarchive) is done, the row is hidden and the same words are asked once more:

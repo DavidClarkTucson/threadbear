@@ -49,7 +49,7 @@ A go typed in their own words doesn't, so put the card up again then.
   longer lists the release, or names a different commit for it, stop and
   say so rather than merging anything.
 - Save the picture names from this release’s highlights in `tb updates --json`
-  before landing. For the optional What’s new tour below, keep up to six
+  before landing. For the What’s new tour below, keep up to six
   from the exact tag you’re bringing in. Use the filename at the end of each
   `picture` URL. If there are no illustrated highlights yet, note that:
   they often come hours after the tag, and are recorded as pending below.
@@ -65,8 +65,8 @@ A go typed in their own words doesn't, so put the card up again then.
 
 Nothing from the release runs until they say go (security review finding
 3, 9 Nov 2026): not its checks, not `npm ci` or its install scripts, not a
-build or a test. Don't even check its files out yet. Threadbear loads a
-patch, a hook or a Claude setting from this checkout's worktrees as soon
+build or a test. Don't even check its files out yet. Threadbear takes a
+worktree setup, a hook or a Claude setting from this checkout's worktrees as soon
 as it's on disk, so merging into the worktree would already run the
 release's own code. Work out the merge in git's objects instead:
 
@@ -197,7 +197,7 @@ bootstrap_git() {
 }
 bootstrap_git init -q --bare --template= "$replay_dir/objects.git"
 bootstrap_git -C "$replay_dir/objects.git" -c fetch.fsckObjects=true fetch --depth=1 --no-tags -- https://github.com/mikecann/threadbear.git <commit>
-for file in format-replay.ts safe-git.ts platform.ts trusted-fs.ts startup-env.ts; do
+for file in format-replay.ts safe-git.ts platform.ts trusted-fs.ts; do
   bootstrap_git -C "$replay_dir/objects.git" show "<commit>:runner/src/$file" > "$replay_dir/$file"
 done
 node "$replay_dir/format-replay.ts" --merge <commit> -m "Bring in Mike's release <date>"
@@ -225,10 +225,12 @@ messages and diffs, and write code that does both:
   suppressions: one over a file's count in `eslint-suppressions.json` shows
   every one of that rule there. Fix the new one; don't hand-edit the file.
 
-Their patches (`.threadbear/patches/`, `~/.threadbear/patches/`) and
+Their plugins (`~/.threadbear/plugins/`, or wherever they keep them) and
 settings (`runner.json`) aren't part of the merge. Check they still work
-against Mike's changes (docs/protocol/patches.md, "Patches", says what a patch can
-use), and fix them if not.
+against Mike's changes (`tb plugin check <folder>` for a plugin), and fix them
+if not. Patches (`.threadbear/patches/`) don't run since 29 Dec 2026: if they
+have some, Plugins lists them under Old patches, with a button that makes them
+plugins.
 
 Then `./check.sh --all` runs every check (several minutes; up to ten for
 the app in a folder that has never built it). All of it must pass before
@@ -242,7 +244,7 @@ needs that sandbox gone (Full access on Codex, from the next turn, or
 Claude Code's sandbox turned off) or a check host. If they want to land with the repo's landing check
 (`./check.sh --quick --fresh`) instead, run `tb land --full` in the
 foreground (so the turn stays open while they answer the approval card;
-if the release changed `.threadbear/` patch files, ask them to click the
+if the release changed files in a `.threadbear/` folder, ask them to click the
 Land chip or switch to Full access after reviewing those files).
 
 ## 5. Land
@@ -261,6 +263,13 @@ shows what changed with a `tb land --allow-format <id>` command; show
 them that diff and ask before passing `--allow-format <id>` (see
 `docs/thread-worktrees.md`). The runner, the backend and the app
 then update themselves from main, as they do for any change.
+
+If they ever ran threads on virtual runners (a Fly machine per thread,
+taken out on 28 Dec 2026), first archive those threads and delete the
+machines in Fly on their old version: nothing here puts a leftover one to
+sleep any more. The backend's deploy is refused while a `runners` row still
+has `box`, an `uploadTickets` row `boxId` or a `commands` row the kind
+`save`: delete those rows in the Convex dashboard and it goes through.
 
 If something goes wrong afterwards, `git revert -m 1 <merge commit>` on
 main takes the whole release back out in one go.
@@ -297,9 +306,10 @@ tb updates check
 ```
 
 With nothing new, leave off the picture names. If the release had no
-illustrated highlights yet, put `--pending` in their place. With the tour on,
-the runner looks for them after each release check and, once they're out,
-starts one short thread to check them and record them with `--late`. That
+illustrated highlights yet, put `--pending` in their place. The
+runner looks for them after each release check and, once they're out,
+starts one short thread to check them and record them with `--late` (a fresh
+one later if it fails). That
 only works while the pending record is still the current one, so a late answer
 can't replace a newer update's.
 
@@ -314,7 +324,7 @@ before it offers a tour. A missing tour never holds up an update.
 Once it's landed (or once they've said not to land it), run `tb checkup`,
 with `--text "..."` for one or two plain sentences of your own on what went
 wrong, if anything: a clash with their changes and how it settled, a check
-that failed, a patch you had to fix. Leave out anything about their own
+that failed, a plugin you had to fix. Leave out anything about their own
 work (project names, what their changes are for, file paths of theirs). It
 drafts a short report for Mike from facts the code picks: which release
 came in and how far behind main was, how often each of Threadbear's own
@@ -322,8 +332,8 @@ runner errors came up since the last check-up (grouped into bursts, with
 allowlisted causes and release-verified RPC methods or `runner/src/` files),
 whether a release rolled back, tripped the restart guard, or is low on disk,
 how long `tb land`'s checks took (how many, typical and slowest, the slowest
-steps), whether the runner's build of main is failing, and which of Mike's
-patches won't load. It names only
+steps), whether the runner's build of main is failing, and whether the repo's own
+worktree setup can be used. It names only
 what's in Mike's code; anything of theirs is just a count, and the draft is
 scrubbed of secrets and their home folder.
 

@@ -63,7 +63,7 @@
 # something they cover changed from main: runner/scripts/*.{mjs,sh},
 # launch.mjs, the launcher, the tests themselves, or the runner/src modules
 # those scripts import (convex-admin, platform, rpc-auth, safe-git,
-# secure-url, startup-env, system-tools, trusted-fs). They stay out of
+# secure-url, system-tools, trusted-fs). They stay out of
 # --runner so self-update checks can still run on a Linux host. The iPhone app's ThreadbearKit
 # tests run with any of the options when ios/ or shared/cases changed
 # (IOS_NEEDS, below), --quick included, so
@@ -128,7 +128,7 @@ E2E=0
 LOCAL=0
 ONLY=""
 PART=""
-# tb land runs whatever command the repo's patch names as its check, so it
+# tb land runs whatever command .threadbear/worktree.json names as its check, so it
 # asks for --only through the environment; from here on it's the option, which
 # is what reaches a check host.
 if [ -n "${THREADBEAR_CHECK_ONLY:-}" ]; then
@@ -397,10 +397,10 @@ links_out() {
 # didn't have, the kit's tests didn't run as nothing under ios/ had
 # changed, and the iPhone app stopped building on main.
 IOS_NEEDS="^ios/|^shared/cases/$(links_out ios '.')"
-# What the iPhone app's build compiles (ios/Threadbear.xcodeproj): its two
-# targets' synchronized folders (Threadbear/, NotificationService/), their
+# What the iPhone app's build compiles (ios/Threadbear.xcodeproj): its three
+# targets' synchronized folders (Threadbear/, NotificationService/, ShareExtension/), their
 # entitlements (Config/) and the three local packages, plus the same links.
-IOS_APP_NEEDS="^ios/(Threadbear|Threadbear\.xcodeproj|NotificationService|Config|ThreadbearKit|SentryBinary|WhisperBinary)/$(links_out ios '.')"
+IOS_APP_NEEDS="^ios/(Threadbear|Threadbear\.xcodeproj|NotificationService|ShareExtension|Config|ThreadbearKit|SentryBinary|WhisperBinary)/$(links_out ios '.')"
 
 skip() {
   in_part "$1" || return 0
@@ -410,7 +410,7 @@ skip() {
 # Swift's test modules (XCTest, Testing) come with Xcode, not the Command
 # Line Tools: with only those, swift test can't build a test target, so its
 # steps are skipped and say why.
-# (An if, not a case: patch trust follows check.sh, and it reads no case.)
+# (An if, not a case: Threadbear's trust follows check.sh, and it reads no case.)
 XCODE_DIR="${DEVELOPER_DIR:-}"
 if [ -z "$XCODE_DIR" ]; then XCODE_DIR="$(xcode-select -p 2>/dev/null || true)"; fi
 NO_XCODE=""
@@ -879,9 +879,26 @@ done
 # npm writes the hidden lock at the end. An interrupted install can leave
 # the directory behind without any binaries. Never run ci through a link.
 packages_ready() {
-  [ -f "$1/node_modules/.package-lock.json" ] && return 0
+  if [ -f "$1/node_modules/.package-lock.json" ]; then
+    if [ ! -f "$1/package-lock.json" ] || packages_match "$1"; then return 0; fi
+    echo "${1##*/}: node_modules isn't what package-lock.json asks for, so its own npm ci"
+  fi
   if [ -L "$1/node_modules" ]; then rm "$1/node_modules"; fi
   return 1
+}
+# packages_match <folder>: whether its node_modules holds what its lock asks for, by npm's record of what it installed. One from before a release
+# changed the lock was taken as ready, and the checks ran on the old packages
+# (a fork, 23 Dec 2026). An optional package may be missing (another
+# system's). The same rule as packagesInstalled in runner/src/worktrees.ts.
+packages_match() {
+  "$NODE" -e '
+    const read = (f) => JSON.parse(require("fs").readFileSync(process.argv[1] + "/" + f, "utf8")).packages;
+    try {
+      const asked = read("package-lock.json"), installed = read("node_modules/.package-lock.json");
+      process.exitCode = Object.entries(installed).every(([k, p]) => asked[k] && asked[k].version === p.version
+          && (!p.integrity || !asked[k].integrity || p.integrity === asked[k].integrity))
+        && Object.entries(asked).every(([k, p]) => !k || installed[k] || p.optional) ? 0 : 1;
+    } catch { process.exitCode = 1; }' "$1"
 }
 if ! packages_ready "$ROOT/runner"; then
   step "runner packages" "$ROOT/runner" npm ci --no-audit --no-fund
@@ -1004,9 +1021,9 @@ fi
 # --quick runs the small crates' tests (the core logic, the golden
 # transcripts, the open-gate source check, the client against the mock),
 # which build without GPUI, and a cargo check of the GPUI app when
-# something it builds from changed. The full check also builds everything else
-# (cargo check of the GPUI app, the dock and every test), a few minutes from
-# cold. On a check host cargo's target folder is kept between runs
+# something it builds from changed. The full check does the same, and where
+# Clippy hasn't already compiled everything else (the dock and every test) it
+# cargo checks that too ("desktop build"), a few minutes from cold. On a check host cargo's target folder is kept between runs
 # (scripts/check-remote.sh), so --quick stays about a minute.
 DESKTOP_NEEDS='^desktop/|^rust-toolchain\.toml$|^features/support/sample\.png$|^site/app-doc-slugs\.json$|^mock-runner/|^runner/src/|^shared/cases/|^shared/art/|^shared/rich/|^shared/icons/'
 # What cargo builds from outside desktop/ (include_bytes!, include_str!), folders
@@ -1207,7 +1224,7 @@ runner_unit_tests
 if [ "$RUNNER_ONLY" = 0 ] && in_part "runner deploy tests"; then
   if [ "$(uname -s)" != Darwin ]; then
     printf 'skip  %-20s (%s)\n' "runner deploy tests" "macOS only: uses plutil and codesign"
-  elif needed '^runner/(scripts/[^/]*\.(mjs|sh)$|launch\.mjs$|launcher/|test/deploy/|src/(convex-admin|platform|rpc-auth|safe-git|secure-url|startup-env|system-tools|trusted-fs)\.ts$)'; then
+  elif needed '^runner/(scripts/[^/]*\.(mjs|sh)$|launch\.mjs$|launcher/|test/deploy/|src/(convex-admin|platform|rpc-auth|safe-git|secure-url|system-tools|trusted-fs)\.ts$)'; then
     step "runner deploy tests" "$ROOT/runner" bash test/deploy/run.sh
   else
     skip "runner deploy tests" "nothing they cover changed"
@@ -1217,7 +1234,7 @@ fi
 if [ "$RUNNER_ONLY" = 0 ]; then
   if ! needed "$DESKTOP_NEEDS"; then
     skip "desktop core tests" "nothing desktop/ reads changed"
-  elif ! in_part "desktop core tests" && { [ "$PART" != mac ] || [ "$QUICK" = 0 ] || [ "$(uname -s)" != Darwin ] || [ "$FALLBACK" = 1 ] || [ "$E2E" = 1 ]; }; then
+  elif ! in_part "desktop core tests" && { [ "$PART" != mac ] || [ "$(uname -s)" != Darwin ] || [ "$FALLBACK" = 1 ] || [ "$E2E" = 1 ]; }; then
     # The other part's: nothing here builds Rust (but the Mac part's macOS
     # check of the app, below, on a check host).
     :
@@ -1276,14 +1293,22 @@ if [ "$RUNNER_ONLY" = 0 ]; then
     else
       skip "desktop lint" "nothing in desktop/ changed"
     fi
+    # The same crates, targets and features as the lint above, so only where
+    # that didn't compile them, or --only asks for it.
+    if [ "$QUICK" = 0 ] && { ! needed '^desktop/|^rust-toolchain\.toml$' || { [ -n "$ONLY" ] && only_entry "desktop build" >/dev/null; }; }; then
+      cargo_step "desktop build" check --locked --workspace --all-targets
+    fi
     # The GPUI app itself, which the core tests never build: main's app
     # stopped compiling twice in the week to 13 Nov (tour.rs's
     # panel_available, fixed in 92c48ee73) with every landing's --quick
     # green. With automation on, as the specs and dev apps build it, and its
     # tests, so a test module that stopped compiling fails here too. Only
     # when something it builds from changed: the runner code the mock
-    # imports can't break it.
-    if [ "$QUICK" = 1 ] && needed '^desktop/|^shared/(art|rich)/|^features/support/sample\.png$'; then
+    # imports can't break it. In the full check too: until 28 Dec 2026 only
+    # --quick had these, so the ./check.sh --all a fork runs on a release
+    # never built the app as it's installed, and two found an error there
+    # only later (23 and 26 Dec).
+    if needed '^desktop/|^shared/(art|rich)/|^features/support/sample\.png$'; then
       cargo_step "desktop app check" check --locked -p threadbear-gpui --features automation --all-targets
       # And as it's installed (install-app.sh, stage-update.sh: frame-stats,
       # no automation), so code that slips out of its automation cfg fails
@@ -1294,14 +1319,19 @@ if [ "$RUNNER_ONLY" = 0 ]; then
       # (--part, scripts/check-remote.sh), which builds none of the app's
       # macOS code: its #[cfg(target_os = "macos")] Rust and the Objective-C
       # and Swift shims desktop/gpui/build.rs compiles. So the Mac half
-      # checks both of those on macOS too (Codex's reviews), off the Linux
+      # lints and checks both of those on macOS too (Codex's reviews), off the Linux
       # half's critical path: the Mac half is short. Without --part, a run
       # on a Mac has them in the two above already; --only naming them runs
       # them, as tb land does to find who broke one.
       if [ "$(uname -s)" = Darwin ]; then
-        for name in "desktop macos check" "desktop macos check as installed"; do
+        for name in "desktop macos lint" "desktop macos check" "desktop macos check as installed"; do
           [ "$PART" = mac ] || { [ -n "$ONLY" ] && only_entry "$name" >/dev/null; } || continue
-          if [ "$name" = "desktop macos check" ]; then
+          if [ "$name" = "desktop macos lint" ]; then
+            # The Linux half's "desktop lint" skips the macOS-only code, so a
+            # function too long for Clippy in web/src/mac landed and turned
+            # GitHub's Mac job red (27 Dec 2026). The same command as there.
+            cargo_step "$name" clippy --locked --workspace --all-targets -- -D warnings
+          elif [ "$name" = "desktop macos check" ]; then
             cargo_step "$name" check --locked -p threadbear-gpui --features automation --all-targets
           else
             cargo_step "$name" check --locked -p threadbear-gpui --features frame-stats
@@ -1309,7 +1339,6 @@ if [ "$RUNNER_ONLY" = 0 ]; then
         done
       fi
     fi
-    [ "$QUICK" = 1 ] || cargo_step "desktop build" check --locked --workspace --all-targets
   fi
 fi
 # The iPhone app's logic and source checks (ios/ThreadbearKit), on the Mac.
@@ -1343,6 +1372,10 @@ fi
 # Threadbear build at a time on the machine (scripts/one-build.sh), the
 # wait for that outside the step's time limits. Its log is just the errors
 # and xcodebuild's verdict; the whole output is kept beside it.
+# The packages are all public, so it's told to look for logins in ~/.netrc
+# (none there is fine), not the login keychain: from cold, macOS put up a
+# password window for that, and the build waited on it till the step was
+# killed (two forks, 24 and 26 Dec 2026). As --disable-keychain, above.
 iphone_app_build() {
   local want="$1" full="$LOGS/iphone-app-build-full.log" dd rc
   shift
@@ -1376,7 +1409,7 @@ else
   fi
   step "iphone app build" "$ROOT/ios" iphone_app_build "$IOS_APP_DD" xcodebuild -project Threadbear.xcodeproj \
     -scheme Threadbear -configuration Debug -sdk iphonesimulator -arch arm64 ONLY_ACTIVE_ARCH=YES \
-    CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+    -packageAuthorizationProvider netrc CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
 fi
 if [ "$E2E" = 1 ]; then
   # Claude's first, then Codex's (codex*.e2e.test.ts: the conversation

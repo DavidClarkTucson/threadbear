@@ -37,16 +37,22 @@ shot() {
   [[ "${1:-}" == --unpaired ]] && { args=(); shift; }
   xcrun simctl launch --terminate-running-process "$SIM" com.mikecann.threadbear "${args[@]}" "$@" >/dev/null
   sleep 3
-  xcrun simctl io "$SIM" screenshot "$OUT/$name.png" >/dev/null 2>&1
+  # A Duo has two screens, so one has to be named: the outer, as it starts folded.
+  local screen=()
+  [[ "${SIM_DEVICE:-}" == "iPhone Duo" ]] && screen=(--display=1)
+  xcrun simctl io "$SIM" screenshot "${screen[@]}" "$OUT/$name.png" >/dev/null 2>&1
   echo "$OUT/$name.png"
 }
 shot inbox
+shot avatar-menu -ThreadbearAvatarMenu
+[[ -z "${AVATAR:-}" ]] || shot avatar-picture -ThreadbearAvatarMenu -ThreadbearAvatar "$AVATAR" -ThreadbearTaskWorkspace -ThreadbearRunners
 shot inbox-tasks -ThreadbearTaskWorkspace
 shot tasks-in-inbox -ThreadbearTaskWorkspace -ThreadbearInboxTasks
 shot search -ThreadbearSearch settings
 shot approval -ThreadbearOpen a1
 shot question -ThreadbearOpen a2
 shot reply -ThreadbearOpen a3
+shot asks-note -ThreadbearOpen a3 -ThreadbearAskNote "Not yet, wait until they've replied. Can you put the prices on the page first?"
 shot worked-open -ThreadbearOpen a3 -ThreadbearWorkedOpen
 shot running -ThreadbearOpen a5
 shot folded -ThreadbearOpen a8
@@ -58,6 +64,8 @@ shot save-task-row -ThreadbearOpen a4 -ThreadbearTaskWorkspace
 shot save-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSaveTask
 shot saved-task -ThreadbearOpen a4 -ThreadbearTaskWorkspace -ThreadbearSavedTask
 shot project -ThreadbearProject p_garden
+shot live-pages -ThreadbearLivePages
+shot live-page -ThreadbearLivePages -ThreadbearLivePage
 shot tasks -ThreadbearTasks -ThreadbearTasksLayout list
 shot tasks-sorted -ThreadbearTasks -ThreadbearTasksLayout list -taskSort due
 shot tasks-sorted-tags -ThreadbearTasks -ThreadbearTasksLayout list -taskSort tagsReversed
@@ -85,6 +93,11 @@ shot council -ThreadbearCouncil attacks -ThreadbearOpen council
 shot council-chair -ThreadbearCouncil chair -ThreadbearOpen council
 shot pictures -ThreadbearPictures -ThreadbearOpen pics
 shot review -ThreadbearOpen a3 -ThreadbearReview
+shot review-several -ThreadbearOpen a3 -ThreadbearReview -ThreadbearReviewTabs
+shot review-marked -ThreadbearOpen a3 -ThreadbearReview -ThreadbearReviewMark
+shot review-marking -ThreadbearOpen a3 -ThreadbearReview -ThreadbearReviewMarking
+shot review-sound -ThreadbearOpen a3 -ThreadbearReview -ThreadbearReviewTabs -ThreadbearReviewOption 3
+shot review-typing -ThreadbearOpen a3 -ThreadbearReview -ThreadbearReviewTabs -ThreadbearReviewTyping
 shot share -ThreadbearOpen a1 -ThreadbearShare
 shot new-thread -ThreadbearCompose "Add a dark mode to the garden planner, matching the system setting"
 shot new-thread-dictating -ThreadbearCompose "Add a dark mode to the garden planner" -ThreadbearDictating

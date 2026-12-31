@@ -75,7 +75,7 @@ const MOST_LIVE_ALL = 2000;
 const MOST_MOVED = OLDER_LIMITS.threads;
 // More computers than anyone has.
 const MOST_RUNNERS = 50;
-// Rows of keys, and of runners that aren't boxes, looked at, revoked ones too: a few dozen at the very most. More of either is said.
+// Rows of keys, and of runners, looked at, revoked ones too: a few dozen at the very most. More of either is said.
 const MOST_KEYS = 500;
 const MOST_EXCLUDED = 100;
 
@@ -192,22 +192,31 @@ const countedV = v.object({ reads: v.number(), bytes: v.number(), least: v.numbe
 export const countAnswer = v.object({ who: v.string(), at: v.number(), most: countedV });
 export type Count = Infer<typeof countAnswer>;
 
-/** The owner, or a runner whose agents the owner lets search (archive:allowSearch). */
-export const maySearch = async (ctx: QueryCtx | MutationCtx, caller: Caller, runnerId: string) => caller.owner || (await archiveUsageRow(ctx, runnerId))?.searches === true;
+/**
+ * The owner, or a runner that sends its own threads: the user turned Thread
+ * search on at that computer (`allowed`) and it's on now, as its last heartbeat
+ * said. `searches: false` is a no from before API 202, which stands (schema.ts).
+ */
+export async function maySearch(ctx: QueryCtx | MutationCtx, caller: Caller, runnerId: string): Promise<boolean> {
+  if (caller.owner) return true;
+  const usage = await archiveUsageRow(ctx, runnerId);
+  if (usage?.allowed !== true || usage.searches === false) return false;
+  const row = await ctx.db.query('runners').withIndex('by_runnerId', (q) => q.eq('runnerId', runnerId)).unique();
+  return row?.threadSearch === 'shared';
+}
 
 export const byArg = v.object({ key: v.string(), runnerId: v.string(), asker: v.optional(askerArg) });
 /**
  * Who asks, and whether they may: the owner; or another computer's runner on
- * its own key, for an agent of its own, while the owner lets that computer
- * search (archive:allowSearch). Whether it shares its own threads is no part
- * of it. Asked before anything is read, and again with the last word on what
+ * its own key, for an agent of its own, while Thread search is on there and
+ * sends its own threads (maySearch). Asked before anything is read, and again with the last word on what
  * may be shown (searchLast, readLast): a key revoked, a switch turned off or
  * outside content reaching the thread meanwhile gives nothing.
  */
 export async function searchGate(ctx: QueryCtx | MutationCtx, a: Infer<typeof byArg>, fn: 'search' | 'readText'): Promise<Caller> {
   const caller = await runnerAuth(ctx, a.key, fn);
   await actAs(ctx, caller, a.runnerId);
-  if (!(await maySearch(ctx, caller, a.runnerId))) throw new ConvexError({ kind: 'searchOff', message: "This computer isn't allowed to search the others: the user allows it on the main computer." });
+  if (!(await maySearch(ctx, caller, a.runnerId))) throw new ConvexError({ kind: 'searchOff', message: "This computer can't search the others until its user has turned Thread search on there." });
   if (!a.asker) return caller;
   if (!isThreadId(a.asker.threadId)) throw bad('asker must name its thread');
   if (!caller.owner) {
@@ -250,7 +259,7 @@ export const searchEnd = internalMutation({
 // Every runner with anything of the archive here: a segment, a word of its
 // own, a mark of text, or a thread that moved to it (one read each); and the
 // other active ones, which have `nothing` of it: with a key that works, or on
-// the owner's. Not a box. `names`: as their keys have them. `others`: there
+// the owner's. `names`: as their keys have them. `others`: there
 // are more than one search asks.
 async function runnersHere(ctx: QueryCtx, but?: string): Promise<{ ids: string[]; nothing: Set<string>; names: Map<string, string>; others: boolean }> {
   const ids = new Set<string>();
@@ -273,7 +282,7 @@ async function runnersHere(ctx: QueryCtx, but?: string): Promise<{ ids: string[]
   const revoked = new Set<string>();
   // A row a key: a few, and those revoked.
   const keys = await ctx.db.query('runnerKeys').take(MOST_KEYS + 1);
-  const runners = await ctx.db.query('runners').withIndex('by_box', (q) => q.eq('box', undefined)).take(MOST_KEYS + 1);
+  const runners = await ctx.db.query('runners').take(MOST_KEYS + 1);
   for (const k of keys) {
     if (k.revokedAt !== undefined) revoked.add(k.runnerId);
     else {
@@ -281,8 +290,7 @@ async function runnersHere(ctx: QueryCtx, but?: string): Promise<{ ids: string[]
       names.set(k.runnerId, k.name);
     }
   }
-  // A box's from before `box` was put on them has its row in `boxes`.
-  for (const r of runners) if (!ids.has(r.runnerId) && !revoked.has(r.runnerId) && !(await ctx.db.query('boxes').withIndex('by_runnerId', (q) => q.eq('runnerId', r.runnerId)).first())) ids.add(r.runnerId);
+  for (const r of runners) if (!ids.has(r.runnerId) && !revoked.has(r.runnerId)) ids.add(r.runnerId);
   if (but !== undefined) ids.delete(but);
   // Those with something here first: more than are asked is said.
   const list = [...ids].sort((a, b) => Number(held.has(b)) - Number(held.has(a)) || (a < b ? -1 : 1));

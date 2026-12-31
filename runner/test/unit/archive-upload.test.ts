@@ -21,7 +21,7 @@ import { ArchiveSearch, FolderPrivacy, formatArchiveSearch, type IndexedThread }
 import { buildExit, formatBuild, type BuildResult } from '../../src/archive-build.ts';
 import { periodOf, periodSpan, plan } from '../../src/archive-periods.ts';
 import { partsReader, SegmentReader } from '../../src/archive-segment.ts';
-import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type ArchiveUsage, type BuiltChunk, type TextSource, type UploadStatus } from '../../src/archive-upload.ts';
+import { ArchiveUploader, IndexStopped, formatArchiveUpload, type ArchiveTextBackend, type ArchiveUsage, type BuiltChunk, type KeptMarks, type TextMark, type TextSource, type UploadStatus } from '../../src/archive-upload.ts';
 import { foundIn, reportOf } from '../../src/archive-report.ts';
 import { applySpans, clipSpans, KnownValues, unionSpans } from '../../src/secret-values.ts';
 import { redactSecrets, SCRUB_RULES_VERSION } from '../../src/redaction.ts';
@@ -263,7 +263,7 @@ function source(index: ArchiveIndex, excluded?: () => string[]): TextSource {
 }
 
 type Limits = { chunkChars?: number; maxFile?: number; maxEvent?: number };
-function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; packed?: () => boolean; mine?: () => Set<string>; source?: TextSource; log?: Logger }) {
+function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 'tooOld' | undefined; on?: () => boolean; clock?: { t: number }; excluded?: () => string[]; limits?: Limits; isPrivate?: (id: string) => boolean; packed?: () => boolean; mine?: () => Set<string>; source?: TextSource; log?: Logger; kept?: { read(): KeptMarks | undefined; write(k: KeptMarks): void } }) {
   const clock = o.clock ?? { t: T0 };
   return new ArchiveUploader({
     on: o.on ?? (() => true),
@@ -276,6 +276,7 @@ function uploader(o: { index: ArchiveIndex; backend: () => ArchiveTextBackend | 
     ...(o.isPrivate ? { isPrivate: o.isPrivate } : {}),
     ...(o.packed ? { packed: o.packed } : {}),
     ...(o.mine ? { mine: o.mine } : {}),
+    ...(o.kept ? { kept: o.kept } : {}),
   });
 }
 
@@ -2820,7 +2821,7 @@ test('a thread found private as it is about to go is never uploaded, whatever th
   assert.equal(be.rows.length, 0);
 });
 
-test('a runner key not allowed yet waits, plainly, with nothing tried; refused at the URL, the same', async () => {
+test('a computer Convex takes nothing from waits, plainly, with nothing tried; refused at the URL, the same', async () => {
   const { index, threadsDir } = setup();
   new Thread(threadsDir, A).add(user('hello'));
   index.catchUp(A);
@@ -2832,12 +2833,26 @@ test('a runner key not allowed yet waits, plainly, with nothing tried; refused a
   assert.equal(u.status().state, 'notAllowed');
   assert.equal(u.status().error, undefined);
   assert.equal(be.calls.filter((c) => c === 'uploadUrl').length, 0);
-  assert.match(formatArchiveUpload(u.status()), /hasn't said this computer shares its threads/);
+  assert.match(formatArchiveUpload(u.status()), /: off \(to start it, turn Thread search off and on in Settings > Advanced > Experiments\)$/);
   // Allowed: on after its pause.
   be.allowed = true;
   clock.t += 16 * 60_000;
   await u.run();
   assert.equal(be.stored.get(A)!.throughSeq, 1);
+  // Why, one cause at a time, and how soon it's asked again.
+  for (const [untaken, says, min] of [['notChosen', /: off \(to start it, turn Thread search off and on/, 15], ['tooOld', /: waiting, as your Convex is too old to take this computer's threads\. Update Threadbear on your main Mac/, 15], ['soon', /: starting, within a minute or two$/, 1]] as const) {
+    const no = new FakeBackend();
+    no.allowed = false;
+    const x = uploader({ index, backend: () => ({ ...no.api, untaken }), clock });
+    await x.run();
+    assert.match(formatArchiveUpload(x.status()), says);
+    assert.equal(Date.parse(x.status().retryAt!) - clock.t, min * 60_000, untaken);
+    // Switched off and on again meanwhile: at once.
+    no.allowed = true;
+    x.forgetMarks();
+    await x.run();
+    assert.equal(no.stored.get(A)?.throughSeq, 1, untaken);
+  }
   // With no usage in the marks (an older answer), the URL's refusal pauses it the same way.
   const be2 = new FakeBackend();
   be2.allowed = false;
@@ -3007,7 +3022,7 @@ test('tb status names the limit it is paused at, and what is in use of that one'
   assert.match(line('over', near), /as this computer's archive has reached what it may hold/);
 });
 
-test('a computer allowed again asks what Convex still holds before it sends, whether or not it saw that it was off', async () => {
+test('a computer whose text is taken again asks what Convex still holds before it sends, whether or not it saw that it was off', async () => {
   for (const saw of ['refused', 'twice', 'no']) {
     const { index, threadsDir } = setup();
     new Thread(threadsDir, A).add(user('one'), user('two'), turnEnd);
@@ -3032,7 +3047,7 @@ test('a computer allowed again asks what Convex still holds before it sends, whe
       more();
       await u.run();
       assert.equal(u.status().state, 'notAllowed');
-      assert.match(formatArchiveUpload(u.status()), /hasn't said this computer shares its threads \(tb runner archive on that Mac\)/);
+      assert.match(formatArchiveUpload(u.status()), /: off \(to start it, /);
       clock.t += 16 * 60_000;
       // Each look while it's off asks for its usage alone.
       if (saw === 'twice') await u.run();
@@ -3058,7 +3073,7 @@ test('a computer allowed again asks what Convex still holds before it sends, whe
   }
 });
 
-test('a computer with nothing new to send, cleared and shared again meanwhile, sends it all again within a quarter of an hour of that', async () => {
+test('a computer with nothing new to send, cleared meanwhile, sends it all again within a quarter of an hour of that', async () => {
   for (const off of [2, 30]) {
     const { index, threadsDir } = setup();
     new Thread(threadsDir, A).add(user('one'), user('two'), turnEnd);
@@ -9454,4 +9469,162 @@ test("an old move's wait ending takes nothing from a new move of the same thread
   go();
   assert.deepEqual(await Promise.all([first, second]), [false, true]);
   assert.equal(be.stored.get(A)!.throughSeq, t.seq);
+});
+
+// 28 Dec 2026: every mark was read again each hour and at each start, 80 MB a day.
+test('after the first read only the marks that changed are asked for, over a restart too; all of them daily and when text was taken out', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 3;
+  let kept: KeptMarks | undefined;
+  let where = 'here';
+  const asked: number[] = [];
+  let news: TextMark[] = [];
+  const api = () => ({
+    ...be.api,
+    where,
+    marks: async () => ({ ...(await be.marksPage()), at: clock.t }),
+    changed: async (since: number) => (asked.push(since), { marks: news, taken: be.taken, at: clock.t }),
+  });
+  const make = () => uploader({ index, clock, backend: api, kept: { read: () => structuredClone(kept), write: (k) => void (kept = structuredClone(k)) } });
+  let u = make();
+  await u.run();
+  assert.deepEqual([be.marksCalls, asked.length, kept?.taken], [1, 0, 3]);
+  const HOUR = 60 * 60_000;
+  clock.t += HOUR + 1;
+  news = [{ threadId: B, throughSeq: 7 }];
+  await u.run();
+  assert.deepEqual([be.marksCalls, asked], [1, [T0 - 10 * 60_000]], 'from a while before the last read');
+  assert.ok(kept!.marks.some((m) => m.threadId === B && m.throughSeq === 7));
+  news = [];
+  // A restart, and nothing sent twice.
+  const files = be.stored.get(A)!.throughSeq;
+  u = make();
+  await u.run();
+  assert.deepEqual([be.marksCalls, asked.length, u.taken(), be.stored.get(A)!.throughSeq], [1, 2, 3, files]);
+  // Text taken out that this computer hasn't heard of, as it starts or while it runs.
+  be.taken = 4;
+  u = make();
+  await u.run();
+  assert.deepEqual([be.marksCalls, u.taken()], [2, 4]);
+  be.taken = 5;
+  clock.t += HOUR + 1;
+  await u.run();
+  assert.deepEqual([be.marksCalls, u.taken()], [3, 5]);
+  // Its own: known of, so the next start needn't read them all.
+  be.taken = 6;
+  u.tookOut(6);
+  await u.run();
+  assert.equal(kept!.taken, 6);
+  u = make();
+  await u.run();
+  assert.equal(be.marksCalls, 3);
+  // Another deployment's are no use, and a day on all are read.
+  where = 'there';
+  u = make();
+  await u.run();
+  assert.equal(be.marksCalls, 4);
+  for (let h = 0; h < 25; h++) {
+    clock.t += HOUR + 1;
+    await u.run();
+  }
+  assert.equal(be.marksCalls, 5);
+});
+
+// The cross-lab review of it: what a mark's absence proves.
+function changing(be: FakeBackend, clock: { t: number }, o: { news?: () => TextMark[]; read?: () => void } = {}) {
+  return () => ({
+    ...be.api,
+    where: 'here',
+    marks: async () => ({ ...(await be.marksPage()), at: clock.t }),
+    changed: async () => (o.read?.(), { marks: o.news?.() ?? [], taken: be.taken, at: clock.t }),
+  });
+}
+
+test("a private thread's refused drop is never cleared by a read of only what changed: all the marks are read first", async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 0;
+  let deltas = 0;
+  const kept: { k?: KeptMarks } = {};
+  const store = { read: () => structuredClone(kept.k), write: (k: KeptMarks) => void (kept.k = structuredClone(k)) };
+  const make = () => uploader({ index, backend: changing(be, clock, { read: () => deltas++ }), clock, mine: () => new Set([A]), kept: store });
+  await make().run();
+  // What was kept lacks A's mark, which Convex has, unchanged for hours.
+  kept.k = { ...kept.k!, marks: [] };
+  be.notMine.add(A);
+  index.exclude(A);
+  const u = make();
+  for (let i = 0; i < 3 * 120; i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.ok(deltas > 0);
+  assert.ok(be.stored.has(A));
+  assert.ok(index.unclearedIds().includes(A), 'Convex still holds it');
+  be.notMine.clear();
+  for (let i = 0; i < 70 * 2 && be.stored.has(A); i++) {
+    clock.t += 30_000;
+    await u.run();
+  }
+  assert.equal(be.stored.has(A), false, 'dropped within the hour');
+});
+
+test('marks kept on disk that are damaged, or of a runner since cleared, are not used', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 0;
+  let kept: unknown;
+  const make = () => uploader({ index, backend: changing(be, clock), clock, kept: { read: () => structuredClone(kept) as KeptMarks | undefined, write: (k) => void (kept = structuredClone(k)) } });
+  await make().run();
+  clock.t += 60 * 60_000 + 1;
+  const good = kept as KeptMarks;
+  assert.equal(be.marksCalls, 1);
+  let reads = 1;
+  for (const bad of [{ ...good, marks: [{ threadId: A, throughSeq: 1, holes: {} }] }, { ...good, wholeAt: null }, { ...good, at: undefined }, { ...good, taken: 'x' }, { ...good, marks: [{ threadId: A }] }]) {
+    kept = bad;
+    await make().run();
+    assert.equal(be.marksCalls, ++reads);
+  }
+});
+
+test('all the marks are read again when one was deleted elsewhere, or they were forgotten while the changes were read', async () => {
+  const clock = { t: T0 };
+  const { index, threadsDir } = setup();
+  new Thread(threadsDir, A).add(user('one'));
+  index.catchUp(A);
+  const be = new FakeBackend();
+  be.taken = 0;
+  let gone = 0;
+  let during: (() => void) | undefined;
+  const api = () => {
+    const b = changing(be, clock, { read: () => during?.() })();
+    return { ...b, marks: async () => ({ ...(await b.marks()), gone }), changed: async () => ({ ...(await b.changed()), gone }) };
+  };
+  const u = uploader({ index, clock, backend: api });
+  const hour = async () => {
+    clock.t += 60 * 60_000 + 1;
+    await u.run();
+    return be.marksCalls;
+  };
+  await u.run();
+  assert.equal(await hour(), 1);
+  gone = 1;
+  assert.equal(await hour(), 2);
+  assert.equal(await hour(), 2);
+  during = () => {
+    during = undefined;
+    u.forgetMarks();
+  };
+  assert.equal(await hour(), 3);
+  assert.equal(await hour(), 3);
 });

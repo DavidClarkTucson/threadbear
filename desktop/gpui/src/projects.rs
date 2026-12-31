@@ -118,8 +118,8 @@ pub(crate) struct ProjectsState {
     pub(crate) page_scroll: ScrollHandle,
     /// `pane_thread`'s answer on a project's page, by project, until the app
     /// next changes (the observer in app.rs clears it): the dock and the rail
-    /// ask several times a frame, and finding it reads each of the project's
-    /// threads' patches.
+    /// ask several times a frame, and finding it reads what each of the
+    /// project's threads has.
     pub(crate) pane_cache: std::cell::RefCell<Option<(String, Option<ThreadSummary>)>>,
     /// Each picture icon's blurred copy for its card's backdrop, by path;
     /// None while it's being made or when it can't be (projects_page.rs).
@@ -168,9 +168,12 @@ impl Threadbear {
     // ---- The list ----
 
     /// `projects.list`'s or `projects.updated`'s list. A page whose project
-    /// was merged or deleted has nothing to show, so it closes.
-    pub(crate) fn receive_projects(&mut self, value: &Value) {
+    /// was merged or deleted has nothing to show, so it closes, and its
+    /// Terminal's shell stops.
+    pub(crate) fn receive_projects(&mut self, value: &Value, cx: &mut Context<Self>) {
         self.projects.list = Project::list(value);
+        let whole = Project::is_whole_list(value, &self.projects.list);
+        crate::terminal::projects_loaded(&self.projects.list, whole, cx);
         if self
             .projects
             .editing
@@ -640,7 +643,7 @@ impl Threadbear {
         .detach();
     }
 
-    /// Asks for a folder and adds it: the project's patches load from it.
+    /// Asks for a folder and adds it to the project.
     pub(crate) fn add_project_folder(
         &mut self,
         id: &str,
@@ -1061,6 +1064,9 @@ impl Threadbear {
             ));
         }
         rows.push(MenuRow::separator());
+        if self.projects.open.as_deref() == Some(id.as_str()) {
+            rows.extend(self.setup_hooks_row(None));
+        }
         rows.push(MenuRow::item(
             "Copy project id",
             "number",
@@ -1489,7 +1495,6 @@ impl Threadbear {
             "subview": self.projects.subview.name(),
             "folders": project.folders,
             "threads": threads.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
-            "patches": rules::patches_across(project, &threads).iter().map(|(p, _)| p.id.clone()).collect::<Vec<_>>(),
             "archived": project.archived,
             "goals": TextField::Goals.text(project),
             // A text section's draft while its box is open, on any project's page.

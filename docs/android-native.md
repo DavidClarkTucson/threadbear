@@ -64,10 +64,13 @@ what the iPhone has.
 | PhotoUpload, VideoPrep, VideoUpload | `PhotoUpload.kt`, `VideoPrep.kt` | 4, API 114 |
 | InboxMoves.swift, Tucks.swift | `InboxMoves.kt`, `Tucks.kt` | 5 |
 | ThreadSearch (Inbox.swift) | `Search.kt` | 5 |
+| open-at.ts, sections.ts (the website's: marked words, opening at a message) | `SearchWords.kt`, `OpenAt.kt`, `ThreadReader.kt`, drawn by the app's `FoundMessage.kt` | 28 Dec |
+| NewestFollower.swift, ReadingPlace.swift, RowPlaces.swift | `ThreadScroll.kt`, moved by the app's `TranscriptList.kt` | 29 Dec |
 | NotifyMode, AppModel's runner order and offline line | `Settings.kt` | 5 |
 | AppModel's StartingThread (new threads on their way) | `Starting.kt` | 5 |
+| Profile.swift, AvatarMenu.swift's one change at a time (your picture and name) | `Profile.kt` (`ProfileKeeper`), drawn by the app's `AvatarMenu.kt` | 29 Dec |
 | PendingCommand.swift, PendingCommands.swift (a command sent and waited on, and its one watcher; shared/cases/pending-commands.json) | `PendingCommand.kt`, `PendingCommands.kt` | 6 |
-| DesignReviews.swift, ReviewCanvas.swift (the review, its draft and marks, the board's layout, tour, camera and doodles) | `DesignReviews.kt`, `ReviewCanvas.kt` | 8 |
+| DesignReviews.swift, ReviewDoodle.swift (the review, its draft and marks, and the doodles) | `DesignReviews.kt`, `ReviewDoodle.kt` | 8 |
 | The Mac's note_view.rs (a note's pill and box, from the runner's `noteCard` or its sentence; the wait line's and a schedule's pills) and rows/note.rs's `note_buttons` (Wake now; Should've shown me from API 156; the rest go to screens Android hasn't got) | `Notes.kt` (`NoteButton`), drawn by the app's `NotePills.kt` | 9 |
 | The website's ShareControl (web/src/share.tsx): the link from site and slug, what the sheet shows with a tap on its way | `Share.kt` | 7 |
 | TasksStore.swift, TaskViews and SavedTaskViews.swift, TaskCapture, the activity's words (the Tasks page: its filters, layouts, changes shown at once and new tasks; shared/cases/task-*.json) | `ProjectTasks.kt`, `TaskView.kt`, `TaskSort.kt`, `TaskFilters.kt`, `TaskMonth.kt`, `SavedTaskViews.kt`, `TaskEdits.kt`, `TaskDates.kt`, `TaskCapture.kt`, `TaskActivityWords.kt`, `TasksStore.kt`, `InboxTasks.kt` (tasks in the Inbox, drawn by the app's `InboxTaskRows.kt`), drawn by the app's `TasksScreen.kt`, `TasksLists.kt`, `TasksMonth.kt`, `TaskSheets.kt` and `NewTaskScreen.kt` | 10 |
@@ -200,6 +203,10 @@ for them to be built from source in the recipe.
    three folded at first), rows like the iPhone's: project tile, title,
    place, status word or time, unread dot. Swipe to archive, long-press for
    Star/Hibernate. Offline/connection line at the top.
+   Your picture at the top left (API 193; the menu button before it) opens Settings,
+   Notify me, Runners, a newer release, and Change or Remove picture
+   (`AvatarMenu.kt`). A photo chosen is cut to its middle square on the phone,
+   512 px, with nothing else it carried.
 3. Thread: the folded transcript, live (`phone:thread` + `phone:messages`),
    the working line while it runs, waiting sends with Cancel, the composer
    with Send turning into Stop while a turn runs, then the cards: approval,
@@ -221,29 +228,79 @@ for them to be built from source in the recipe.
 4. New thread (the bar's pencil): text with photos and dictation, runner,
    model and effort as the iPhone offers; it closes once the backend has it,
    a Starting row stands in, and the thread opens if it starts within a minute.
-5. Settings (the bar's menu): paired server, phone, token expiry, runners
+5. Settings (your picture's menu): paired server, phone, token expiry, runners
    and their order (drag by the handles), Notify me once push is on, the
    self-hosted note, Unpair with a confirm.
 6. Design reviews (backend API 86; the bar's Reviews button while one is
-   pending, or a `review:` link): the list, then the Mac's comparison board
-   in Compose (`ReviewBoard.kt`): pinch and drag, tap a picture to fly to it
-   and again to look closer, the tour's ‹ n of m ›, the agent's marks with
-   Caveat notes (`res/font`, OFL in `assets/caveat-OFL.txt`), Play/Stop for a
-   video (MediaPlayer on a TextureView over its still) or sound, one at a
-   time. From API 106, when the runner says `canMark`, circle, highlight
-   and pin tools; each mark's cut-out is uploaded fresh for every Send and
-   let go if it fails, as the iPhone's.
+   pending, or a `review:` link): the list, then one option at a time as the
+   Mac's pane shows them (`ReviewPane.kt`, `ReviewShot.kt`,
+   `ReviewPaneParts.kt`; since 26 Dec 2026, in place of the comparison
+   board): its shots down the page with the agent's marks and notes, a swipe
+   sideways or the strip along the bottom for another, a tap for the picture
+   full screen, Play/Stop for a video (MediaPlayer on a TextureView over its
+   still) or sound, one at a time. With several questions, numbers go between
+   them, and from API 189 `⋯` has None of these and Decide later. From API
+   106, when the runner says `canMark`, circle, highlight and pin tools; each
+   mark's cut-out is uploaded fresh for every Send and let go if it fails, as
+   the iPhone's.
 
 The inbox's search is always showing. It matches titles, last replies, the
 librarian's search words and places in what the phone has, and after a 300 ms
 pause asks Convex once (`phone:search` with `everywhere`, from API 74) for
 threads with the words in a message, and archived ones past the newest 100.
-Each goes under the heading its own state gives (`ThreadSearch`); `ThreadAsk`
-asks, asks again when one moves, and says so when it couldn't. Rows swipe left
+One that matches by name goes under the heading its own state gives; the rest
+go last, under "Inside threads", with the line that has the words and when it
+was said (`ThreadSearch`, by the website's rules in docs/website.md, "Inside
+threads"). `ThreadAsk` asks, asks again when one moves, and says so when it
+couldn't, with Try again. Tapping one with a line opens the thread at that
+message (`thread/{id}?m=<seq>&q=<words>`).
+
+`ThreadReader` (kit) then has all that's read of an open thread. It reads back
+to the message, ten pages at a time, and says so when it's gone or couldn't be
+loaded. A message that couldn't be loaded is looked for again when the
+connection's back only if the reader did nothing. The mark (a bar beside it, a
+wash that fades, the words) goes by the message's number and never moves the
+view.
+
+`ThreadScroll` (kit) has who scrolls it, by three rules:
+
+- One thing scrolls it at a time: the app going somewhere (the message, the
+  end), or the reader by any means (a finger, a wheel, keys, TalkBack). Each
+  ends the one before. The list's nested scroll hears every scroll but the
+  app's own, so any that comes that way is the reader's, until it stops and no
+  finger is on the list: a finger held still counts too (a fling caught, words
+  being picked out). A tap, typing or leaving ends the arrival too.
+- It keeps up with new messages until the reader scrolls away from the end
+  (more than 40 dp), and then not until they scroll back there, tap Go to
+  latest, send something, or arrive at a message with the end on screen. The
+  end coming to them, because a turn folded, isn't that. Only something new at
+  the end is scrolled to, not older pages or a turn that folds.
+- Otherwise the rows they stopped at stay where they are, whatever changes
+  around them: the lowest that's still there, or else the "Worked for" line
+  that has its message. Rows that change under a finger are left alone. Turned
+  round in mid-scroll, or brought back after the phone closed the app, the
+  place is wherever the list is as the next change comes.
+
+Back from a while away, with more than a page of new messages since, a reader
+further up keeps their place: the ones between are read first and put in at
+once (`MessageHistory.takeJoined`), never while they're scrolling. When they
+can't be read it tries four more times while connected. Past ten pages it
+doesn't, and Go to latest shows the newest. How many are missing can't be told
+from the numbers, which count events.
+
+Rows swipe left
 to archive and right to hibernate (wake, a starred one that's asleep), and
 a long press has Star, Hibernate, Archive, Mark as read and Copy Thread ID.
 Archive and hibernate hide the row at once and wait for the runner
-(ShellModel), as the iPhone's do.
+(ShellModel), as the iPhone's do. Whatever the reader changes waits up to 15
+seconds for a connection, on whichever client the app has by then, and then
+fails for good: it's never handed to a client without one, as that says it
+failed, keeps it and sends it later (`PhoneBackend.write`). What the app sends
+by itself (registering for notifications, which thread is open, letting go of a
+photo that wasn't sent) still may go later, as it should.
+The model picker stays open after an effort or a login, so while that's being
+sent it takes no other tap, and fades after 0.3 seconds (`ThreadSettings`).
+Once the server has it the next tap goes on its own, and both show.
 
 ## Slices
 

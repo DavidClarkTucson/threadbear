@@ -43,6 +43,10 @@ pub(crate) struct Open {
     /// The folders and files Mike came through to it in the browser, which
     /// Back goes through first, last one nearest.
     pub back: Vec<Open>,
+    /// The machine it's on: a runner's id, or "" for this one. None from
+    /// before this was kept (28 Dec 2026), when it was always the thread's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 fn path() -> PathBuf {
@@ -54,7 +58,8 @@ pub(crate) fn load() -> HashMap<String, Place> {
 }
 
 pub(crate) fn save(places: &HashMap<String, Place>) {
-    save_to(&path(), places)
+    // Best effort: it's where the pane was, not data.
+    let _ = save_to(&path(), places);
 }
 
 fn load_from(path: &Path) -> HashMap<String, Place> {
@@ -64,16 +69,16 @@ fn load_from(path: &Path) -> HashMap<String, Place> {
         .unwrap_or_default()
 }
 
-fn save_to(path: &Path, places: &HashMap<String, Place>) {
+/// Says why it couldn't, so a test that fails here names the cause (26 Dec: CI
+/// saw only a file with nothing in it).
+fn save_to(path: &Path, places: &HashMap<String, Place>) -> std::io::Result<()> {
     let mut newest: Vec<(&String, &Place)> = places.iter().collect();
     newest.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(b.0)));
     let kept: HashMap<&String, &Place> = newest.into_iter().take(KEEP).collect();
-    if let Ok(text) = serde_json::to_string(&kept) {
-        // Best effort: it's where the pane was, not data. Written whole, and
-        // only this user's, as everything in the data folder is: the paths
-        // say what they've been reading.
-        let _ = threadbear_core::private_file::write(path, text.as_bytes());
-    }
+    let text = serde_json::to_string(&kept)?;
+    // Written whole, and only this user's, as everything in the data folder
+    // is: the paths say what they've been reading.
+    threadbear_core::private_file::write(path, text.as_bytes())
 }
 
 pub(crate) fn now() -> u64 {
@@ -95,6 +100,7 @@ mod tests {
                 title: "post.md".into(),
                 from: "threadbear.highlights".into(),
                 back: vec![],
+                machine: None,
             }),
             at,
             ..Default::default()
@@ -112,6 +118,7 @@ mod tests {
             title: "drafts".into(),
             from: "threadbear.files".into(),
             back: vec![],
+            machine: None,
         };
         deep.open.as_mut().unwrap().back = vec![folder];
         let places = HashMap::from([
@@ -127,7 +134,7 @@ mod tests {
                 },
             ),
         ]);
-        save_to(&file, &places);
+        save_to(&file, &places).unwrap();
         assert_eq!(load_from(&file), places);
     }
 
@@ -138,7 +145,7 @@ mod tests {
         let places: HashMap<String, Place> = (0..KEEP as u64 + 10)
             .map(|i| (format!("t{i}"), place(i, "/a.md")))
             .collect();
-        save_to(&file, &places);
+        save_to(&file, &places).unwrap();
         let back = load_from(&file);
         assert_eq!(back.len(), KEEP);
         assert!(!back.contains_key("t0") && back.contains_key(&format!("t{}", KEEP + 9)));

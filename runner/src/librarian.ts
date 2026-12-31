@@ -26,6 +26,7 @@ import type { ProjectRecord, Projects } from './projects.ts';
 import { LINKS_MAX, NOTES_LONG, WHY_MAX } from './projects.ts';
 import { atomicWriteFileSync, readJsonSync } from './fsutil.ts';
 import { findUp, isInside } from './patches.ts';
+import { pathNamedIn } from './platform.ts';
 import { SYMBOLS, fileHash, findIcons, storeIcon, storedIconOk } from './project-icons.ts';
 import { userLine } from './user-name.ts';
 import { MERGE_MIN_ENTRIES, MERGE_SYSTEM, PRUNE_SYSTEM, foldGroups, mergeEntries, mergePlan, mergePrompt, pruneCandidates, prunePicks, prunePrompt, pruneTopics } from './dream-merge.ts';
@@ -33,10 +34,9 @@ import { DREAM_SYSTEM, applyDream, dreamPrompt, dreamScopeOf } from './dream-pro
 import { trimEndOf, trimStartOf } from './linear-text.ts';
 import { isTier1VaultPath, normalizeVaultPath, threadTaint, type VaultDreamerStatus } from './memory-vault.ts';
 import { listMemberships } from './task-activity.ts';
-import { TASK_READY_SYSTEM, getTaskSnapshot, mentionsCondition } from './task-ready.ts';
 import { PROOF_REPLY_CHARS, PROOF_SHOWN, PROOF_SYSTEM, buildProofPrompt, getProofSnapshot, getProofThreads, isAgentSubtask, parseProofVerdicts, type ProofItem } from './task-proof.ts';
 import { TASK_TEXT_MAX } from './project-task-limits.ts';
-import { TASK_TITLE_MAX, type ProjectTask, type ProjectTaskStore } from './project-tasks-store.ts';
+import { TASK_TITLE_MAX, getTaskSnapshot, type ProjectTask, type ProjectTaskStore } from './project-tasks-store.ts';
 import { heldMode } from './runner/outside.ts';
 import {
   askCardText,
@@ -95,6 +95,7 @@ export type ThreadGist = { first?: string; firstImages?: number; recent: { who: 
 // What the librarian needs from the runner.
 export type LibrarianHost = {
   threadRecords(): ThreadRecord[];
+  reach?(rec: ThreadRecord): PermissionMode;
   threadGist(threadId: string, opts?: { recent?: number; chars?: number }): ThreadGist;
   threadSince?(threadId: string, seq: number): { chars: number; links: boolean };
   resolveThread(idOrPrefix: string): string;
@@ -137,7 +138,6 @@ export type LibrarianHost = {
   // asks, Mike's latest message in a thread with what came before and
   // since, and ticking asks off as handled in another thread.
   openAsksFor?(threadId: string): OpenAskCard | undefined;
-  latestTaskReport?(threadId: string): { seq: number; at: string; said: string } | undefined;
   ownerSaid?(threadId: string, opts?: { chars?: number; seqs?: number[] }): OwnerSaid | undefined;
   settleAsksElsewhere?(req: { senderId: string; saidSeq: number; receiverId: string; asksSeq: number; items: { index: number; summary: string }[] }): 'settled' | 'skipped';
 };
@@ -182,7 +182,7 @@ const STALE_SHOWN = 25;
 const STALE_THREADS = 12;
 
 // What the librarian needs of the project task store (project-tasks-store.ts).
-export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'> & Partial<Pick<ProjectTaskStore,'workspace' | 'readyOn' | 'canSuggest' | 'markReady' | 'activity'>>;
+export type LibrarianTasks = Pick<ProjectTaskStore, 'on' | 'list' | 'create' | 'update'> & Partial<Pick<ProjectTaskStore,'workspace' | 'activity'>>;
 
 // A question's title cut to fit, at a word.
 function shortTitle(text: string): string {
@@ -565,60 +565,10 @@ export class Librarian {
 
   // ------------------------------------------------------------- triggers
 
-  // A match is a display hint only. Never wake a thread, pass a report to
-  // another agent or mark work as started. Check both sides after the call.
-  private async checkReadyTasks(rec: ThreadRecord, owner: boolean): Promise<void> {
-    const store = this.taskStore;
-    if (!store || !this.models || this.paused || this.stopped || !this.askEligible(rec)) return;
-    const eligible = (task: ProjectTask) => {
-      if (!store.canSuggest?.(task) || task.unlinkedThreadIds?.includes(rec.id)) return false;
-      const projects = listMemberships(task);
-      return !projects.length || task.threadIds.includes(rec.id) || rec.projects?.some(p => projects.includes(p.id));
-    };
-    const tasks = store.list().filter(eligible);
-    if (!tasks.length) return;
-    const read = () => owner ? this.host.ownerSaid?.(rec.id) : this.host.latestTaskReport?.(rec.id);
-    const event = read();
-    if (!event) return;
-    const cwd = rec.cwd;
-    const current = () => !this.paused && !this.stopped && store.readyOn?.()
-      && this.host.threadRecords().some(t => t.id === rec.id && t.cwd === cwd && this.askEligible(t))
-      && read()?.seq === event.seq;
-    const candidates = tasks.filter(t => Date.parse(t.updatedAt) <= Date.parse(event.at) && mentionsCondition(t.title, event.said));
-    // Ids and counts only, never titles or message text: enough to count
-    // checks, suggestions and refusals at the experiment's check-in.
-    if (candidates.length) this.log.info('task ready check', { source: owner ? 'owner' : 'agent', candidates: candidates.length, threadId: rec.id });
-    for (const task of candidates.slice(0, 3)) {
-      if (!current()) return;
-      if (!eligible(task)) continue;
-      const result = await this.models.generate({ feature: 'projects', cwd, strong: true, maxTokens: 180,
-        system: TASK_READY_SYSTEM, prompt: JSON.stringify({ task: task.title, source: owner ? 'owner' : 'agent', message: event.said }) });
-      if (!result.ok || !current()) return;
-      this.rollDay();
-      this.used(result);
-      const decision = parseAnswer(result.value);
-      const verdict = decision?.ready === true ? 'malformed' : 'not ready';
-      if (decision?.ready !== true || typeof decision.temporary !== 'boolean' || typeof decision.why !== 'string') {
-        this.log.info('task ready verdict', { taskId: task.id, verdict });
-        continue;
-      }
-      const why = decision.why.trim().replace(/\s+/g, ' ');
-      if (!why || why.length > 160 || !eligible(task)) {
-        this.log.info('task ready verdict', { taskId: task.id, verdict: 'ready, dropped' });
-        continue;
-      }
-      this.log.info('task ready verdict', { taskId: task.id, verdict: 'ready', temporary: decision.temporary });
-      store.markReady?.(task, { why, temporary: decision.temporary, ...(owner ? { inlineThreadId: rec.id } : {}) });
-    }
-  }
-
   private onActivity(a: ThreadActivity): void {
     const now = this.clock.now();
     const rec = this.host.threadRecords().find((t) => t.id === a.threadId);
     if (!rec) return;
-    if ((a.kind === 'owner-message' || (a.kind === 'turn.end' && a.outcome === 'completed')) && this.taskStore?.readyOn?.()) {
-      void this.checkReadyTasks(rec, a.kind === 'owner-message').catch((e: unknown) => this.log.warn('task suggestion failed', { error: String(e) }));
-    }
     if (a.kind === 'moved') {
       this.enqueue(rec.id, 'moved', `Moved to ${this.tilde(a.to)}`, now + SETTLE_MS);
       this.changed();
@@ -797,7 +747,7 @@ export class Librarian {
     // ceilings). The projects in the prompt are as a thread with that access
     // is told them, so nothing in it is from a thread with less.
     // One an email holds back reads at what its agent has now (runner/outside.ts).
-    const now = rec.permissionMode ? heldMode(rec) : 'ask';
+    const now = this.reach(rec);
     let readAt: PermissionMode = lowerMode(now, rec.lowestMode ?? now);
     let prompt = this.prompt(rec, job, readAt);
     // Other threads' words in it (titles and conditions of threads waiting on
@@ -1614,6 +1564,12 @@ export class Librarian {
     return !since.links && since.chars < CATCH_UP_MIN_CHARS;
   }
 
+  // How far a thread's words reach (runner/ceiling.ts, reach), and Ask for one that doesn't say.
+  private reach(rec: ThreadRecord): PermissionMode {
+    if (!rec.permissionMode) return 'ask';
+    return this.host.reach?.(rec) ?? heldMode(rec);
+  }
+
   // The least access of the other threads whose words a look's prompt has
   // (waitingFor's topics, waitedOnFor's conditions, the threads of the open
   // questions it was shown that aren't Mike's), and `at`.
@@ -1623,7 +1579,7 @@ export class Librarian {
     let floor = at;
     for (const id of ids) {
       const t = this.host.threadRecords().find((r) => r.id === id);
-      const its = t?.permissionMode ? heldMode(t) : 'ask';
+      const its = t ? this.reach(t) : 'ask';
       floor = lowerMode(floor, lowerMode(its, t?.lowestMode ?? its));
     }
     return floor;
@@ -2994,7 +2950,7 @@ export class Librarian {
 
   // The repo a file belongs to (the nearest folder with .git), else its
   // folder. A git worktree counts as its main checkout: worktrees come and
-  // go, and the main one is where the project's patches live.
+  // go, and the main one is where the project's own files live.
   private repoOf(file: string): string {
     return this.repoOfDir(path.dirname(file));
   }
@@ -3136,7 +3092,7 @@ function gitdirOf(text: string, dir: string): string | undefined {
   const line = nl < 0 ? text : text.slice(0, nl);
   if (!line.startsWith('gitdir:')) return undefined;
   const target = line.slice('gitdir:'.length).trim();
-  return target ? path.resolve(dir, target) : undefined;
+  return target ? pathNamedIn(dir, target) : undefined;
 }
 
 // Up to `max` bytes from the start of a file. Throws as readFileSync does,

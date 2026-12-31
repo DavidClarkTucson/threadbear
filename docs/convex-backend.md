@@ -37,6 +37,9 @@ dashboard panel.
   is docs/protocol/keys.md, "Runner keys"). `tb runner add` on the main Mac
   makes one for another Mac.
 - `convex/phone.ts`: the phone's API (section 6).
+- `convex/profile.ts` (API 193): whose Threadbear it is, one row: a name and a
+  picture for the phones (`phone:profile`, `phone:setProfilePicture`), filled in once by
+  the main Mac (`sync:profileMissing`, `sync:fillProfile`). Its header has the picture's states.
 - `convex/push.ts` (Node action) and `convex/devices.ts`: APNs over
   HTTP/2 with the team's token-based key, copied from Poddle's `apns.ts`.
   `sync:upsertThreads` schedules `push:notify` when a thread's `needsYou`
@@ -46,8 +49,8 @@ dashboard panel.
   Mac has seen it meanwhile, and sends `pushText`'s title and body
   (`convex/pushText.ts`: the question, the approval and its input line,
   "Failed: …", or the reply) to every registered phone, sandbox and
-  production installs each to their APNs host. A token Apple reports gone
-  is dropped. Only phones whose token is still good get one: each
+  production installs each to their APNs host. A direct response from Apple can retire a token.
+  A relay report only pauses retries for that phone on that relay (docs/push-relay.md). Only phones whose token is still good get one: each
   `devices` row keeps the token it registered with (`tokenId`, since
   5 Nov 2026), revoking a token deletes its phones' rows, and
   `devices:targets` skips an expired or revoked token's
@@ -80,8 +83,7 @@ dashboard panel.
   that token is good (`commandSender.ts senderGone`, Daybreak 242); revoking a token
   fails what it left waiting (`sync:dropSenderCommands`), as an hourly cron
   does for tokens that ran out (`sync:dropExpiredSenders`).
-  The same checks apply to commands from the main Mac, including a new
-  thread in a box. Each keeps the full SHA-256 digest of the issuing owner
+  The same checks apply to commands from the main Mac. Each keeps the full SHA-256 digest of the issuing owner
   key (`issuerOwnerHash`). The hourly job also clears pending commands
   whose key is gone or unknown (`sync:dropLegacyCommands`).
 - `runner/src/sync.ts`: the mirror, documented in docs/protocol/moves.md
@@ -179,7 +181,7 @@ all meet. So:
   can't follow GitHub's main (docs/dev-tools.md); the main key reads it from
   `sync:otherRunnersList`.
 - Since API 91 it also takes `updateFailed`, a following runner's failed
-  update to main (cut to fit from a runner key, dropped from a box's), which
+  update to main (cut to fit from a runner key), which
   the main key reads the same way and fixes on the main Mac
   (docs/dev-tools.md).
 - It also takes `screen` (API 132 and 133, the runner screens experiment,
@@ -228,9 +230,6 @@ Queries:
   picked for Mike once he's placed it.
   Since API 107 also `usagePools?` and `defaults?` (`{ poolId?, accountId?,
   models?, efforts? }`) for the mobile model picker.
-  Since API 166 also `box: true` on a virtual runner's box, which runs one
-  thread and starts none: the apps leave "Start it in a new thread" out of
-  its threads' follow-up menus (`phone:carryOn` refuses it anyway).
 - `phone:wakes({ token })` (API 45) → `[{ scheduleId, threadId?, nextRunAt? }]`,
   a small row per active schedule, from `scheduleWakes`: what a sidebar needs
   all the time: the website's sidebar, and the iPhone's inbox (from the app
@@ -248,7 +247,7 @@ Queries:
   turnStartedAt? (API 170, during a turn: what a working row's timer counts from),
   snoozedUntil?, snoozedUntilRestart?, archivedAt?, costUsd?, projects?:
   [{ id, title }], working?, pendingApproval?, asks?, asksSeq?, next?,
-  needs?, pendingReviews?, waitingForRoom?, links?, view`. `links` (API 28) are an active (unarchived) thread's patch link buttons (`{ title, url, icon? }`, web pages only), which the phone shows over its message box and opens itself. `asks` and `asksSeq`
+  needs?, pendingReviews?, waitingForRoom?, links?, view`. `links` (API 28) are an active (unarchived) thread's link buttons (`{ title, url, icon? }`, web pages only), which the phone shows over its message box and opens itself. `asks` and `asksSeq`
   (API 14) are the open card of the agent's
   end_turn asks (`{ action, why?, reply?, options?, suggested?, links?,
   ticked? }`, web links only), and `next` a finished turn's suggested
@@ -324,7 +323,9 @@ Queries:
   `slashCommands` command's answer, the thread's list; (API 159) a
   `parseView` command's, the runner's `tasks.parseView` reply; (API 175) a
   `prStates` command's, `[{ url, state, title? }]`; (API 177) an `askTask`
-  command's, the runner's `tasks.ask` reply, or `{ undo }`.
+  command's, the runner's `tasks.ask` reply, or `{ undo }`. Tidying a Cloud
+  thread is `done` once its rows show it, before Cloud has done it
+  ([cloud-runner.md](cloud-runner.md#tidying-while-its-asleep)).
 - `phone:waiting({ token, threadId })` (API 57) → the thread's `send`
   commands not yet finished, oldest first: `{ commandId, state: "pending" |
   "taken", text, photos, videos?, createdAt }` (`videos`, API 114, only when
@@ -401,7 +402,7 @@ phone names must be one that has heartbeated (or `"any"`), else
   sent to one; the runner answers from its own `gh`, leaving out a PR it
   can't place. `urls` are tidy (`https://github.com/o/r/pull/1`). Null, with
   nothing queued, unless that runner is online and `phone:runners` marks it
-  `prStates: true`; never a box, so reading a thread wakes nothing.
+  `prStates: true`, so reading a thread wakes nothing.
 - `phone:askTask({ token, runnerId, taskId, text, turns? })` and
   `phone:applyTaskChanges({ token, runnerId, changes, undo? })` (API 177) →
   commandId: a task's Ask librarian box, and its buttons and Undo, each an
@@ -474,8 +475,7 @@ phone names must be one that has heartbeated (or `"any"`), else
   id; its `resultThreadId` is the new thread once that runner has made it.
   `index` is a non-negative integer and `text` the row's words (1 to 2,000
   characters); a row that isn't on the thread's card in the backend (or a
-  row with no follow-ups there at all) is `badArgs`, as is a thread on a
-  virtual runner's box; the runner checks again against its own card, and
+  row with no follow-ups there at all) is `badArgs`; the runner checks again against its own card, and
   a repeat for the same row gets the thread it already made.
 - `phone:loadEarlier({ token, threadId, beforeSeq })`: the runner writes
   up to 50 text messages before `beforeSeq` as paged rows, then the
@@ -676,10 +676,11 @@ nothing.
 
 ## Archive text (API 151, 18 Dec 2026)
 
-Stage 2 of docs/archive-search-plan.md, behind the `archiveSearch` and
-`archiveShare` experiments, both on (`threadSearch` on the heartbeat, API 183,
-says how far that is on each runner: `off`, `here` or `shared`). The runner uploads each thread's scrubbed text as files in
-`runner/src/archive-format.ts`'s format (`convex/archive.ts`,
+Stage 2 of docs/archive-search-plan.md, behind the `archiveSearch` experiment
+(`threadSearch` on the heartbeat, API 183,
+says how it is on each runner: `off`, `shared` while it sends, or `here` for one
+that searches its own alone). The runner uploads each thread's scrubbed text
+as files in `runner/src/archive-format.ts`'s format (`convex/archive.ts`,
 `convex/archiveFiles.ts`):
 
 - `archiveUploads`: one-hour tickets from `archive:textUploadUrl` for
@@ -707,6 +708,8 @@ says how far that is on each runner: `off`, `here` or `shared`). The runner uplo
   `archive:textThread` gives one thread's mark, or why it won't take any,
   before a runner uploads anything of a thread with no mark. A drop with
   `keep` (152) leaves the mark at -1 with its `high` instead of deleting it.
+  Every write to one sets `updatedAt` (but `finishAt` alone), as a runner asks
+  for those changed since its last read (192) rather than all of them each hour.
   Stage 3: `rev`, that of the thread's last recorded stretch (files or
   none), kept through a drop to -1 and a move.
 - `archiveCounters` (stage 3): `rev`, one more for every `addText`
@@ -719,19 +722,21 @@ says how far that is on each runner: `off`, `here` or `shared`). The runner uplo
   thread's rows (`clearRows`) and its runner's purge.
 - `archiveUsage`: bytes (each file at least 4 KiB) and files per runner;
   the deployment total is their sum, held to the text limit and 50,000
-  files. A runner key uploads only once `archive:allowTextUploads` (owner only)
-  allows it, up to 300 MiB and 20,000 files; a new, revoked or audited
-  key loses that. None of it counts against the picture allowance.
+  files. A runner key uploads only once `allowed` on this row is true, up to 300 MiB
+  and 20,000 files: its own heartbeat's `sendsThreads` sets it (API 195), once
+  the user turned Thread search on at that computer, whatever was there before;
+  a new, revoked or audited key loses it. None of it counts against the picture allowance.
   `archive:clearRunnerArchive` (owner only, API 180) takes out all one
-  runner has and leaves its row at nothing; `archive:listRunnerArchives`
-  reads every other runner's for `tb runner archive`. `searches` on the same
-  row (`archive:allowSearch`, owner only, API 182) lets that runner's agents
-  search and read what the others share, and goes with the key too; what each
+  runner has and leaves its row at nothing (refused while that runner is sending, 195); `archive:listRunnerArchives`
+  reads every other runner's for `tb runner archive`. `allowed` and the
+  runner's last `threadSearch: "shared"` also let its agents search and read
+  what the others share (API 202); `searches: false` on the row, the owner's no
+  from before that, still stops them, until its key is replaced. What each
   key's searches read is in `archiveSearchUse`.
   Stage 3: `indexBytes` and `indexFiles`, the runner's index uploads,
   counted apart (`countArchive` with its kind) but summed with the text
   against the limit. An index part's ticket (`archive:indexUploadUrl`,
-  a runner key's from API 179, once allowed) says which live segments its put replaces
+  a runner key's from API 179) says which live segments its put replaces
   (`replaces`), and `archiveFiles.ts indexRoom` admits it: a segment where
   there's none, or what a replacement grows by, with everything stored within 92% of
   the limit, and within the allowance (a
@@ -764,7 +769,7 @@ says how far that is on each runner: `off`, `here` or `shared`). The runner uplo
   checked. The runner stops its backfill itself once
   text is at 45%.
 
-Files are never served by URL. Box keys get none of these calls.
+Files are never served by URL.
 
 ## Usage and the free plan (2 Nov 2026)
 
@@ -974,6 +979,20 @@ Backend changes (these deploy prod when they land on main; Mike said yes to
    timestamps (`ctx.db.vars.commitTs`, convex 1.49) were the other way: an
    int64 field and index on each table, an API bump, and every size count,
    scrub and export taught about it, for the same saving.
+
+### Quiet checks and archive marks (28 Dec 2026, API 192)
+
+The week of 21 to 27 Dec was 3.55 GB. Schedule runs were 109 MB a day of it:
+about 3,500 runs a day, nearly all checks that found nothing, each claimed,
+confirmed and recorded for 25 to 40 KB, so one schedule every minute could
+pass the free plan's 33 MB a day by itself. Now such a run costs nothing in
+Convex but a record every ten minutes (`QUIET_TELL_MS`, runner/src/schedules.ts).
+`archive:textMarks` was 80 MB a day, every mark read again each hour and at
+each runner start; now it's those changed since, and all of them once a day, when text was taken
+out that the runner didn't do, and when a refused drop waits on knowing a
+thread has no mark (a read of changes can't show that). After restoring a
+Convex backup, delete `archive-marks.json` in the runner's data folder, or the
+next day's read is what notices.
 
 ### The restart cost (5 Nov 2026, API 37)
 

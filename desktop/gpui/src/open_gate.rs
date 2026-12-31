@@ -71,6 +71,38 @@ pub(crate) fn take_opened() -> Vec<String> {
     std::mem::take(&mut *SCRIPTED_OPENS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// A question a script's app was asked, and what its yes does.
+#[cfg(feature = "automation")]
+type HeldQuestion = (Question, Box<dyn FnOnce(&mut App, bool)>);
+
+#[cfg(feature = "automation")]
+thread_local! {
+    /// The question up in a script's app, which has no one to press its
+    /// alert's buttons: held for the `question` command to read and answer.
+    static SCRIPTED_QUESTION: std::cell::RefCell<Option<HeldQuestion>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The question that's up, and with `answer` the end of it: `yes` does what
+/// its yes button does.
+#[cfg(feature = "automation")]
+pub(crate) fn scripted_question(answer: Option<&str>, cx: &mut App) -> serde_json::Value {
+    let shown = SCRIPTED_QUESTION.with_borrow(|q| {
+        q.as_ref()
+            .map(|(q, _)| serde_json::json!({ "title": q.title, "detail": q.detail, "yes": q.yes }))
+    });
+    if let Some(answer) = answer {
+        if let Some((_, yes)) = SCRIPTED_QUESTION.take() {
+            if answer == "yes" {
+                // Once this command's own update of the app is over, as a
+                // real answer comes.
+                cx.defer(move |cx| yes(cx, false));
+            }
+        }
+    }
+    shown.unwrap_or_default()
+}
+
 // ---------------------------------------------------------------- Threadbear's own
 
 /// A file the code itself has just written (the sign-in script), opened in
@@ -95,7 +127,7 @@ pub(crate) fn open_web(url: &str, cx: &mut App) -> bool {
             refuse(
                 format!(
                     "That isn't a web address, so Threadbear didn't open it: {}",
-                    policy::shown(url, 300)
+                    policy::shown(&policy::visible(url), 300)
                 ),
                 cx,
             );
@@ -132,7 +164,7 @@ pub(crate) fn open_web_page(url: &str, cx: &mut App) {
     .detach();
 }
 
-/// Any link from a thread, a page, a patch or a pin: a web page in the
+/// Any link from a thread, a page, a plugin or a pin: a web page in the
 /// browser (or an agent's tab already on it), a file through `open_file` (a relative one from `cwd`), anything
 /// else only once Mike says yes to it.
 pub(crate) fn open_link(url: &str, origin: Origin, cwd: &str, cx: &mut App) {
@@ -160,13 +192,49 @@ pub(crate) fn open_link(url: &str, origin: Origin, cwd: &str, cx: &mut App) {
             ),
         },
         LinkKind::Ask(other) => open_other(&other, cx),
-        LinkKind::Refuse => refuse(
-            format!(
-                "Threadbear couldn't open that link: {}",
-                policy::shown(url, 300)
-            ),
-            cx,
-        ),
+        LinkKind::Refuse => refuse(policy::link_refusal(url, 300), cx),
+    }
+}
+
+/// A link clicked in a local page shown in the app (a Live page, an HTML
+/// preview): the browser, only once Mike has seen the whole address and said
+/// yes. The page is sealed off from the internet, and its scripts could put
+/// what they hold in a link, so none opens on a click alone.
+pub(crate) fn open_from_page(url: &str, cx: &mut App) {
+    let Some(web) = policy::page_link(url) else {
+        refuse(policy::link_refusal(url, 300), cx);
+        return;
+    };
+    // One at a time, however many pages are open: more would queue up behind it.
+    if PAGE_ASKING.replace(true) {
+        return;
+    }
+    let up = PageAsking;
+    // Straight to the browser, never an agent's tab (`open_web_page`), which
+    // may have moved on from the address that was shown.
+    ask_at(
+        PromptLevel::Info,
+        policy::page_link_question(&web),
+        cx,
+        move |cx, _| {
+            let _up = up;
+            system_open(&web, cx)
+        },
+    );
+}
+
+thread_local! {
+    /// Whether a page's link is being asked about.
+    static PAGE_ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Held by the question's yes, which goes when the question does, whatever
+/// the answer.
+struct PageAsking;
+
+impl Drop for PageAsking {
+    fn drop(&mut self) {
+        PAGE_ASKING.set(false);
     }
 }
 
@@ -346,7 +414,7 @@ fn signed_as(path: &str, requirement: &str) -> Result<std::path::PathBuf, ()> {
 }
 
 /// The picture panel's fixed destination, as in Swift's ImagePanel. Nothing
-/// from a patch can choose a program or supply arguments here.
+/// from a plugin can choose a program or supply arguments here.
 pub(crate) fn open_simulator(cx: &mut App) {
     if scripted_opens("application com.apple.iphonesimulator") {
         return;
@@ -1036,7 +1104,7 @@ pub(crate) fn read_icon(path: &Path, origin: Origin) -> Result<CheckedIcon, std:
 /// NSWorkspace's icon for it, which can register the bundle with Launch
 /// Services, so a folder's .app claiming Chrome's id could be the one a
 /// launch by that id starts (Daybreak 112, 13 Nov 2026). An app whose icon
-/// is only in an asset catalog shows its patch's symbol instead.
+/// is only in an asset catalog shows its plugin's symbol instead.
 #[cfg(target_os = "macos")]
 fn application_icon(bundle: &Path) -> Result<CheckedIcon, std::io::Error> {
     extern "C" {
@@ -1116,7 +1184,7 @@ fn checked_icon_file(real: &Path, wanted: &str) -> Result<CheckedIcon, std::io::
     Ok(CheckedIcon(file, meta.len()))
 }
 
-/// PNG bytes for a checked patch icon, on a worker (ImageIO and
+/// PNG bytes for a checked plugin's icon, on a worker (ImageIO and
 /// CoreGraphics). AppKit never sees the application.
 #[cfg(target_os = "macos")]
 pub(crate) fn icon_png(icon: CheckedIcon) -> Result<Vec<u8>, std::io::Error> {
@@ -1298,6 +1366,22 @@ pub(crate) fn reveal(path: &str, origin: Origin, cx: &mut App) {
 /// once the click that led here has finished, as the window is busy with it
 /// until then. With no window to ask over, the answer is no.
 fn ask(question: Question, cx: &mut App, yes: impl FnOnce(&mut App, bool) + 'static) {
+    ask_at(PromptLevel::Critical, question, cx, yes);
+}
+
+/// `ask`, at a level: an Info alert has no caution sign, and keeps the key
+/// focus on Cancel, so a space typed as it comes up is a no.
+fn ask_at(
+    level: PromptLevel,
+    question: Question,
+    cx: &mut App,
+    yes: impl FnOnce(&mut App, bool) + 'static,
+) {
+    #[cfg(feature = "automation")]
+    if std::env::var_os("THREADBEAR_AUTOMATION").is_some() {
+        SCRIPTED_QUESTION.set(Some((question, Box::new(yes))));
+        return;
+    }
     cx.defer(move |cx| {
         let Some(handle) = cx
             .active_window()
@@ -1313,13 +1397,7 @@ fn ask(question: Question, cx: &mut App, yes: impl FnOnce(&mut App, bool) + 'sta
         let always_at = question.always.is_some().then_some(1);
         let open_at = answers.len() - 1;
         let Ok(answer) = handle.update(cx, |_, window, cx| {
-            window.prompt(
-                PromptLevel::Critical,
-                &question.title,
-                Some(&question.detail),
-                &answers,
-                cx,
-            )
+            window.prompt(level, &question.title, Some(&question.detail), &answers, cx)
         }) else {
             return;
         };

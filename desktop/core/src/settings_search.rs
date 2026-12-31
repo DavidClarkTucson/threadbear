@@ -148,7 +148,7 @@ impl SettingsSection {
                 "appearance theme look same as the mac windows light dark background pure black midnight paper custom hex accent color colour bear spacing roomy compact text size zoom font allo system serif mono"
             }
             Self::Panels => {
-                "appearance panels move panels by their background drag open pull requests in the pane pr github dock layout"
+                "appearance panels move panels by their background drag open pull requests in the pane pr github dock layout hide the left bar until hover icons rail edge"
             }
             Self::MessageBox => {
                 "appearance message box composer send later arrow chevron schedule hide"
@@ -246,44 +246,34 @@ pub fn matches_section(section: SettingsSection, query: &str, extra: &[&str]) ->
 mod tests {
     use super::*;
 
-    fn matched(query: &str, plugins_on: bool) -> Vec<SettingsSection> {
+    fn matched(query: &str) -> Vec<SettingsSection> {
         SettingsSection::ALL
             .into_iter()
-            .filter(|s| *s != SettingsSection::Plugins || plugins_on)
             .filter(|s| matches_section(*s, query, &[]))
             .collect()
     }
 
     #[test]
     fn empty_query_matches_nothing() {
-        assert!(matched("", true).is_empty());
-        assert!(matched("   ", true).is_empty());
+        assert!(matched("").is_empty());
+        assert!(matched("   ").is_empty());
     }
 
     #[test]
     fn finds_moved_settings_across_tabs() {
-        assert_eq!(matched("fable", false), vec![SettingsSection::Usage]);
-        assert_eq!(matched("ding", false), vec![SettingsSection::Notifications]);
-        assert_eq!(matched("quiet", false), vec![SettingsSection::QuietInbox]);
-        assert_eq!(matched("full sync", false), vec![SettingsSection::FullSync]);
+        assert_eq!(matched("fable"), vec![SettingsSection::Usage]);
+        assert_eq!(matched("ding"), vec![SettingsSection::Notifications]);
+        assert_eq!(matched("quiet"), vec![SettingsSection::QuietInbox]);
+        assert_eq!(matched("full sync"), vec![SettingsSection::FullSync]);
+        assert_eq!(matched("web runtime"), vec![SettingsSection::WebRuntime]);
+        assert_eq!(matched("mac awake"), vec![SettingsSection::Sleep]);
+        assert_eq!(matched("font"), vec![SettingsSection::Appearance]);
         assert_eq!(
-            matched("web runtime", false),
-            vec![SettingsSection::WebRuntime]
-        );
-        assert_eq!(matched("mac awake", false), vec![SettingsSection::Sleep]);
-        assert_eq!(matched("font", false), vec![SettingsSection::Appearance]);
-        assert_eq!(
-            matched("review", false),
+            matched("review"),
             vec![SettingsSection::CodeReview, SettingsSection::PullRequests]
         );
-        assert_eq!(
-            matched("auto-fix", false),
-            vec![SettingsSection::PullRequests]
-        );
-        assert_eq!(
-            matched("version", false),
-            vec![SettingsSection::RunnerVersion]
-        );
+        assert_eq!(matched("auto-fix"), vec![SettingsSection::PullRequests]);
+        assert_eq!(matched("version"), vec![SettingsSection::RunnerVersion]);
     }
 
     #[test]
@@ -301,8 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn plugins_hidden_when_experiment_is_off() {
-        assert!(matched("mcp", false).is_empty());
-        assert_eq!(matched("mcp", true), vec![SettingsSection::Plugins]);
+    fn finds_plugins_by_what_is_in_them() {
+        assert_eq!(matched("mcp"), vec![SettingsSection::Plugins]);
     }
 }

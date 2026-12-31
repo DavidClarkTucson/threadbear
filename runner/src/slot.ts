@@ -29,17 +29,16 @@
 //                   │                  │       (work not on main: the
 //                   │                  │        archived thread keeps it)
 //                   │                  ├──cleaned, removed──▶ removed
-//                   │                  └──cleaned, a spare or another's──▶ handedOn
-//                   └──owe (a box's save holds it)──▶ owed
+//                                      └──cleaned, a spare or another's──▶ handedOn
 //   removed / handedOn ──made (a fresh one, brought back)──▶ held (or owed,
 //                         archived again while it was made)
 //   any ──foundGone (at start: its branch and folder went unrecorded)──▶
 //         removed, or handedOn when its folder is another checkout's now
-//   any ──arrived (a move or a box's restore brings the record)──▶ as it came
+//   any ──arrived (a move brings the record)──▶ as it came
 //
 //   held      the thread's own: it works there (no removedAt, no cleanupOwed).
 //             Archived with work that isn't on main, it stays held.
-//   owed      archived (or held by a box's save): the cleanup is still to
+//   owed      archived: the cleanup is still to
 //             run, by this runner once the CLI and hooks let go, or by the
 //             next one (settleLostCleanups).
 //   removed   the folder and branch went (removedAt).
@@ -47,7 +46,7 @@
 //             (removedAt and spare): brought back, the thread never goes
 //             back in, whatever is at that path now.
 //
-// Marks every state with a worktree carries: tornDownAt, when the patch's
+// Marks every state with a worktree carries: tornDownAt, when its
 // teardown ran at the last archive (the next turn in it says so), and
 // `stray`, any of the four fields as found that the state doesn't explain
 // (cleanupOwed left on a removed one by an older settleLostCleanups, a
@@ -61,10 +60,8 @@
 //               (leaveRemovedWorktreeNow): `owed` when it's archived by then.
 //               Refused while it has one (held or owed): that one would be
 //               lost track of, a slot nobody frees.
-//   arrived     a move placing the thread here (moves.ts), a box's restore
-//               (box-save.ts): the record's worktree as it came, or none.
+//   arrived     a move placing the thread here (moves.ts): the record's worktree as it came, or none.
 //   archived    Runner.update archiving: held → owed, the teardown due again.
-//   owe         cleanUpWorktree while a box's save holds the thread.
 //   tornDown    tearDownWorktree, once the teardown ran.
 //   toldTornDown  tellTornDown, the next turn in it.
 //   cleaned     cleanUpWorktree's result: removed, handed on, or it stays.
@@ -79,6 +76,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BORROW_FILE, BORROW_PREFIX, parseBorrower, type Borrower } from './borrow-marks.ts';
+import { pathNamedIn } from './platform.ts';
 import { listCheckouts, readPlainFile, realpath, SPARE, type Checkout, type WorktreeRecord } from './worktrees.ts';
 
 export const SLOT_FIELDS = ['removedAt', 'cleanupOwed', 'spare', 'tornDownAt'] as const;
@@ -101,7 +99,6 @@ export type SlotEvent =
   | { kind: 'made'; worktree: WorktreeRecord; owed: boolean }
   | { kind: 'arrived'; worktree?: WorktreeRecord }
   | { kind: 'archived' }
-  | { kind: 'owe' }
   | { kind: 'tornDown' }
   | { kind: 'toldTornDown' }
   | { kind: 'cleaned'; removed: boolean; handedOn?: boolean }
@@ -176,10 +173,6 @@ export function moveSlot(slot: Slot, e: SlotEvent, now: number): SlotMove {
       // Each archive tears down again: a thread brought back may have made
       // its things again since the last one.
       return ok(settle({ kind: 'owed', marks: {} }, slotFields(slot), ['cleanupOwed', 'tornDownAt']));
-    case 'owe':
-      if (slot.kind === 'none') return no('the thread has no worktree');
-      if (slot.kind === 'removed' || slot.kind === 'handedOn') return no('its worktree has already gone');
-      return ok(settle({ kind: 'owed', marks: tornDown(slot) }, slotFields(slot), ['cleanupOwed']));
     case 'tornDown':
     case 'toldTornDown': {
       if (slot.kind === 'none') return no('the thread has no worktree');
@@ -378,7 +371,7 @@ export function claimsOf(records: Iterable<{ id: string; worktree?: WorktreeReco
 // The checkout's own git dir, from the .git file git wrote in it.
 function gitDirOf(dir: string): string | undefined {
   const named = readPlainFile(path.join(dir, '.git'), 8192)?.split('\n').find((l) => l.startsWith('gitdir:'))?.slice('gitdir:'.length).trim();
-  return named ? path.resolve(dir, named) : undefined;
+  return named ? pathNamedIn(dir, named) : undefined;
 }
 
 function isDir(p: string): boolean {

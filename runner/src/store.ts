@@ -6,6 +6,7 @@ import type { CloudStartStep, WaitingForRoom, MailReply, Ask, AskAnswer, NeedsWh
 import { isPermissionMode } from './protocol.ts';
 import { atomicWriteFileSync, sleepSync } from './fsutil.ts';
 import { paths } from './config.ts';
+import { withSpareRoom } from './spare-room.ts';
 import type { WorktreeRecord } from './worktrees.ts';
 import { personOf, type LateChecks, type WakeWhen } from './wake-when.ts';
 import { emailsOf, type Email } from './mail-watch.ts';
@@ -29,7 +30,13 @@ export type ReviewVerdict = { findings: Pick<LedgerFinding, 'severity' | 'claim'
 
 // `notOwner`: sent with a key or by an agent, not written by Mike
 // (runner/messages.ts fromMike), kept so it still isn't his once queued.
-export type CloudStart = { newId: string; step: CloudStartStep; message?: string; repo?: string; at?: string };
+// `login`, `other`: whose Codex login Cloud needs, and one it has instead.
+// `signIn`: why the last sign-in there didn't work, for the threads that
+// waited for it. `as`: the login the user said to use there, in place of
+// `login`, for as long as that's what the thread is on here.
+export type CloudStart = { newId: string; step: CloudStartStep; message?: string; repo?: string; at?: string; login?: string; other?: string; signIn?: { message: string; setting?: true }; as?: { login: string; email: string } };
+// A user message by its place in the log.
+export type UnheardMessage = { seq: number; ceiling?: PermissionMode; outside?: string };
 export type QueuedSend = { persistentOnce?: true; fastOnce?: 'claude' | 'codex'; beforeMessage?: true; retryAfterInterrupt?: true; preserveSchedule?: boolean; scheduledSince?: number; waitForRoom?: 'reset' | 'message'; turnId: string; text: string; images: ImageRef[]; videos?: ImageRef[]; origin?: MessageOrigin; wakeReason?: string; reply?: MailReply; scheduleId?: string; reviewId?: string; reviewResponse?: ReviewDraft; answers?: AskAnswer[]; editOf?: number; ceiling?: PermissionMode; seq?: number; outside?: string; byOwner?: true; notOwner?: true };
 
 // What thread.json holds: the public summary fields plus a few internal ones.
@@ -89,7 +96,7 @@ function cleanPresses(raw: unknown): PressNote[] | undefined {
 // summary and the start loop walk these for every thread: `presses: {}`,
 // then `queue: {}`, stopped the runner at every start (security review and
 // Muse's review of the fix, 11 Nov 2026, finding 96). True if it changed.
-const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'pendingReview', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries'];
+const OBJECT_LISTS = ['heldReports', 'heldMail', 'waitingOn', 'pendingReview', 'reviews', 'buttons', 'subagents', 'projects', 'rewinds', 'queue', 'messageRecoveries', 'unheard'];
 const STRING_LISTS = ['fromMac', 'reviewDeliveries', 'allowRules', 'pendingApprovals', 'projectsLeft', 'projectsTold', 'vaultTold', 'vaultViews', 'ruleNews'];
 const NUMBER_LISTS = ['interruptedMessages', 'withheldSeqs'];
 const OBJECTS = ['cloudStart', 'wakeCeiling', 'interruptedCeilings', 'needs', 'looseEnds', 'stoppedWork', 'stoppedMidTurn', 'highlights', 'worktree', 'handoff', 'moved', 'startedBy', 'labReview', 'labReviewOwed', 'labReviewSource', 'reviewVerdict', 'finished', 'lateChecks', 'wakeNews', 'ruleAsks'];
@@ -315,6 +322,10 @@ export type ThreadRecord = {
   // itself at `until` (an ISO time). Kept here so the wait survives a
   // restart; start() re-arms its timer.
   waitingForRoom?: WaitingForRoom;
+  // When it began waiting with nothing to say when there'll be room, looking
+  // again each half hour. Kept over those looks and the turns they start,
+  // until one goes through or someone writes (pools.ts startWait).
+  roomUnknownSince?: string;
   // Mike turned off carrying on by itself once its login has room again
   // (the limit box by the composer). Absent: on, the default.
   carryOnAtReset?: false;
@@ -330,13 +341,6 @@ export type ThreadRecord = {
   // (Runner.onNetworkLost). `since` is when the line first went, `tries`
   // the carry-ons sent since. Kept here so the wait survives a restart.
   waitingForNetwork?: { since: string; tries: number };
-  // Box mode: a turn was refused with the box's cloud token (errorKind auth):
-  // the thread waits, turns held, until the backend has a newer token for
-  // its login (Runner.holdForToken, box-token.ts). Kept across restarts.
-  // `refusedSetAt`: which token was refused (box.json's tokenSetAt then);
-  // `reported`: the backend has heard (boxes:tokenRefused), so a restart
-  // before it did says it again, with that version, never a newer one's.
-  waitingForToken?: { since: string; turnId: string; refusedSetAt?: number; reported?: boolean };
   // It's to start on the owner's cloud runner, and waits here until it has
   // (cloud-starts.ts): `newId` is the thread there, so asked again it's the
   // same one, and `at` the cloud runner that has been asked for it.
@@ -527,7 +531,7 @@ export type ThreadRecord = {
   agentNotice?: string;
   // The setup its agent was asked to run in this worktree (askAgentToSetUp,
   // runner/worktrees.ts), to ask again when its first message is edited and
-  // a new session starts (runner/editing.ts), if the patch it's from is
+  // a new session starts (runner/editing.ts), if the worktree.json it's from is
   // still the version that was trusted.
   setupAsked?: { notice: string; file: string; hash: string };
   // Started by another thread but not part of its work, so it doesn't
@@ -594,6 +598,7 @@ export type ThreadRecord = {
   sessionCostTotal?: number; // the CLI's running total_cost_usd for this native session
   lastTurnCompletedSeq: number;
   forceUnread?: boolean; // set when a snooze ends
+  newsAt?: string; // when that was last set (Runner.markUnread)
   quietWake?: true; // its agent's snooze ended with nothing for Mike: unread only while no schedule is booked (HibernationPart.wake)
   // What the last completed turn said it needs from Mike, with the seq of
   // its turn.completed and which of its asks he has ticked.
@@ -615,6 +620,9 @@ export type ThreadRecord = {
   // another thread's words, merged into Mike's next message only while the
   // thread is still within them (withInterruptedMessages).
   interruptedCeilings?: Record<string, PermissionMode>;
+  // What its Claude may not have been given, as its Sprite couldn't be reached
+  // (runner/unheard.ts), for the next thing it's sent.
+  unheard?: UnheardMessage[];
   // Which ordinary message carried saved rows, so an edit can undo delivery.
   messageRecoveries?: { seq: number; messages: number[] }[];
   pendingApprovals: string[];
@@ -724,7 +732,11 @@ export type ThreadRecord = {
   // cut the conversation back. Used once.
   resumeAt?: string;
   // Sharing on the website (Runner.share): who else can read it.
-  share?: ThreadShare;
+  share?: Omit<ThreadShare, 'pictures'>;
+  // Shared without its pictures. Beside `share`, not in it: a release from
+  // before this writes `share` afresh when it's shared or stopped, which would
+  // lose it and put the pictures back once the runner was updated again.
+  sharePicturesOff?: boolean;
 };
 
 // Whether an edit cut the event at `seq` out of the conversation.
@@ -746,6 +758,8 @@ const TAIL_BYTES = 64 * 1024;
 // Reused across synchronous openTail() calls so startup doesn't allocate 64 KB per thread.
 const TAIL_BUF = Buffer.allocUnsafe(TAIL_BYTES);
 
+const isMissing = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+
 // Append-only events.ndjson with a byte-offset index, so a page of a
 // 4,000-event thread is one read of the bytes it needs. seq N is line N.
 //
@@ -753,6 +767,10 @@ const TAIL_BUF = Buffer.allocUnsafe(TAIL_BYTES);
 // count, which is all a start needs for most threads. The index is built
 // on the first read(). Reading every log in full at start (456 MB over
 // 1,273 threads) took 1.5 to 2 s of each runner restart (12 Nov).
+//
+// One that's there but can't be read just now (too many files open, a disk
+// error) throws, and is never taken as empty: an append that then failed cut
+// the whole log away as if it were its own half line (28 Dec 2026).
 export class EventLog {
   readonly file: string;
   // Built on the first read(); appends keep it up to date once it is.
@@ -760,6 +778,8 @@ export class EventLog {
   private base = 0;
   private count = 0;
   private size = 0;
+  // Half a line may be at the end, from an append that failed.
+  private torn = false;
 
   constructor(file: string) {
     this.file = file;
@@ -774,7 +794,8 @@ export class EventLog {
     let fd: number;
     try {
       fd = fs.openSync(this.file, 'r');
-    } catch {
+    } catch (e) {
+      if (!isMissing(e)) throw e;
       this.offsets = [];
       this.count = 0;
       this.size = 0;
@@ -791,7 +812,8 @@ export class EventLog {
       const len = Math.min(total, TAIL_BYTES);
       const at = total - len;
       const buf = TAIL_BUF.subarray(0, len);
-      fs.readSync(fd, buf, 0, len, at);
+      // The buffer is shared: short of a whole read, the rest is another log's.
+      if (fs.readSync(fd, buf, 0, len, at) !== len) return false;
       const lastNl = buf.lastIndexOf(0x0a);
       if (lastNl < 0) return false;
       const prevNl = lastNl === 0 ? -1 : buf.lastIndexOf(0x0a, lastNl - 1);
@@ -801,9 +823,9 @@ export class EventLog {
       if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < 1) return false;
       const whole = at + lastNl + 1;
       // A crash mid-append left half a line. Drop it so seq stays gapless.
-      if (whole < total) fs.truncateSync(this.file, whole);
       this.count = seq;
       this.size = whole;
+      if (whole < total) this.dropHalfLine();
       return true;
     } catch {
       return false;
@@ -816,7 +838,8 @@ export class EventLog {
     let buf: Buffer;
     try {
       buf = fs.readFileSync(this.file);
-    } catch {
+    } catch (e) {
+      if (!isMissing(e)) throw e;
       this.offsets = [];
       this.count = 0;
       this.size = 0;
@@ -829,10 +852,6 @@ export class EventLog {
         offsets.push(start);
         start = i + 1;
       }
-    }
-    if (start < buf.length) {
-      // A crash mid-append left half a line. Drop it so seq stays gapless.
-      fs.truncateSync(this.file, start);
     }
     this.offsets = offsets;
     if (offsets.length > 0) {
@@ -849,6 +868,8 @@ export class EventLog {
       this.count = this.base;
     }
     this.size = start;
+    // A crash mid-append left half a line. Drop it so seq stays gapless.
+    if (start < buf.length) this.dropHalfLine();
   }
 
   private index(): number[] {
@@ -865,36 +886,68 @@ export class EventLog {
     return this.count;
   }
 
-  // Starts a fresh, empty log past seqs already mirrored on the backend
-  // (a box thread recreated after its last box died before saving).
-  seedSeq(afterSeq: number): void {
-    if (this.count > 0 || this.size > 0 || !Number.isInteger(afterSeq) || afterSeq <= 0) return;
-    this.base = afterSeq;
-    this.count = afterSeq;
-    this.offsets = [];
-  }
 
   append(event: PersistedEvent): void {
     if (event.seq !== this.count + 1) {
       throw new Error(`event seq ${event.seq} out of order (last ${this.count})`);
     }
     const line = Buffer.from(JSON.stringify(event) + '\n', 'utf8');
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    try {
-      fs.appendFileSync(this.file, line);
-    } catch (e) {
-      // A write that failed part way (disk full) would leave half a line
-      // for the next append to run into; cut it off.
+    const dir = path.dirname(this.file);
+    withSpareRoom(dir, line.length, () => {
+      fs.mkdirSync(dir, { recursive: true });
+      // Never onto half a line: if it can't be cut off, this throws.
+      if (this.torn) this.cutHalfLine();
+      // It had whole lines this didn't know of.
+      if (event.seq !== this.count + 1) throw new Error(`event seq ${event.seq} out of order (last ${this.count})`);
       try {
-        if (fs.statSync(this.file).size > this.size) fs.truncateSync(this.file, this.size);
-      } catch {
-        // can't fix it now; the next open drops a half line
+        fs.appendFileSync(this.file, line);
+      } catch (e) {
+        // A write that failed part way (disk full) would leave half a line
+        // for the next append to run into; cut it off now, or before that.
+        this.dropHalfLine();
+        throw e;
       }
-      throw e;
-    }
+    });
     this.offsets?.push(this.size);
     this.count++;
     this.size += line.length;
+  }
+
+  // Now, or before the next append: a full APFS disk can refuse this too.
+  // Reads stop at the last whole line meanwhile.
+  private dropHalfLine(): void {
+    this.torn = true;
+    try {
+      this.cutHalfLine();
+    } catch {
+      // still torn
+    }
+  }
+
+  // Only ever half a line: with a whole one past what this knows of, the log
+  // is read afresh instead.
+  private cutHalfLine(): void {
+    if ((fs.statSync(this.file, { throwIfNoEntry: false })?.size ?? 0) > this.size) {
+      if (this.hasLineAfter(this.size)) {
+        this.torn = false;
+        this.loadIndex();
+        if (this.torn) throw new Error("half a line at the end of the thread's log couldn't be cut off");
+        return;
+      }
+      fs.truncateSync(this.file, this.size);
+    }
+    this.torn = false;
+  }
+
+  private hasLineAfter(start: number): boolean {
+    const fd = fs.openSync(this.file, 'r');
+    try {
+      const buf = Buffer.alloc(TAIL_BYTES);
+      for (let at = start, n = 0; (n = fs.readSync(fd, buf, 0, buf.length, at)) > 0; at += n) if (buf.subarray(0, n).includes(0x0a)) return true;
+      return false;
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   // Events with fromSeq <= seq <= toSeq.
@@ -975,10 +1028,16 @@ export class ThreadStore {
   loadAll(): { records: ThreadRecord[]; broken: string[]; unread: string[] } {
     const dir = paths.threads(this.home);
     let names: string[] = [];
-    try {
-      names = fs.readdirSync(dir);
-    } catch {
-      return { records: [], broken: [], unread: [] };
+    for (let i = 1; ; i++) {
+      try {
+        names = fs.readdirSync(dir);
+        break;
+      } catch (e) {
+        if (isMissing(e)) return { records: [], broken: [], unread: [] };
+        // Never started with none: sync would delete them all from Convex as gone.
+        if (i >= READ_TRIES) throw e;
+        sleepSync(READ_WAIT_MS);
+      }
     }
     const records: ThreadRecord[] = [];
     const broken: string[] = [];
@@ -1019,7 +1078,7 @@ export class ThreadStore {
     try {
       text = fs.readFileSync(path.join(paths.threads(this.home), id, 'thread.json'), 'utf8');
     } catch (e) {
-      if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
+      if (isMissing(e)) return undefined;
       throw e;
     }
     let rec: ThreadRecord;
@@ -1057,7 +1116,7 @@ export class ThreadStore {
   }
 
   // A new thread's folder and record. One on disk already is never written
-  // over: a box makes its thread under the id it's given (boxThreadLost),
+  // over: a cloud runner makes a thread under the id it's given (fromMac),
   // and has none loaded when its record couldn't be read as it started.
   create(rec: ThreadRecord): void {
     let there = true;
@@ -1069,8 +1128,10 @@ export class ThreadStore {
     if (there) throw new Error("This thread is on this computer already but couldn't be opened, so nothing was written over it. Restarting Threadbear's runner tries again.");
     // One that isn't a record any more is kept for a look later.
     this.setAside(rec.id);
-    fs.mkdirSync(this.mediaDir(rec.id), { recursive: true });
-    fs.mkdirSync(this.blobsDir(rec.id), { recursive: true });
+    withSpareRoom(this.threadDir(rec.id), 0, () => {
+      fs.mkdirSync(this.mediaDir(rec.id), { recursive: true });
+      fs.mkdirSync(this.blobsDir(rec.id), { recursive: true });
+    });
     this.save(rec);
   }
 

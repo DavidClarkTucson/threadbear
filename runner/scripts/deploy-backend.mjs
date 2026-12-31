@@ -316,7 +316,7 @@ async function main(argv) {
   if (todo.functions) {
     // Stepping stones (backend-stones.mjs): backfills this commit needs to have
     // run on the deployment before its schema can go out.
-    const run = (fn, args) => spawnSync(...convex(['run', fn, JSON.stringify(args), ...prodArgs(admin)]), { cwd: tmp, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    const run = (fn, args, more) => spawnSync(...convex(['run', fn, JSON.stringify(args), ...prodArgs(admin)]), { cwd: tmp, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...more });
     let pending = [];
     try {
       pending = backfillsAt(repo, commit).filter((name) => !isBackfillDone(name, prodArgs(admin), opts));
@@ -372,7 +372,8 @@ async function main(argv) {
     // next time.
     if (readJson(stateFile).rearmDue) {
       try {
-        rearmAll((args) => run('machines:rearmFailed', args), { wait: () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15_000), describe: convexError });
+        // With a time limit, so one that hangs is tried again too.
+        rearmAll((args) => run('machines:rearmFailed', args, { timeout: 2 * 60_000, killSignal: 'SIGKILL' }), { wait: () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15_000), describe: (r) => r.error?.message ?? convexError(r) });
       } catch (e) {
         failed('timers', new Fail(e.message));
       }

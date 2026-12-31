@@ -990,9 +990,8 @@ async function endOf(s: ArchiveSearch, query: string, more: object = {}): Promis
   assert.match(said, /^Nothing matches/);
   return said.split('\n').at(-1)!.replace(/ Private folders and.*/, '');
 }
-// Under the suite's 5 minutes a test, so a wait that never ends still says
-// what for. 400 tries (20 s) ran out on a busy Raspberry Pi, whose last
-// read-in took 43 s with nothing wrong (28 Dec 2026).
+// By the clock, and under the suite's 5 minutes a test, so a wait that never
+// ends still says what for. A busy Raspberry Pi took 43 s with nothing wrong.
 const UNTIL_MS = 3 * 60_000;
 async function until(f: () => Promise<boolean>, what: string): Promise<void> {
   for (const end = performance.now() + UNTIL_MS; performance.now() < end; ) {

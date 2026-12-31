@@ -16,11 +16,12 @@ import type { Settings } from './settings.ts';
 import { backgroundFlag } from './protocol.ts';
 import { parseIsoTime, parseWhen as parseLater, relativeFuture } from './when.ts';
 import { DEV_HELP, formatModels, logsCommand, runDev } from './tb-dev.ts';
-import { findWorktreePatch, isInside } from './patches.ts';
-import { patchCheckCommand } from './patch-check.ts';
+import { createLogger } from './log.ts';
+import { findWorktreePatch, isInside, worktreePatchFiles } from './patches.ts';
+import { lostSetup } from './old-patches.ts';
 import { pluginCommand } from './plugin-cli.ts';
 import { TRUST_ALL } from './patch-trust.ts';
-import { checkHostNames, checkHostSet, checkoutTop, land, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
+import { checkHostNames, checkHostSet, checkoutTop, git, land, landCheckRoot, landTargetFromGit, preflightLand, realpath, type LandTarget } from './worktrees.ts';
 import { isInsideMacSandbox } from './sandbox-ready.ts';
 import { landRefusal, pushAfterLanding } from './follow-origin.ts';
 import { refreshMainInstalls } from './main-installs.ts';
@@ -39,7 +40,7 @@ import { formatArchiveLimits, parseSize, type ArchiveLimits } from './archive-li
 import { buildExit, formatBuild, type BuildResult } from './archive-build.ts';
 import { staleRelease, readRelease } from './release.ts';
 import { recordLandedMain } from './main-vouch.ts';
-import { untrustedGit } from './safe-git.ts';
+import { gitCopiesBlocked, untrustedGit } from './safe-git.ts';
 import { COUNCIL_LABEL, COUNCIL_NO_LAND } from './council.ts';
 import { folderCopiesRoot } from './folder-copy.ts';
 
@@ -100,6 +101,8 @@ const OPTIONS = {
   // tb plugin preview
   panel: { type: 'string' },
   in: { type: 'string' },
+  // tb plugin new
+  section: { type: 'boolean' },
   // tb archive search (since: tb activity's)
   exact: { type: 'boolean' },
   until: { type: 'string' },
@@ -174,13 +177,13 @@ const HELP = `tb: talk to the Threadbear runner
   tb accounts --json              every login with its usage (weekly %, resets) and resetHint as JSON
   tb accounts <account> [--json]  that account's models and its default
   tb pools [--json]               the pools, their logins and room (* new threads start on it)
-  tb actions <threadId> [--json]  the thread's actions, panels and patches (from its folder)
-  tb patch-check <file.ts>... [--json]  loads patch files now: each one's load error, or the ids it gives
-  tb plugin new <folder>          starts a plugin there from a working example (docs/writing-plugins.md)
+  tb actions <threadId> [--json]  the thread's action buttons and panels, and its folder's setup and hooks
+  tb plugin new <folder> [--section]  starts a plugin there from a working example (docs/writing-plugins.md): a panel, or a section in the thread list
   tb plugin check <folder> [--json]  what it adds, what it can reach and what's wrong with it. Runs none of it
   tb plugin preview <folder> [--panel ID] [--in FOLDER] [--out FILE] [--json]
                                   runs a panel's script as Threadbear would, here, and draws its rows on a page
-  tb untrust-patches <threadId> <patch file>  stops trusting the repo that patch is in: its patches wait in Patches again
+  tb untrust-patches <threadId> <worktree.json>  stops trusting the worktree setup of the repo that .threadbear/worktree.json
+                                  is in: it waits in Setup and hooks again
   tb highlights <threadId> [--json]  what the thread made, shared and pinned, and the librarian's brief
   tb pr-watch on|off <threadId> <pr url>...  a PR's auto-fix wand, for that thread
   tb pr-watch list [--json]          the PRs whose auto-fix wand is on
@@ -239,19 +242,17 @@ const HELP = `tb: talk to the Threadbear runner
                                   usage readings of (only your word counts, not what that Mac says)
   tb runner memory [<runnerId> on|off]
                                   on the main Mac: which other runners get this Mac's rules and
-                                  memory notes (off: it gets none and removes its copy)
-  tb runner archive               on the main Mac: which other computers share their threads for
-                                  search, how much each has sent and what may be missing
-  tb runner archive <runnerId> share on|off [--yes]
-                                  every thread there outside its private folders goes to your
-                                  Convex, secrets masked (on says so first, and needs --yes);
-                                  off hides what it sent at once
-  tb runner archive <runnerId> search on|off [--yes]
-                                  whether agents there may search and read every other computer
-                                  that shares, this Mac too (on says so first, and needs --yes)
+                                  memory notes: each does, unless off (then it removes its copy)
+  tb runner pictures [<size>|default]
+                                  on the main Mac: how much each other computer keeps in Convex in
+                                  pictures and other files, and how much each may (e.g. 1G)
+  tb runner archive               on the main Mac: which other computers send their threads for
+                                  search (each does, with Thread search on there, and its agents
+                                  search the others' then), how much each has sent and what may
+                                  be missing
   tb runner archive <runnerId> clear [--yes]
-                                  takes what it sent out of Convex, and nothing else: says what
-                                  first, and needs --yes
+                                  takes what it sent out of Convex, and nothing else, once Thread
+                                  search is off there: says what first, and needs --yes
   tb runner check [--ssh <host>]  whether a Mac with a runner key also has a deploy key or
                                   Convex login (either can do anything to the deployment)
   tb runner rotate-owner [--finish] [--lock-out <runnerId,...>]
@@ -293,8 +294,7 @@ const COMMAND_FLAGS: Record<string, Flag[]> = {
   move: ['to', 'cwd', 'account', 'preview', 'json'],
   delete: [],
   accounts: ['json'],
-  'patch-check': ['json'],
-  plugin: ['json', 'panel', 'in', 'out'],
+  plugin: ['json', 'panel', 'in', 'out', 'section'],
   'untrust-patches': [],
   pools: ['json'],
   schedule: ['at', 'cron', 'tz', 'title', 'thread', 'cwd', 'account', 'pool', 'model', 'effort', 'ask', 'auto', 'full', 'json'],
@@ -386,8 +386,6 @@ async function main(argv: string[]): Promise<number> {
     cfg = loadConfig(process.env, { readOnly: true });
   }
   if (cmd === 'logs') return logsCommand(cfg, values);
-  // Loads patch files here, not in the runner: no runner needed.
-  if (cmd === 'patch-check') return patchCheckCommand(args, Boolean(values.json));
   if (cmd === 'plugin') return pluginCommand(args, values);
   // The app's activity log is files on this Mac: no runner needed.
   if (cmd === 'activity') return activityCommand(cfg, values);
@@ -487,7 +485,7 @@ type Flags = Record<string, string | boolean | string[] | undefined>;
 // all. Anywhere else, the folder wins: a thread's sub-agents work in
 // worktrees of their own with its THREADBEAR_THREAD_ID, and went for the
 // parent's (GPUI port thread, 11 Nov). The check is the one in that
-// worktree's own patch, so a branch that changes it lands under its own.
+// worktree's own worktree.json, so a branch that changes it lands under its own.
 async function resolveLandTarget(
   cfg: ReturnType<typeof loadConfig>,
   here: string,
@@ -534,9 +532,12 @@ async function resolveLandTarget(
 // Below Full access, `tb land` doesn't run landing checks in the agent's
 // shell, and inside a macOS Seatbelt sandbox (Codex's, or one the user
 // turned on in Claude's settings) it can't. For a limited thread's own
-// worktree, rebase/preflight locally and ask the runner via a commit-pinned
-// approval card (`threads.land`) to land it. Returns an exit code when
-// handled, or undefined to continue with an ordinary landing.
+// worktree, preflight locally and ask the runner via a commit-pinned approval
+// card (`threads.land`) to land it. A sandbox that keeps safe-git.ts from
+// making its copies leaves only rev-parse working, so there the preflight is
+// skipped and the runner's own checks say it all: a conflict is then found
+// after the approval, by the landing. Returns an exit code when handled, or
+// undefined to continue with an ordinary landing.
 async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, allowFormat?: string, full = false, here = false): Promise<number | undefined> {
   const threadId = process.env.THREADBEAR_THREAD_ID;
   const hasThreadKey = Boolean(process.env.THREADBEAR_THREAD_KEY);
@@ -595,13 +596,24 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
       console.error(`This thread is on ${whoami.mode ?? 'restricted access'}, so tb land cannot run landing checks for another checkout (${resolved.target.path}). Switch to Full access or run tb land from a terminal.`);
       return 1;
     }
-    const prep = await preflightLand(resolved.target, {
-      ...(allowFormat ? { allowFormat } : {}),
-    });
-    if (prep.status === 'upToDate') return 0;
-    if (prep.status === 'error') return prep.code;
-
-    console.log(`Waiting for approval in Threadbear to land ${resolved.target.branch} (${prep.commit.slice(0, 9)})...`);
+    let commit: string;
+    if (gitCopiesBlocked()) {
+      const head = await git(resolved.target.path, ['rev-parse', '--verify', 'HEAD']);
+      commit = head.stdout.trim();
+      if (!head.ok || !commit) {
+        console.error(`Couldn't read HEAD in ${resolved.target.path}, so nothing landed${head.stderr.trim() ? `: ${head.stderr.trim()}` : '.'}`);
+        return 1;
+      }
+      console.log(`This shell's sandbox keeps tb land from checking ${resolved.target.branch} first, so Threadbear is asked to land ${commit.slice(0, 9)} as it is, with an approval card if it can be.`);
+    } else {
+      const prep = await preflightLand(resolved.target, {
+        ...(allowFormat ? { allowFormat } : {}),
+      });
+      if (prep.status === 'upToDate') return 0;
+      if (prep.status === 'error') return prep.code;
+      commit = prep.commit;
+      console.log(`Waiting for approval in Threadbear to land ${resolved.target.branch} (${commit.slice(0, 9)})...`);
+    }
     const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
     const onStop = (s: NodeJS.Signals) => {
       client?.close();
@@ -611,14 +623,16 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
     try {
       const res = await client.call<{ ok: boolean; exitCode?: number; text?: string; denied?: boolean }>('threads.land', {
         threadId: callerId,
-        commit: prep.commit,
+        commit,
         ...(full ? { full: true } : {}),
         ...(here ? { here: true } : {}),
         ...(allowFormat ? { allowFormat } : {}),
       });
       if (res.text) {
-        if (res.ok) process.stdout.write(res.text.endsWith('\n') ? res.text : res.text + '\n');
-        else process.stderr.write(res.text.endsWith('\n') ? res.text : res.text + '\n');
+        // It can hold the repo's own text: file names, commit subjects, what
+        // the check printed.
+        const text = forTerminal(res.text);
+        (res.ok ? process.stdout : process.stderr).write(text.endsWith('\n') ? text : text + '\n');
       }
       return res.ok ? 0 : (res.exitCode ?? 1);
     } catch (e) {
@@ -626,7 +640,7 @@ async function restrictedLand(cfg: ReturnType<typeof loadConfig>, dryRun: boolea
         console.error('This runner is too old for landing approval cards. Click Land in Threadbear or switch this thread to Full access.');
         return 1;
       }
-      console.error((e as Error).message);
+      console.error(forTerminal((e as Error).message));
       return 1;
     } finally {
       for (const s of signals) process.removeListener(s, onStop);
@@ -643,6 +657,13 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     return 1;
   }
   const { target, from } = resolved;
+  // The yes was for the worktree the runner has on record. With no answer from
+  // the runner the checkout is worked out from its .git, which is the thread's
+  // to change, and could name another repo with a check of the thread's own.
+  if (expectCommit && !resolved.ownWorktree) {
+    console.error(`An approved commit is only landed from the thread's own worktree as the runner has it on record, and it couldn't say that's ${target.path}, so nothing ran. Run tb land again.`);
+    return 1;
+  }
   // Each red workflow is said once, though the landing asks twice.
   const saidRed = new Set<string>();
   const envCheckFrom = expectCommit ? process.env.THREADBEAR_LAND_CHECK_FROM : undefined;
@@ -651,12 +672,16 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     : undefined;
   const checkFrom = safeEnvCheckFrom ?? path.relative(realpath(target.path), realpath(from));
   const checkSource = expectCommit ? (checkFrom ? path.join(target.mainCheckout, checkFrom) : target.mainCheckout) : from;
-  const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true) : undefined;
-  const sealedRoot = expectCommit ? path.join(cfg.home, 'runner', 'land-check') : undefined;
+  const checkAt = async (dir: string) => (await findWorktreePatch(dir, undefined, undefined, TRUST_ALL, true))?.check;
+  const pinnedPatch = expectCommit ? await findWorktreePatch(checkSource, undefined, undefined, TRUST_ALL, true) : undefined;
+  const sealedRoot = expectCommit ? landCheckRoot(cfg.home) : undefined;
   const mainAt = async () => {
     const r = await untrustedGit(target.mainCheckout, ['rev-parse', '--verify', 'refs/heads/main']);
     return r.ok ? r.stdout.trim() : undefined;
   };
+  // What this prints goes to the thread that asked, so git's own words go where
+  // the runner that ran this writes (THREADBEAR_LOG, in what it passes on).
+  const gitSaid = (what: string, words: string) => createLogger(cfg.logFile).warn("an approved landing's git failed", { threadId: process.env.THREADBEAR_THREAD_ID, commit: expectCommit, error: what, detail: words });
   const before = dryRun ? undefined : await mainAt();
   const code = await land(target, {
     dryRun,
@@ -664,13 +689,22 @@ async function landCommand(cfg: ReturnType<typeof loadConfig>, dryRun: boolean, 
     checkFrom,
     // Read after the landing lock and rebase: main may have changed the
     // check while we waited. For an approval-pinned landing (`expectCommit`),
-    // read the patch's check command string from mainCheckout (preserving any
+    // read worktree.json's check command from mainCheckout (preserving any
     // subfolder `checkFrom`), while executing that command inside a fresh
     // fsck-verified clone under `sealedRoot` (inside cfg.home, write-denied by
-    // Seatbelt) on the branch's tree.
-    readCheck: async () => (await findWorktreePatch(checkSource, undefined, undefined, undefined, TRUST_ALL, true))?.check,
+    // Seatbelt) on the branch's tree. A branch that names no check (it
+    // dropped worktree.json, say) lands through main's: silence isn't a pass.
+    // Nor is there one to be had from a patch file, where it was before
+    // worktree.json: without this such a repo would land unchecked.
+    readCheck: async () => {
+      const onMain = path.join(target.mainCheckout, checkFrom);
+      const check = (await checkAt(checkSource)) ?? (expectCommit ? undefined : await checkAt(onMain));
+      const lost = check === undefined && ![from, onMain].some((d) => worktreePatchFiles(d).length) && lostSetup(from);
+      if (lost) throw new Error(lost);
+      return check;
+    },
     ...(allowFormat ? { allowFormat } : {}),
-    ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
+    ...(expectCommit ? { expectCommit, ...(expectBase ? { expectBase } : {}), sealedRoot, gitSaid, ...(pinnedPatch?.setup ? { setup: pinnedPatch.setup } : {}) } : {}),
     // The whole check, no step skipped for having passed before.
     full,
     again,
@@ -915,10 +949,10 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
       return 0;
     }
     case 'untrust-patches': {
-      if (!args[1]) throw new Error('usage: tb untrust-patches <threadId> <patch file>');
+      if (!args[1]) throw new Error('usage: tb untrust-patches <threadId> <worktree.json>');
       const id = await resolveId(client, args[0]);
       const r = await client.call<{ untrusted: boolean }>('patches.untrust', { threadId: id, file: path.resolve(args[1]) });
-      console.log(r.untrusted ? `stopped trusting the repo ${args[1]} is in: its patches wait in Patches again` : `${args[1]}'s repo wasn't trusted (or is always trusted)`);
+      console.log(r.untrusted ? `stopped trusting ${args[1]}: its repo's worktree setup waits in Setup and hooks again` : `${args[1]} wasn't trusted (or is always trusted)`);
       return 0;
     }
     case 'delete': {
@@ -1035,15 +1069,14 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
       const thread = (await client.call<{ threads: ThreadSummary[] }>('threads.list', { include: ['inbox', 'snoozed', 'archived'] })).threads.find((x) => x.id === id);
       if (!thread) throw new Error(`No thread ${id}`);
       if (f.json) {
-        console.log(JSON.stringify({ actions: thread.actions ?? [], panels: thread.panels ?? [], hooks: thread.hooks ?? [], patches: thread.patches ?? [] }, null, 2));
+        console.log(JSON.stringify({ actions: thread.actions ?? [], panels: thread.panels ?? [], patches: thread.patches ?? [] }, null, 2));
         return 0;
       }
       const actions = thread.actions ?? [];
       const panels = thread.panels ?? [];
-      const hooks = thread.hooks ?? [];
-      const patches = thread.patches ?? [];
-      if (!actions.length && !panels.length && !hooks.length && !patches.length) {
-        console.log(`No patches apply to ${thread.cwd}. Add .threadbear/patches/<name>.ts there (see docs/protocol.md, Patches).`);
+      const waits = (thread.patches ?? []).filter((p) => p.source !== 'builtin');
+      if (!actions.length && !panels.length && !waits.length) {
+        console.log(`${thread.cwd} has no buttons or panels. A plugin can add them (docs/writing-plugins.md).`);
         return 0;
       }
       if (actions.length) {
@@ -1054,12 +1087,10 @@ async function run(client: RunnerClient, cmd: string, args: string[], f: Flags):
         console.log('Panels:');
         for (const p of panels) console.log(`  ${p.id.padEnd(32)} ${p.title}${p.url ? `  ${p.url}` : `  (${p.kind})`}${p.note ? `  ${p.note}` : ''}`);
       }
-      if (hooks.length) {
-        console.log('Hooks:');
-        for (const h of hooks) console.log(`  ${h.id.padEnd(32)} ${h.title}  after a turn${h.edited ? ` that edited ${h.edited}` : ''}  $ ${h.command}  (tell ${h.tell})`);
+      if (waits.length) {
+        console.log('Setup and hooks:');
+        for (const p of waits) console.log(`  ${p.id.padEnd(32)} ${p.file ?? p.source}${p.untrusted ? '  waiting for a yes in the app' : ''}${p.error ? `  ERROR ${p.error}` : ''}`);
       }
-      console.log('Patches:');
-      for (const p of patches) console.log(`  ${p.id.padEnd(32)} ${p.source}${p.file ? `  ${p.file}` : ''}${p.error ? `  ERROR ${p.error}` : ''}`);
       return 0;
     }
     case 'run': {

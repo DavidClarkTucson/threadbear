@@ -1038,7 +1038,10 @@ fn step(
                 t.reveal_thread(&id, cx);
                 // `at`: the event to open it at, as search will.
                 match cmd["at"].as_i64() {
-                    Some(seq) => t.open_at(id.clone(), seq, window, cx),
+                    Some(seq) => {
+                        let words = cmd["words"].as_str().map(str::to_owned);
+                        t.open_at(id.clone(), seq, words, window, cx);
+                    }
                     None => t.open(id.clone(), window, cx),
                 }
             });
@@ -1095,6 +1098,11 @@ fn step(
             let words = text(cmd, "text").to_string();
             let search = app.read(cx).search.clone();
             search.update(cx, |s, cx| s.set_value(words, window, cx));
+            // With the cursor in the box, for the keys that follow.
+            if cmd["focus"].as_bool() == Some(true) {
+                search.update(cx, |s, cx| s.focus(window, cx));
+                crate::web_panels::keyboard_to_app(window);
+            }
             Ok(json!("ok"))
         }
         // `"here": true` types wherever the cursor is, as keys would, rather
@@ -1137,10 +1145,9 @@ fn step(
             // With {"settings": true} this is the Settings window's, where its
             // list of sections has the keyboard.
             window.press(
-                if text(cmd, "dir") == "up" {
-                    "up"
-                } else {
-                    "down"
+                match text(cmd, "dir") {
+                    dir @ ("up" | "left" | "right") => dir,
+                    _ => "down",
                 },
                 cx,
             );
@@ -1277,7 +1284,7 @@ fn step(
                 return Ok(json!("ok"));
             }
             if text(cmd, "menu") == "runner" {
-                return crate::new_thread::runner_menu_command(app, cmd, cx);
+                return crate::new_thread::runner_menu_command(app, cmd, window, cx);
             }
             // The limit box's Continue now picker: its pool and logins, or
             // a pick from them (composer_chips.rs, limit_menu_command).
@@ -1759,15 +1766,14 @@ fn step(
             app.update(cx, |t, cx| t.snooze_open(seconds, cx))?;
             Ok(json!("ok"))
         }
-        // The token card on a virtual runner's thread (token_card.rs).
-        "token-card" => {
-            let press = text(cmd, "press").to_string();
-            app.update(cx, |t, cx| t.token_card_press(&press, cx))?;
-            Ok(json!("ok"))
-        }
         // The card of a thread waiting for Cloud (cloud_card.rs).
         "cloud-card" => {
             app.update(cx, |t, cx| t.cloud_card_command(cmd, window, cx))?;
+            Ok(json!("ok"))
+        }
+        // The window that sets Cloud up (cloud_setup.rs).
+        "cloud-setup" => {
+            app.update(cx, |t, cx| t.cloud_setup_command(cmd, window, cx))?;
             Ok(json!("ok"))
         }
         "menu" => {
@@ -1881,6 +1887,11 @@ fn step(
         "opened" => Ok(json!(format!(
             "ok {}",
             serde_json::to_string(&crate::open_gate::take_opened()).unwrap_or_default()
+        ))),
+        // The open gate's question, read, and answered with `answer`.
+        "question" => Ok(json!(format!(
+            "ok {}",
+            crate::open_gate::scripted_question(cmd["answer"].as_str(), cx)
         ))),
         "quilt" => Ok(crate::quilt::automation(app, cmd, cx)),
         "milestone" => Ok(crate::milestones::automation(app, cmd, cx)),
@@ -2025,8 +2036,8 @@ fn shell_step(
                             .flatten()
                             .filter_map(|p| p["id"].as_str().map(String::from)),
                     );
-                    if thread.patches.as_ref().is_some_and(|p| !p.is_empty()) {
-                        ids.push(shell::PATCHES.to_string());
+                    if thread.has_setup_or_hooks() {
+                        ids.push(shell::SETUP_HOOKS.to_string());
                     }
                     if !ids.iter().any(|i| i == id) {
                         return Err(format!("no panel {id}; this thread has {}", ids.join(", ")));

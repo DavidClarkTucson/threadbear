@@ -19,7 +19,7 @@
 // used export's signature, and the names read off an import(), below).
 //
 // Whose exports are held to it: CHECKED, below. Who counts as a user: every
-// code file in the repo (scripts/, mock-runner/, runner/test, the patches,
+// code file in the repo (scripts/, mock-runner/, runner/test, the plugins,
 // the vite configs and the rest), so no folder that uses these can be missed.
 //
 // An export only test files import passes, and is counted apart ("only tests
@@ -188,7 +188,7 @@ function listSpelledPaths(expression, consts) {
  *   the paths spelled out inside it, taken from the file's own folder or any
  *   folder above it.
  * - runner/test/helpers/convex-memory.ts runs Convex files itself:
- *   `load('boxes')` is convex/boxes.ts, and with a second argument
+ *   `load('moves')` is convex/moves.ts, and with a second argument
  *   (`load('relay', RELAY)`) relay/convex/relay.ts.
  */
 function listLoads(parsed, src, file) {

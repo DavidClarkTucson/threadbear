@@ -34,23 +34,23 @@ and "iPhone" read every thread through Convex, with the same functions (convex/p
 | What fills its context | `threads.contextUsage` | No: Asked of the CLI on that Mac; the ring's popover there shows the totals only. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | Ticking an ask on the card | `threads.tickAsk` | No: Ticks stay on that Mac. | No: The phone sends picks with its answer instead. | No: The phone sends picks with its answer instead. | No: The phone sends picks with its answer instead. |
 | Editing a message | `threads.edit` | No: It undoes file changes on that Mac, so it waits for a way to show what it undid. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
-| Deleting it | `threads.delete` | No: Done on that Mac. A virtual runner's archived thread is deleted by the backend (boxes:deleteThread). | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
+| Deleting it | `threads.delete` | No: Done on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | Its highlights | `threads.highlights` | No: Highlights are files on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | Removing a highlight | `threads.removeHighlight` | No: Highlights are files on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | A PR's auto-fix wand | `prWatch.set` | No: The watch runs on the Mac that has the thread. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | Explain | `threads.explain` | No: Runs a model on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
+| Regenerate title | `threads.regenerateTitle` | No: Runs a model on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | Reading a sub-agent's work | `threads.subagent` | No: Sub-agents stay on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
-| A panel being shown | `threads.panelShown` | No: Patches run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
-| Opening a panel | `threads.showPanel` | No: Patches run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
-| Drawing a panel | `panels.render` | No: Patches run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
-| A list panel row's switch | `panels.toggle` | No: Patches run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
-| The Convex panel's key | `panels.convexKey` | No: Patches run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
-| The Convex panel's deployments | `panels.convexDeployments` | No: Patches run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
-| The Convex panel's login | `panels.convexLogin` | No: Patches run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
-| An action chip | `actions.run` | No: Patches run on that Mac. | No: No action chips on the phone. | No: No action chips on the phone. | No: No action chips on the phone. |
+| A panel being shown | `threads.panelShown` | No: Panels and buttons run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
+| Opening a panel | `threads.showPanel` | No: Panels and buttons run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
+| Drawing a panel | `panels.render` | No: Panels and buttons run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
+| The Convex panel's key | `panels.convexKey` | No: Panels and buttons run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
+| The Convex panel's deployments | `panels.convexDeployments` | No: Panels and buttons run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
+| The Convex panel's login | `panels.convexLogin` | No: Panels and buttons run on that Mac. | No: No panels on the phone. | No: No panels on the phone. | No: No panels on the phone. |
+| An action chip | `actions.run` | No: Panels and buttons run on that Mac. | No: No action chips on the phone. | No: No action chips on the phone. | No: No action chips on the phone. |
 | Landing a worktree from a thread without Full access, after approval | `threads.land` | No: Landing runs on the Mac that has the worktree. | No: Landing asks on the Mac that has the worktree. | No: Landing asks on the Mac that has the worktree. | No: Landing asks on the Mac that has the worktree. |
-| Trusting a repo's patches | `patches.trust` | No: Trust is given on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
-| No longer trusting a repo's patches | `patches.untrust` | No: Trust is kept on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
+| Trusting a repo's worktree setup or Claude settings | `patches.trust` | No: Trust is given on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
+| No longer trusting a repo's worktree setup | `patches.untrust` | No: Trust is kept on that Mac. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | Approving a plan | `plans.approve` | No: Not sent through Convex from the Mac yet. | No: Not on the phone yet. | No: Not on the phone yet. | No: Not on the phone yet. |
 | Starting a design review | `reviews.create` | No: Agents start reviews on their own runner. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
 | Saving a design review | `reviews.save` | No: Drafts on another runner stay on this machine until you send. | No: Not on the phone. | No: Not on the phone. | No: Not on the phone. |
@@ -68,7 +68,6 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 | What | Kind | iPhone | Android | Website |
 |---|---|---|---|---|
 | A task a reply names or changed, as a pill | `task.receipt` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
-| A task ready after a message | `task.suggestion` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 | Open tasks in the current thread | `task.tasks` | No: Not drawn yet. | No: Not drawn yet. | No: Not drawn yet. |
 
 ## Transcript rows and cards (RowKind, reducer/row.rs)
@@ -168,6 +167,7 @@ pasted (`Desktop only for now.` for all three) is left out of this table.
 | Running section | `section.running` | Yes | Yes | Yes |
 | Hibernating section | `section.hibernating` | Yes | Yes | Yes |
 | Archived section | `section.archived` | Yes | Yes | Yes |
+| A section a plugin adds, with rows of its own | `section.plugin` | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. | No: Plugins are the desktop app's alone so far, and a section's rows never leave the computer that read them. |
 
 ## An inbox row's status (RowStatus, sidebar.rs)
 

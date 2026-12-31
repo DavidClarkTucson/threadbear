@@ -10,7 +10,7 @@ reading the code, unless it says it was tested.
 
 | Lifecycle | States | What was wrong | Fixed in |
 |---|---|---|---|
-| `commands.state` (`convex/sync.ts`, "A command's lifecycle") | pending, taken, done, failed (plus `lapsedAt` on a failed one) | A take whose answer was lost made the runner's retry get `false`, so the command was dropped and stayed taken for 14 days. A finish overwrote however a command had ended. A runner that stopped mid-apply left the phone on "Sending…" for two weeks. | API 85: `takeCommand`'s `attempt`, a finish only from taken (or lapsed), a 3-hour lease (`lapseCommands`) that fails it without handing it out again |
+| `commands.state` (`convex/sync.ts`, "A command's lifecycle") | pending, taken, done, failed (plus `lapsedAt` on a failed one) | A take whose answer was lost made the runner's retry get `false`, so the command was dropped and stayed taken for 14 days. A finish overwrote however a command had ended. A runner that stopped mid-apply left the phone on "Sending…" for two weeks. | API 85: `takeCommand`'s `attempt`, a finish only from taken (or lapsed), a 3-hour lease (`lapseCommands`) that fails it without handing it out again, but for tidying a Cloud thread, which waits again as itself ([cloud-runner.md](cloud-runner.md#tidying-while-its-asleep)) |
 | `threadMoves.state` (`convex/moves.ts`) | asking, ready, packing, unpacking, claimed (and handedOver, shown as claimed), done, failed, cancelled | A move left `ready` (its source runner gone) was never ended, so the thread could never move again. A `moveDone` that didn't go through (a network blip) was never sent again, so the move stayed claimed and the thread couldn't move again until T restarted. | `expireMoves` fails a ready move once its source has been gone 10 minutes, or after 12 hours. The runner tries T's adopt and done again (runner/src/moves.ts `retry`), and any step the backend refuses while it's being updated |
 | `runnerRequests.state` (`convex/relay.ts`) | pending, claimed, allowed, denied, closed | A claim that went through but whose answer was lost left the request "being started" with nothing started. | API 85: `decideRequest`'s `claim`, one answer per request at a time. Still open: a lost claim followed by a runner restart (or a hand back that fails twice, or a reclaim refused as stale) stays claimed: nothing in Convex ends a claimed request. The main Mac's Start it and Don't both say it's being started, the asking card resolves after its hour as approved with the result unknown, and the row goes only once it's a week old and that runner asks again (`relay.ts` `REQUEST_KEEP_MS`; found by `spec/runner-requests.qnt`). Handing it back on a timer could start the thread twice, as a claimed request may already be starting elsewhere |
 | `threads.pushHeldAt` / `pushedAt` with `runners.atMac` (`devices.ts` holdPush, `sync.ts` setPresence, sendHeldPushes, sendStaleHeldPushes) | none, held, sent or dropped | **Race:** `push.notify` read Mike at the Mac, he left and the drain ran with nothing held, then `holdPush` held the push anyway, and the stale-push cron only looked at runners still at the Mac: a missed "needs you" until he next sat down and left again. | Daybreak 148, 17 Nov 2026 (6ac6f8554 and the two before it): `holdPush` asks again in the same transaction and sends it to the away phones if he's gone (once; a second bounce is held), and the cron sends anything held for a runner that's away. `runner/test/unit/push-hold.test.ts` plays each order. Not a machine: it lives on the runner-mirrored `threads` row. One edge left as designed: the main Mac taking a thread over from another runner starts it clean, held push included |
@@ -19,17 +19,9 @@ reading the code, unless it says it was tested.
 | `relayInstall` (`push.ts`, `devices.ts`), now `relayRegistrations.installState` | registering, registered, unregistered | **Race:** two sends registered at once; each registration rotates the relay's key, so the key saved last could be the dead one. A 401 then failed that push, sent the send's other phones with the same dead key, and cleared whatever key was saved, even a newer one. | 20 Nov 2026: a state machine (`convex/relayInstallMachine.ts`) on a new table, so no stepping stone (an install saved before it is taken over by its first send, `ADOPT`). One send registers at a time and the rest wait for its key (`LAPSED`, an `at` timer, if it never answers in 40 seconds); a refusal clears only the key it was made with (`attempt`); the send registers again and sends that push once more, once per send. A registration that got no answer keeps the install until its time is up, and `/relay/verify` says yes only while the registering send is still waiting for the answer and holds the install with 8 seconds to spare, so one given up on can't replace the next one's key at the relay (unless the relay itself stalls past that between its check and its write). A registration the relay turns down holds sends off for a minute, and a key refused within two minutes of being given (by any send) for five, so a relay refusing new keys can't use up its 20 a day. `runner/test/unit/relay-install.test.ts`. The relay needed no change |
 
 Commands, moves, runner requests and thread clears are now state machines (below).
-A virtual runner's box (`boxes.boxState`, docs/virtual-runners.md) was
-born one on 18 Nov 2026 (`convex/boxMachine.ts`): a new table, so nothing
-to backfill and no stepping stone. From 20 Nov 2026 an `expired` box is purged
-(`PURGE`, to `purged`, deleted in the same step) once its virtual runner's
-`deleteAfterDays` have passed again and the provider has no box of it, with
-its thread's and runner's rows (`boxService.ts purgeExpiredBoxes`, a cron that hands each box to `purgeBox` and `forgetBox`, in runs of its own):
-before, every virtual-runner thread left its `runners` row for good. A login's cloud token for boxes
-(`cloudTokens.tokenState`: valid, with legacy dead rows)
-became one on 19 Nov 2026 (`convex/cloudTokenMachine.ts`), with a
-`tokenState` backfill (rows set before it are valid), and boxes gained
-`needsToken`, waiting for one. Refusals now belong to `boxTokenGrants.grantState` (`boxTokenGrantMachine.ts`: issued/refused), one per box; an owner SET releases previously refused grants. The catalog’s Machines page includes it. Its approved sealed token stays on the grant row, outside event/state history. Visitor access requests on private hosted HTML pages (`artifactAccessRequests.requestState`, `convex/artifactAccessRequestMachine.ts`: pending/approved/ignored/expired, API 129) were also born as a state machine with a 24-hour expiry timer. So was the owner's cloud runner on Fly (`cloudHosts.hostState`, `convex/cloudHostMachine.ts`: creating/booting/ready/removing/failed, API 172, [cloud-runner.md](cloud-runner.md)): whatever fails before it checks in goes through `removing`, so nothing is left being billed.
+The old virtual runners' boxes and cloud tokens were too, until they were
+deleted on 28 Dec 2026.
+Visitor access requests on private hosted HTML pages (`artifactAccessRequests.requestState`, `convex/artifactAccessRequestMachine.ts`: pending/approved/ignored/expired, API 129) were also born as a state machine with a 24-hour expiry timer. So was the owner's cloud runner on Fly (`cloudHosts.hostState`, `convex/cloudHostMachine.ts`: creating/booting/ready/removing/failed, API 172, updating/reverting, API 196, and moving/movingBack, API 200, [cloud-runner.md](cloud-runner.md)): whatever fails before it checks in goes through `removing`, so nothing is left being billed.
 
 ## Still to do, most worth it first
 
@@ -42,7 +34,7 @@ became one on 19 Nov 2026 (`convex/cloudTokenMachine.ts`), with a
 | 6 | relay `installs` (`relay/convex/relay.ts`) | registered, active, expired, registered again | None left: the rotation race is handled on the backend's side (`relayInstallMachine.ts`, above). | S |
 
 Simple expiry, not worth a machine: `messages.pagedAt`, `heldPictures.at`,
-`eventBodies.at`, and the `threadTombstones`, `threadGone` and `scheduleGone`
+`eventBodies.at`, and the `threadGone` and `scheduleGone`
 markers.
 
 Deliberately left out: the runner-owned copies of threads (`threads`,
@@ -109,7 +101,7 @@ there (which fixed a refused setting restarting the CLI after it). Drawn in docs
 
 **Borrow reclaim** (`runner/src/borrow-machine.ts`, 30 Nov 2026): `evaluateBorrowEligibility` classifies candidate borrows cleanly, and `moveBorrowReclaim` + `rollbackPlanOf` track every side effect (`detached`, `branchDeleted`, `recordRemoved`) so any abort while the checkout is still exclusively ours restores `threadbear-borrow` and a deleted borrow branch (failing closed if another sweeper/borrower took ownership or moved `HEAD`).
 
-**Sync command intake** (`runner/src/command-intake.ts`, 30 Nov 2026): replaces five parallel collections (`inFlight`, `untaken`, `attempts`, `unfinished`, `finishing`) in `ConvexSync` with one per-command state (`taking`, `retryTake`, `running`, `deferredFinish`, `finishing`, `retryFinish`).
+**Sync command intake** (`runner/src/command-intake.ts`, 30 Nov 2026): replaces five parallel collections (`inFlight`, `untaken`, `attempts`, `unfinished`, `finishing`) in `ConvexSync` with one per-command state (`taking`, `retryTake`, `running`, `finishing`, `retryFinish`).
 
 **Relayed field overrides** (`runner/src/relay-overrides.ts`, 30 Nov 2026): tracks per-`(threadId, field)` overrides in `Relay` (`idle`, `pending`, `settling`) with monotonic `opToken`s and fallback restoration.
 
@@ -206,7 +198,7 @@ opencode.db says OpenCode is still busy
 **`tb land`'s queue entry and check loop** (`runner/src/land-machine.ts`, 6 Dec 2026):
 replaces loose optional flags (`inCheckAt`, `limit`, `limitAt`, `ordinaryAt`, `result`, `refused`, `alone`) and an unbounded `for (;;)` check loop with two explicit state machines plus a sleep-aware `ActiveClock`.
 - **Entry lifecycle (`classifyLandEntry` / `moveLandEntry`)**: `queued`, `checking`, `carried`, `alone`, `landed`, `refused`, `dropped`. Dead carried entries expire after `CARRY_MS` (2 hours, down from 12 hours), drop after `CARRIED_MAX_FAILS` (2 failed group checks without being cleared), drop when superseded by a live entry on the same branch, and drop when a failed carried entry's branch moves on with new commits. Orphaned `.lock` files are pruned after `STALE_ENTRY_LOCK_MS` (10 minutes).
-- **Holder check/retry lifecycle (`moveLandRun`)**: `ready`, `checking` (`checkMaxMs` 45 min active, 2 h with `tb land --here` / 4 h wall), `waiting_hosts` (bounded backoff up to `offlineMaxMs` 15 min active when configured check hosts are unreachable after laptop sleep or offline travel, instead of falling back onto this Mac), `isolating`, `committing`, `landed`, `failed`. Both the per-worktree lock wait and `lockLanding` enforce `waitMaxMs` (3 h active / 12 h wall) and abort `lockf` cleanly on timeout or signal so no orphaned `lockf` processes remain.
+- **Holder check/retry lifecycle (`moveLandRun`)**: `ready`, `checking` (`checkMaxMs` 45 min active, or `checkHereMaxMs` 90 with no check host set / 4 h wall), `waiting_hosts` (bounded backoff up to `offlineMaxMs` 15 min active when configured check hosts are unreachable after laptop sleep or offline travel, instead of falling back onto this Mac), `isolating`, `committing`, `landed`, `failed`. Both the per-worktree lock wait and `lockLanding` enforce `waitMaxMs` (3 h active / 12 h wall) and abort `lockf` cleanly on timeout or signal so no orphaned `lockf` processes remain.
 `land-machine.test.ts` holds both machines, `ActiveClock`, offline retries, timeouts, and stale carried entry cleanup.
 
 **A thread's wait for the network** (`runner/src/net-wait.ts`, 7 Dec 2026):
@@ -252,11 +244,9 @@ Machines page (`/machines`). So far: **commands** (`convex/commandMachine.ts`),
 **moves** (`convex/moveMachine.ts`), **runner requests**
 (`convex/requestMachine.ts`, no timers: a request's card expires on the
 asking runner, which closes it), **thread clears**
-(`convex/clearMachine.ts`) and **boxes** (`convex/boxMachine.ts`, a thread's
-box on a virtual runner, with a boot timeout and a heartbeat lease) and **cloud
-tokens** (`convex/cloudTokenMachine.ts`, no timers) and the **push relay
-install** (`convex/relayInstallMachine.ts`, a new table like boxes). Next,
-one at a time, the table above.
+(`convex/clearMachine.ts`) and the **push relay install**
+(`convex/relayInstallMachine.ts`, a new table). Next, one at a time, the
+table above.
 
 Moves keep each deadline as a time in the state's data (`askBy`,
 `giveUpAt`), not a delay from entering it: the backfill brings a move over

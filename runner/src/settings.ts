@@ -10,7 +10,7 @@ import type { Notification } from './runner.ts';
 import type { Models } from './models/index.ts';
 import type { BringInSetting } from './bring-in.ts';
 import { DEFAULT_BRING_IN_DAYS, parseBringIn } from './bring-in.ts';
-import { ARCHIVE_SHARE_EXPERIMENT, SHARE_REFUSED, withShareSaid, type AskedBy } from './archive-share.ts';
+import { switched, type AskedBy } from './archive-share.ts';
 import { EXPERIMENTS, REMOVED_EXPERIMENTS, experimentOn, type Experiment } from './experiments.ts';
 
 // One experiment as Settings > General lists it, with its switch.
@@ -141,16 +141,13 @@ export class SettingsService {
         privateFolders: [...this.cfg.models.privateFolders],
         providers: this.cfg.models.providers ? [...this.cfg.models.providers] : null,
       },
-      experiments: this.experimentList.map((x) => ({ id: x.id, name: x.name, does: x.does, on: x.id === ARCHIVE_SHARE_EXPERIMENT ? withShareSaid(peekRunnerJson(this.cfg.home).experiments)[x.id] === true : experimentOn(this.cfg.home, x.id, this.experimentList) })),
+      experiments: this.experimentList.map((x) => ({ id: x.id, name: x.name, does: x.does, on: experimentOn(this.cfg.home, x.id, this.experimentList) })),
     };
   }
 
   // Checks everything before saving anything, so a bad field changes nothing.
-  // `by`: who asks. Sharing this computer's threads is only ever the user's
-  // to switch, on or off, whichever way it's asked for (a recipe's experiment
-  // is switched in here too, for whoever added it): refused unless it's said they do.
+  // `by`: who asks. Not the user, for a recipe's experiment, switched in here too.
   update(u: SettingsUpdate, by?: AskedBy): Settings {
-    if (u.experiments && Object.hasOwn(u.experiments, ARCHIVE_SHARE_EXPERIMENT) && by?.user !== true) throw new RpcError(ErrorCode.notAllowed, SHARE_REFUSED);
     let cwd: string | undefined;
     if (u.defaultCwd !== undefined) {
       cwd = u.defaultCwd.trim();
@@ -243,8 +240,10 @@ export class SettingsService {
       }
     }
     // Read at each use (experimentOn), so this takes effect at once.
-    // Sharing threads for search is always said, as it was before this: search turned on never turns it on too (archive-share.ts).
-    if (Object.keys(experiments).length) json.experiments = { ...withShareSaid(json.experiments), ...experiments };
+    if (Object.keys(experiments).length) {
+      // Whether thread search sends this computer's threads goes by who turned it on.
+      json.experiments = switched(json.experiments, { ...json.experiments, ...experiments }, by?.user === true);
+    }
     writeRunnerJson(this.cfg.home, json);
     return this.changed();
   }
@@ -378,6 +377,8 @@ export function modelMethods(m: Models): Record<string, (p: Record<string, unkno
       const text = str(p.text, 'text');
       const cwd = p.cwd === undefined ? undefined : str(p.cwd, 'cwd');
       const feature = 'tb';
+      // Refused rather than ignored: the work would run on another pool than asked.
+      if (job !== 'generate' && (p.pool !== undefined || p.model !== undefined)) throw bad('pool and model go with generate');
       switch (job) {
         case 'classify': {
           if (!Array.isArray(p.labels) || p.labels.length < 2 || p.labels.some((l) => typeof l !== 'string')) throw bad('labels must be 2 or more strings');
@@ -393,7 +394,7 @@ export function modelMethods(m: Models): Record<string, (p: Record<string, unkno
         case 'summarize':
           return m.summarize({ feature, cwd, text, maxWords: p.maxWords === undefined ? undefined : num(p.maxWords, 'maxWords') });
         case 'generate':
-          return m.generate({ feature, cwd, prompt: text, system: p.system === undefined ? undefined : str(p.system, 'system'), ...maxTokens(p) });
+          return m.generate({ feature, cwd, prompt: text, system: p.system === undefined ? undefined : str(p.system, 'system'), ...maxTokens(p), pool: p.pool === undefined ? undefined : str(p.pool, 'pool'), model: p.model === undefined ? undefined : modelName(p.model) });
         default:
           throw bad('job must be classify, extract, summarize or generate');
       }
@@ -421,6 +422,14 @@ function isDirectory(p: string): boolean {
   } catch {
     return false;
   }
+}
+
+// models.run's optional Claude model: an alias or a full id, and never
+// something the CLI could read as another option.
+function modelName(v: unknown): string {
+  const model = str(v, 'model');
+  if (!/^[a-z0-9][a-z0-9.[\]-]{0,99}$/i.test(model)) throw bad('model must be a Claude model name, like sonnet');
+  return model;
 }
 
 // models.run's optional output limit, for trying a feature's own call.

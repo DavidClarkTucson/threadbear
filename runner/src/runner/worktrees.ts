@@ -9,13 +9,14 @@ import { ErrorCode, RpcError } from '../protocol.ts';
 import type { ThreadRecord } from '../store.ts';
 import { threadBinDir, threadEnv } from '../restart.ts';
 import { peekRunnerJson } from '../config.ts';
-import { CHECK_HOSTS_OFFLINE, checkHostNames, cleanUpWorktree, clearBuildCaches, git, mainCheckoutOf, makeWorktree, type MadeWorktree, previewFormatChanges, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
+import { CHECK_HOSTS_OFFLINE, checkHostNames, cleanUpWorktree, clearBuildCaches, git, inPatchFolder, isCheckoutOf, landCheckRoot, mainCheckoutOf, makeWorktree, type MadeWorktree, readPlainFile, realpath, sameSubfolder, stillCheckedOut, worktreeFolderNow, worktreeGone, type WorktreeRecord } from '../worktrees.ts';
 import { untrustedGit } from '../safe-git.ts';
+import { cardName, cardText, lookAtLanding, lookLimit } from '../land-card.ts';
 import { isMainVouched } from '../main-vouch.ts';
 import { landRefusal } from '../follow-origin.ts';
 import { atomicWriteFileSync, isDirectory } from '../fsutil.ts';
 import { providerName } from '../providers.ts';
-import { dotDirOf, folderHolding, isWorktreeJson, WORKTREE_JSON_ID } from '../worktree-json.ts';
+import { dotDirOf, folderHolding, isWorktreeJson } from '../worktree-json.ts';
 import { sweepBorrows } from '../borrows.ts';
 import { openThreadFolders, runnerHomes } from '../lived-in.ts';
 import { claimsOf, readSlots, writeSlot, type SlotEvent, type SlotMove } from '../slot.ts';
@@ -29,14 +30,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ThreadState } from '../runner.ts';
+import { SAVED_DAYS } from '../cloud-folders.ts';
 import { movedNotice, setupNotice } from './mail.ts';
+
+export const stillRunning = ({ rt }: ThreadState) => Boolean(rt.session || rt.closing || rt.hooksRunning || rt.runningActions?.size || rt.cleaning || rt.preparing);
 
 export const worktreesPart = {
   // ------------------------------------------------------------ worktrees
   // A worktree per thread (docs/thread-worktrees.md, worktrees.ts).
 
   // Whether a new thread in `cwd` might get a worktree: there's at least
-  // one patch file in its own folder chain to read.
+  // one worktree.json in its own folder chain to read.
   mayWantWorktree(this: Runner, cwd: string): boolean {
     try {
       return worktreePatchFiles(cwd, this.panelsRoot).length > 0;
@@ -45,10 +49,15 @@ export const worktreesPart = {
     }
   },
 
-  // Before a new thread's first turn: if its repo's patch asks for a
-  // worktree, makes one, moves the thread into it and runs the patch's
-  // setup there. Anything going wrong is said, and the thread starts
-  // where it was asked to.
+  // Whether it would: as prepareWorktreeNow looks.
+  async givesWorktree(this: Runner, cwd: string): Promise<boolean> {
+    return this.mayWantWorktree(cwd) && Boolean(await findWorktreePatch(cwd, this.panelsRoot, undefined, this.patchTrust));
+  },
+
+  // Before a new thread's first turn: if its repo's worktree.json asks for
+  // a worktree, makes one, moves the thread into it and runs its setup
+  // there. Anything going wrong is said, and the thread starts where it
+  // was asked to.
   async prepareWorktree(this: Runner, st: ThreadState, turnId: string): Promise<void> {
     await this.prepareWorktreeNow(st, turnId);
   },
@@ -112,6 +121,101 @@ export const worktreesPart = {
     return held;
   },
 
+  // A thread deleted on Cloud: once nothing runs for it, as an archive waits
+  // (archiveWhenGone, which comes here as each hook and action ends).
+  leaveDeletedCopy(this: Runner, st: ThreadState): void {
+    const its = this.deletedInCopy.get(st);
+    if (!its?.stopped || st.rt.hooksRunning || st.rt.runningActions?.size) return;
+    this.deletedInCopy.delete(st);
+    void this.leaveCopy(st, its.movedTo);
+  },
+
+  // Something of a thread's is starting in a folder, or was running as the
+  // thread moved out of it. Kept until nothing of the thread's runs.
+  workIn(this: Runner, st: ThreadState, dir: string): void {
+    if (!stillRunning(st)) delete st.rt.workedIn;
+    (st.rt.workedIn ??= new Set()).add(realpath(dir));
+  },
+
+  // Whether anything here is using a folder (cloud-folders.ts `uses`). A
+  // thread put away still is while its CLI, a hook, an action or a cleanup
+  // hasn't finished, and so is one moved elsewhere that left one going in it.
+  // `except` has, unless it's been brought back.
+  folderUse(this: Runner, dir: string, except?: string): 'working' | 'away' | undefined {
+    let away = false;
+    for (const st of [...this.threads.values(), ...this.deletedInCopy.keys()]) {
+      const running = st.rt.deleted || stillRunning(st);
+      const here = isInside(realpath(st.rec.cwd), dir);
+      if (!here && !(running && [...(st.rt.workedIn ?? [])].some((d) => isInside(d, dir)))) continue;
+      if (here && !st.rt.deleted && !st.rec.archivedAt) return 'working';
+      if (st.rec.id === except) continue;
+      if (running) return 'working';
+      away = true;
+    }
+    return away ? 'away' : undefined;
+  },
+
+  // On Cloud, a thread archived or deleted: its own copy of the repo goes,
+  // unless something in it isn't on origin (cloud-folders.ts).
+  async leaveCopy(this: Runner, st: ThreadState, movedTo?: string): Promise<void> {
+    const { rec, rt } = st;
+    const left = await this.ownCopies?.leave(rec.id, rec.cwd).catch((e: unknown) => {
+      this.log.error("could not clear up a thread's copy", { threadId: rec.id, error: String(e) });
+      return { dir: rec.cwd, kept: `Cloud couldn't clear it up (${e instanceof Error ? e.message : String(e)})` };
+    });
+    if (!left) return;
+    const kept = 'kept' in left ? left.kept : undefined;
+    this.log.info(kept ? "kept a thread's copy" : "removed a thread's copy", { threadId: rec.id, ...left });
+    if ('says' in left) {
+      if (!rt.deleted) this.emit(st, { type: 'system.note', text: left.says });
+      return;
+    }
+    if (!rt.deleted) this.emit(st, { type: 'system.note', text: 'kept' in left ? `${this.sprites?.holds(left.dir) ? "This thread's Sprite" : `This thread's copy of the repo at ${left.dir}`} stays: ${left.kept}.` : `Removed this thread's copy of the repo at ${left.dir}, as origin has everything committed in it. If you bring the thread back, it's made again with your next message. Its git history stays for ${SAVED_DAYS} days in ${left.saved}, in case something in it is missed.` });
+    // A move says what it leaves behind before it goes (leftBehindByMove).
+    else if (kept && !movedTo) this.notice('info', `"${rec.title}" was deleted, but its ${this.sprites?.holds(left.dir) ? 'Sprite' : `copy of the repo at ${left.dir}`} stays: ${kept}.`);
+  },
+
+  // Before a turn: one that went with an archive is made again where it was.
+  // A failure fails the turn, which says why.
+  async restoreCopy(this: Runner, st: ThreadState, turnId: string): Promise<void> {
+    const { rec, rt } = st;
+    const back = await this.ownCopies?.restore(rec.cwd);
+    if (!back || rt.deleted) return;
+    if (back.cwd !== rec.cwd) {
+      // Its part of the repo isn't on that branch, or is a link out of it now,
+      // and its session is kept by folder, as in leaveMissingFolder.
+      const from = rec.cwd;
+      if (rec.sessionUsed) {
+        if (this.adapters[rec.provider]?.movesFolders) rec.moved ??= { fromCwd: from };
+        else rec.handoff ??= { fromCwd: from, fromAccountId: rec.accountId };
+      }
+      rec.cwd = back.cwd;
+      rec.cwdAt = rec.updatedAt = this.isoNow();
+      this.tellActivity({ kind: 'moved', threadId: rec.id, from, to: rec.cwd });
+    }
+    if (back.first) {
+      // A new thread's first, started in another's Sprite.
+      const fresh = this.sprites?.holds(back.dir);
+      if (!fresh && this.mayWantWorktree(rec.cwd)) rec.worktreePending = true;
+      const on = back.branch ? `, on ${back.branch} as origin has it now` : '';
+      const text = [fresh ? `Made this thread a Sprite of its own${on}.` : '', back.note, "What the thread it came from hasn't pushed isn't in it."].filter(Boolean).join(' ');
+      this.emit(st, { type: 'system.note', text }, turnId);
+      rec.agentNotice = movedNotice(rec.agentNotice, `[Threadbear] You're in ${rec.cwd}, a fresh checkout of the repo${on}. The thread this was started from works in a Sprite of its own, so its folder isn't here, nor anything it hasn't pushed.`);
+      this.markDirty(st);
+      if (!fresh) {
+        // In that order, so one stopped in between still finds its folder.
+        this.store.save(rec);
+        this.sprites?.forgo(rec.id);
+      }
+      return;
+    }
+    const lost = back.lost ? "Your Sprite wasn't on Fly any more, so you've been given a new one. Whatever wasn't on origin is lost, and so is everything you installed" : undefined;
+    const on = back.branch ? `, on ${back.branch} as origin has it now` : '';
+    this.emit(st, { type: 'system.note', text: this.sprites?.holds(back.dir) ? `Made this thread a new Sprite${on}.` : `Made this thread's copy of the repo again at ${back.dir}${on}.` }, turnId);
+    rec.agentNotice = movedNotice(rec.agentNotice, lost ? `[Threadbear] ${lost}. You're in ${rec.cwd}${on}.` : `[Threadbear] Your ${this.sprites?.holds(back.dir) ? 'Sprite' : 'copy of the repo'} was removed while this thread was archived, and has just been made again at ${back.dir}${on}. Everything committed was on origin first. Files git ignores (installed dependencies, builds, local settings) are gone, so set up again what you need. You're in ${rec.cwd}.`);
+    this.markDirty(st);
+  },
+
   // Moves the thread's in-memory worktree operation state (worktree-runtime.ts):
   // the single writer of rt.preparing, rt.cleaning, rt.archivePending and rt.trashed.
   worktreeOp(this: Runner, st: ThreadState, e: WorktreeOpEvent): WorktreeOpMove {
@@ -129,9 +233,9 @@ export const worktreesPart = {
     if (rec.sessionUsed || rec.worktree) return;
     let patch;
     try {
-      patch = await findWorktreePatch(rec.cwd, this.panelsRoot, this.patchCache, undefined, this.patchTrust);
+      patch = await findWorktreePatch(rec.cwd, this.panelsRoot, undefined, this.patchTrust);
     } catch (e) {
-      this.log.warn('could not read patches for a worktree', { threadId: rec.id, error: String(e) });
+      this.log.warn("could not read a repo's worktree setup", { threadId: rec.id, error: String(e) });
       return;
     }
     if (!patch || rt.deleted) return;
@@ -165,7 +269,7 @@ export const worktreesPart = {
     await this.setUpWorktree(st, made, patch, turnId);
   },
 
-  // A worktree just made from main: its patch folder's look for writes
+  // A worktree just made from main: its .threadbear's look for writes
   // Threadbear didn't make starts from then (patch-trust.ts madeFresh), when
   // that main is one Threadbear landed or fetched itself (main-vouch.ts), not
   // one a thread below Full access moved there. Not saved (a full disk,
@@ -185,13 +289,13 @@ export const worktreesPart = {
           this.patchTrust.madeFresh?.(dir, asGit);
         }
       } catch (e) {
-        this.log.warn("couldn't record a new worktree's patch folder as made", { path: made.worktree.path, dir, error: String(e) });
+        this.log.warn("couldn't record a new worktree's .threadbear as made", { path: made.worktree.path, dir, error: String(e) });
       }
     }
   },
 
-  // A new worktree's setup (the patch's `setup`), run from the worktree's
-  // own copy of the patch once that's trusted. A moved thread's worktree
+  // A new worktree's setup (worktree.json's `setup`), run from the
+  // worktree's own copy once that's trusted. A moved thread's worktree
   // (runner/moves.ts) runs it too.
   // Whether the setup ran and passed: undefined when it didn't run.
   async setUpWorktree(this: Runner, st: ThreadState, made: { worktree: WorktreeRecord; patchFile: string }, patch: WorktreePatch, turnId?: string): Promise<boolean | undefined> {
@@ -199,23 +303,23 @@ export const worktreesPart = {
     delete rec.setupAsked; // an earlier worktree's
     const asked = patch.setup ?? patch.heldSetup;
     if (!asked) return;
-    const copy = await this.worktreeCopy(made.patchFile, patch.patch, 'setup');
+    const copy = await this.worktreeCopy(made.patchFile, 'setup');
     if (rt.deleted) return;
     if ('skip' in copy) {
-      this.log.warn("didn't run a worktree's setup", { threadId: rec.id, patch: made.patchFile, reason: copy.skip });
+      this.log.warn("didn't run a worktree's setup", { threadId: rec.id, file: made.patchFile, reason: copy.skip });
       this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${asked}): ${copy.skip}` }, turnId);
       return;
     }
-    if (copy.patch?.heldSetup) return this.askAgentToSetUp(st, made, copy.patch.heldSetup, copy.patch.heldProblem, copy.hash, turnId);
+    if (copy.patch.heldSetup) return this.askAgentToSetUp(st, made, copy.patch.heldSetup, copy.patch.heldProblem, copy.hash, turnId);
     // Trusted, but asking for no setup there: nothing to run.
-    const setup = { command: copy.patch?.setup, run: copy.patch?.setupRun };
+    const setup = { command: copy.patch.setup, run: copy.patch.setupRun };
     if (!setup.command) return;
     // Bound to a hashed script, it runs from the worktree: the copy must
     // still hash to the version that approved it, read afresh just now.
     if (setup.run) {
       const by = automaticTrust(setup.run);
       if (!by || !this.patchTrust.verify(by.file, by.hash) || this.patchTrust.outsideProblem?.(setup.run, folderHolding(by.file))) {
-        this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${patch.setup}): its patch or a script it runs changed since it was checked.` }, turnId);
+        this.emit(st, { type: 'system.note', text: `Didn't run the worktree's setup (${patch.setup}): it or a script it runs changed since it was checked.` }, turnId);
         return;
       }
     }
@@ -252,14 +356,14 @@ export const worktreesPart = {
   // thread's agent does, first thing, with the access the thread has: in Ask
   // it's an ordinary approval (Mike, 25 Dec 2026). Told with its next message
   // (agentNotice), so only once, and saved, so a restart doesn't lose it.
-  // The patch it's from was trusted as it is here (worktreeCopy); one line,
-  // so it can't pass for more of what Threadbear says.
+  // The worktree.json it's from was trusted as it is here (worktreeCopy);
+  // one line, so it can't pass for more of what Threadbear says.
   askAgentToSetUp(this: Runner, st: ThreadState, made: { worktree: WorktreeRecord; patchFile: string }, command: string, problem: string | undefined, hash: string | undefined, turnId?: string): undefined {
     const { rec } = st;
     // Moved to another folder while the copy was checked.
     if (!isInside(rec.cwd, made.worktree.path)) return;
     if (command.length > 500 || /[\p{Cc}\u2028\u2029]/u.test(command)) {
-      this.emit(st, { type: 'system.note', text: "Didn't run the worktree's setup (from its patch): it has to be one short line. Put the steps in a script." }, turnId);
+      this.emit(st, { type: 'system.note', text: "Didn't run the worktree's setup: it has to be one short line. Put the steps in a script." }, turnId);
       return;
     }
     if (problem) {
@@ -273,55 +377,56 @@ export const worktreesPart = {
     this.markDirty(st);
   },
 
-  // The worktree's own copy of the patch, for its setup or teardown. The
-  // patch trusted in the main checkout isn't what runs there: the worktree
+  // The worktree's own copy of worktree.json, for its setup or teardown. The
+  // one trusted in the main checkout isn't what runs there: the worktree
   // is main's commit, which can differ from the main checkout's files (an
   // uncommitted edit, a script changed on main), and by the time it's
   // archived it's the thread's branch, which anything can have changed (a
   // pull, a commit from someone else). Both run by themselves. So that copy,
   // with the scripts it names as they are in the worktree, must be a version
   // Mike trusted (Daybreak, 5 Nov). Threadbear's own worktrees count as its
-  // checkout, so stay trusted. `patch` is absent when it has no `worktree`.
-  async worktreeCopy(this: Runner, copy: string, id: string, what: 'setup' | 'teardown'): Promise<{ patch?: WorktreePatch; hash?: string } | { skip: string }> {
-    const its = isWorktreeJson(copy) ? 'its copy of .threadbear/worktree.json' : `its copy of the ${id} patch`;
+  // checkout, so stay trusted.
+  async worktreeCopy(this: Runner, copy: string, what: 'setup' | 'teardown'): Promise<{ patch: WorktreePatch; hash?: string } | { skip: string }> {
+    const its = 'its copy of .threadbear/worktree.json';
     let verdict;
     try {
-      verdict = await this.patchTrust.check(copy, fs.statSync(copy).mtimeMs);
+      verdict = await this.patchTrust.check(copy);
     } catch (e) {
       return { skip: `couldn't read ${its} (${String((e as Error).message ?? e)}).` };
     }
     if (!verdict.trusted) {
       if (verdict.reason === 'unchecked') return { skip: `${its} can't be checked: ${verdict.problem}` };
-      return { skip: `${its} isn't a version you've trusted. Trust it in Patches, then run the ${what} yourself if you want it.` };
+      return { skip: `${its} isn't a version you've trusted. Trust it in Setup and hooks, then run the ${what} yourself if you want it.` };
     }
     let again;
     try {
-      again = await readWorktreePatch(copy, this.patchCache, undefined, this.patchTrust);
+      again = await readWorktreePatch(copy, undefined, this.patchTrust);
     } catch (e) {
-      return { skip: `couldn't load ${its} (${String((e as Error).message ?? e)}).` };
+      return { skip: `couldn't read ${its} (${String((e as Error).message ?? e)}).` };
     }
-    // Refused as it loaded: a setup that isn't one hashed script, say.
-    if (again && 'error' in again) return { skip: `${its} didn't load. ${again.error}` };
-    return again ? { patch: again, ...(verdict.hash ? { hash: verdict.hash } : {}) } : {};
+    // Refused as it was read: a setup that isn't one hashed script, say.
+    if ('error' in again) return { skip: `${its} can't be used. ${again.error}` };
+    return { patch: again, ...(verdict.hash ? { hash: verdict.hash } : {}) };
   },
 
   // The teardown to run as a worktree is cleaned up, from the worktree's own
-  // copy of the patch that asked for it, trusted as setup's is: what's there
-  // now is the thread's branch, so a teardown changed on it needs trusting
-  // like any other change to the patch. Undefined when there's none to run.
+  // copy of the worktree.json that asked for it, trusted as setup's is:
+  // what's there now is the thread's branch, so a teardown changed on it
+  // needs trusting like any other change. Undefined when there's none to run.
   async worktreeTeardownCommand(this: Runner, st: ThreadState): Promise<{ command: string; run?: string; patch: string } | { skip: string } | undefined> {
     const { rec } = st;
     const w = rec.worktree!;
     const from = isInside(rec.cwd, w.path) && isDirectory(rec.cwd) ? rec.cwd : w.path;
-    // Older records don't say which patch it was: the nearest one in the
-    // worktree with a `worktree`, as findWorktreePatch picks.
-    const files = w.patchFile ? [path.join(w.path, w.patchFile)] : worktreePatchFiles(from, this.panelsRoot).filter((f) => isInside(f, w.path));
+    // Older records don't say which file it was, or name a patch file, which
+    // Threadbear no longer runs: then the nearest worktree.json, as
+    // findWorktreePatch picks.
+    const saved = w.patchFile ? path.join(w.path, w.patchFile) : undefined;
+    const files = saved && isWorktreeJson(saved) ? [saved] : worktreePatchFiles(from, this.panelsRoot).filter((f) => isInside(f, w.path));
     for (const file of files) {
       if (!fs.existsSync(file)) continue;
-      const id = isWorktreeJson(file) ? WORKTREE_JSON_ID : path.basename(file, path.extname(file));
-      const copy = await this.worktreeCopy(file, id, 'teardown');
+      const copy = await this.worktreeCopy(file, 'teardown');
       if ('skip' in copy) {
-        // An untrusted copy can't be loaded to see if it has a teardown, so
+        // An untrusted copy isn't read to see if it has a teardown, so
         // it's only worth a note when it looks like it might: most don't.
         // One that isn't a plain file of a sensible size (a fifo, which
         // would hold the runner up for ever: Codex's review, 9 Nov) might.
@@ -329,13 +434,12 @@ export const worktreesPart = {
         if (text === undefined || /\bteardown\b/.test(text)) return { skip: copy.skip };
         continue;
       }
-      if (!copy.patch) continue;
       return copy.patch.teardown ? { command: copy.patch.teardown, run: copy.patch.teardownRun, patch: copy.patch.patch } : undefined;
     }
     return undefined;
   },
 
-  // Runs the patch's teardown in the worktree's root, on every archive and
+  // Runs worktree.json's teardown in the worktree's root, on every archive and
   // delete, landed or not, before the cleanup decides what goes: what setup
   // made outside the folder (a Convex deployment per worktree) would
   // otherwise outlive the thread, and a branch landed through a squashed PR
@@ -347,10 +451,13 @@ export const worktreesPart = {
   async tearDownWorktree(this: Runner, st: ThreadState, deleted: boolean, stillOurs: () => boolean): Promise<void> {
     const { rec } = st;
     const w = rec.worktree;
-    if (!w || w.removedAt || w.tornDownAt) return;
+    if (!w || w.removedAt) return;
     // Only in the thread's own checkout: a slot folder can be another
     // thread's by now (THREADBEAR-16), and its teardown isn't ours to run.
     if (!(await stillCheckedOut(w)) || !stillOurs()) return;
+    // A plugin's server there would go on writing in a folder being cleaned up.
+    await this.pluginPanels?.endServersIn(w.path).catch((e: unknown) => this.log.warn("couldn't end a plugin's server in a worktree", { path: w.path, error: String(e) }));
+    if (w.tornDownAt || !stillOurs()) return;
     const say = (text: string) => {
       if (deleted) this.notice('info', `"${rec.title}" was deleted, but ${text}`);
       else if (!st.rt.deleted) {
@@ -362,7 +469,7 @@ export const worktreesPart = {
     try {
       found = await this.worktreeTeardownCommand(st);
     } catch (e) {
-      found = { skip: `couldn't read its patch (${String((e as Error).message ?? e)}).` };
+      found = { skip: `couldn't read its .threadbear/worktree.json (${String((e as Error).message ?? e)}).` };
     }
     if (!found || !stillOurs()) return;
     if ('skip' in found) {
@@ -375,13 +482,13 @@ export const worktreesPart = {
     if (found.run) {
       const by = automaticTrust(found.run);
       if (!by || !this.patchTrust.verify(by.file, by.hash) || this.patchTrust.outsideProblem?.(found.run, folderHolding(by.file))) {
-        say(deleted ? `its worktree's teardown (${found.command}) didn't run: its patch or a script it runs changed since it was checked.` : `Didn't run the worktree's teardown (${found.command}): its patch or a script it runs changed since it was checked.`);
+        say(deleted ? `its worktree's teardown (${found.command}) didn't run: it or a script it runs changed since it was checked.` : `Didn't run the worktree's teardown (${found.command}): it or a script it runs changed since it was checked.`);
         return;
       }
     }
     // The last check, with nothing awaited between it and the start: the
     // folder can have been swapped (for a link to the main checkout, say)
-    // while the patch was read, and it runs by the path checked.
+    // while worktree.json was read, and it runs by the path checked.
     const cwd = worktreeFolderNow(w);
     if (!cwd) {
       this.log.warn("didn't run a worktree's teardown: its folder changed", { threadId: rec.id, path: w.path });
@@ -440,7 +547,7 @@ export const worktreesPart = {
     if (!w?.tornDownAt || w.removedAt || !isInside(rec.cwd, w.path)) return undefined;
     this.slot(st, { kind: 'toldTornDown' }, w);
     this.markDirty(st);
-    this.emit(st, { type: 'system.note', text: "This thread's worktree was torn down when it was archived (its patch's teardown ran), so anything its setup made outside the folder may be gone. It carries on in the worktree." }, turnId);
+    this.emit(st, { type: 'system.note', text: "This thread's worktree was torn down when it was archived (its teardown ran), so anything its setup made outside the folder may be gone. It carries on in the worktree." }, turnId);
     return `[Threadbear] Your worktree's teardown ran when this thread was archived, so anything its setup made outside ${w.path} (a database, a deployment) may be gone. Run the worktree's setup again if you need it.`;
   },
 
@@ -608,7 +715,7 @@ export const worktreesPart = {
   },
 
   // Moves the thread from its folder to a fresh worktree made from `main`'s
-  // patch, or to `main` itself when none can be made, and says so in the
+  // worktree.json, or to `main` itself when none can be made, and says so in the
   // thread and to the agent (the line returned, kept on the record too). The
   // thread has no worktree of its own (none, removed or handed on).
   async carryOnElsewhere(this: Runner, st: ThreadState, turnId: string, main: string, words: { main: (to: string) => string; fresh: (w: WorktreeRecord) => string; told: string }): Promise<string | undefined> {
@@ -671,15 +778,15 @@ export const worktreesPart = {
   },
 
   // A new worktree for a thread brought back to a removed one, from the
-  // main checkout's patch, or nothing (no patch asks for one, or making it
+  // main checkout's worktree.json, or nothing (it has none, or making it
   // failed, which is said).
   async freshWorktree(this: Runner, st: ThreadState, main: string, turnId: string): Promise<{ made: Extract<Awaited<ReturnType<typeof makeWorktree>>, { ok: true }>; patch: WorktreePatch } | undefined> {
     const { rec, rt } = st;
     let patch;
     try {
-      patch = await findWorktreePatch(main, this.panelsRoot, this.patchCache, undefined, this.patchTrust);
+      patch = await findWorktreePatch(main, this.panelsRoot, undefined, this.patchTrust);
     } catch (e) {
-      this.log.warn('could not read patches for a worktree', { threadId: rec.id, error: String(e) });
+      this.log.warn("could not read a repo's worktree setup", { threadId: rec.id, error: String(e) });
       return undefined;
     }
     if (!patch || rt.deleted) return undefined;
@@ -716,7 +823,7 @@ export const worktreesPart = {
     };
   },
 
-  // A thread's chips: its patches', its worktree's Land, and while a
+  // A thread's chips: its plugins', its worktree's Land, and while a
   // council it asked for runs, that council's two (runner/council.ts).
   actionsOf(this: Runner, st: ThreadState, set: PatchSet): Action[] {
     const land = this.worktreeAction(st.rec);
@@ -757,15 +864,22 @@ export const worktreesPart = {
     }
 
     const short = params.commit.slice(0, 9);
-    const gitText = async (args: string[]): Promise<string | undefined> => {
-      const r = await untrustedGit(w.path, args);
+    const gitText = async (dir: string, args: string[], stop?: AbortSignal): Promise<string | undefined> => {
+      const r = await untrustedGit(dir, args, { signal: stop });
       return r.ok ? r.stdout.trim() : undefined;
     };
-    const verifyCleanHead = async (): Promise<string | undefined> => {
+    // Main as the main checkout the runner has on record says: the worktree's
+    // own .git is the thread's to change, and one naming another repo could
+    // call a commit landed that isn't.
+    const mainNow = (stop?: AbortSignal) => gitText(w.mainCheckout, ['rev-parse', '--verify', 'refs/heads/main'], stop);
+    // All that's asked of the worktree itself: the card's words come from
+    // lookAtLanding.
+    const verifyCleanHead = async (stop?: AbortSignal): Promise<string | undefined> => {
+      if (!(await isCheckoutOf(w.path, w.mainCheckout, stop))) return `its folder isn't a worktree of ${w.mainCheckout}`;
       const [branchNow, headNow, statusNow] = await Promise.all([
-        gitText(['rev-parse', '--abbrev-ref', 'HEAD']),
-        gitText(['rev-parse', 'HEAD']),
-        gitText(['status', '--porcelain', '--untracked-files=all']),
+        gitText(w.path, ['rev-parse', '--abbrev-ref', 'HEAD'], stop),
+        gitText(w.path, ['rev-parse', 'HEAD'], stop),
+        gitText(w.path, ['status', '--porcelain', '--untracked-files=all'], stop),
       ]);
       if (branchNow === w.branch && headNow === params.commit && statusNow === '') return undefined;
       return `expected clean ${w.branch} at ${short}, found ${branchNow ?? '?'} at ${headNow?.slice(0, 9) ?? '?'}${statusNow ? ' with uncommitted changes' : statusNow === undefined ? ' (unreadable status)' : ''}`;
@@ -790,41 +904,59 @@ export const worktreesPart = {
       return sub ? path.join(w.mainCheckout, sub) : w.mainCheckout;
     };
 
+    let command: string;
+    let env: NodeJS.ProcessEnv;
+    // Held from the first look until the landing counts as running, so a
+    // second request never gets in between.
     st.rt.landApprovalPending = true;
     try {
-      const beforeMismatch = await verifyCleanHead();
-      if (beforeMismatch) {
-        return { ok: false, exitCode: 1, text: `The worktree is not ready to land (${beforeMismatch}), so nothing ran. Run tb land again.` };
+      // One limit for the whole look, and it stops with the tb that asked.
+      const limit = AbortSignal.timeout(lookLimit.ms);
+      const stop = signal ? AbortSignal.any([signal, limit]) : limit;
+      const refuse = (text: string) => ({
+        ok: false,
+        exitCode: 1,
+        text: signal?.aborted ? 'The tb land that asked was stopped, so nothing ran.'
+          : limit.aborted ? `Looking at what landing ${short} would do took longer than ${Math.max(1, Math.round(lookLimit.ms / 60_000))} min, so it was stopped and nothing ran.`
+            : text,
+      });
+      const beforeMismatch = await verifyCleanHead(stop);
+      if (beforeMismatch) return refuse(`The worktree is not ready to land (${beforeMismatch}), so nothing ran. Run tb land again.`);
+      const mainSha = await mainNow(stop);
+      if (!mainSha) return refuse(`Couldn't read main in ${w.mainCheckout}, so nothing ran.`);
+      const looked = await lookAtLanding({ mainCheckout: w.mainCheckout, copies: landCheckRoot(this.cfg.home), base: mainSha, commit: params.commit, signal: stop });
+      if (!looked.ok) {
+        // Nothing went wrong when the tb that asked was stopped.
+        if (!signal?.aborted) this.log.warn("couldn't read a branch for its landing card", { threadId, commit: params.commit, error: looked.error, detail: looked.detail });
+        return refuse(`Couldn't read what landing ${short} on main would do (${looked.error}), so nothing ran.`);
       }
-      const [mainSha, countStr, logLines, changedDiff] = await Promise.all([
-        gitText(['rev-parse', '--verify', 'refs/heads/main']),
-        gitText(['rev-list', '--count', `refs/heads/main..${params.commit}`]),
-        gitText(['log', '--oneline', '-n', '10', `refs/heads/main..${params.commit}`]),
-        untrustedGit(w.path, ['diff', '-z', '--no-renames', '--name-only', `refs/heads/main...${params.commit}`]),
-      ]);
-      if (!mainSha || countStr === undefined || !changedDiff.ok) {
-        return { ok: false, exitCode: 1, text: `Couldn't read commits ahead of main in ${w.path}, so nothing ran.` };
-      }
-      if (countStr === '0') {
+      // The look takes a few seconds on a big repo: what's said next is only
+      // so if neither has moved in them.
+      const movedMeanwhile = await verifyCleanHead(stop);
+      if (movedMeanwhile) return refuse(`The worktree changed while it was being looked at (${movedMeanwhile}), so nothing ran. Run tb land again.`);
+      const mainThen = await mainNow(stop);
+      if (mainThen !== mainSha) return refuse(`main moved while ${short} was being looked at (from ${mainSha.slice(0, 9)} to ${mainThen?.slice(0, 9) ?? '?'}), so nothing ran. Run tb land again.`);
+      const { commits: subjects, files: changedFiles, mainFiles: mainChangedFiles, crosses, format: fc } = looked.look;
+      const ahead = looked.look.ahead.length;
+      if (ahead === 0) {
         return { ok: true, exitCode: 0, text: `${w.branch} has nothing ahead of main.` };
       }
       approvedMainSha = mainSha;
-      const changedFiles = changedDiff.stdout.split('\0').filter(Boolean);
-      const patchFiles = changedFiles.filter((f) => /(^|\/)\.threadbear(\/|$)/i.test(f));
+      const patchFiles = changedFiles.filter(inPatchFolder);
       if (patchFiles.length) {
         return {
           ok: false,
           exitCode: 1,
-          text: `This branch changes .threadbear/ patch files (${patchFiles.slice(0, 5).join(', ')}${patchFiles.length > 5 ? ` (+${patchFiles.length - 5} more)` : ''}), which cannot be landed via an approval card below Full access. Review those changes and click Land in Threadbear or switch this thread to Full access.`,
+          text: `This branch changes files in .threadbear/ (${patchFiles.slice(0, 5).join(', ')}${patchFiles.length > 5 ? ` (+${patchFiles.length - 5} more)` : ''}), which cannot be landed via an approval card below Full access. Review those changes and click Land in Threadbear or switch this thread to Full access.`,
         };
       }
-      // Preserve nested patch lookup (e.g. pkg/.threadbear/patches/checks.ts)
+      // Keep a nested worktree.json's lookup (pkg/.threadbear/worktree.json)
       // even when the thread's subfolder was deleted on the branch (#14).
       let trustedPatch: WorktreePatch | undefined;
       try {
-        trustedPatch = await findWorktreePatch(lookupDirInMain(), this.panelsRoot, this.patchCache, undefined, this.patchTrust, true);
+        trustedPatch = await findWorktreePatch(lookupDirInMain(), this.panelsRoot, undefined, this.patchTrust, true);
       } catch {
-        throw new RpcError(ErrorCode.other, "Didn't land: this repo's patches aren't trusted or couldn't load. Look in Patches.");
+        throw new RpcError(ErrorCode.other, "Didn't land: this repo's .threadbear/worktree.json isn't trusted or can't be read. Look in Setup and hooks.");
       }
       if (trustedPatch) {
         const rel = path.relative(realpath(w.mainCheckout), realpath(trustedPatch.folder));
@@ -833,10 +965,6 @@ export const worktreesPart = {
         resolvedCheckFrom = worktreePatchSubdir();
       }
       let formatDetails: string[] | undefined;
-      const fc = await previewFormatChanges(w.path, mainSha, params.commit);
-      if (!fc) {
-        return { ok: false, exitCode: 1, text: `Couldn't read format changes on ${short}, so nothing ran.` };
-      }
       const hasFormatChanges = fc.entries.length > 0 || fc.configs.length > 0;
       if (hasFormatChanges && params.allowFormat !== fc.id) {
         const q = (s: string) => JSON.stringify(s);
@@ -855,24 +983,15 @@ export const worktreesPart = {
       }
       if (hasFormatChanges) {
         formatDetails = [
-          ...fc.entries.map((e) => `${e.adds ? 'format-tool' : 'format-command'} ${JSON.stringify(e.command)} over ${e.paths.join(' ')} (${e.subject})`),
-          ...fc.configs.map((p) => `config file ${p} changed`),
+          ...fc.entries.map((e) => `${e.adds ? 'format-tool' : 'format-command'} ${JSON.stringify(cardText(e.command))} over ${e.paths.map(cardName).join(' ')}${e.config.length ? `, config ${e.config.map(cardName).join(' ')}` : ''} (${JSON.stringify(cardText(e.subject))})`),
+          ...fc.configs.map((p) => `config file ${cardName(p)} changed`),
         ];
       }
       const check = trustedPatch?.check;
       const setup = trustedPatch?.setup ?? trustedPatch?.heldSetup;
-      // Also inspect changes brought in from main when rebasing (mergeBase..mainSha)
-      // so edits committed to mainCheckout's check/setup scripts cannot hide behind
-      // the branch's three-dot diff (#15).
-      const mergeBase = (await gitText(['merge-base', mainSha, params.commit])) ?? mainSha;
-      let mainChangedFiles: string[] = [];
-      if (mergeBase !== mainSha) {
-        const mainDiff = await untrustedGit(w.path, ['diff', '-z', '--no-renames', '--name-only', `${mergeBase}..${mainSha}`]);
-        if (!mainDiff.ok) {
-          return { ok: false, exitCode: 1, text: `Couldn't read changes on main since ${mergeBase.slice(0, 9)}, so nothing ran.` };
-        }
-        mainChangedFiles = mainDiff.stdout.split('\0').filter(Boolean);
-      }
+      // What main brings in when rebasing counts too, so edits committed to
+      // mainCheckout's check/setup scripts cannot hide behind the branch's
+      // three-dot diff (#15).
       const commandTargets = [check, setup]
         .filter((c): c is string => Boolean(c))
         .flatMap((c) => c.split(/\s+/).map((tok) => tok.replace(/^['"]|['"]$/g, '').replace(/^\.\//, '')).filter(Boolean));
@@ -882,13 +1001,13 @@ export const worktreesPart = {
       // (main-hooks.ts) and git then runs for every checkout: said on the
       // card, as the files line can leave them out (reviews, 21 Dec 2026).
       const modifiedHooks = allRebasedFiles.filter((f) => f.startsWith('scripts/git-hooks/'));
-      const count = Number(countStr) || 0;
-      const commits = count > 10 && logLines ? `${logLines}\n… and ${count - 10} more` : (logLines ?? '');
-      const filesSummary = changedFiles.length > 15
-        ? `${changedFiles.slice(0, 15).join(', ')} (+${changedFiles.length - 15} more)`
-        : changedFiles.join(', ');
+      const commits = [...subjects.map(cardText), ...(ahead > subjects.length ? [`… and ${ahead - subjects.length} more`] : [])].join('\n');
+      const filesSummary = changedFiles.slice(0, 15).map(cardName).join(', ') + (changedFiles.length > 15 ? ` (+${changedFiles.length - 15} more)` : '');
+      // The tool, and so what it makes, is main's own (crossings): what the
+      // card can't do is name each file it makes.
+      const formatting = crosses.map((c) => `The branch is from before ${JSON.stringify(cardText(c.entry.subject))} (${c.commit.slice(0, 9)}) on main, so its changes are put through the same tool, which can change any file under ${c.entry.paths.map(cardName).join(', ')}.`).join('\n');
       const flags: string[] = [];
-      if (modifiedCheckFiles.length) flags.push(`modifies ${modifiedCheckFiles.slice(0, 2).join(', ')}`);
+      if (modifiedCheckFiles.length) flags.push(`modifies ${modifiedCheckFiles.slice(0, 2).map(cardName).join(', ')}`);
       if (modifiedHooks.length) flags.push('changes git hooks');
       if (params.allowFormat) flags.push('--allow-format');
       const title = `${away ? `${away} can't be reached. ` : ''}Land ${w.branch} (${short}) onto main${flags.length ? ` (${flags.join(', ')})` : ''}${params.here ? ', running the whole check on this machine' : ''}${away ? '?' : ''}`;
@@ -898,6 +1017,7 @@ export const worktreesPart = {
         base: mainSha.slice(0, 9),
         ...(commits ? { commits } : {}),
         ...(filesSummary ? { files: filesSummary } : {}),
+        ...(formatting ? { formatting } : {}),
         ...(check ? { check } : {}),
         ...(setup ? { setup } : {}),
         ...(params.full ? { full: true } : {}),
@@ -906,8 +1026,8 @@ export const worktreesPart = {
         ...(modifiedCheckFiles.length || modifiedHooks.length
           ? {
               warning: [
-                ...(modifiedCheckFiles.length ? [`Rebasing onto main (${mainSha.slice(0, 9)}) modifies ${modifiedCheckFiles.join(', ')}, which Threadbear runs during landing.`] : []),
-                ...(modifiedHooks.length ? [`It changes ${modifiedHooks.join(', ')}: git hooks that git runs in every checkout of this repo once they're installed.`] : []),
+                ...(modifiedCheckFiles.length ? [`Rebasing onto main (${mainSha.slice(0, 9)}) modifies ${modifiedCheckFiles.map(cardName).join(', ')}, which Threadbear runs during landing.`] : []),
+                ...(modifiedHooks.length ? [`It changes ${modifiedHooks.map(cardName).join(', ')}: git hooks that git runs in every checkout of this repo once they're installed.`] : []),
               ].join(' '),
             }
           : {}),
@@ -926,48 +1046,51 @@ export const worktreesPart = {
         }
         return { ok: false, exitCode: 1, denied: true, text: `Landing was declined${ans.message ? `: ${ans.message}` : ''}. Nothing ran.` };
       }
+
+      const removed = () => Boolean(st.rt.deleted || st.rec.worktree?.removedAt);
+      const gone = { ok: false, exitCode: 1, text: 'The thread or its worktree was removed while waiting for approval, so nothing ran.' };
+      if (removed()) return gone;
+      const afterMismatch = await verifyCleanHead();
+      if (afterMismatch) {
+        return { ok: false, exitCode: 1, text: `The worktree changed while waiting for approval (${afterMismatch}), so nothing ran. Run tb land again.` };
+      }
+      const mainAfter = await mainNow();
+      if (!mainAfter || mainAfter !== approvedMainSha) {
+        return { ok: false, exitCode: 1, text: `main moved while waiting for approval (expected ${approvedMainSha.slice(0, 9)}, found ${mainAfter?.slice(0, 9) ?? '?'}), so nothing ran. Run tb land again.` };
+      }
+      const checkDirInMainAfter = resolvedCheckFrom ? path.join(w.mainCheckout, resolvedCheckFrom) : lookupDirInMain();
+      try {
+        await findWorktreePatch(checkDirInMainAfter, this.panelsRoot, undefined, this.patchTrust, true);
+      } catch {
+        throw new RpcError(ErrorCode.other, "Didn't land: this repo's .threadbear/worktree.json isn't trusted or can't be read. Look in Setup and hooks.");
+      }
+
+      const tb = path.join(threadBinDir(), 'tb');
+      const quoted = /^[\w./-]+$/.test(tb) ? tb : `'${tb.replace(/'/g, `'\\''`)}'`;
+      const parts = [quoted, 'land', '--expect-commit', params.commit, '--expect-base', approvedMainSha];
+      if (params.full) parts.push('--full');
+      if (params.here) parts.push('--here');
+      if (params.allowFormat) parts.push('--allow-format', params.allowFormat);
+      command = parts.join(' ');
+      env = {
+        ...process.env,
+        ...threadEnv(threadId, this.cfg.home),
+        ...(resolvedCheckFrom ? { THREADBEAR_LAND_CHECK_FROM: resolvedCheckFrom } : {}),
+      };
+      // Nothing is awaited from here to `add`: a click on Land, or the
+      // thread going, while the checks above ran is seen now.
+      if (removed()) return gone;
+      if (running.has('worktree.land')) {
+        throw new RpcError(ErrorCode.busy, 'Land is already running.');
+      }
+      running.add('worktree.land');
     } finally {
       st.rt.landApprovalPending = false;
     }
 
-    if (st.rt.deleted || st.rec.worktree?.removedAt) {
-      return { ok: false, exitCode: 1, text: 'The thread or its worktree was removed while waiting for approval, so nothing ran.' };
-    }
-    if (running.has('worktree.land')) {
-      throw new RpcError(ErrorCode.busy, 'Land is already running.');
-    }
-    const afterMismatch = await verifyCleanHead();
-    if (afterMismatch) {
-      return { ok: false, exitCode: 1, text: `The worktree changed while waiting for approval (${afterMismatch}), so nothing ran. Run tb land again.` };
-    }
-    const mainAfter = await gitText(['rev-parse', '--verify', 'refs/heads/main']);
-    if (!mainAfter || mainAfter !== approvedMainSha) {
-      return { ok: false, exitCode: 1, text: `main moved while waiting for approval (expected ${approvedMainSha.slice(0, 9)}, found ${mainAfter?.slice(0, 9) ?? '?'}), so nothing ran. Run tb land again.` };
-    }
-    const checkDirInMainAfter = resolvedCheckFrom ? path.join(w.mainCheckout, resolvedCheckFrom) : lookupDirInMain();
-    try {
-      await findWorktreePatch(checkDirInMainAfter, this.panelsRoot, this.patchCache, undefined, this.patchTrust, true);
-    } catch {
-      throw new RpcError(ErrorCode.other, "Didn't land: this repo's patches aren't trusted or couldn't load. Look in Patches.");
-    }
-
-    const tb = path.join(threadBinDir(), 'tb');
-    const quoted = /^[\w./-]+$/.test(tb) ? tb : `'${tb.replace(/'/g, `'\\''`)}'`;
-    const parts = [quoted, 'land', '--expect-commit', params.commit, '--expect-base', approvedMainSha];
-    if (params.full) parts.push('--full');
-    if (params.here) parts.push('--here');
-    if (params.allowFormat) parts.push('--allow-format', params.allowFormat);
-    const command = parts.join(' ');
-    const env = {
-      ...process.env,
-      ...threadEnv(threadId, this.cfg.home),
-      ...(resolvedCheckFrom ? { THREADBEAR_LAND_CHECK_FROM: resolvedCheckFrom } : {}),
-    };
-
-    // Its check alone may take two hours here (CHECK_HERE_MAX_MS).
+    // Its check alone may take two hours here (land-here.ts).
     const timeoutMs = params.here ? 3 * 60 * 60_000 : 60 * 60_000;
     let offline = false;
-    running.add('worktree.land');
     try {
       const outcome = await (this.landRun
         ? this.landRun(command, { cwd: w.path, env, timeoutMs })
@@ -991,10 +1114,7 @@ export const worktreesPart = {
       st.rec.lastActivityAt = this.isoNow();
       this.markDirty(st);
       this.recheckLooseEnds(st);
-      if (st.rt.patches) {
-        this.dropFinishedLiveRuns();
-        this.rereadPatches(st);
-      }
+      if (st.rt.patches) this.rereadPatches(st);
       offline = !outcome.ok && outcome.exitCode === CHECK_HOSTS_OFFLINE && !params.here && !signal?.aborted;
       if (!offline) return { ok: outcome.ok, exitCode: outcome.exitCode, text: outcome.text, truncated: outcome.truncated, durationMs: outcome.durationMs };
     } finally {
@@ -1180,15 +1300,6 @@ export const worktreesPart = {
     const { rec } = st;
     const w = rec.worktree;
     if (!w || w.removedAt) return;
-    // A box's stopping save holds the thread (box-save.ts): its teardown and
-    // cleanup would change the folder under the copy, so it's owed instead,
-    // for the next start (settleLostCleanups).
-    if (st.rt.holds?.has('save')) {
-      this.slot(st, { kind: 'owe' }, w);
-      this.markDirty(st);
-      this.log.info("worktree cleanup owed: the box's save holds the thread", { threadId: rec.id });
-      return;
-    }
     const stillOurs = () => deleted || !st.rt.deleted;
     try {
       await this.tearDownWorktree(st, deleted, stillOurs);

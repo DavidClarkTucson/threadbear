@@ -146,6 +146,30 @@ impl Threadbear {
         self.set_threads_collapsed(false, cx);
     }
 
+    /// Whether clicking the lit view's icon in the activity bar would change
+    /// nothing, so it folds the list away instead, as ⌘/ does (David Clark's
+    /// idea; Mike picked "top first, then fold", 29 Dec 2026). Not while its
+    /// list is out of sight, scrolled down (Threads), or something is open
+    /// that the click closes to get back to the view's own page.
+    pub(crate) fn lit_view_is_settled(&self, cx: &App) -> bool {
+        if !self.threads_showing(cx)
+            || !self.dock.read(cx).is_showing(THREADS)
+            || self.quilt.is_open()
+        {
+            return false;
+        }
+        if self.mode == SidebarMode::Inbox {
+            return !self.shows_home && self.sidebar_at_top();
+        }
+        self.shows_home
+            && self.projects.open.is_none()
+            && match self.mode {
+                SidebarMode::Scheduled => self.scheduled.detail.is_none(),
+                SidebarMode::LivePages => self.live_pages.picked.is_none(),
+                _ => true,
+            }
+    }
+
     // ---------------------------------------------------------------- a thread in a panel of its own
 
     /// The pane of a thread open in a panel of its own, once it's drawn.
@@ -621,9 +645,30 @@ impl Threadbear {
         }
         for (id, panel) in &self.thread_panels.panes {
             let behind = !self.dock.read(cx).is_showing(&thread_panel(id));
-            panel.pane.update(cx, |p, _| p.set_behind(behind));
+            panel.pane.update(cx, |p, cx| p.set_behind(behind, cx));
         }
         self.mark_thread_panels_seen(cx);
+        // Another tab in front of the main panel, rather than a thread on
+        // its way to it.
+        if !self.thread_panels.switching_context && !self.dock.read(cx).is_showing(MAIN) {
+            if let Some(pane) = self.pane.clone() {
+                pane.update(cx, |p, cx| p.drop_seek(cx));
+            }
+        }
+    }
+
+    /// A page in the main panel in place of the thread (Projects, Tasks, one
+    /// of its sub-agents) drops the message the thread was on its way to, or
+    /// was still putting in place: it isn't drawn till it's back.
+    pub(crate) fn drop_covered_seek(&self, cx: &mut Context<Self>) {
+        let covered =
+            self.home_page().is_some() || self.projects.open.is_some() || self.subagent.is_some();
+        if let Some(pane) = self.pane.as_ref().filter(|_| covered) {
+            let rows = &pane.read(cx).rows;
+            if rows.arrival.is_some() || rows.stopped.is_some() {
+                pane.update(cx, |p, cx| p.drop_seek(cx));
+            }
+        }
     }
 
     // ---------------------------------------------------------------- tabs for what the main panel shows
@@ -632,15 +677,17 @@ impl Threadbear {
     /// (`openMainTab`). It closes when the main panel moves on, unless it's
     /// dragged out of the main panel's group first.
     pub(crate) fn open_main_tab(&mut self, panel: &str, cx: &mut Context<Self>) {
-        let Some(main) = self.dock.read(cx).layout().group_containing(MAIN) else {
-            self.dock.update(cx, |m, cx| {
-                m.open(panel, DockDrop::window(DockEdge::Right), cx)
-            });
-            return;
-        };
-        self.thread_panels.main_tabs.insert(panel.to_owned());
-        self.dock
-            .update(cx, |m, cx| m.open(panel, DockDrop::tab(main.id), cx));
+        if self.dock.read(cx).layout().contains(MAIN) {
+            self.thread_panels.main_tabs.insert(panel.to_owned());
+        }
+        self.open_beside_main(panel, cx);
+    }
+
+    /// The same, to stay there whatever the main panel moves on to.
+    pub(crate) fn open_beside_main(&mut self, panel: &str, cx: &mut Context<Self>) {
+        let main = self.dock.read(cx).layout().group_containing(MAIN);
+        let place = main.map_or(DockDrop::window(DockEdge::Right), |g| DockDrop::tab(g.id));
+        self.dock.update(cx, |m, cx| m.open(panel, place, cx));
     }
 
     pub(crate) fn current_main_context(&self) -> MainContext {

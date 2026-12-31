@@ -18,14 +18,27 @@
 import type { Runner, ThreadState, Turn } from '../runner.ts';
 import type { RunnerPart } from './part.ts';
 import type { MailReply, PermissionMode, TurnOutcome } from '../protocol.ts';
-import type { QueuedSend } from '../store.ts';
-import { above, CEILING_REFUSED, ceilingMode, higherMode, lowerMode, raises, type Authority } from '../access.ts';
-export { CEILING_REFUSED, ceilingMode, higherMode, lowerMode };
+import type { QueuedSend, ThreadRecord } from '../store.ts';
+import { above, CEILING_REFUSED, ceilingMode, lowerMode, raises, reachOf, type Authority } from '../access.ts';
+export { CEILING_REFUSED, ceilingMode, lowerMode };
 import { senderPrefix } from './nested.ts';
 import { ErrorCode, RpcError, sentByAgent } from '../protocol.ts';
 import { heldMode } from './outside.ts';
 
 export const ceilingPart = {
+  // Whether a thread works in a Sprite of its own (cloud-sprites.ts): by its
+  // folder, and by its Claude, which was started in one and is still there
+  // whatever became of the folder since.
+  inSprite(this: Runner, rec: { id?: string; cwd: string }): boolean {
+    return Boolean(this.sprites?.holds(rec.cwd) || (rec.id && this.threads.get(rec.id)?.rt.sprite));
+  },
+
+  // How far a thread's agent reaches beyond itself (access.ts, reachOf). `rec`
+  // can be another runner's word for one of its threads on this machine.
+  reach(this: Runner, rec: Pick<ThreadRecord, 'permissionMode' | 'outside' | 'cwd'> & { id?: string }): PermissionMode {
+    return reachOf(heldMode(rec), this.inSprite(rec));
+  },
+
   // Whether words with this ceiling may go to the agent of a thread with
   // access `me`: it has no more than the ceiling, or (`from`, a thread on
   // this runner that wrote them) the writer has as much as it has now, as
@@ -56,7 +69,7 @@ export const ceilingPart = {
       const merged = turn?.mergedCeilings?.get(id);
       const held = own !== undefined && merged !== undefined ? lowerMode(ceilingMode(own), merged) : own ?? merged;
       if (held !== undefined && raises(mode, ceilingMode(held))) {
-        throw new RpcError(ErrorCode.busy, "This thread's agent hasn't started on a message from a thread with less access yet. Try raising its permissions in a moment.");
+        throw new RpcError(ErrorCode.busy, "This thread's agent hasn't started on a message from a thread with less access yet. It gets to it at its next step or when this turn ends, and you can raise its permissions then. To raise them sooner, stop the turn.");
       }
     }
   },
@@ -98,6 +111,7 @@ export const ceilingPart = {
     if (held !== 'full') {
       delete turn.raisedFull;
       delete turn.fullSeen;
+      delete turn.fullIn;
       return;
     }
     if (!raises(held, was) || notMike || !turn.dispatched || turn.local || turn.housekeeping || turn.precompact) return;
@@ -211,7 +225,7 @@ export const ceilingPart = {
       this.wake(st, { why, alone: true });
       this.armSnoozeTimer();
     } else {
-      st.rec.forceUnread = true;
+      this.markUnread(st.rec);
       st.rec.updatedAt = this.isoNow();
       this.markDirty(st);
     }

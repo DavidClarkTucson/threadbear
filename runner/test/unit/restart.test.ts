@@ -13,7 +13,8 @@ import { nullLogger } from '../../src/log.ts';
 import { RpcError } from '../../src/protocol.ts';
 import { checkSequence } from '../helpers/protocol-check.ts';
 import { tmpDir } from '../helpers/tmp.ts';
-import { IS_WINDOWS, NO_LINKS_ON_WINDOWS, SHELL, sleepCommand } from '../helpers/platform.ts';
+import { IS_WINDOWS, NO_LINKS_ON_WINDOWS, SHELL } from '../helpers/platform.ts';
+import { pluginsFor } from '../helpers/plugins.ts';
 
 const MIN = 60_000;
 
@@ -125,14 +126,12 @@ test('a background subagent asking for approval after its turn ended keeps the r
   assert.equal(state.restarts, 0);
 });
 
-test('an idle restart waits for a running turn.end hook, and goes once it has ended', async () => {
-  const root = tmpDir();
-  const project = path.join(root, 'app');
-  fs.mkdirSync(path.join(project, '.threadbear/patches'), { recursive: true });
-  // (On Windows the hook is slower to start and the runner's loop can stall a
-  // while: a 0.3 s hook had ended by the time the test looked, on GitHub's runner.)
-  fs.writeFileSync(path.join(project, '.threadbear/patches/h.ts'), `export default { hooks: [{ title: "Slow", on: "turn.end", run: ${JSON.stringify(sleepCommand(IS_WINDOWS ? 2 : 0.3))}, tell: "never" }] };`);
-  const h = makeHarness(undefined, {}, { panelsRoot: root, actionShell: SHELL, actionTimeoutMs: 5000 });
+// No plugin's check runs by itself on Windows yet.
+test("an idle restart waits for a plugin's check that's running after a turn, and goes once it has ended", { skip: IS_WINDOWS }, async () => {
+  const project = fs.realpathSync(tmpDir());
+  const h = makeHarness(undefined, {}, { actionShell: SHELL, actionTimeoutMs: 5000 });
+  const plugins = pluginsFor(h);
+  plugins.start(plugins.turnOn('slow', { contributions: [{ id: 'slow', kind: 'afterTurn', title: 'Slow', run: ['sleep', '0.3'], tell: 'never' }] }), project);
   const { r, state } = withRestarter(h);
   const { thread } = create(h, { cwd: project });
   await tick();
@@ -1165,4 +1164,39 @@ test('pending work, a missing flush receipt, or a turn started during a slow che
   busy = true;
   wait.resolve(true);
   await checking;
+});
+
+// Quality review, 28 Dec 2026: started with too many files open, a thread's
+// log read as empty, so it would have begun again from its first event.
+test('a thread whose log cannot be read as the runner starts is left for later, then recovered with every event', async () => {
+  const h = makeHarness();
+  const { thread } = create(h);
+  const before = h.events(thread.id);
+  const real = { openSync: fs.openSync, readFileSync: fs.readFileSync };
+  const refuse = (f: unknown) => {
+    if (String(f).endsWith('events.ndjson')) throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+  };
+  // One to rebuild from its log is kept for later too, not taken as deleted.
+  const { thread: broken } = create(h);
+  fs.writeFileSync(path.join(h.store.threadDir(broken.id), 'thread.json'), '{');
+  let again: Harness;
+  try {
+    Object.assign(fs, {
+      openSync: (...a: Parameters<typeof fs.openSync>) => (refuse(a[0]), real.openSync(...a)),
+      readFileSync: (...a: Parameters<typeof fs.readFileSync>) => (refuse(a[0]), real.readFileSync(...a)),
+    });
+    again = makeHarness(h.home);
+  } finally {
+    Object.assign(fs, real);
+  }
+  assert.deepEqual([...again.runner.unread].sort(), [thread.id, broken.id].sort());
+  // Peers' retry (keepArriving), once it can be read: mid-turn as it was, so stopped.
+  again.runner.adopt(thread.id, { crashed: true });
+  assert.notEqual(again.runner.get(thread.id).status, 'running');
+  again.runner.send(thread.id, 'Still there?');
+  await tick();
+  const after = again.store.log(thread.id).read(1, 9999);
+  assert.deepEqual(after.slice(0, before.length).map((e) => [e.seq, e.type]), before.map((e) => [e.seq, e.type]));
+  assert.deepEqual(after.map((e) => e.seq), after.map((_, i) => i + 1));
+  assert.ok(after.some((e) => e.type === 'user.message' && e.text === 'Still there?'));
 });

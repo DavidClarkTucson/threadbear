@@ -1408,9 +1408,8 @@ test("a build's own checks are no more than tb land's: the same steps, command a
   const remote = fs.readFileSync(new URL('../../../scripts/check-remote.sh', import.meta.url), 'utf8');
   assert.match(remote, /runner\/\(scripts\/\[\^\/\]\*\\\.\(mjs\|sh\)\$\|launch\\\.mjs\$\|launcher\/\|test\/deploy\/\|src\//);
   // This repo's landings run one of the commands that counts.
-  const patch = fs.readFileSync(new URL('../../../.threadbear/patches/checks.ts', import.meta.url), 'utf8');
-  const check = /^\s*check: "([^"]+)",$/m.exec(patch)?.[1];
-  assert.ok(check && LAND_CHECK_COMMANDS.includes(check), `checks.ts's check (${check}) is one landChecked takes`);
+  const { check } = JSON.parse(fs.readFileSync(new URL('../../../.threadbear/worktree.json', import.meta.url), 'utf8')) as { check?: string };
+  assert.ok(check && LAND_CHECK_COMMANDS.includes(check), `worktree.json's check (${check}) is one landChecked takes`);
   // With no check host a build runs `npm run typecheck` and `npm test`
   // (deploy.mjs, deploy-steps.mjs): the same test run as check.sh's, with
   // nothing before or after it that a landing wouldn't have run.
@@ -1528,12 +1527,19 @@ test("tb status names the check hosts main's build is waiting for", async () => 
   assert.match(hostWaitWords({ ...w, hosts: [] }), /^waiting for a check host to check main \(none has been free since /);
 });
 
-// main.ts keeps the Mac awake on it: builds left alone overnight were slept
-// through three times in a row (27 Dec).
-test('building() holds while a build of main runs, and lets go once it is over', async () => {
-  let h: Harness;
+// main.ts keeps the Mac awake on it: a build left alone was slept through.
+test('building() is true only while a backend deploy or a build of main runs', async () => {
   const during: boolean[] = [];
-  h = harness({}, {
+  const h: Harness = harness({}, {
+    deployBackend: async () => {
+      during.push(h.u.building());
+      return { ok: true };
+    },
+    // Asked between the two.
+    pendingRestart: () => {
+      during.push(h.u.building());
+      return undefined;
+    },
     deploy: async () => {
       during.push(h.u.building());
       return { ok: false, error: 'boom' };
@@ -1541,6 +1547,6 @@ test('building() holds while a build of main runs, and lets go once it is over',
   });
   assert.equal(h.u.building(), false);
   await h.u.check();
-  assert.deepEqual(during, [true]);
+  assert.deepEqual(during, [true, false, true]);
   assert.equal(h.u.building(), false, 'a failed build lets the Mac sleep again');
 });

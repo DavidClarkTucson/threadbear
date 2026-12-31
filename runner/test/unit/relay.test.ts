@@ -446,11 +446,6 @@ test("a follow-up started in a new thread goes to the thread's runner as a creat
   const { thread } = (await made) as { thread: { id: string; cwd: string; accountId: string; runnerId: string } };
   assert.deepEqual([thread.id, thread.cwd, thread.accountId, thread.runnerId], ['fresh', '/Users/b/x', 'claude-main', 'mac-mini']);
   assert.equal(h.relay.owns('fresh'), true);
-  // A box runs its one thread: refused here, before anything is queued.
-  const box = harness({ apiVersion: 166 });
-  box.remote.runners[0]!.box = { service: 'svc' } as never;
-  await assert.rejects(box.relay.call(T, 'threads.carryOn', { threadId: T, index: 0, text: 'Ship it' }), /virtual runner/);
-  assert.ok(!box.calls.some((c) => c.fn === 'relay:queueCommand'));
 });
 
 test('the watch stops a minute after nobody is subscribed', async () => {
@@ -847,6 +842,19 @@ test('a last upload that ends past 75 s sends nothing, and a slow queue still an
   await assert.rejects(made, /hasn't answered yet/);
 });
 
+test("a new thread called off while its pictures went up queues nothing, and they're discarded", async () => {
+  const h = harness({ apiVersion: 63 });
+  let up: string[] = [];
+  const queueing = () => {
+    up = h.calls.map((c) => c.fn);
+    throw new Error('It changed.');
+  };
+  await assert.rejects(h.relay.create('mac-mini', { text: 'x', images: [{ path: '/inbox/a.png' }] }, queueing), /It changed/);
+  assert.ok(up.includes('relay:pictureUploadUrl'), 'asked once they were up');
+  assert.ok(!h.calls.some((c) => c.fn === 'relay:queueCommand'));
+  assert.deepEqual(h.calls.at(-1), { ...h.calls.at(-1)!, fn: 'relay:discardPictures', args: { key: 'owner', storageIds: ['st1'] } });
+});
+
 test("pictures uploaded for a command that couldn't be queued are discarded", async () => {
   const h = harness({ queueFails: true });
   await assert.rejects(h.relay.call(T, 'threads.send', { threadId: T, text: 'x', images: [{ path: '/inbox/a.png' }, { path: '/inbox/b.png' }] }), /Convex is away/);
@@ -1209,6 +1217,24 @@ test("sharing answers with the link, read from that runner's row once it shows i
   await assert.rejects(h.relay.call(T, 'threads.share', { threadId: T, access: 'people' }), /access must be/);
 });
 
+test("sharing another runner's thread without its pictures waits for its row to say so, and is refused where it would be ignored", async () => {
+  let share: { access: string; slug: string; pictures?: boolean } = { access: 'link', slug: 'abc' };
+  const h = harness({ row: () => ({ ...idle, share }) });
+  // A runner from before it shares them whatever it's asked, so nothing is queued.
+  await assert.rejects(h.relay.call(T, 'threads.share', { threadId: T, pictures: false }), /too old to leave the pictures out/);
+  assert.equal(h.calls.filter((c) => c.fn === 'relay:queueCommand').length, 0);
+  share = { access: 'link', slug: 'abc', pictures: true };
+  const out = h.relay.call(T, 'threads.share', { threadId: T, pictures: false });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  h.subs.get('relay:commandState')![0]!.onUpdate({ state: 'done' });
+  await new Promise((r) => setImmediate(r));
+  share = { access: 'link', slug: 'abc', pictures: false };
+  h.clock.advance(1000);
+  assert.deepEqual(((await out) as { thread: { share: unknown } }).thread.share, share);
+  assert.deepEqual(h.calls.filter((c) => c.fn === 'relay:queueCommand').at(-1)!.args.args, { pictures: false });
+});
+
 test("a link that never reaches the row says so, rather than showing none", async () => {
   const h = harness();
   const on = h.relay.call(T, 'threads.share', { threadId: T, access: 'link' });
@@ -1265,6 +1291,19 @@ test('a failed command says why, and an offline runner is said at once', async (
   const off = harness({ online: false });
   await assert.rejects(off.relay.call(T, 'threads.send', { threadId: T, text: 'x' }), /mac-mini is offline/);
   assert.equal(off.calls.length, 0);
+});
+
+test("a sign-in's answer read after the backend has cleared it is no answer, not an empty one", async () => {
+  const h = harness();
+  const answers = [{ state: 'waiting', code: 'AB12-CD345' }, undefined];
+  for (const [i, result] of answers.entries()) {
+    const asked = h.relay.cloudCall('mac-mini', 'codex.signIn', { action: 'check' });
+    asked.catch(() => {});
+    await new Promise((r) => setImmediate(r));
+    h.subs.get('relay:commandState')![i]!.onUpdate({ state: 'done', ...(result ? { result } : {}) });
+    if (result) assert.deepEqual(await asked, result);
+    else await assert.rejects(asked, /hasn't answered yet/);
+  }
 });
 
 test("a new thread there, a folder there and that runner's logins", async () => {

@@ -21,16 +21,26 @@ client ignores the deadline and an older server omits it.
 An explicit create, message, reply to an approval or review, or button
 press from a user can start the machine. Agent sends and creates wait for a
 start. Reads, automatic runner selection and commands
-such as marking a thread seen are not requests for compute. A pending command
+such as marking a thread seen are not requests for compute, but the backend shows
+that kind of `update` on the thread's rows until the runner has done it, and answers `done`
+for it ([Tidying while it's asleep](../cloud-runner.md#tidying-while-its-asleep)). An
+`update` only that runner can do (`snooze: { said }` or `keepWaiting`, from a user)
+is a request for compute. A pending command
 is the reason to wake. Check it again before starting, including who sent
 it, which runner owns the thread and whether the enrolled runner key is
 still live. A command the runner has taken follows the ordinary delivery
 rules. If the backend cannot reach the machine, it can fail a still pending
 command without leaving a second copy to run later.
 
+A cloud runner that's being moved ([moving it](../cloud-runner.md#moving-it)) is given
+no command until its first heartbeat from the new machine, on the same key. Its old
+machine is deleted before the new one is made, so no other can send one (API 200).
+
 Only the enrolled runner's heartbeat can return
-`cloudIdle: { machineId: string, seconds: number }`. Older runners ignore
-that field. A matching Fly machine can exit once the entire runner has been
+`cloudIdle: { machineId: string, seconds: number, changing?: true }`. Older runners ignore
+that field. `changing` (API 199) is set while the machine is changing
+release or being moved, or what it had taken as it last stopped is still being put back in its queue. A
+short `sync:pendingCommands` then doesn't mean nothing else is waiting. A matching Fly machine can exit once the entire runner has been
 idle for the interval. It must finish active turns, hooks, commands and
 background tasks, flush changes and check for pending work. Stop accepting
 commands before yielding to shutdown. A message committed after that check
@@ -46,7 +56,12 @@ For this machine the supervisor is Fly. A clean idle exit or an operator
 stop leaves it off. A crash can be retried up to three times in five
 minutes, including when the command is already taken. On restart the runner
 uses the conversation saved on disk. Never requeue a taken command just
-because the runner disappeared. It may have acted before the crash.
+because the runner disappeared. It may have acted before the crash. An `update` that
+only tidies a thread is the exception: doing it again changes nothing, so it waits
+again as itself when the runner's first heartbeat with a new `startedAt` comes. With a
+backend of API 199 this runner sends the thread's `threads` and `threadIndex` rows after
+an `update` and before its `sync:finishCommand`, which then has `rowsSent: true`,
+or `false` if the backend left one of them out.
 
 - **The sidebar table.** With a backend of API 12, each runner keeps one
   `threadIndex` row per thread there: `threadId, title, cwd, accountId,
@@ -109,46 +124,12 @@ type RemoteThreads = {
 }
 type RemoteRunner = {
   id: string, name: string, icon?: string  // as RunnerInfo
-  online: boolean      // heard from in the last 3 minutes, a personal cloud
-                       // runner within wakeUntil, or a reachable box (below)
+  online: boolean      // heard from in the last 3 minutes, or a personal
+                       // cloud runner within wakeUntil
   wakeUntil?: number   // relay waits up to 100 s for work during a cold start
   lastSeenAt: string
   followProblem?: string
-  box?: { state: string, waiting?: true, unreachable?: true, unsure?: true,
-          service?: string, token?: "none" | "dead", login?: string } // one thread's box on a virtual
-                       // runner (Virtual runners), as its machine has it:
-                       // creating, starting, awake, saving, asleep, waking,
-                       // retiring, failed, destroying, gone (archived, its save kept)
-                       // or expired (it can't come back). Online in all but
-                       // destroying and expired, as a message starts or
-                       // wakes it. `waiting`: a message wants it woken but
-                       // its virtual runner has maxBoxes up, so it waits
-                       // (with the message) for one to sleep.
-                       // `unreachable`: it hasn't heartbeated for 5
-                       // minutes, but its provider still has it (show it
-                       // as not answering, not as gone). `unsure`: the
-                       // provider made more than one machine for it and
-                       // which holds its work isn't known yet; each message
-                       // tries the next (Box keys). An older runner
-                       // leaves them out. From API 94: `service`, its
-                       // virtual runner's id (`services` below), and
-                       // `needsToken` and `waitingForRoom` (with `waiting`)
-                       // among the states. `login` (an email) names the
-                       // Claude login its cloud token is for (even when
-                       // healthy, so the Mac resolves that login's models).
-                       // `token` says that login has no cloud token
-                       // ("none") or a refused one ("dead"): the thread
-                       // shows the token card until one is set.
-                       // A box's runner is never a machine to pick:
-                       // Runs on, Move to and Settings leave it out.
 }
-// From API 94 with the virtualRunners experiment on, and only on the
-// owner key's runner: the virtual runners (`boxes:runnerServices`), for
-// Runs on's entries after the machines. Left out otherwise. Switching the
-// experiment, or the backend reaching 94, takes effect in the watch at once:
-// they come (or go, with a remoteThreads.updated without them) then.
-type VirtualRunner = { id: string, name: string, provider: string }
-// RemoteThreads gains `services?: VirtualRunner[]`.
 // rpcUrl and tokenFile were the direct link between Macs (step 6 part 2),
 // taken out 13 Nov 2026. An app ignores them if an older runner sends them.
 type RemoteThread = { runnerId: string, threadId: string, title, cwd,
@@ -446,8 +427,7 @@ only way the app opens another runner's thread.
   none of them. A repeat for the same row answers with the thread already
   made. A thread still on a runner that's handing over is refused (busy,
   "This thread is moving to the updated runner. Try again in a moment.")
-  until it has moved. A virtual runner's box takes none: the main Mac and the backend refuse
-  it before it's queued. An agent's mark (`by: "agent"`) is kept, so that
+  until it has moved. An agent's mark (`by: "agent"`) is kept, so that
   runner refuses it. The row's text sits inside `carryOn` and the top-level text
   is empty so that a runner from before 166, which doesn't know `carryOn`,
   refuses the create ("nothing to send") rather than starting a plain thread
@@ -518,12 +498,9 @@ another runner's accounts or shared pools.
   methods on the allow-list (`convex/relay.ts` `CALLS`, checked again by
   the runner) can be called, and none that answers with file contents or
   tool output.
-- `threads.delete` (backend API 119), for a virtual runner's thread only (its box is gone once
-  it's archived, so the backend deletes its save, any kept box and its
-  rows).
 - **Everything else** about another runner's thread (editing a message,
   highlights, patches and panels, reviews, explain, a sub-agent, ticking an
-  ask, changing its folder or pool, putting it on Plan first) is `-32000` saying to do it on
+  ask, changing its folder or pool, putting it on Plan first, deleting it) is `-32000` saying to do it on
   that Mac.
 
 ## Asking another runner
@@ -632,8 +609,8 @@ runner that's this one is the usual create.
   your report in your reply.]`, and the main Mac's runner keeps it in
   `far-reports.json` with its starter (a thread already there keeps its
   first starter) and a ceiling, `by`: the starter's saved mode as it asked
-  (read before the request goes), or the mode the thread was started with
-  if that's more. Taken on
+  (read before the request goes), or Ask if it was in a Sprite of its own.
+  Taken on
   this Mac, never from the backend or the other runner. A reply that
   arrives after Mike raised the starter above `by` isn't passed to its
   agent: the starter gets a `system.note` and goes to Needs you, with no
@@ -643,8 +620,11 @@ runner that's this one is the usual create.
   (`relay:remoteThread`) and newest 100 message rows
   (`relay:remoteMessages`) straight from the backend: the sidebar's list
   is only watched while an app is connected, and the relay knows a thread
-  only once that list has it. A thread quiet for half an hour is read
-  every five minutes. The turns (rows' `turn`) after the last one passed
+  only once that list has it. A thread quiet for half an hour is looked at
+  every five minutes, its row only: its message rows are read again once
+  the row's `lastActivityAt` moves, or once a quarter as long again as
+  it has been quiet has passed (six hours at most), as a reply can reach
+  the backend after its row. The turns (rows' `turn`) after the last one passed
   on, in order, each go to the starter, the newest only once it isn't
   running and a second look finds the same reply (the row can say the
   turn ended before its last reply reaches the backend). If one of the
@@ -692,6 +672,8 @@ nothing about it is decided in Convex.
 type ThreadShare = {
   access: "off" | "link"
   slug: string          // the link is <website>/s/<slug>: 16 random bytes, base64url
+  pictures: boolean     // false: shared without its pictures. Absent from an older runner,
+                        // which can't leave them out
   updatedAt: string
 }
 ```
@@ -722,6 +704,21 @@ type ThreadShare = {
   once the 7 Nov limits migration is done; a run that stops goes on from
   where it got to). A reply, icon or held picture on the same file moves
   to the copy with it.
+- `pictures: false` (backend API 191) shares the thread without its pictures.
+  The runner sends none up and drops any that had gone, and the backend goes
+  by the row: from when it says so, `share:view` gives none, the link's card
+  has none and `/share/image` answers none, whether or not the files have
+  gone yet, for Mike's token too. The page says "Private picture" where a
+  reply had one and under a message that came with some; one a tool handed
+  back isn't mentioned. What's written still shows: file names in tool lines,
+  a picture's path and alt text (they're in the message's text), and anything
+  said about it, and a picture written as a web address is still a link to
+  it. It stays through stopping, sharing again and a new link. A
+  runner that says nothing of `pictures` (a release from before, or an older
+  one the thread moved to) can't turn it back on: the backend keeps the row's
+  `false`. The apps show the switch only for a thread whose `share` has
+  `pictures`, as such a runner would ignore it, and `phone:share` and the
+  relay refuse it.
 - As the page is public and a path is only what the agent wrote, a file
   goes up only if it's really a PNG, JPEG, GIF or WebP by its bytes (the
   type sent is the one its bytes say, not its name's), isn't itself a
@@ -740,5 +737,5 @@ type ThreadShare = {
   is told as `THREADBEAR_MEDIA_DIR` (`mkdir -p` it first; it may not be
   there yet), and writes that path in its Markdown.
 - The thread's row on the mirror has `share: { access, slug }` (backend
-  API 8). An older backend gets the row without it, and gets it once a
+  API 8), and `pictures` from API 191. An older backend gets the row without it, and gets it once a
   heartbeat says it's new enough.

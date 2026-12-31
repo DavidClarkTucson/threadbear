@@ -18,6 +18,7 @@ import { MAX_BYLINE } from './needs.ts';
 import { isMoved, mergeSummaries, type Bucket } from './handover.ts';
 import { AUTH_VERSION, authProof, isNonce, isThreadId, newNonce, proofMatches, threadKey, type AuthChannel } from './rpc-auth.ts';
 import type { CallerGate } from './rpc-gate.ts';
+import { withoutPanels } from './agent-plugins.ts';
 import { ForeignPeer, HANDING_OVER, LeavingPeer, type PeerCaller, type PeerSocket } from './peer.ts';
 import { cutSafely } from './safe-cut.ts';
 import { wellFormedJson } from './well-formed-json.ts';
@@ -123,6 +124,7 @@ export const THREAD_METHODS = new Set([
   'threads.commands',
   'threads.contextUsage',
   'threads.explain',
+  'threads.regenerateTitle',
   'threads.hibernateWhen',
   'threads.keepWaiting',
   'threads.removeHighlight',
@@ -135,7 +137,6 @@ export const THREAD_METHODS = new Set([
   'plans.approve',
   'secrets.answer',
   'panels.render',
-  'panels.toggle',
   'panels.convexKey',
   'panels.convexDeployments',
   'panels.convexLogin',
@@ -201,8 +202,6 @@ export type RpcServerOptions = {
   // Other runners' threads, through the backend (relay.ts). Without it, or
   // for a thread it doesn't own, they're unknown here as before.
   relay?: RelayHandler;
-  // threads.create with a serviceId: a thread on a virtual runner (virtual-runners.ts).
-  virtualStart?: (params: Record<string, unknown>) => Promise<unknown>;
   // threads.create with `cloud`: the thread held here until it's on Cloud (cloud-starts.ts).
   cloudStart?: () => CloudStart;
   // Whether this runner knows of a move under way for another runner's
@@ -592,6 +591,8 @@ export class RpcServer {
 
   private broadcast(n: Notification): void {
     const msg = JSON.stringify({ jsonrpc: '2.0', method: n.method, params: n.params });
+    // What a panel that's in no thread says can be anybody's words, so it's not an agent's either.
+    const forAgents = n.method === 'plugins.updated' && n.params.panels ? JSON.stringify({ jsonrpc: '2.0', method: n.method, params: withoutPanels(n.params) }) : msg;
     const transient = n.method === 'thread.event' && n.params.event.type.endsWith('.delta');
     for (const c of [...this.conns]) {
       // Not while the process lookup runs, nor after it refused (Gemini's
@@ -601,8 +602,10 @@ export class RpcServer {
       // Which page's Data view is open, its rows, visitor access requests, the
       // Live pages list (files from every thread) and Cloud's setup (its Fly
       // sign-in page): the app's and tb's business, not an agent's.
-      if ((n.method === 'cloudRunner.changed' || n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged' || n.method === 'artifacts.updated') && c.owner !== true) continue;
-      this.write(c, msg, transient);
+      if ((n.method === 'cloudRunner.changed' || n.method === 'plugins.panelsUpdated' || n.method === 'artifacts.dataChanged' || n.method === 'artifacts.accessRequests' || n.method === 'artifacts.visibilityChanged' || n.method === 'artifacts.updated') && c.owner !== true) continue;
+      // It can have a sign-in's code in it, and a thread can write the runner's own jobs (cloud-methods.ts).
+      if (n.method === 'cloudRunner.changed' && c.ownJob) continue;
+      this.write(c, c.owner === true ? msg : forAgents, transient);
     }
   }
 
@@ -824,7 +827,7 @@ export class RpcServer {
   private dispatch(conn: Conn, method: string, p: Record<string, unknown>): unknown {
     const r = this.opts.runner;
     if (method === 'threads.create' || method === 'threads.send') {
-      const local = p.runnerId == null && p.serviceId === undefined && !p.notOwner && !p.startedBy && !p.origin && !p.sender;
+      const local = p.runnerId == null && !p.notOwner && !p.startedBy && !p.origin && !p.sender;
       if (p.fastOnce !== undefined && (!local || (p.fastOnce !== 'claude' && p.fastOnce !== 'codex'))) {
         throw bad('Send fast once needs a local message from the user and a supported provider.');
       }
@@ -929,13 +932,7 @@ export class RpcServer {
         return remote.search(query, limit ?? 50).then((more) => ({ threads: mergeSummaries(local, more).slice(0, limit ?? 50) }));
       }
       case 'threads.create': {
-        if (p.cloud !== undefined && (p.cloud !== true || p.runnerId !== undefined || p.serviceId !== undefined || p.startedBy !== undefined)) throw bad('cloud: true goes without runnerId, serviceId and startedBy');
-        // On a virtual runner (docs/protocol/keys.md, Virtual runners, "Starting from the Mac").
-        if (p.serviceId !== undefined) {
-          if (typeof p.serviceId !== 'string' || !p.serviceId) throw bad('serviceId must be a virtual runner\'s id');
-          if (!this.opts.virtualStart) throw bad("This runner can't start threads on a virtual runner.");
-          return this.opts.virtualStart(p);
-        }
+        if (p.cloud !== undefined && (p.cloud !== true || p.runnerId !== undefined || p.startedBy !== undefined)) throw bad('cloud: true goes without runnerId and startedBy');
         // On Cloud (docs/protocol/cloud-start.md): made here as any other, and held.
         let cloudStart: CloudStart | undefined;
         if (p.cloud !== undefined) {
@@ -1021,7 +1018,7 @@ export class RpcServer {
       case 'reviews.list':
         return r.listReviews(reqString(p, 'threadId'));
       case 'reviews.create':
-        return r.createReview(reqString(p, 'threadId'), p as Parameters<Runner['createReview']>[1]);
+        return r.createDrawnReview(reqString(p, 'threadId'), p as Parameters<Runner['createReview']>[1]);
       case 'reviews.get':
         return r.getReview(reqString(p, 'threadId'), reqString(p, 'reviewId'));
       case 'reviews.save':
@@ -1133,7 +1130,7 @@ export class RpcServer {
         conn.subs.add(threadId);
         // Opened: the done card's loose ends may have moved since (a land
         // from a terminal, another thread's turn), and an archived thread
-        // whose patches were deferred on list() loads them now.
+        // whose panels were deferred on list() loads them now.
         const st = r.threads.get(threadId);
         r.recheckLooseEnds(st, true);
         r.threadTouched(threadId);
@@ -1147,6 +1144,8 @@ export class RpcServer {
         return r.markSeen(reqString(p, 'threadId'), reqNumber(p, 'seq'));
       case 'threads.highlights':
         return r.highlights(reqString(p, 'threadId'));
+      case 'threads.regenerateTitle':
+        return r.regenerateTitle(reqString(p, 'threadId'));
       case 'threads.explain': {
         const selection = reqString(p, 'selection');
         if (!selection.trim()) throw bad('selection is empty');
@@ -1182,10 +1181,12 @@ export class RpcServer {
       case 'threads.showPanel':
         return r.showPanel(reqString(p, 'threadId'), { panel: reqString(p, 'panel'), ...(p.reload === true ? { reload: true } : {}) }).then(result => ({ available: true, ...result }));
       case 'threads.share': {
-        const access = reqString(p, 'access');
-        if (access !== 'off' && access !== 'link') throw bad('access is "off" or "link"');
+        // Left out with `pictures`: only that changes.
+        const access = p.access === undefined && typeof p.pictures === 'boolean' ? undefined : reqString(p, 'access');
+        if (access !== undefined && access !== 'off' && access !== 'link') throw bad('access is "off" or "link"');
         if (p.newLink !== undefined && typeof p.newLink !== 'boolean') throw bad('newLink must be a boolean');
-        return r.share(reqString(p, 'threadId'), { access: access as ShareAccess, ...(p.newLink ? { newLink: true } : {}) });
+        if (p.pictures !== undefined && typeof p.pictures !== 'boolean') throw bad('pictures must be a boolean');
+        return r.share(reqString(p, 'threadId'), { ...(access === undefined ? {} : { access: access as ShareAccess }), ...(p.newLink ? { newLink: true } : {}), ...(p.pictures === undefined ? {} : { pictures: p.pictures }) });
       }
       // The Done card's "Start it in a new thread" (connection.md): a thread
       // another runner has is passed on above; a draining runner's is refused
@@ -1259,9 +1260,6 @@ export class RpcServer {
         });
       case 'panels.render':
         return r.renderPanel(reqString(p, 'threadId'), reqString(p, 'panelId'));
-      case 'panels.toggle':
-        if (typeof p.on !== 'boolean') throw bad('on must be true or false');
-        return r.togglePanel(reqString(p, 'threadId'), reqString(p, 'panelId'), reqString(p, 'toggleId'), p.on);
       case 'panels.convexKey':
         return r.convexPanelKey(reqString(p, 'threadId'), reqString(p, 'panelId'), p.renew === true, optString(p, 'deployment'));
       case 'panels.convexLogin':
@@ -1307,6 +1305,10 @@ export class RpcServer {
       case 'accounts.refreshModels':
         r.refreshPickerModels();
         return {};
+      // Add a Claude account's folder (new-logins.ts). The app's, never a
+      // thread's: the gate refuses it.
+      case 'accounts.add':
+        return r.addLogin();
       // The app's, after its Sign in… (never a thread's: the gate refuses it).
       case 'accounts.recheck':
         return r.recheckAccounts(optString(p, 'accountId'));

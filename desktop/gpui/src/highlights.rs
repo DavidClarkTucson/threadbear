@@ -1,8 +1,9 @@
-// The pane beside the thread: its sections (Highlights, a patch's panels, the
-// Patches list and the Files panel) and what's open over them, a port of the
+// The pane beside the thread: its sections (Highlights, a plugin's panels,
+// Setup and hooks and the Files panel) and what's open over them, a port of the
 // Swift app's DockPane, HighlightsView, PaneModel and PanelRail's data side. What
 // a row says comes from threadbear_core::highlights; the file and folder
-// viewers are in files.rs and folders.rs, patches and panels in patches.rs.
+// viewers are in files.rs and folders.rs, panels in panels.rs, and Setup and
+// hooks in setup_hooks.rs.
 //
 // One `SidePane` entity for the window, showing the selected thread, so the
 // shell can host it as a dock panel. `new` and `render` are all it needs.
@@ -24,14 +25,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use threadbear_client::runner::Client;
 use threadbear_core::highlights::{
-    self as core, fold, Highlight, HighlightKind, HighlightSections, Panel, ProjectInfo,
-    ProjectRow, Schedule, ThreadHighlights,
+    self as core, fold, Highlight, HighlightKind, HighlightSections, ProjectInfo, ProjectRow,
+    Schedule, ThreadHighlights,
 };
 use threadbear_core::inbox::ThreadSummary;
 use threadbear_core::sidebar as side;
 
 pub(crate) const HIGHLIGHTS: &str = "threadbear.highlights";
-pub(crate) const PATCHES: &str = "threadbear.patches";
+pub(crate) const SETUP_HOOKS: &str = threadbear_core::panel_requests::SETUP_HOOKS;
 pub(crate) const FILES: &str = "threadbear.files";
 /// The Browser pane (agent_browser.rs).
 pub(crate) const BROWSER: &str = crate::agent_browser::BROWSER;
@@ -107,8 +108,7 @@ impl PanePreview {
 }
 
 /// What's kept of a preview across launches, with the folders and files Back
-/// goes through. A web page has gone to the browser by now (files.rs
-/// `begin_preview`), so it counts as nothing open.
+/// goes through. Web links are only open for this session.
 pub(crate) fn remembered_open(p: &PanePreview) -> Option<crate::pane_store::Open> {
     let (path, folder) = match &p.target {
         Target::File(path) => (path.clone(), false),
@@ -122,6 +122,7 @@ pub(crate) fn remembered_open(p: &PanePreview) -> Option<crate::pane_store::Open
         title: p.title.clone(),
         from: p.from.clone(),
         back,
+        machine: None,
     })
 }
 
@@ -506,10 +507,11 @@ pub(crate) struct SidePane {
     pub(crate) project_briefs: crate::highlights_project::ProjectBriefUi,
     pub(crate) menu: Option<OpenMenu>,
     pub(crate) scroll: ScrollHandle,
-    /// What's being fetched or was fetched for the pane: files.rs, folders.rs, patches.rs.
+    /// What's being fetched or was fetched for the pane: files.rs, folders.rs, panels.rs.
     pub(crate) files: crate::files::FilesState,
     pub(crate) folders: crate::folders::FoldersState,
-    pub(crate) panels: crate::patches::PanelsState,
+    pub(crate) panels: crate::panels::PanelsState,
+    pub(crate) setup_hooks: crate::setup_hooks::SetupHooksState,
     pub(crate) viewer: crate::viewer::ViewerState,
     /// How wide the section being drawn or worked in is, for the folder
     /// list's columns: set from `widths` as each section draws.
@@ -564,6 +566,7 @@ impl SidePane {
             files: Default::default(),
             folders: Default::default(),
             panels: Default::default(),
+            setup_hooks: Default::default(),
             viewer: crate::viewer::ViewerState::new(cx),
             width: PANE_WIDTH,
             widths: HashMap::new(),
@@ -869,7 +872,7 @@ impl SidePane {
         let exists = remembered == HIGHLIGHTS
             || remembered == FILES
             || remembered == BROWSER
-            || (remembered == PATCHES && thread.patches.as_ref().is_some_and(|p| !p.is_empty()))
+            || (remembered == SETUP_HOOKS && thread.has_setup_or_hooks())
             || thread.panels().iter().any(|p| p.id == remembered);
         if exists {
             remembered
@@ -878,15 +881,15 @@ impl SidePane {
         }
     }
 
-    /// The buttons of the pane: Highlights, each panel, Files, Patches, what's
-    /// in the right-hand rail in the Swift app.
+    /// The buttons of the pane: Highlights, each panel, Files, Setup and
+    /// hooks, what's in the right-hand rail in the Swift app.
     pub(crate) fn section_ids(thread: &ThreadSummary) -> Vec<String> {
         let mut ids = vec![HIGHLIGHTS.to_owned()];
         ids.extend(thread.panels().into_iter().map(|p| p.id));
         ids.push(BROWSER.to_owned());
         ids.push(FILES.to_owned());
-        if thread.patches.as_ref().is_some_and(|p| !p.is_empty()) {
-            ids.push(PATCHES.to_owned());
+        if thread.has_setup_or_hooks() {
+            ids.push(SETUP_HOOKS.to_owned());
         }
         ids
     }
@@ -895,7 +898,7 @@ impl SidePane {
     /// another one.
     pub(crate) fn choose_section(&mut self, thread_id: &str, id: &str, cx: &mut Context<Self>) {
         if self.previews.get(thread_id).is_some_and(|p| p.from != id) {
-            self.previews.remove(thread_id);
+            self.close_preview(thread_id, cx);
         }
         self.chosen.insert(thread_id.to_owned(), id.to_owned());
         self.remember_section(thread_id);
@@ -955,7 +958,7 @@ impl SidePane {
     pub(crate) fn section_shown(&mut self, id: &str, thread_id: &str, cx: &mut Context<Self>) {
         if id == FILES {
             self.load_folder_for_files(thread_id, cx);
-        } else if id != HIGHLIGHTS && id != PATCHES && id != BROWSER {
+        } else if id != HIGHLIGHTS && id != SETUP_HOOKS && id != BROWSER {
             self.refresh_panel(thread_id, id, cx);
         }
     }
@@ -991,7 +994,7 @@ impl SidePane {
     // MARK: opening things
 
     /// A click on a highlight: a file previews in the pane (a project file opens
-    /// in its app), a page goes to the browser for now (`AppModel.open`).
+    /// in its app), a page follows the web link preference (`AppModel.open`).
     pub(crate) fn open_highlight(
         &mut self,
         item: &Highlight,
@@ -1028,15 +1031,7 @@ impl SidePane {
                     });
                 }
             }
-            FollowTarget::Pr => {
-                let cwd = self.thread(cx).map(|t| t.cwd);
-                let url = url.to_owned();
-                if let Some(app) = self.app.upgrade() {
-                    cx.defer(move |cx| {
-                        app.update(cx, |app, cx| app.open_pr_panel(&url, cwd, cx));
-                    });
-                }
-            }
+            FollowTarget::Pr => self.preview_pull_request(url, cx),
             FollowTarget::Web => {
                 // Where Default says, as a web link in a reply goes: the browser
                 // unless the pane is set (`openLink`).
@@ -1044,16 +1039,7 @@ impl SidePane {
                     == threadbear_core::reply_links::WebLinkAction::Panel
                 {
                     if let Some(thread) = self.thread(cx) {
-                        let from = self.section_for(&thread);
-                        self.show_preview(
-                            PanePreview::new(
-                                Target::Page(url.to_owned()),
-                                core::text::address(url),
-                                from,
-                            ),
-                            &thread.id,
-                            cx,
-                        );
+                        self.preview_web_link(url, &thread, cx);
                         return;
                     }
                 }
@@ -1061,6 +1047,55 @@ impl SidePane {
             }
             FollowTarget::Ignore => {}
         }
+    }
+
+    fn preview_pull_request(&self, url: &str, cx: &mut Context<Self>) {
+        let cwd = self.thread(cx).map(|t| t.cwd);
+        let url = url.to_owned();
+        if let Some(app) = self.app.upgrade() {
+            cx.defer(move |cx| {
+                app.update(cx, |app, cx| app.open_pr_panel(&url, cwd, cx));
+            });
+        }
+    }
+
+    pub(crate) fn preview_web_link(
+        &mut self,
+        url: &str,
+        thread: &ThreadSummary,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        use threadbear_core::open_policy::{link_kind, LinkKind};
+        let LinkKind::Web(url) = link_kind(url) else {
+            crate::open_gate::open_web(url, cx);
+            return;
+        };
+        // A Highlight is an ordinary link, even when a plugin's panel is on
+        // the same site. Keep it out of that panel's signed-in session.
+        let mut section = self.section_for(thread);
+        if !app.read(cx).panel_available(&section, cx) {
+            section = HIGHLIGHTS.to_owned();
+            self.choose_section(&thread.id, &section, cx);
+        }
+        self.show_preview(
+            PanePreview::new(
+                Target::Page(url.clone()),
+                core::text::address(&url),
+                section.clone(),
+            ),
+            &thread.id,
+            cx,
+        );
+        // Opening the dock can update the side pane. Let this borrow end first.
+        let owner = thread.id.clone();
+        cx.defer(move |cx| {
+            if app.read(cx).pane_thread().is_some_and(|t| t.id == owner) {
+                crate::reply_links::show_pane(&app, &section, cx);
+            }
+        });
     }
 
     /// Opens a file on this runner in its own app (OpenGate's rule: a
@@ -1111,7 +1146,7 @@ impl SidePane {
     }
 
     /// Shows a subfolder navigation preview inside `Files` (`threadbear.files`)
-    /// or a web page note. File and standalone folder previews open as their
+    /// or a web page. File and standalone folder previews open as their
     /// own BearDock panels (`Threadbear::open_preview_panel`).
     pub(crate) fn show_preview(
         &mut self,
@@ -1119,6 +1154,14 @@ impl SidePane {
         thread_id: &str,
         cx: &mut Context<Self>,
     ) {
+        if let Target::Page(url) = &mut preview.target {
+            use threadbear_core::open_policy::{link_kind, LinkKind};
+            let LinkKind::Web(web) = link_kind(url) else {
+                crate::open_gate::open_web(url, cx); // Show the usual refusal.
+                return;
+            };
+            *url = web;
+        }
         // It takes an explanation's place, as a preview of its own would.
         self.stop_explaining(thread_id);
         self.preview_opened += 1;
@@ -1126,6 +1169,7 @@ impl SidePane {
         self.chosen
             .entry(thread_id.to_owned())
             .or_insert_with(|| preview.from.clone());
+        self.close_preview(thread_id, cx);
         self.previews.insert(thread_id.to_owned(), preview);
         self.menu = None;
         crate::popup_host::close(cx);
@@ -1152,27 +1196,26 @@ impl SidePane {
                 self.note_move(&key, &current, &to, crate::folders::Move::Back);
             }
         }
-        match current.back.split_last() {
-            None => {
-                self.previews.remove(thread_id);
-            }
-            Some((last, rest)) => {
-                let mut previous = last.clone();
-                previous.back = rest.to_vec();
-                self.preview_opened += 1;
-                previous.opened = self.preview_opened;
-                self.previews.insert(thread_id.to_owned(), previous);
-                if let Some(thread) = self.thread(cx) {
-                    self.begin_preview(&thread, cx);
-                }
+        self.close_preview(thread_id, cx);
+        if let Some((last, rest)) = current.back.split_last() {
+            let mut previous = last.clone();
+            previous.back = rest.to_vec();
+            self.preview_opened += 1;
+            previous.opened = self.preview_opened;
+            self.previews.insert(thread_id.to_owned(), previous);
+            if let Some(thread) = self.thread(cx) {
+                self.begin_preview(&thread, cx);
             }
         }
-        cx.notify();
     }
 
     pub(crate) fn close_preview(&mut self, thread_id: &str, cx: &mut Context<Self>) {
-        self.previews.remove(thread_id);
-        cx.notify();
+        if let Some(preview) = self.previews.remove(thread_id) {
+            if matches!(preview.target, Target::Page(_)) {
+                crate::web_panels::close_web_link(preview.opened, cx);
+            }
+            cx.notify();
+        }
     }
 
     pub(crate) fn remove_highlight(
@@ -1227,7 +1270,12 @@ impl SidePane {
             MenuAction::PreviewFile { path, title } => {
                 self.preview_path(&path, Some(title), thread, cx)
             }
-            MenuAction::PreviewPage { url } => crate::files::open_web(&url, cx),
+            MenuAction::PreviewPage { url }
+                if crate::reply_links::prs_in_pane() && crate::pr_view::pr_url(&url).is_some() =>
+            {
+                self.preview_pull_request(&url, cx)
+            }
+            MenuAction::PreviewPage { url } => self.preview_web_link(&url, thread, cx),
             MenuAction::OpenFile { path } => self.open_externally(&path, cx),
             MenuAction::OpenLinkFile { path } => {
                 crate::open_gate::open_link_file(&path, self.origin(cx), cx)
@@ -1754,7 +1802,7 @@ pub(crate) fn palette(cx: &App) -> Palette {
 
 /// An SF Symbol's icon, at a point size and colour.
 pub(crate) fn icon(name: &str, size: f32, color: Hsla) -> Icon {
-    // A patch can name any SF Symbol; one with no bundled twin gets a plain
+    // A plugin can name any SF Symbol; one with no bundled twin gets a plain
     // square rather than `icons::symbol`'s question mark.
     icons::try_symbol(name)
         .unwrap_or_else(|| Icon::new(gpui_kit::assets::IconName::SquareDashed))
@@ -1848,7 +1896,7 @@ pub(crate) struct PaneRow {
     /// Its symbol turns, as a list row whose tone is `working` (the sidebar's
     /// arc, so working looks the same in both).
     pub turning: bool,
-    /// A switch at the end of the title's line (a list panel row's `toggle`).
+    /// A switch at the end of the title's line (a pull request's Auto-fix).
     pub switch: Option<RowSwitch>,
 }
 
@@ -2321,6 +2369,46 @@ impl SidePane {
         ))
     }
 
+    /// Asks what GitHub calls the PRs among the rows about to be drawn, in one
+    /// go rather than a row at a time.
+    fn ask_link_prs(&mut self, rows: &[Highlight], cx: &mut Context<Self>) {
+        let urls: Vec<String> = rows.iter().filter_map(|h| h.url.clone()).collect();
+        self.ask_pr_states(&urls, cx);
+    }
+
+    /// A row's title and the line under it. A PR named only by its number has
+    /// GitHub's title once it's known, with "acme/app#84" under that.
+    fn highlight_words(
+        &self,
+        item: &Highlight,
+        thread: &ThreadSummary,
+    ) -> (String, Option<String>) {
+        let named = item
+            .url
+            .as_deref()
+            .and_then(|url| self.pr_link_title(&item.title, url));
+        if let Some(title) = named {
+            let pr = item.url.as_deref();
+            return (title, pr.and_then(threadbear_core::pull_requests::full_ref));
+        }
+        let detail = if let Some(path) = &item.path {
+            Some(core::text::folder(
+                path,
+                Some(&thread.cwd),
+                &crate::files::home_dir(),
+            ))
+        } else if item.is_commit() {
+            Some(core::text::commit_line(item))
+        } else {
+            // Not when it says the same as the title (a bare localhost link).
+            item.url
+                .as_deref()
+                .map(core::text::address)
+                .filter(|a| *a != item.title)
+        };
+        (item.title.clone(), detail)
+    }
+
     fn highlight_row_with(
         &mut self,
         item: &Highlight,
@@ -2331,21 +2419,7 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_commit = item.is_commit();
-        let detail = if let Some(path) = &item.path {
-            Some(core::text::folder(
-                path,
-                Some(&thread.cwd),
-                &crate::files::home_dir(),
-            ))
-        } else if is_commit {
-            Some(core::text::commit_line(item))
-        } else {
-            // Not when it says the same as the title (a bare localhost link).
-            item.url
-                .as_deref()
-                .map(core::text::address)
-                .filter(|a| *a != item.title)
-        };
+        let (title, detail) = self.highlight_words(item, thread);
         // A pin says why in its note; the rest say how they turned up.
         let how = if item.is_pinned() || is_commit {
             None
@@ -2363,7 +2437,7 @@ impl SidePane {
         };
         let mut pr = PaneRow::new(
             SharedString::from(format!("hl-row-{index}-{}", item.id)),
-            item.title.clone(),
+            title,
         )
         .icon(core::highlight_symbol(item))
         .tinted(pr_tint)
@@ -2478,9 +2552,28 @@ impl SidePane {
         list.into_any_element()
     }
 
-    /// A PR with its status: its GitHub title (the link's own until the
-    /// status comes), "api#12" before it, how long since it changed, and a
-    /// line on what holds it up. Opens as a link highlight does.
+    /// A PR row's title and the line under it: GitHub's title (the link's own
+    /// until that's known), then "acme/app#12" and what holds it up.
+    fn pr_words(
+        &self,
+        item: &Highlight,
+        status: Option<&threadbear_core::pull_requests::PrStatus>,
+    ) -> (String, String) {
+        let url = item.url.as_deref().unwrap_or_default();
+        let title = status
+            .map(|s| s.title.clone())
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.pr_link_title(&item.title, url))
+            .unwrap_or_else(|| item.title.clone());
+        let name = threadbear_core::pull_requests::full_ref(url).filter(|n| *n != title);
+        let state = status.map_or_else(|| item.how.word().to_owned(), |s| s.line());
+        let line = name.into_iter().chain((!state.is_empty()).then_some(state));
+        let line = line.collect::<Vec<_>>().join(" · ");
+        (title, line)
+    }
+
+    /// A PR with its status (`pr_words`) and how long since it changed. Opens
+    /// as a link highlight does.
     fn pr_status_row(
         &mut self,
         item: &Highlight,
@@ -2491,22 +2584,12 @@ impl SidePane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use threadbear_core::pull_requests::{short_ref, PrTone};
-        let short = item.url.as_deref().and_then(short_ref);
-        let title = status
-            .as_ref()
-            .map(|s| s.title.clone())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| item.title.clone());
+        let (title, detail) = self.pr_words(item, status.as_ref());
         let tint = status.as_ref().map(|s| match s.tone() {
             PrTone::Failed => Some(p.status_failed),
             PrTone::Blocked => Some(p.warning),
             PrTone::Ready => Some(style::added_text(cx)),
             PrTone::Plain => Some(crate::pr_view::state_colour(s.state, cx)),
-        });
-        let detail = status.as_ref().map(|s| s.line()).or_else(|| {
-            Some(item.how.word())
-                .filter(|w| !w.is_empty())
-                .map(str::to_owned)
         });
         let (open, thread2) = (item.clone(), thread.clone());
         let (menu_item, menu_thread) = (item.clone(), thread.clone());
@@ -2541,9 +2624,10 @@ impl SidePane {
             .switch(wand)
             .icon("arrow.triangle.pull")
             .tinted(tint.flatten())
-            .lead(short)
             .trailing(status.as_ref().and_then(|s| s.ago(now)))
-            .detail(detail)
+            .detail(Some(detail))
+            // A long repo's name mustn't push what holds it up out of sight.
+            .detail_lines(2)
             .on_click(move |this, _window, cx| this.open_highlight(&open, &thread2, cx))
             .on_menu(move |this, pos, window, cx| {
                 this.open_highlight_menu(&menu_item, &menu_thread, pos, window, cx)
@@ -2612,20 +2696,8 @@ impl SidePane {
             None => vec![],
         };
         let subagents = core::subagents_for_highlights(thread);
-        let tools: HashSet<String> = thread
-            .patches()
-            .into_iter()
-            .filter(|p| !p.matched.clone().unwrap_or_default().is_empty())
-            .map(|p| p.id)
-            .collect();
-        let tool_panels: Vec<Panel> = thread
-            .panels()
-            .into_iter()
-            .filter(|panel| tools.contains(&panel.patch))
-            .collect();
         if sections.is_empty()
             && projects.is_empty()
-            && tool_panels.is_empty()
             && scheduled.is_empty()
             && subagents.is_empty()
             && started.is_empty()
@@ -2635,9 +2707,6 @@ impl SidePane {
         let flags = self.flags.get(&thread.id).copied().unwrap_or_default();
         let mut list = v_flex().pb(px(16.));
 
-        for panel in tool_panels {
-            list = list.child(crate::patches::tool_card(&panel, thread.id.clone(), p, cx));
-        }
         if let Some(brief) = &sections.brief {
             let points = HighlightSections::points(brief);
             let many = points.len() > 1;
@@ -2863,6 +2932,7 @@ impl SidePane {
             if !folded {
                 let (shown, _) =
                     HighlightSections::capped(&sections.pinned, core::PIN_LIMIT, flags.all_pinned);
+                self.ask_link_prs(shown, cx);
                 for item in shown {
                     // A pinned file gets its preview too; a pinned link has none.
                     let thumb = self.file_thumb(item, thread, p, window, cx);
@@ -2923,6 +2993,7 @@ impl SidePane {
             if !folded {
                 let (shown, _) =
                     HighlightSections::capped(&sections.links, core::LINK_LIMIT, flags.all_links);
+                self.ask_link_prs(shown, cx);
                 for item in shown {
                     list = list.child(self.highlight_row(item, thread, "links", p, cx));
                 }
@@ -3154,7 +3225,7 @@ impl SidePane {
     pub(crate) fn section_title(&self, thread: &ThreadSummary, section: &str) -> String {
         match section {
             HIGHLIGHTS => "Highlights".to_owned(),
-            PATCHES => "Patches".to_owned(),
+            SETUP_HOOKS => core::setup_hooks::TITLE.to_owned(),
             FILES => "Files".to_owned(),
             BROWSER => "Browser".to_owned(),
             id => thread
@@ -3213,7 +3284,12 @@ impl SidePane {
                     .truncate()
                     .text_size(px(style::size::LABEL))
                     .font_semibold()
-                    .child(preview.title.clone()),
+                    .child(match &preview.target {
+                        Target::Page(url) => {
+                            crate::web_panels::web_link_origin(url, preview.opened, cx)
+                        }
+                        _ => preview.title.clone(),
+                    }),
             );
             row = row.child(self.preview_buttons(preview, thread, p, cx));
         } else {
@@ -3337,7 +3413,7 @@ impl SidePane {
             let note = match section {
                 HIGHLIGHTS => "Pick a thread to see its Highlights.",
                 FILES => "Pick a thread to see its Files.",
-                PATCHES => "Pick a thread to see its Patches.",
+                SETUP_HOOKS => "Pick a thread to see its setup and hooks.",
                 BROWSER => "Pick a thread to see its Browser.",
                 _ => "Pick a thread to see this panel.",
             };
@@ -3347,7 +3423,7 @@ impl SidePane {
                 .child(crate::files::pane_note(note, p))
                 .into_any_element();
         };
-        // A section the thread no longer has (a panel its patch took away).
+        // A section the thread no longer has (a panel its plugin took away).
         let section = if Self::section_ids(&thread).iter().any(|id| id == section) {
             section.to_owned()
         } else {
@@ -3386,7 +3462,10 @@ impl SidePane {
                     self.render_highlights(&thread, window, cx),
                     "highlights".to_owned(),
                 ),
-                PATCHES => (self.render_patches(&thread, cx), "patches".to_owned()),
+                SETUP_HOOKS => (
+                    self.render_setup_hooks(&thread, cx),
+                    "setup and hooks".to_owned(),
+                ),
                 FILES => (
                     self.render_files_panel(&thread, window, cx),
                     "files".to_owned(),
@@ -3501,20 +3580,10 @@ impl SidePane {
         items.push(
             json!({ "id": FILES, "title": "Files", "kind": "files", "active": section == FILES }),
         );
-        if thread.patches.as_ref().is_some_and(|p| !p.is_empty()) {
-            let summary = thread
-                .patches()
-                .iter()
-                .map(|p| {
-                    if p.error.is_some() {
-                        format!("{} (error)", p.id)
-                    } else {
-                        p.id.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            items.push(json!({ "id": PATCHES, "title": "Patches", "kind": "patches", "note": summary, "active": section == PATCHES }));
+        let setup_hooks = thread.setup_and_hooks();
+        if !setup_hooks.is_empty() {
+            let ids: Vec<String> = setup_hooks.into_iter().map(|p| p.id).collect();
+            items.push(json!({ "id": SETUP_HOOKS, "title": core::setup_hooks::TITLE, "kind": "setup-hooks", "note": ids.join(", "), "active": section == SETUP_HOOKS }));
         }
         let active_panel = self.active_preview_panel(cx);
         let preview = self
@@ -3626,11 +3695,11 @@ impl SidePane {
         }
         match section {
             HIGHLIGHTS => self.fill_highlights_dump(&mut pane, thread, cx),
-            PATCHES => self.fill_patches_dump(&mut pane, thread),
+            SETUP_HOOKS => self.fill_setup_hooks_dump(&mut pane, thread),
             FILES => {}
             BROWSER => self.fill_browser_dump(&mut pane, thread, cx),
             id => {
-                self.fill_panel_dump(&mut pane, thread, id);
+                self.fill_panel_dump(&mut pane, thread, id, cx);
                 // A page panel's page, drawn by web_panels.rs.
                 crate::web_panels::fill_pane_dump(&mut pane, thread, id, cx);
             }
@@ -3667,20 +3736,8 @@ impl SidePane {
             None => vec![],
         };
         let subagents = core::subagents_for_highlights(thread);
-        let tools: HashSet<String> = thread
-            .patches()
-            .into_iter()
-            .filter(|p| !p.matched.clone().unwrap_or_default().is_empty())
-            .map(|p| p.id)
-            .collect();
-        let tool_panels: Vec<Panel> = thread
-            .panels()
-            .into_iter()
-            .filter(|panel| tools.contains(&panel.patch))
-            .collect();
         if sections.is_empty()
             && projects.is_empty()
-            && tool_panels.is_empty()
             && scheduled.is_empty()
             && subagents.is_empty()
             && started.is_empty()
@@ -3694,18 +3751,6 @@ impl SidePane {
             let folded = self.collapsed.contains(key);
             out.push(json!({ "key": key, "title": title, "count": count, "folded": folded, "rows": if folded { vec![] } else { rows } }));
         };
-        if !tool_panels.is_empty() {
-            pane.insert(
-                "cards".into(),
-                json!(tool_panels
-                    .iter()
-                    .map(|p| match p.summary.as_ref().or(p.note.as_ref()) {
-                        Some(s) => format!("{}: {s}", p.title),
-                        None => p.title.clone(),
-                    })
-                    .collect::<Vec<_>>()),
-            );
-        }
         if let Some(brief) = &sections.brief {
             pane.insert("brief".into(), json!(HighlightSections::points(brief)));
         }
@@ -3767,26 +3812,13 @@ impl SidePane {
         }
         let item_row = |h: &Highlight| -> Value {
             let is_commit = h.is_commit();
-            let detail = if let Some(path) = &h.path {
-                Some(core::text::folder(
-                    path,
-                    Some(&thread.cwd),
-                    &crate::files::home_dir(),
-                ))
-            } else if is_commit {
-                Some(core::text::commit_line(h))
-            } else {
-                h.url
-                    .as_deref()
-                    .map(core::text::address)
-                    .filter(|a| *a != h.title)
-            };
+            let (title, detail) = self.highlight_words(h, thread);
             let how = if h.is_pinned() || is_commit {
                 None
             } else {
                 Some(h.how.word()).filter(|w| !w.is_empty())
             };
-            json!({ "title": h.title, "lead": if is_commit { h.sha.clone() } else { None }, "trailing": how, "note": h.note, "detail": detail, "symbol": core::highlight_symbol(h) })
+            json!({ "title": title, "lead": if is_commit { h.sha.clone() } else { None }, "trailing": how, "note": h.note, "detail": detail, "symbol": core::highlight_symbol(h) })
         };
         if !sections.pinned.is_empty() {
             let (shown, _) =
@@ -3828,12 +3860,8 @@ impl SidePane {
                 })
                 .map(|h| {
                     let st = status_of(h);
-                    let title = st
-                        .as_ref()
-                        .map(|s| s.title.clone())
-                        .filter(|t| !t.is_empty())
-                        .unwrap_or_else(|| h.title.clone());
-                    json!({ "title": title, "lead": h.url.as_deref().and_then(threadbear_core::pull_requests::short_ref), "trailing": st.as_ref().and_then(|s| s.ago(now)), "detail": st.as_ref().map(|s| s.line()), "tone": st.as_ref().map(|s| format!("{:?}", s.tone()).to_lowercase()), "watched": h.watched, "symbol": "arrow.triangle.pull" })
+                    let (title, detail) = self.pr_words(h, st.as_ref());
+                    json!({ "title": title, "trailing": st.as_ref().and_then(|s| s.ago(now)), "detail": detail, "tone": st.as_ref().map(|s| format!("{:?}", s.tone()).to_lowercase()), "watched": h.watched, "symbol": "arrow.triangle.pull" })
                 })
                 .collect();
             if !landed.is_empty() {
@@ -3893,8 +3921,7 @@ impl SidePane {
 /// Scripted commands for the pane, the same names and shapes as the Swift
 /// app's (app/README.md): `panel`, `highlight`, `preview`, `folder`,
 /// `trust`, `action`, `project-why`, and `collapse`/`expand` with
-/// `highlightSection`. `switch` (`row`, a list row's title) is GPUI's own:
-/// it presses that row's switch in the list panel showing.
+/// `highlightSection`.
 #[cfg(feature = "automation")]
 pub(crate) fn automation(
     app: &Entity<Threadbear>,
@@ -3945,9 +3972,8 @@ pub(crate) fn automation(
         "highlight" => highlight_command(&side, &thread, cmd, window, cx),
         "preview" => crate::files::preview_command(app, &side, &thread, cmd, window, cx),
         "folder" => crate::folders::folder_command(&side, &thread, cmd, window, cx),
-        "trust" => crate::patches::trust_command(&side, &thread, cmd, cx),
-        "action" => crate::patches::action_command(&side, &thread, cmd, cx),
-        "switch" => crate::patches::switch_command(&side, &thread, cmd, cx),
+        "trust" => crate::setup_hooks::trust_command(&side, &thread, cmd, cx),
+        "action" => crate::panels::action_command(&side, &thread, cmd, cx),
         other => Err(format!("unknown pane command {other:?}")),
     }
 }
@@ -4016,7 +4042,8 @@ fn highlight_command(
             .chain(&sections.prs)
             .chain(&sections.links)
             .chain(&sections.commits)
-            .find(|h| h.title == title)
+            // By what its row says, or what the thread called it.
+            .find(|h| pane.highlight_words(h, thread).0 == title || h.title == title)
             .cloned()
     };
     if let Some(title) = cmd["open"].as_str() {

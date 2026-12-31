@@ -5,8 +5,8 @@ import ThreadbearKit
 /// under the reply, as the Mac's Needs you card: each ask as one paragraph,
 /// its links, and its likely answers as buttons. With one ask a tap sends
 /// it; with several he picks, then sends. Add details under the answers goes
-/// with the picks, after them, as the Mac's message box does; the composer
-/// sends the picks along with what's typed there too.
+/// with the picks, after them, as the Mac's message box does, or on its own as
+/// his answer; the composer sends both along with what's typed there too.
 struct AsksCard: View {
     let asks: [PhoneAsk]
     @Binding var picks: [Int: Int]
@@ -29,14 +29,20 @@ struct AsksCard: View {
             }
             // Under the answers, so a tap on one (a single ask's tap sends) takes it along.
             if asks.contains(where: { $0.ticked != true && !$0.choices.isEmpty }) {
-                TextField(asks.count == 1 ? "Add details, then pick an answer" : "Add details", text: $note, axis: .vertical)
-                    .lineLimit(1...6)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .disabled(busy)
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField(asks.count == 1 ? "Add details or your own answer" : "Add details", text: $note, axis: .vertical)
+                        .lineLimit(1...6)
+                        .padding(.leading, 12)
+                        .padding(.trailing, asks.count == 1 ? 0 : 12)
+                        .padding(.vertical, 9)
+                        .disabled(busy)
+                    // Return adds a line, and with one ask there's no Send
+                    // below, so his own words had no way to go (Mike, 26 Dec).
+                    if asks.count == 1 { sendNote }
+                }
+                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            if asks.count > 1, !picks.isEmpty {
+            if asks.count > 1, !picks.isEmpty || hasNote {
                 Button {
                     sendTaps += 1
                     send()
@@ -52,6 +58,28 @@ struct AsksCard: View {
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .sensoryFeedback(.selection, trigger: pickTaps)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTaps)
+    }
+
+    private var hasNote: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// Sends what's in the box as the answer: the composer's arrow, in the box.
+    private var sendNote: some View {
+        Button {
+            sendTaps += 1
+            send()
+        } label: {
+            Group {
+                if busy && picks.isEmpty {
+                    ProgressView()
+                } else {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 28))
+                }
+            }
+            .frame(width: 44, height: 40)
+            .contentShape(Rectangle())
+        }
+        .disabled(!hasNote || busy)
+        .accessibilityLabel(busy && picks.isEmpty ? "Sending" : "Send")
     }
 
     private func askView(_ ask: PhoneAsk, index: Int) -> some View {
@@ -533,14 +561,17 @@ private extension ISO8601DateFormatter {
 /// line is grey: what the agent said inside keeps its colours, links too.
 struct WorkedView: View {
     let worked: WorkedTurn
-    @State private var open = Self.startOpen
+    /// Nil until it's tapped: open then if the thread was opened at a message in it.
+    @State private var open: Bool?
     @Environment(AppModel.self) private var model
+    @Environment(\.found) private var found
 
     /// For screenshots of what's inside (scripts/sim-shots.sh).
     private static let startOpen = ProcessInfo.processInfo.arguments.contains("-ThreadbearWorkedOpen")
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open) {
+        let holds = found.map { place in worked.items.contains { $0.holds(place.seq) } } ?? false
+        DisclosureGroup(isExpanded: Binding { open ?? (Self.startOpen || holds) } set: { open = $0 }) {
             WorkedItems(worked: worked)
                 .padding(.top, 6)
                 .tint(model.accentColor)
@@ -567,13 +598,13 @@ struct WorkedItems: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .step(message.seq)
                     } else {
-                        MessageView(message: message, folds: message.folds)
+                        MessageView(message: message, folds: message.folds).foundRow(message.seq, folded: true)
                     }
                 case let .tools(run): ToolRunView(items: run)
                 case let .worked(inner): WorkedView(worked: inner)
                 case let .gap(gap): NoteRow(gap: gap)
-                case let .note(note): NoteRow(note: note)
-                case let .reply(message): WokenByRow(message: message, unread: false)
+                case let .note(note): NoteRow(note: note).foundRow(note.seq, folded: true)
+                case let .reply(message): WokenByRow(message: message, unread: false).foundRow(message.seq, folded: true)
                 }
             }
         }

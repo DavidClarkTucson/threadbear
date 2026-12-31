@@ -86,10 +86,17 @@ pub struct Composer {
     /// Stop was pressed and the turn hasn't ended yet: a spinner in its place.
     /// When Stop was pressed (`still_stopping`).
     stopping: Option<i64>,
+    /// One Return waiting for a card's transcript to catch up.
+    waiting_for_card: Option<Task<()>>,
     /// When Return last sent, for the arrow's hop (`sendNudges`).
     sent_hop: Option<std::time::Instant>,
     /// A refused send's draft, to put back at the next render.
     restore: Option<RestoreDraft>,
+    /// Answers typed on a card that's gone, to put in the box at the next
+    /// render (composer_carry.rs).
+    pub(crate) leftover: Vec<threadbear_core::card_carry::LeftAnswer>,
+    /// What there was to find them in at the last look.
+    pub(crate) looked_at: Option<crate::composer_carry::LookedAt>,
     /// The model picker's search and column, kept while it's open.
     pub(crate) model_picker: Option<Entity<ModelPickerView>>,
     /// The same picker as the limit box's Continue now opens it, whose
@@ -156,10 +163,6 @@ pub struct Composer {
     /// The box's spelling marks and the text they were found in
     /// (composer_spelling.rs).
     pub(crate) spell: crate::composer_spelling::SpellState,
-    /// The token card's paste field, for that login (token_card.rs): its
-    /// words go out with Set and are never kept.
-    pub(crate) token_field: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
-    pub(crate) token_sub: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -348,8 +351,11 @@ impl Composer {
             #[cfg(feature = "automation")]
             debug_opened: None,
             stopping: None,
+            waiting_for_card: None,
             sent_hop: None,
             restore: None,
+            leftover: Vec::new(),
+            looked_at: None,
             model_picker: None,
             limit_picker: None,
             carry_on_pick: false,
@@ -363,8 +369,6 @@ impl Composer {
             pending_box: None,
             pending_saved: None,
             held_extras: Vec::new(),
-            token_field: None,
-            token_sub: None,
             palette: PaletteState::default(),
             palette_asked: None,
             palette_scroll: ScrollHandle::new(),
@@ -682,9 +686,10 @@ impl Composer {
     /// U+FFFC pasted as text.
     /// The words and pictures in the box, for drafts.rs to keep.
     /// What to keep through a quit: what's waiting to be given back (not
-    /// drawn yet), messages still held for a restarting runner, then the box.
+    /// drawn yet), messages still held for a restarting runner, then the box
+    /// and the answers waiting to go in it.
     pub(crate) fn draft_for_saving(&self, cx: &App) -> (String, Vec<ImageRef>) {
-        let (text, images) = self.draft(cx);
+        let (text, images) = self.with_leftover(self.draft(cx));
         let mut all = RestoreDraft::plain(text, images);
         if let Some(id) = &self.thread_id {
             for held in crate::thread::held_drafts(id, cx).into_iter().rev() {
@@ -759,6 +764,8 @@ impl Composer {
             .open_card(cx)
             .is_some_and(|c| !c.is_done() && Some(c.source_seq) == self.card.source_seq);
         self.holds_anything(cx)
+            || !self.leftover.is_empty()
+            || (!open && self.unsent_answers(cx).is_some())
             || (open
                 && (!self.card.picks.is_empty()
                     || self
@@ -866,7 +873,7 @@ impl Composer {
 
     /// Whether there's anything to send (ComposerView.canSend).
     pub(crate) fn can_send(&self, cx: &App) -> bool {
-        !self.loading_pictures(cx) && self.has_send_content(cx)
+        self.waiting_for_card.is_none() && !self.loading_pictures(cx) && self.has_send_content(cx)
     }
 
     fn has_send_content(&self, cx: &App) -> bool {
@@ -896,7 +903,8 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.loading_pictures(cx) || self.refuse_dead_chip(cx) {
+        if self.waiting_for_card.is_some() || self.loading_pictures(cx) || self.refuse_dead_chip(cx)
+        {
             return;
         }
         // The arrow hops as Return lands, when there's something to send
@@ -920,6 +928,9 @@ impl Composer {
         // With something ticked on the review beside the thread, the box's
         // words are that review's answer (review_window/pane.rs).
         if self.send_review_pane_answer(window, cx) {
+            return;
+        }
+        if self.wait_for_card(send_once, window, cx) {
             return;
         }
         let (draft_text, images) = self.draft(cx);
@@ -975,10 +986,18 @@ impl Composer {
             }
             return;
         }
-        let picks = self.saved_picks();
+        // The card's picks go with it only while the card's up: after that
+        // what's typed there is still unsent (composer_carry.rs).
+        let picks = self
+            .open_card(cx)
+            .is_some()
+            .then(|| self.saved_picks())
+            .flatten();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.forget_chips();
-        self.clear_picks(cx);
+        if picks.is_some() {
+            self.clear_picks(cx);
+        }
         let composer = cx.entity().downgrade();
         let restore = RestoreDraft {
             text: draft_text,
@@ -1013,6 +1032,91 @@ impl Composer {
             self.close_review_pane_on_send(cx);
         }
         cx.notify();
+    }
+
+    /// A summary can arrive before the subscription brings us a message
+    /// that closed the card. Only the transcript can tell us if the answers
+    /// still go with Return (a runner wake, for example, leaves the card up).
+    fn wait_for_card(
+        &mut self,
+        send_once: Option<crate::composer_send::SendOnce>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pane) = self.pane() else {
+            return false;
+        };
+        if !pane.read(cx).card_is_behind() || pane.read(cx).cant_send_now().is_some() {
+            return false;
+        }
+        let Some(answer) = self.card_message("", cx) else {
+            return false;
+        };
+        let Some(source) = self.card.source_seq else {
+            return false;
+        };
+        let snapshot = |composer: &Self, cx: &App| {
+            (
+                composer.draft(cx),
+                composer.story_chip(cx),
+                composer.review_pane_at(cx),
+                crate::draft_boxes::unsent_edits(
+                    composer.thread_id.as_deref().unwrap_or_default(),
+                    cx,
+                ),
+            )
+        };
+        let original = snapshot(self, cx);
+        let ((text, images), _, _, edits) = &original;
+        let ordinary_message = composer::can_send(text, images.len()) || !edits.is_empty();
+        pane.update(cx, |p, cx| p.retry_card_subscription(cx));
+        let pane = pane.downgrade();
+        let started = Instant::now();
+        self.waiting_for_card = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+                let waiting = this.update_in(cx, |this, window, cx| {
+                    let current = pane.upgrade().filter(|p| Some(p) == this.pane().as_ref());
+                    let behind = current.as_ref().is_some_and(|p| p.read(cx).card_is_behind());
+                    let timed_out = started.elapsed().as_secs() >= 5;
+                    if behind && !timed_out {
+                        return true;
+                    }
+                    this.waiting_for_card = None;
+                    cx.notify();
+                    let Some(pane) = current else { return false };
+                    let safe = match this.open_card(cx) {
+                        Some(card) => card.source_seq == source
+                            && this.card_message("", cx).as_ref() == Some(&answer),
+                        // A schedule closed the card and is still running.
+                        // After a footer, drafts can move into the box on
+                        // the next render. Never beat that with a send.
+                        None => ordinary_message
+                            && pane.read(cx).feed.model().is_follow_up_to_other_turn(source),
+                    };
+                    if !timed_out && safe && this.editing.is_none()
+                        && !this.loading_pictures(cx) && this.moving_line(cx).is_none()
+                        && !this.has_review_pane_picks(cx) && snapshot(this, cx) == original
+                        && send_once.is_none_or(|once| this.send_choices(cx).contains(&once))
+                    {
+                        this.send_with_option(send_once, window, cx);
+                    } else {
+                        let reason = if timed_out {
+                            "The thread is still catching up. Check your reply and send again."
+                        } else {
+                            "Couldn't send while the thread was updating. Check your reply and send again."
+                        };
+                        pane.update(cx, |p, cx| p.show_error(reason.into(), cx));
+                    }
+                    false
+                });
+                if !matches!(waiting, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+        true
     }
 
     /// A message that starts with `!` (and has no pictures) is a command for
@@ -1408,6 +1512,8 @@ impl Composer {
                 self.card.notes = saved.notes;
                 self.card.next_picks = saved.next_picks;
                 self.card.explain = saved.explain;
+                // The card may have gone while they were away.
+                self.looked_at = None;
                 self.push_card_state(cx);
             }
         }
@@ -2432,6 +2538,21 @@ impl Composer {
                 .size(side)
                 .rounded_full()
         };
+        if self.waiting_for_card.is_some() {
+            return circle()
+                .id("composer-waiting-for-card")
+                .test_support()
+                .role(Role::ProgressIndicator)
+                .aria_label("Checking the reply")
+                .bg(style::send_faint_fill(cx))
+                .child(
+                    Spinner::new()
+                        .color(style::quiet_text(cx))
+                        .with_size(px(18.)),
+                )
+                .tip("Checking the reply")
+                .into_any_element();
+        }
         if self.loading_pictures(cx) && (!running || self.has_send_content(cx)) {
             return circle()
                 .id("composer-loading-picture")
@@ -2820,6 +2941,7 @@ impl Render for Composer {
             if let Some(restore) = self.restore.take() {
                 self.apply_restore(restore, window, cx);
             }
+            self.put_leftover_in_box(window, cx);
         }
         self.renumber_chips(cx);
         // With answers picked the box is for anything else; under asks with
@@ -2845,18 +2967,16 @@ impl Render for Composer {
         let locked = creating || moving.is_some();
         let send_button = self.render_send_button(running, creating, cx);
         // Right-click it to send the message later (composer_send.rs).
-        let show_corner =
-            !creating && !self.loading_pictures(cx) && (!running || self.can_send(cx));
+        let show_corner = !creating
+            && self.waiting_for_card.is_none()
+            && !self.loading_pictures(cx)
+            && (!running || self.can_send(cx));
         let send_button = self.with_send_menu(send_button, show_corner, cx);
         let controls = self.render_controls(send_button, window, cx);
         // The box: the limit box and open card, each over a line, then the
         // message.
         let limit = self.render_limit_box(window, cx);
-        // A thread on a virtual runner whose login needs a cloud token
-        // (token_card.rs), in the same place.
-        let token_card = self.render_token_card(window, cx);
-        // A thread waiting for Cloud, or a new one with it still to set up
-        // (cloud_card.rs), there too.
+        // A thread waiting for Cloud (cloud_card.rs), in the same place.
         let cloud_card = self.render_cloud_card(cx);
         // An edit is a message of its own: the open card waits for after it.
         let card = if self.editing.is_some() {
@@ -3017,7 +3137,6 @@ impl Render for Composer {
                                 }),
                             )
                             .children(council_strip)
-                            .children(token_card)
                             .children(cloud_card)
                             .children(limit)
                             .children(card)
@@ -3059,16 +3178,12 @@ impl Render for Composer {
 }
 
 /// The folder's action chips on the box's edge, overlapping its border, so the
-/// two read as one piece. Measured for the tour's Patches step, and into
-/// `place` for a council's bears.
+/// two read as one piece. Measured into `place` for a council's bears.
 fn chips_on_edge(shelves: impl IntoElement, place: Option<Rc<Cell<Bounds<Pixels>>>>) -> Div {
     let chips = div()
         .relative()
         .flex_none()
         .child(shelves)
-        .children(crate::tour::mark(
-            threadbear_core::tour::Target::ActionChips,
-        ))
         .children(place.map(measured));
     div()
         .px(px(style::COMPOSER_RADIUS))

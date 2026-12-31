@@ -11,6 +11,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,12 +28,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,8 +42,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxDefaults
+import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -67,10 +71,14 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -78,6 +86,7 @@ import com.mikerosoft.threadbear.android.LocalModel
 import com.mikerosoft.threadbear.android.LocalSnackbar
 import com.mikerosoft.threadbear.kit.InboxSections
 import com.mikerosoft.threadbear.kit.InboxTasks
+import com.mikerosoft.threadbear.kit.OpenAt
 import com.mikerosoft.threadbear.kit.PhoneProject
 import com.mikerosoft.threadbear.kit.PhoneSection
 import com.mikerosoft.threadbear.kit.PhoneThread
@@ -87,7 +96,10 @@ import com.mikerosoft.threadbear.kit.RelativeTime
 import com.mikerosoft.threadbear.kit.RowStatus
 import com.mikerosoft.threadbear.kit.RunnerOrder
 import com.mikerosoft.threadbear.kit.ScheduleWake
+import com.mikerosoft.threadbear.kit.SearchHit
 import com.mikerosoft.threadbear.kit.SearchMove
+import com.mikerosoft.threadbear.kit.SearchTrouble
+import com.mikerosoft.threadbear.kit.SearchWords
 import com.mikerosoft.threadbear.kit.StartingThread
 import com.mikerosoft.threadbear.kit.TasksButton
 import com.mikerosoft.threadbear.kit.ThreadAsk
@@ -96,6 +108,7 @@ import com.mikerosoft.threadbear.kit.ThreadSearch
 import com.mikerosoft.threadbear.kit.changedHeadings
 import com.mikerosoft.threadbear.kit.isInboxZero
 import java.time.Instant
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -113,21 +126,31 @@ private class RowContext(
     val now: Instant,
     val projects: ProjectsByRunner,
     val wakes: Map<String, ScheduleWake>,
-    val open: (String) -> Unit,
+    val open: (String, OpenAt?) -> Unit,
     val hibernate: (PhoneThread) -> Unit,
     /** Rows glide to their new places only when a thread changed heading (InboxMoves). */
     val glide: Boolean,
     /** The Inbox's tasks, for the one a thread there stands for. */
     val tasks: InboxTasksRows,
-)
+    /** The search these were found by, and what was said in them, for those under Inside threads. */
+    val search: SearchWords? = null,
+    val hits: Map<String, SearchHit> = emptyMap(),
+) {
+    fun found(search: SearchWords, hits: Map<String, SearchHit> = emptyMap()) = RowContext(now, projects, wakes, open, hibernate, glide, tasks, search, hits)
+
+    /** Opens a thread, at the message that was found in it. */
+    fun open(t: PhoneThread) = open(t.threadId, hits[t.threadId]?.let { OpenAt(it.seq, search?.words.orEmpty()) })
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun InboxScreen(
-    open: (String) -> Unit,
+    open: (String, OpenAt?) -> Unit,
     newThread: () -> Unit = {},
     settings: () -> Unit = {},
+    runnerOrder: () -> Unit = {},
     openTasks: () -> Unit = {},
+    openLivePages: () -> Unit = {},
 ) {
     val model = LocalModel.current
     val shell = model.shell
@@ -135,6 +158,7 @@ fun InboxScreen(
     val wakes by model.wakes.collectAsStateWithLifecycle()
     val counts by model.counts.collectAsStateWithLifecycle()
     val folds by model.folds.collectAsStateWithLifecycle()
+    val api by model.apiVersions.collectAsStateWithLifecycle()
     val connected by model.connected.collectAsStateWithLifecycle()
     val projects by model.projects.collectAsStateWithLifecycle()
     val runners by model.runners.collectAsStateWithLifecycle()
@@ -151,7 +175,6 @@ fun InboxScreen(
     val tasks = remember(runners) { TasksButton.of(runners) }
     val now = rememberNow()
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
-    var menu by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var hibernating by remember { mutableStateOf<PhoneThread?>(null) }
     var refreshing by remember { mutableStateOf(false) }
@@ -182,27 +205,7 @@ fun InboxScreen(
         topBar = {
             Column(Modifier.background(MaterialTheme.colorScheme.background)) {
                 TopAppBar(
-                    navigationIcon = {
-                        Box {
-                            val update by com.mikerosoft.threadbear.android.Updates.available.collectAsStateWithLifecycle()
-                            val context = androidx.compose.ui.platform.LocalContext.current
-                            IconButton(onClick = { menu = true }) {
-                                // A small accent dot when a newer release is out: the menu says what.
-                                Box {
-                                    Icon(Line.Menu, if (update != null) "Menu, update available" else "Menu", Modifier.size(22.dp))
-                                    if (update != null) Box(Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(LocalSignals.current.accent))
-                                }
-                            }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                ActionItem("Settings", Line.Settings) { menu = false; settings() }
-                                update?.let { u ->
-                                    ActionItem("Update to ${com.mikerosoft.threadbear.android.Updates.label(u.date)}", Line.Download) {
-                                        menu = false; com.mikerosoft.threadbear.android.Updates.open(context, u)
-                                    }
-                                }
-                            }
-                        }
-                    },
+                    navigationIcon = { AvatarMenu(now, settings, runnerOrder) },
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Threadbear")
@@ -220,6 +223,9 @@ fun InboxScreen(
                             }
                         }
                         if (tasks != null) TasksAction(tasks, openTasks)
+                        if (api >= com.mikerosoft.threadbear.kit.BackendApi.LIVE_PAGES) {
+                            IconButton(onClick = openLivePages) { Icon(Line.AppWindow, "Live pages", Modifier.size(21.dp)) }
+                        }
                         IconButton(onClick = newThread) { Icon(Line.SquarePen, "New thread", Modifier.size(21.dp)) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -283,7 +289,7 @@ fun InboxScreen(
             if (inbox == null) return@LazyColumn
             fun heading(section: PhoneSection, count: Int?) {
                 stickyHeader(key = "h:${section.name}") {
-                    Heading(section, count ?: 0, folds.isFolded(section)) { model.toggle(section) }
+                    Heading(section.title, count ?: 0, folds.isFolded(section), foldable = section != PhoneSection.INBOX) { model.toggle(section) }
                 }
             }
             // Empty sections are left out, Inbox aside, which has the empty view
@@ -334,7 +340,10 @@ fun InboxScreen(
     hibernating?.let { t -> HibernateDialog(t) { hibernating = null } }
 }
 
-/** What the search found, under the same headings as the inbox, the put-away threads too. */
+/**
+ * What the search found: by name under the same headings as the inbox, the
+ * put-away threads too, and by what was said under Inside threads, last.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchResults(
@@ -375,15 +384,29 @@ private fun SearchResults(
         )
     }
     val trouble = found?.trouble
+    // These words have had no answer yet, or nothing's left of it until a fresh one comes.
+    val asking = trouble == null && (found == null || (found.asking && (found.rows == null || search.isEmpty)))
+    val nothing = search.isEmpty && trouble == null && !asking
+    val words = remember(text) { SearchWords(text) }
+    val named = rows.found(words)
+    val inside = rows.found(words, search.hits)
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    // Scrolling through what was found needs the room the keyboard takes.
+    val list = rememberLazyListState()
+    LaunchedEffect(list) { list.interactionSource.interactions.collect { if (it is DragInteraction.Start) keyboard?.hide() } }
     @Composable
-    fun Said(words: String) = Text(
-        words, Modifier.fillMaxWidth().padding(vertical = if (search.isEmpty) 48.dp else 20.dp, horizontal = 32.dp), textAlign = TextAlign.Center,
-        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-        if (search.isEmpty && trouble == null && found?.asking != false) {
-            item(key = "searching") { Said("Searching…") }
-        } else if (search.isEmpty && trouble == null) {
+    fun Note(words: String, waiting: Boolean = false, again: (() -> Unit)? = null) = Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (waiting) {
+            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(10.dp))
+        }
+        Text(words, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (again != null) TextButton(again) { Text("Try again", color = LocalSignals.current.accent) }
+    }
+    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = padding) {
+        if (nothing) {
             item(key = "none") {
                 Column(Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Line.Search, null, Modifier.size(28.dp), tint = LocalSignals.current.faint)
@@ -396,14 +419,41 @@ private fun SearchResults(
             }
         }
         fun heading(section: PhoneSection) {
-            stickyHeader(key = "h:${section.name}") { Heading(section, 0, folded = false, foldable = false) {} }
+            stickyHeader(key = "h:${section.name}") { Heading(section.title, 0, folded = false, foldable = false) {} }
         }
-        if (search.starred.isNotEmpty()) { heading(PhoneSection.STARRED); threadRows(search.starred, PhoneSection.STARRED, rows) }
-        if (search.inbox.isNotEmpty()) { heading(PhoneSection.INBOX); threadRows(search.inbox, PhoneSection.INBOX, rows) }
-        if (search.running.isNotEmpty()) { heading(PhoneSection.RUNNING); threadRows(search.running, PhoneSection.RUNNING, rows) }
-        if (search.hibernating.isNotEmpty()) { heading(PhoneSection.HIBERNATING); hibernatingRows(search.hibernating, rows) }
-        if (search.archived.isNotEmpty()) { heading(PhoneSection.ARCHIVED); putAwayRows(search.archived, PhoneSection.ARCHIVED, rows) }
-        if (trouble != null) item(key = "trouble") { Said(trouble.words) }
+        if (search.starred.isNotEmpty()) { heading(PhoneSection.STARRED); threadRows(search.starred, PhoneSection.STARRED, named) }
+        if (search.inbox.isNotEmpty()) { heading(PhoneSection.INBOX); threadRows(search.inbox, PhoneSection.INBOX, named) }
+        if (search.running.isNotEmpty()) { heading(PhoneSection.RUNNING); threadRows(search.running, PhoneSection.RUNNING, named) }
+        if (search.hibernating.isNotEmpty()) { heading(PhoneSection.HIBERNATING); hibernatingRows(search.hibernating, named) }
+        if (search.archived.isNotEmpty()) { heading(PhoneSection.ARCHIVED); putAwayRows(search.archived, PhoneSection.ARCHIVED, named) }
+        if (search.inside.isNotEmpty() || asking || trouble != null) {
+            stickyHeader(key = "h:inside") { Heading("Inside threads", search.inside.size, folded = false, foldable = false) {} }
+            insideRows(search.inside, inside)
+            if (asking) item(key = "searching") { Note("Searching messages", waiting = true) }
+            if (trouble != null) item(key = "trouble") { Note(trouble.words, again = if (trouble == SearchTrouble.FAILED) ask::retry else null) }
+        }
+    }
+    Status(
+        when {
+            trouble != null -> trouble.words
+            search.inside.isNotEmpty() -> "${search.inside.size} ${if (search.inside.size == 1) "thread" else "threads"} found inside"
+            asking -> "Searching messages"
+            nothing -> "No threads found"
+            else -> "Nothing found inside threads"
+        },
+        Modifier.padding(padding),
+    )
+}
+
+/** Threads found by what was said in them, each swiped as under the heading it has when it isn't searched for (InboxSections.placement). */
+private fun LazyListScope.insideRows(threads: List<PhoneThread>, rows: RowContext) {
+    items(threads, key = { "inside:${it.threadId}" }) { t ->
+        when (val under = InboxSections.placement(t, rows.now, rows.wakes)) {
+            null -> PutAwayRow(t, if (SearchMove.ARCHIVE.made(t, rows.now)) PhoneSection.ARCHIVED else PhoneSection.HIBERNATING, rows, animated(rows.glide))
+            // Its row leaves "Working" to the heading, which isn't over it here.
+            PhoneSection.RUNNING -> InboxRow(t, PhoneSection.INBOX, rows, animated(rows.glide))
+            else -> InboxRow(t, under, rows, animated(rows.glide))
+        }
     }
 }
 
@@ -436,7 +486,7 @@ private fun LazyItemScope.animated(glide: Boolean): Modifier =
     Modifier.animateItem(placementSpec = if (glide) spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold) else null)
 
 @Composable
-private fun SearchField(query: String, change: (String) -> Unit) {
+internal fun SearchField(query: String, change: (String) -> Unit) {
     val signals = LocalSignals.current
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
@@ -472,7 +522,7 @@ private fun CountBadge(n: Int) {
 }
 
 @Composable
-private fun Heading(section: PhoneSection, count: Int, folded: Boolean, foldable: Boolean = section != PhoneSection.INBOX, toggle: () -> Unit) {
+private fun Heading(title: String, count: Int, folded: Boolean, foldable: Boolean, toggle: () -> Unit) {
     val turn by animateFloatAsState(if (folded) -90f else 0f, label = "chevron")
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
@@ -480,8 +530,8 @@ private fun Heading(section: PhoneSection, count: Int, folded: Boolean, foldable
             .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(section.title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (count > 0 && foldable) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (count > 0) {
             Spacer(Modifier.width(6.dp))
             Text("$count", style = MaterialTheme.typography.labelLarge, color = LocalSignals.current.faint)
         }
@@ -558,6 +608,19 @@ private fun LoadingRow() {
 }
 
 /**
+ * How far a thread's row is swiped, forgotten once the row goes. Material's
+ * own is saved by the row's key, so a row that came back (refused, no signal,
+ * brought back from Archived) archived itself again for as long as it was on
+ * screen.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun rememberRowSwipe(): SwipeToDismissBoxState {
+    val threshold = SwipeToDismissBoxDefaults.positionalThreshold
+    return remember { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, threshold) }
+}
+
+/**
  * A row in Starred, Inbox, Running, or waiting on a schedule: swipe left to
  * archive, right to hibernate (or wake, a starred one that's asleep), and
  * hold for the rest, as the iPhone's swipe actions and context menu.
@@ -570,13 +633,14 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
     val asleep = under == PhoneSection.STARRED && InboxSections.isAsleep(t, rows.now)
     val task = if (under == PhoneSection.INBOX) rows.tasks.state.inboxHeld[t.threadId] else null
     var menu by remember { mutableStateOf(false) }
-    val state = rememberSwipeToDismissBoxState()
+    val state = rememberRowSwipe()
     LaunchedEffect(state.currentValue) {
         when (state.currentValue) {
             SwipeToDismissBoxValue.EndToStart -> {
                 model.change(t.threadId, ThreadChange.Archive)
                 // Gone from the list at once; back in place if it couldn't go.
-                if (!model.shell.archiving(t.threadId)) state.reset()
+                model.commands.entries.first { !model.shell.archiving(t.threadId) }
+                state.reset()
             }
             SwipeToDismissBoxValue.StartToEnd -> {
                 if (asleep) model.change(t.threadId, ThreadChange.Wake) else rows.hibernate(t)
@@ -606,11 +670,13 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
             ThreadRow(
                 t, rows.now, rows.projects,
                 Modifier.background(MaterialTheme.colorScheme.background)
-                    .combinedClickable(onClick = { rows.open(t.threadId) }, onLongClick = { menu = true }),
+                    .combinedClickable(onClick = { rows.open(t) }, onLongClick = { menu = true }),
                 underRunning = under == PhoneSection.RUNNING,
                 wake = if (under == PhoneSection.HIBERNATING) rows.wakes[t.threadId] else null,
                 asleep = asleep,
                 held = task,
+                search = rows.search,
+                hit = rows.hits[t.threadId],
             )
         }
         RowMenu(t, asleep, menu, dismiss = { menu = false }, hibernate = { rows.hibernate(t) }, task = task?.task, openTask = { rows.tasks.actions.open(it) })
@@ -623,11 +689,12 @@ private fun InboxRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modi
 private fun PutAwayRow(t: PhoneThread, under: PhoneSection, rows: RowContext, modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val change = if (under == PhoneSection.ARCHIVED) ThreadChange.Unarchive else ThreadChange.Wake
-    val state = rememberSwipeToDismissBoxState()
+    val state = rememberRowSwipe()
     LaunchedEffect(state.currentValue) {
         if (state.currentValue == SwipeToDismissBoxValue.EndToStart) {
             model.shell.bringBack(t.threadId, change)
-            if (t.threadId !in model.bringingBack(model.commands.entries.value)) state.reset()
+            model.commands.entries.first { t.threadId !in model.bringingBack(it) }
+            state.reset()
         }
     }
     SwipeToDismissBox(
@@ -647,7 +714,7 @@ private fun PutAwayRow(t: PhoneThread, under: PhoneSection, rows: RowContext, mo
             }
         },
     ) {
-        ThreadRow(t, rows.now, rows.projects, Modifier.background(MaterialTheme.colorScheme.background).clickable { rows.open(t.threadId) })
+        ThreadRow(t, rows.now, rows.projects, Modifier.background(MaterialTheme.colorScheme.background).clickable { rows.open(t) }, search = rows.search, hit = rows.hits[t.threadId])
     }
 }
 
@@ -727,6 +794,10 @@ fun ThreadRow(
     asleep: Boolean = false,
     /** The task it stands for in the Inbox, which isn't listed over the threads. */
     held: InboxTasks.Held? = null,
+    /** The search it was found by, marked in its title when there's no line to mark. */
+    search: SearchWords? = null,
+    /** What was said in it, and when, in place of what it's doing now. */
+    hit: SearchHit? = null,
 ) {
     val signals = LocalSignals.current
     val kind = RowStatus.kind(t)
@@ -751,8 +822,9 @@ fun ThreadRow(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val title = LocalModel.current.title(t, pending)
                 Text(
-                    LocalModel.current.title(t, pending),
+                    remember(title, search, hit) { AnnotatedString(title).marking(if (search == null || hit != null) emptyList() else search.titleSpans(title)) },
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = if (t.needsYou || needs || done) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
@@ -775,14 +847,14 @@ fun ThreadRow(
                 val runners by model.runners.collectAsStateWithLifecycle()
                 val runner = if (runners.size > 1) runners.firstOrNull { it.runnerId == t.runnerId }?.name else null
                 val doing = RowStatus.doing(t)
-                val line = listOfNotNull(InboxSections.wakeLine(t, now), t.placeText, runner, doing).joinToString(" · ")
+                val line = (if (hit != null) listOfNotNull(t.placeText, runner) else listOfNotNull(InboxSections.wakeLine(t, now), t.placeText, runner, doing)).joinToString(" · ")
                 Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
                 // The trailing word on the second line, as the iPhone's row has it
                 // (InboxView's trailing), so long titles get the whole width.
                 val faint = signals.faint
-                val (text, color) = when (kind) {
+                val (text, color) = if (hit?.at != null) RelativeTime.short(hit.at!!, now) to faint else when (kind) {
                     // The gutter dot says it, as on the Mac; the time stays.
                     RowStatus.Kind.NEEDS_YOU -> RelativeTime.short(t.lastActivityAt, now) to faint
                     RowStatus.Kind.WORKING -> RowStatus.workingLabel(t.workingSince(now), now).let { if (underRunning) it else "Working $it" } to signals.accent
@@ -801,11 +873,26 @@ fun ThreadRow(
                     Icon(Line.Moon, "Hibernating", Modifier.size(12.dp), tint = faint)
                     Spacer(Modifier.width(6.dp))
                 }
-                if (kind == RowStatus.Kind.WORKING) {
+                if (kind == RowStatus.Kind.WORKING && hit?.at == null) {
                     WorkingDot()
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(text, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1)
+            }
+            if (hit != null) {
+                val words = search?.words.orEmpty()
+                val said = remember(hit, words) {
+                    val line = SearchWords.near(hit.line, words)
+                    buildAnnotatedString {
+                        hit.who?.let { withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(it.label) } }
+                        append(AnnotatedString(line).marking(SearchWords.spans(line, words)))
+                    }
+                }
+                Text(
+                    said, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                    // Two rows of the largest text are a few words.
+                    maxLines = if (LocalDensity.current.fontScale >= 1.5f) 4 else 2, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
