@@ -18,6 +18,7 @@ import { REMOTE_ALLOW_REFUSED, remoteCardShowsAll } from '../tools.ts';
 import { reviewCard, reviewerLeftIt, reviewerMissedIt, reviewsCards, type CardForReview, type CardVerdict } from './card-review.ts';
 import { cliHears } from '../cli-session.ts';
 import { heldMode } from './outside.ts';
+import { KEEP_BLOCKING } from './asks-later.ts';
 
 export type SecretRequest = { label: string; reason: string; placeholder?: string; timeoutMinutes?: number; toolUseId?: string; signal?: AbortSignal };
 export type SecretAnswer = ({ status: 'saved' } & SecretFiles) | { status: 'declined' | 'expired'; message?: string };
@@ -92,12 +93,14 @@ export const approvalsPart = {
       }) as unknown as Record<string, never>;
     }
     if (pending.kind === 'question') {
-      if (params.remote && pending.macOnly && params.decision === 'answered') {
-        throw new RpcError(ErrorCode.badParams, `${REMOTE_ALLOW_REFUSED} Answer it on the Mac.`);
-      }
       if (params.decision === 'answered') {
         const answers = matchAnswers(pending.questions, params.answers ?? {});
         if (!answers) throw new RpcError(ErrorCode.badParams, 'answers must cover every question');
+        // Keep blocking allows nothing, so it's taken from anywhere: a runner
+        // with no app of its own could never settle the card otherwise.
+        if (params.remote && pending.macOnly && !Object.values(answers).every((a) => a === KEEP_BLOCKING)) {
+          throw new RpcError(ErrorCode.badParams, `${REMOTE_ALLOW_REFUSED} ${KEEP_BLOCKING} still works from here.`);
+        }
         this.resolveApproval(st, pending.approvalId, 'answered', params.message);
         pending.resolve({ answers });
       } else if (params.decision === 'deny') {

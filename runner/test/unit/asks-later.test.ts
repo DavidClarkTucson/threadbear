@@ -165,6 +165,22 @@ test('asksLater: a runs-as-code edit or a raise of access can never be a rule, a
   answer(h, KEEP_BLOCKING, false);
 });
 
+test('asksLater: a card only a Mac can allow can still be kept blocked from another machine, and stays settled', async () => {
+  const h = setup();
+  const { s } = thread(h);
+  await bash(s, 'rm -rf ./dist', false);
+  assert.throws(() => answer(h, ALLOW_ONCE, true), /Keep blocking still works from here/);
+  assert.throws(() => answer(h, `${KEEP_BLOCKING}, ${ALLOW_ONCE}`, true), /can't be shown in full/, 'only the exact answer');
+  assert.equal(readAsksLater(h.home).asks[0]!.status, 'open');
+  answer(h, KEEP_BLOCKING, true);
+  const f = readAsksLater(h.home);
+  assert.equal(f.asks[0]!.status, 'blocked');
+  assert.deepEqual([f.rules, f.once], [[], []], 'nothing is allowed');
+  const before = inbox(h).cards.length;
+  h.runner.repostLaterAsks();
+  assert.equal(inbox(h).cards.length, before, 'a restart does not bring it back');
+});
+
 test('asksLater: the same call blocked twice puts up one card', async () => {
   const h = setup();
   const { s } = thread(h);
