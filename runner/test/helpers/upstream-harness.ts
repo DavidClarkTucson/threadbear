@@ -77,7 +77,7 @@ export function world() {
 
 // The clock after every release date the tests use: a release dated after
 // today (and a couple of days' slack) isn't looked at.
-export const LATER = Date.parse('2026-12-31T00:00:00Z');
+export const LATER = Date.parse('2027-12-31T00:00:00Z');
 
 // origin as GitHub, still fetching from and pushing to the bare repo: the
 // runner reads the configured URL, git goes through the insteadOf.
