@@ -221,12 +221,16 @@ function namesIn(root: string, onScanError?: () => void): string[] {
 }
 
 type LoginFolder = { id: string; dir: string };
-function numbered(dirOf: Map<string, string>, prefix: string): LoginFolder[] {
-  return [...dirOf.keys()]
+// claude-1, claude-2... in number order, then with `withNames` named ones
+// (claude-work) by name. A name starts with a letter; "main" is taken.
+function numbered(dirOf: Map<string, string>, prefix: string, withNames = false): LoginFolder[] {
+  const nums = [...dirOf.keys()]
     .map((n) => new RegExp(`^${prefix}-(\\d+)$`).exec(n))
     .filter((m): m is RegExpExecArray => m !== null)
     .sort((a, b) => Number(a[1]) - Number(b[1]))
-    .map((m) => ({ id: m[0], dir: dirOf.get(m[0])! }));
+    .map((m) => m[0]);
+  const named = !withNames ? [] : [...dirOf.keys()].filter((n) => new RegExp(`^${prefix}-[a-z][a-z0-9-]*$`).test(n) && n !== `${prefix}-main`).sort();
+  return [...nums, ...named].map((id) => ({ id, dir: dirOf.get(id)! }));
 }
 
 /**

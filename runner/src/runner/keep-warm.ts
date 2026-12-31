@@ -36,7 +36,8 @@ export const keepWarmPart = {
       archived: Boolean(rec.archivedAt) || Boolean(rt.deleted),
       waiting: Boolean(rec.waitingForRoom || rec.waitingForNetwork),
       hasSession: Boolean(rec.sessionUsed && rec.nativeSessionId),
-      confined: Boolean(rec.confined),
+      // A thread in a Sprite has its session there, which a ping from here can't read.
+      confined: Boolean(rec.confined) || Boolean(this.sprites?.holds(rec.cwd)),
       ...(rec.contextTokens !== undefined ? { contextTokens: rec.contextTokens } : {}),
       lastTurnCompletedSeq: rec.lastTurnCompletedSeq,
       lastActivityAt: rec.lastActivityAt,

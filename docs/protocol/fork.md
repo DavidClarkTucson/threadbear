@@ -148,9 +148,9 @@ long, and quiet is counted from the wake, for this check and frozen CLIs
 alike. A sweep that comes long overdue is the wake itself, and looks at
 nothing.
 
-## Trust and patches
+## Trust
 
-Extends [trust.md](trust.md), "Trusting a repo's patches", where it lists
+Extends [trust.md](trust.md), "Trusting a repo's worktree setup", where it lists
 what the follow can't follow: of the programs on PATH, a check a thread that
 asks first wants approved may run only ones a Claude Code hook may run (the
 hook's strict follow, `checkCardProblem`), and the fork counts `aws` among
@@ -166,16 +166,3 @@ Extends [trust.md](trust.md), "Trusting a folder's Claude Code hooks", on
 what the folder check can't read: a repo met on a walk for agents, skills
 and commands (nested skills, outside git, or through a link to a folder) is
 listed by its git, not walked, up to 500.
-
-Extends [patches.md](patches.md), "Patches": to read the thread itself from
-a patch, read the file, not the runner:
-`$THREADBEAR_HOME/threads/<threadId>/events.ndjson` (one event per line, as
-`threads.events` returns them; `sh` has `THREADBEAR_HOME` set). `tb` from
-`sh` works in a home patch (`~/.threadbear/patches`) and is refused in a
-project's patch (`tb` isn't a script approved with it). Even where it works
-it calls back into the runner that's waiting on the patch, and fails now and
-then (`ECONNRESET`, "didn't prove itself in time" on a busy runner, 19 Nov).
-`sh` rejects only on a non-zero exit, and a pipe's is its last command's: a
-`tb events ... | jq` whose `tb` failed exits 0 with jq's empty output (and
-`tb`'s error mixed in, as `sh` returns stderr with stdout), so the patch
-shows nothing rather than an error.

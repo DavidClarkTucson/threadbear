@@ -75,7 +75,8 @@ land` in a terminal asks whether to run the whole check here instead, and a
 thread below Full access puts up a card asking the same. It can take an hour
 or more, so plug a laptop in first. With Full access, or from the Land chip,
 the landing says what it couldn't reach and stops. Tell the thread to land it
-on this computer (`tb land --here`) if that's what you want.
+on this computer (`tb land --here`) if that's what you want; its check gets
+two hours.
 
 ## Long threads
 
@@ -176,13 +177,6 @@ reads a file or names the production profile. If the `aws` it finds changes
   fork), Warn first, Delete the open thread (it asks first, and the window
   stays open) or No Action. The red button, ⌘Q and Quit aren't affected,
   and ⌘W still closes Settings and the other windows.
-- **Folding the list from the left bar.** Clicking the lit icon in the bar
-  of icons on the left folds its list away, as Collapse Threads (⌘/) does,
-  and clicking any icon brings the list back. So clicking Threads while
-  you're on Threads no longer jumps back to the top of the list, and to get
-  back to Live pages from a page you click Live pages twice (the first click
-  folds the list away, the second brings it back on the overview), or press
-  ⌘6.
 - **Skills partway through a message.** Type `/` partway through a message
   and the palette lists your skills. Return or Tab puts the skill in your
   words, for the agent to run when it reads it, and nothing is sent until
@@ -230,14 +224,6 @@ against it.
   card.
 - **`aws` in schedule checks** (`runner/src/script-trust.ts`): a check added
   from an Ask or Auto thread may run read-only `aws` calls, as above.
-- **Staying awake while an update builds** (`runner/src/keep-awake.ts`): the
-  `caffeinate` that on-your-mac.md describes also runs while the runner
-  builds an update of itself, and for 3 minutes after, so a Mac left alone
-  doesn't sleep through the update's tests. The same Settings switch turns
-  it off. If the Mac sleeps anyway and unit tests fail across it, the files
-  that failed are run once more on their own first, and the build carries
-  on if they pass (`runner/scripts/deploy-steps.mjs`), rather than the
-  whole build being tried again later.
 
 ## Where the fork's features live
 
@@ -253,11 +239,10 @@ against it.
 | Jira ticket titles | `runner/src/jira.ts`, `runner/src/runner/titles.ts`, `TICKET_TITLE_PROMPT` in `runner/src/runner/messages.ts` | No `secrets/jira.json` | Self-contained. |
 | `aws` in schedule checks | `awsReads` in `runner/src/script-trust.ts`, `runner/src/patch-trust.ts` | Always on | Self-contained. |
 | Bring-in Go switches to Full access | `GO_OPTION` and `answered` in `runner/src/bring-in.ts`, `goFull` in `main.ts` | Always on | Self-contained. |
-| Staying awake while an update builds, and getting past a sleep in its tests | `building()` in `runner/src/update.ts`, counted in `KeepAwake`'s `busy` in `main.ts`; `unitTests` in `runner/scripts/deploy-steps.mjs` reruns just the failed files after a sleep | Settings' keep-awake switch; the rerun is always on | Small: the method and its term in `main.ts`, and the `SleptThrough` lines in `deploy-steps.mjs`; worth offering Mike. |
-| ⌘W setting, folding the list from the left bar, skills partway through a message, new-thread link extras, copying from a list | `desktop/gpui/src/quit_prompt.rs`, `settings.rs` and `shell.rs`; `desktop/gpui/src/rails.rs` and `thread_panels.rs`; `desktop/core/src/slash.rs`, `desktop/gpui/src/slash_palette.rs`; `desktop/core/src/thread_link.rs`, `desktop/gpui/src/deep_links.rs`; `desktop/core/src/selection_copy.rs` | Always on | Each is self-contained in its files. |
+| ⌘W setting, skills partway through a message, new-thread link extras, copying from a list | `desktop/gpui/src/quit_prompt.rs`, `settings.rs` and `shell.rs`; `desktop/core/src/slash.rs`, `desktop/gpui/src/slash_palette.rs`; `desktop/core/src/thread_link.rs`, `desktop/gpui/src/deep_links.rs`; `desktop/core/src/selection_copy.rs` | Always on | Each is self-contained in its files. |
 | Android APKs for the fork | `.github/workflows/android-autotag.yml`; docs/android-native.md says how to turn it on | `ANDROID_RELEASE=on` in the repo's variables | Delete the workflow. |
 | Checks that can't pass on an Intel Mac or on raven | `aheadFsWhy` in `runner/src/look-record.ts` lets the look-ahead tests in `claude-trust.test.ts` and `trust-off-thread.test.ts` skip where `/` or the temp folder is overlayfs (raven's Docker); `mail-watch.test.ts` allows for a coarse ctime; `web/src/share-history.test.ts` allows 300 ms of CPU on an Intel Mac, not 100; the whole-landing tests (`land-culprit.test.ts`, `land-culprit-fixes.test.ts`, `land-machine.test.ts`, with `runner/test/helpers/worktrees-git.ts`) get 20 minutes, not the suite's 5; `main.test.ts` retries its connection for three minutes and waits for the drain check's line, not just its file; `archive-proof.test.ts` waits by the clock and gives its random searches a longer deadline; `runner/test/deploy/deploy.test.ts` waits up to a minute (`PATIENCE_MS`), not 20 seconds | Always on | A few lines each, and worth offering Mike. |
 | Faster landing checks on this Mac | `scripts/check-cache.mjs` (a path a doc only names doesn't count as read), `runner/test/helpers/run-test-files.mjs` and `test-concurrency.mjs` (an Intel Mac runs as many test files at once as it has real cores) | Always on | Keep them on bring-ins; worth offering Mike. |
 | `this-mac` in check hosts | `run_here` in `scripts/check-remote.sh`; `THIS_MAC` in `runner/src/worktrees.ts`; left out of the update's hosts in `runner/src/update.ts` and `runner/scripts/deploy-steps.mjs`; `desktop/scripts/stage-update.sh` and `switch-from-swift.sh` | `"checkHosts": ["foundry-linux", "this-mac"]` in runner.json | Keep it on bring-ins; worth offering Mike. |
-| Landing with the check here when no check host answers | `runner/src/land-here.ts`, `--here` in `runner/src/cli.ts`, `here` in `requestLand` (`runner/src/runner/worktrees.ts`) and `runner/src/land-machine.ts` | Only when you say yes, or `tb land --here` | Keep it on bring-ins; worth offering Mike. |
-| Fixes not yet in Mike's copy | `runner/src/secrets-guard.ts` refuses a wildcard under a login folder only where it could reach the old token; a phone answer with a line break goes through (`Asks.kt` in `android-native/kit`, `Backend.swift` and `PendingCard.swift` in `ios/`, `web/src/App.tsx`); a page of failed timers that times out on a busy self-hosted backend is tried again, smaller (`runner/scripts/backend-stones.mjs`, `deploy-backend.mjs`, `convex/machines.ts`) | Always on | Small; worth offering Mike. |
+| Landing with the check here when no check host answers | `runner/src/land-here.ts`, `--here` in `runner/src/cli.ts`, `here` in `requestLand` (`runner/src/runner/worktrees.ts`) | Only when you say yes, or `tb land --here` | Keep it on bring-ins; worth offering Mike. |
+| Fixes not yet in Mike's copy | `runner/src/secrets-guard.ts` refuses a wildcard under a login folder only where it could reach the old token; a phone answer with a line break goes through (`Asks.kt` in `android-native/kit`, `Backend.swift` and `PendingCard.swift` in `ios/`, `web/src/App.tsx`) | Always on | Small; worth offering Mike. |

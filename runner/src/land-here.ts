@@ -4,7 +4,6 @@
 // y/N question; a thread below Full access gets a second approval card
 // (runner/worktrees.ts, requestLand); anyone else is told of `tb land --here`.
 import readline from 'node:readline/promises';
-import { CHECK_HERE_MAX_MS } from './land-machine.ts';
 import { CHECK_HOSTS_OFFLINE, landLimits } from './worktrees.ts';
 
 // Set by the tb that will ask, for the landing it starts: somebody is there to
@@ -12,11 +11,16 @@ import { CHECK_HOSTS_OFFLINE, landLimits } from './worktrees.ts';
 export const OFFER_ENV = 'THREADBEAR_LAND_OFFER_HERE';
 export const OFFER_AFTER_MS = 45_000;
 
+// A machine that usually sends its checks away is slower than one with no
+// check host set (land-machine.ts, CHECK_HERE_MAX_MS): 53 min for the unit
+// tests alone on an Intel Mac.
+export const HERE_MAX_MS = 2 * 3600_000;
+
 // In the landing's own process, before it starts.
 export function setLandWhere(here: boolean, env: NodeJS.ProcessEnv = process.env): void {
   if (here) {
     env.THREADBEAR_CHECK_HOST = ''; // set and empty: no host (check.sh)
-    landLimits.checkMaxMs = CHECK_HERE_MAX_MS;
+    landLimits.checkHereMaxMs = HERE_MAX_MS;
   } else if (env[OFFER_ENV]) landLimits.offlineMaxMs = OFFER_AFTER_MS;
 }
 

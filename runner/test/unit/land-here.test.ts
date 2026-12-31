@@ -5,11 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeHarness } from '../helpers/fakes.ts';
-import { landOffering, OFFER_AFTER_MS, OFFER_ENV, setLandWhere } from '../../src/land-here.ts';
-import { CHECK_HERE_MAX_MS } from '../../src/land-machine.ts';
-import { PatchTrust } from '../../src/patch-trust.ts';
+import { HERE_MAX_MS, landOffering, OFFER_AFTER_MS, OFFER_ENV, setLandWhere } from '../../src/land-here.ts';
 import { CHECK_HOSTS_OFFLINE, checkHostNames, checkHostSet, land, landLimits } from '../../src/worktrees.ts';
-import { PATCH, capture, commit, makeBranch, makeRepo, runTb, sh, until } from '../helpers/worktrees-harness.ts';
+import { WORKTREE, capture, commit, makeBranch, makeRepo, runTb, sh, until } from '../helpers/worktrees-harness.ts';
 
 test('landOffering asks only when no host could be reached, and runs here only on a yes', async () => {
   const go = async (first: number, yes: boolean | undefined): Promise<{ code: number; runs: boolean[]; asked: number }> => {
@@ -42,7 +40,7 @@ test('--here means no check host and a longer limit; an offer only shortens the 
     const env: NodeJS.ProcessEnv = { THREADBEAR_CHECK_HOST: 'foundry' };
     setLandWhere(true, env);
     assert.equal(checkHostSet(env, { checkHosts: ['foundry'] }), false);
-    assert.equal(landLimits.checkMaxMs, CHECK_HERE_MAX_MS);
+    assert.equal(landLimits.checkHereMaxMs, HERE_MAX_MS);
   } finally {
     Object.assign(landLimits, before);
   }
@@ -68,7 +66,7 @@ test('a landing no host could be reached for exits 68 and names --here, pinned o
 });
 
 test('tb land --here gives the check an empty THREADBEAR_CHECK_HOST', async () => {
-  const { root, main } = makeRepo(PATCH(`{ check: 'test "\${THREADBEAR_CHECK_HOST-unset}" = ""' }`));
+  const { root, main } = makeRepo(WORKTREE({ check: 'test "${THREADBEAR_CHECK_HOST-unset}" = ""' }));
   const a = makeBranch(main, 'a0000000');
   commit(a.path, { 'a.txt': 'a\n' }, 'Add a');
   const env = { THREADBEAR_HOME: path.join(root, 'home'), THREADBEAR_CHECK_HOST: 'foundry' };
@@ -79,13 +77,10 @@ test('tb land --here gives the check an empty THREADBEAR_CHECK_HOST', async () =
 });
 
 test('an approved landing that reaches no host asks on a second card before checking here', async () => {
-  const { root, main } = makeRepo(PATCH(`{ check: "./check.sh --quick" }`));
-  const trust = new PatchTrust();
-  trust.trustCurrent([path.join(main, '.threadbear/patches/checks.ts')]);
+  const { root, main } = makeRepo(WORKTREE({ check: './check.sh --quick' }));
   const commands: string[] = [];
   const h = makeHarness(undefined, {}, {
     panelsRoot: root,
-    patchTrust: trust,
     landRun: async (command) => {
       commands.push(command);
       const ok = command.includes('--here');
