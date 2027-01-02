@@ -368,6 +368,7 @@ private fun ThreadBar(thread: PhoneThread?, access: ThreadAccess?, back: () -> U
     val pending by model.commands.entries.collectAsStateWithLifecycle()
     val thread = thread?.let { model.shown(it, pending) }
     val projects by model.projects.collectAsStateWithLifecycle()
+    val runners by model.runners.collectAsStateWithLifecycle()
     if (renaming && thread != null) RenameDialog(thread) { renaming = false }
     if (sharing && thread != null) ShareThreadSheet(thread) { sharing = false }
     TopAppBar(
@@ -424,6 +425,10 @@ private fun ThreadBar(thread: PhoneThread?, access: ThreadAccess?, back: () -> U
                         MenuItem(ThreadAccess.shown(access, entry), Line.Lock, enabled = entry?.state?.locked != true) { menu = false; switching = true }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    // The machine it runs on, as the inbox row's second line names it.
+                    runners.firstOrNull { it.runnerId == thread.runnerId }?.let { r ->
+                        Info(Line.Laptop, if (r.isOnline(Instant.now())) "On ${r.name}" else "On ${r.name}, offline")
+                    }
                     Info(Line.Folder, thread.cwd)
                     Info(Line.Paw, listOfNotNull(thread.accountId, thread.model).joinToString(" · "))
                     thread.costUsd?.takeIf { it > 0 }?.let { Info(Line.Zap, "$%.2f so far".format(it)) }

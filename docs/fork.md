@@ -57,6 +57,9 @@ seconds, nothing changes and the app says so. Full access and Plan first are
 still picked on a computer, and an agent can't use the switch. A card already
 waiting still needs its own answer.
 
+The same menu names the machine the thread runs on, above its folder (**On
+raven**, say), and says when that machine is offline.
+
 ## Bringing in Mike's releases
 
 A bring-in thread starts on your default mode and asks for your go with a
