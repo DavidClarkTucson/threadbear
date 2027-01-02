@@ -551,11 +551,12 @@ data class MessagePage(val messages: List<PhoneMessage>, val hasMore: Boolean, v
     }
 }
 
-data class ThreadDetail(val thread: PhoneThread, val messages: List<PhoneMessage>) {
+data class ThreadDetail(val thread: PhoneThread, val messages: List<PhoneMessage>, val access: ThreadAccess? = null) {
     companion object {
         fun read(o: JsonObject) = ThreadDetail(
             thread = PhoneThread.read(o.obj("thread") ?: throw BadRow("No thread")),
             messages = o.arr("messages")?.lossy { PhoneMessage.read(it as JsonObject) } ?: emptyList(),
+            access = ThreadAccess.of(o.str("access")),
         )
     }
 }
@@ -1026,6 +1027,8 @@ sealed class ThreadChange {
     data class Rename(val title: String) : ThreadChange()
     data class Star(val on: Boolean) : ThreadChange()
     data class Settings(val settings: ThreadSettingsChange) : ThreadChange()
+    /** One of ThreadAccess.CHOICES: the backend refuses any other. */
+    data class Access(val to: ThreadAccess) : ThreadChange()
     /** An agent said it finished this task of the user's, and the user says it isn't (API 161). */
     data class TaskNotFinished(val taskId: String) : ThreadChange()
 
@@ -1042,6 +1045,7 @@ sealed class ThreadChange {
             is Rename -> buildJsonObject { put("title", title) }
             is Star -> buildJsonObject { put("star", on) }
             is Settings -> settings.json
+            is Access -> buildJsonObject { put("permissionMode", to.wire) }
             is TaskNotFinished -> buildJsonObject {
                 put("taskClosing", buildJsonObject { put("taskId", taskId); put("on", false); put("settle", true) })
             }

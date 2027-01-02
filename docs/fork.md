@@ -46,6 +46,17 @@ the mode they asked for (Auto there waits on cards like Ask before edits),
 threads that already exist keep theirs, and you can still switch any thread
 by hand.
 
+## Switching access from the phone
+
+On the Android app, a thread's ⋮ menu shows its access (**Access: Ask before
+edits**, say). Tap it to switch the thread to Auto or Ask before edits, on
+whichever machine it runs. That's for a thread that moved to another machine,
+which always drops it to Ask before edits, while you're away from the Mac.
+The machine has to be online: if it doesn't pick the switch up within 15
+seconds, nothing changes and the app says so. Full access and Plan first are
+still picked on a computer, and an agent can't use the switch. A card already
+waiting still needs its own answer.
+
 ## Bringing in Mike's releases
 
 A bring-in thread starts on your default mode and asks for your go with a
@@ -78,6 +89,13 @@ or more, so plug a laptop in first. With Full access, or from the Land chip,
 the landing says what it couldn't reach and stops. Tell the thread to land it
 on this computer (`tb land --here`) if that's what you want; its check gets
 two hours.
+
+foundry also builds the Android app, so that stays off the Mac:
+`desktop/scripts/remote.sh foundry-linux --build -- android-native/build.sh
+:kit:test :app:compileFdroidDebugKotlin`. It has JDK 17 in
+`~/.local/share/jdk-17` and the Android SDK in `~/android-sdk` (platform 37.0
+and build tools 37.0.0, as `.github/workflows/android.yml` installs). The
+landing check itself runs no Android build.
 
 ## Long threads
 
@@ -232,6 +250,7 @@ against it.
 |---|---|---|---|
 | Ask me later | `runner/src/runner/asks-later.ts`, called before and after the card reviewer in `runner/src/runner/approvals.ts`; `runner/src/runner/handovers.ts` puts the open questions' cards back on the phone after a restart | Auto on a Claude thread | Delete the file, its two calls in `approvals.ts` and its part in `runner.ts`'s fork list. |
 | Every new Claude thread on Auto | `alwaysAuto` in `runner/src/config.ts`, `runner/src/runner/new-threads.ts` | `"defaults": { "alwaysAuto": true }` in `runner.json` | Self-contained. |
+| Switching access from the Android app | `ThreadAccess.kt` in `android-native/kit`, `switchAccess` in `AppModel.kt` and the menu in `ThreadScreen.kt`; `access` in `thread` and `permissionMode` in `update` (`convex/phone.ts`); the `update` case in `runner/src/sync.ts` | Always on | Small: those lines and `runner/test/unit/phone-access-backend.test.ts`. |
 | Long thread card (Compact, Continue in a new thread) | `runner/src/context-nudge.ts`, `runner/src/runner/long-threads.ts`, `threads.continueFresh` in `rpc.ts`; the desktop app's `desktop/core/src/long_thread.rs`, `desktop/gpui/src/long_thread.rs` | `"contextNudge": false` in runner.json | Self-contained: the two runner files, their part in `runner.ts`'s fork list (`afterLongTurn`, `noteCompact`, the three summary fields); in the desktop app the two `long_thread.rs` files, the three fields in core `inbox.rs`, `long_busy` in `app.rs`, `long_thread_dismissals` in `prefs.rs` and the `long` lines in `composer.rs`. |
 | The fork's end_turn notes (the long-thread offer and the same card sent straight back, an unanswered start request) | `runner/src/fork-notes.ts`, one call in each end_turn handler in `runner/src/threadbear-mcp.ts`; `AFTER_END_TURN` in `runner/src/adapters/claude/adapter.ts` | Always on | Delete the file and its import and calls; Mike's notes are untouched. |
 | Cache pings (keeping waiting threads' prompt cache warm) | `runner/src/cache-keepalive.ts` (which threads, when), `runner/src/runner/keep-warm.ts` (and its timer), `pingCache` in `runner/src/adapters/claude/adapter.ts`, `addCall` in `token-tally.ts` | `cacheKeepAlive: false` in `runner.json`; on by default, Phoenix hours by default | Self-contained: delete the two files, the timer's two lines in `main.ts` and `pingCache`, and the part from `runner.ts`'s fork list. |

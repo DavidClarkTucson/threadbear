@@ -487,7 +487,9 @@ export const counts = query({
 // built before API 2 can't decode them. Newer clients use phone:messages.
 export const thread = query({
   args: { token: v.string(), threadId: v.string() },
-  returns: v.object({ thread: row, messages: v.array(message) }),
+  // access (the fork's, docs/protocol/fork.md): the thread's permissionMode as
+  // its runner last said, and that phone:update takes one. Older apps ignore it.
+  returns: v.object({ thread: row, messages: v.array(message), access: v.optional(v.string()) }),
   handler: async (ctx, { token, threadId }) => {
     await checkPhoneToken(ctx, token);
     const t = await findThread(ctx, threadId);
@@ -518,7 +520,8 @@ export const thread = query({
       add(m);
     }
     const messages = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-    return { thread: await stripThread(t, projectOwners(ctx)), messages };
+    const index = await ctx.db.query('threadIndex').withIndex('by_runner_thread', (q) => q.eq('runnerId', t.runnerId).eq('threadId', threadId)).unique();
+    return { thread: await stripThread(t, projectOwners(ctx)), messages, ...(index?.permissionMode ? { access: index.permissionMode } : {}) };
   },
 });
 
@@ -1808,6 +1811,10 @@ export const update = mutation({
       // settle (API 161): with on false, the user says a task an agent
       // finished isn't: the runner drops its note and changes nothing else.
       v.object({ taskClosing: v.object({ taskId: v.string(), on: v.boolean(), settle: v.optional(v.literal(true)) }) }),
+      // Its access, the user's own pick (the fork's, docs/protocol/fork.md): no
+      // higher than Auto from a phone. One its runner doesn't take within
+      // ACCESS_TAKE_MS (sync.ts) fails, as the main Mac's does.
+      v.object({ permissionMode: v.union(v.literal('auto'), v.literal('ask')) }),
       // API 107: model, effort, pool or login from the phone's composer picker.
       v.object({
         accountId: v.optional(v.string()),
@@ -1822,7 +1829,7 @@ export const update = mutation({
   handler: async (ctx, { token, threadId, change }) => {
     const me = await checkPhoneToken(ctx, token);
     if (
-      !('snooze' in change || 'wake' in change || 'archive' in change || 'unarchive' in change || 'markSeen' in change || 'title' in change || 'star' in change || 'trackOffer' in change || 'taskClosing' in change) &&
+      !('snooze' in change || 'wake' in change || 'archive' in change || 'unarchive' in change || 'markSeen' in change || 'title' in change || 'star' in change || 'trackOffer' in change || 'taskClosing' in change || 'permissionMode' in change) &&
       change.accountId === undefined &&
       change.poolId === undefined &&
       change.model === undefined &&

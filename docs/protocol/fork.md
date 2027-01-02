@@ -89,6 +89,24 @@ changes. Since 1 Dec 2026: a thread chained seven jobs, saved its project's
 state eight times and reached ~485K tokens without the offer David's
 CLAUDE.md asks for.
 
+## Access from the phone
+
+Extends [runners.md](runners.md), where an `update` command carries
+`permissionMode` from the main Mac's app (backend API 187). The phone can
+send one too:
+
+- `phone:thread` answers `access` beside `thread`: the thread's
+  `permissionMode` as its own runner last said. A backend gives it only if it
+  takes the change below, so an app shows its switch when it's there. It has
+  no API number, as Mike's next one could be the same.
+- `phone:update` takes `change: { permissionMode: "auto" | "ask" }`, alone.
+  Full access and Plan first are refused by the backend, and Full access again
+  by the runner.
+- The command has no `from`, which is how the runner tells it from the main
+  Mac's. One with `by` (an agent's) is refused, as the Mac's is.
+- It expires as the Mac's does: one not taken within 15 seconds fails and
+  never applies. An outside-content hold stays on through it.
+
 ## The fork's end_turn notes
 
 Extends [needs-you.md](needs-you.md), "Needs you". The fork's notes are in

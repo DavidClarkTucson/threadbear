@@ -7468,12 +7468,15 @@ export class ConvexSync {
       }
       case 'update': {
         const id = needThread();
-        // Its access, picked by the user in the main Mac's app (API 187). The
+        // Its access, picked by the user in the main Mac's app (API 187) or on the phone. The
         // main Mac and the backend refuse an agent's too; checked again here,
         // on the machine that would run with it.
         if (a.permissionMode !== undefined) {
-          if (a.from !== 'mac' || a.by !== undefined) throw new Error("Only the user changes a thread's access, in the Threadbear app.");
+          // The phone's (the fork's, docs/protocol/fork.md) says no `from`, and goes no higher than Auto.
+          const phone = a.from === undefined;
+          if ((a.from !== 'mac' && !phone) || a.by !== undefined) throw new Error("Only the user changes a thread's access, in the Threadbear app.");
           if (!isRemoteAccessMode(a.permissionMode)) throw new Error("This runner doesn't know that access.");
+          if (phone && a.permissionMode === 'full') throw new Error('Full access is switched on only in the Threadbear app on a computer.');
           // Full access lifts an outside-content hold (runner/outside.ts),
           // which the other machine's app doesn't show. Nothing is awaited
           // between this look and the change, so a hold can't slip between.

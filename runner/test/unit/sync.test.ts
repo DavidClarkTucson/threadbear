@@ -6382,3 +6382,40 @@ test("the user's access change from the main Mac is applied; an agent's, the pho
   assert.equal((await send({ permissionMode: 'ask', from: 'mac' }))?.ok, true, 'less access is fine');
   assert.ok(h.runner.get(t.id).outside);
 });
+
+test("the phone switches a thread to Auto or Ask before edits, never to Full access or Plan first, and never as an agent (the fork's)", async () => {
+  const base = makeHarness();
+  let slow = 0;
+  const { h, sync, push, calls } = setupFull({ hold: (fn) => {
+    if (fn === 'sync:takeCommand' && slow) base.clock.advance(slow);
+    return undefined;
+  } }, base);
+  sync.start();
+  await sync.flushNow();
+  const t = h.runner.create({ text: 'one', cwd: h.cfg.defaults.cwd, accountId: 'claude-main', permissionMode: 'ask' }).thread;
+  const s = session(h, t.id);
+  s.init();
+  s.result('completed');
+  await tick();
+  let n = 0;
+  const send = async (args: Record<string, unknown>) => {
+    const commandId = `phoneaccess${++n}`;
+    push([{ commandId, kind: 'update', threadId: t.id, args, createdAt: n }]);
+    await tick(20);
+    return calls.filter((c) => c.fn === 'sync:finishCommand').map((c) => c.args).find((f) => f.commandId === commandId);
+  };
+  const mode = () => h.runner.get(t.id).permissionMode;
+  for (const permissionMode of ['full', 'plan', 'root', null]) assert.equal((await send({ permissionMode }))?.ok, false, String(permissionMode));
+  for (const args of [{ by: 'agent' }, { by: 'runner' }, { from: 'phone' }]) assert.equal((await send({ permissionMode: 'auto', ...args }))?.ok, false, JSON.stringify(args));
+  assert.equal(mode(), 'ask');
+  // An email's hold stays on through a switch from the phone.
+  h.runner.threads.get(t.id)!.rec.outside = { source: 'email', since: '2026-12-25T00:00:00.000Z' } as never;
+  const raised = await send({ permissionMode: 'auto' });
+  assert.deepEqual([raised?.ok, JSON.parse(String(raised?.result)), mode()], [true, { permissionMode: 'auto' }, 'auto']);
+  assert.ok(h.runner.get(t.id).outside, 'the hold stays');
+  assert.equal((await send({ permissionMode: 'ask' }))?.ok, true);
+  assert.equal(mode(), 'ask');
+  slow = 5_001;
+  assert.match(String((await send({ permissionMode: 'auto' }))?.note), /too slow/);
+  assert.equal(mode(), 'ask');
+});

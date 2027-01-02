@@ -23,6 +23,8 @@ elif [ -z "${THREADBEAR_ANDROID_LOCK_HELD:-}" ] && [ -x /usr/bin/lockf ]; then
 fi
 # A Mac keeps the SDK where Android Studio puts it, not ~/android-sdk.
 [ -d "$ANDROID_HOME" ] || [ ! -d "$HOME/Library/Android/sdk" ] || export ANDROID_HOME="$HOME/Library/Android/sdk"
+# A check host's JDK, in its home folder as it has no sudo (docs/fork.md); an ssh command has no JAVA_HOME.
+[ -n "${JAVA_HOME:-}" ] || [ ! -x "$HOME/.local/share/jdk-17/bin/java" ] || export JAVA_HOME="$HOME/.local/share/jdk-17"
 if command -v systemd-run >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
   exec systemd-run --user --scope -q -p MemoryMax=5.5G -- ./gradlew --no-daemon "$@"
 fi

@@ -21,6 +21,7 @@ import com.mikerosoft.threadbear.kit.SavedTaskView
 import com.mikerosoft.threadbear.kit.SlashPalette
 import com.mikerosoft.threadbear.kit.TaskChoices
 import com.mikerosoft.threadbear.kit.TasksStore
+import com.mikerosoft.threadbear.kit.ThreadAccess
 import com.mikerosoft.threadbear.kit.UserPrefsPatch
 import com.mikerosoft.threadbear.kit.UserPrefsSnapshot
 import com.mikerosoft.threadbear.kit.WaitGuess
@@ -1302,6 +1303,7 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
             is ThreadChange.Snooze, ThreadChange.SnoozeUntilRestart -> return shell.hibernate(threadId, change)
             is ThreadChange.Rename -> return rename(threadId, change.title)
             is ThreadChange.Settings -> return updateSettings(threadId, change.settings)
+            is ThreadChange.Access -> return switchAccess(threadId, change)
             // The Tasks page's store sends these, and shows and puts back its own rows.
             is ThreadChange.TaskNotFinished -> return
             is ThreadChange.Star -> Triple(CommandKey.Star(threadId), if (change.on) "on" else "off", if (change.on) "star" else "unstar")
@@ -1359,6 +1361,14 @@ class AppModel(context: Context, private val scope: CoroutineScope) {
             failure != null -> note(failure)
             // The phone not reaching the server is always news; the Mac not picking it up only while a runner looks online.
             state is PendingCommand.TimedOut && (state.id == null || runners.value.any { it.isOnline(Instant.now()) }) -> state.timedOutNote?.let(::note)
+        }
+    }
+
+    /** Switches a thread's access; the menu takes no other until this one ends. */
+    private fun switchAccess(threadId: String, change: ThreadChange.Access) {
+        val b = _backend.value ?: return
+        commands.start(CommandKey.Access(threadId), change.to.wire, send = { b.update(threadId, change) }) { state ->
+            ThreadAccess.trouble(state)?.let(::note)
         }
     }
 

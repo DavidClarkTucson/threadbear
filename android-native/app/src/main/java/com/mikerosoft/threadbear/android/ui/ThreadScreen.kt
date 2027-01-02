@@ -104,6 +104,7 @@ import com.mikerosoft.threadbear.kit.ApprovalOption
 import com.mikerosoft.threadbear.kit.BackendApi
 import com.mikerosoft.threadbear.kit.CarryOnOffer
 import com.mikerosoft.threadbear.kit.CarryOnRow
+import com.mikerosoft.threadbear.kit.CommandKey
 import com.mikerosoft.threadbear.kit.DoneCardPicks
 import com.mikerosoft.threadbear.kit.FindState
 import com.mikerosoft.threadbear.kit.OpenAt
@@ -121,6 +122,7 @@ import com.mikerosoft.threadbear.kit.PhoneThread
 import com.mikerosoft.threadbear.kit.Plans
 import com.mikerosoft.threadbear.kit.Role
 import com.mikerosoft.threadbear.kit.SlashPalette
+import com.mikerosoft.threadbear.kit.ThreadAccess
 import com.mikerosoft.threadbear.kit.ThreadChange
 import com.mikerosoft.threadbear.kit.ThreadItem
 import com.mikerosoft.threadbear.kit.ThreadLinks
@@ -208,7 +210,7 @@ fun ThreadScreen(threadId: String, at: OpenAt?, back: () -> Unit, open: (String)
             awaitPointerEventScope { while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) vm.scroll.touched() }
         }.onPreviewKeyEvent { vm.scroll.touched(); false },
         snackbarHost = { SnackbarHost(LocalSnackbar.current) },
-        topBar = { ThreadBar(thread, back) { openReview("") } },
+        topBar = { ThreadBar(thread, (loaded as? Loaded.Here)?.detail?.access, back) { openReview("") } },
         bottomBar = {
             if (thread != null) Column {
                 OverTheBox(
@@ -353,11 +355,12 @@ private fun OverTheBox(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ThreadBar(thread: PhoneThread?, back: () -> Unit, reviews: () -> Unit) {
+private fun ThreadBar(thread: PhoneThread?, access: ThreadAccess?, back: () -> Unit, reviews: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var hibernate by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     // The thread with the changes tapped here on top, so the menu says Remove
@@ -415,10 +418,24 @@ private fun ThreadBar(thread: PhoneThread?, back: () -> Unit, reviews: () -> Uni
                     if (model.apiVersion >= BackendApi.SHARING) {
                         MenuItem(if (thread.share?.byLink == true) "Shared by link…" else "Share…", Line.Share) { menu = false; sharing = true }
                     }
+                    // What it may do without asking (kit ThreadAccess): none from a backend that takes no change.
+                    if (access != null) {
+                        val entry = pending[CommandKey.Access(thread.threadId)]
+                        MenuItem(ThreadAccess.shown(access, entry), Line.Lock, enabled = entry?.state?.locked != true) { menu = false; switching = true }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Info(Line.Folder, thread.cwd)
                     Info(Line.Paw, listOfNotNull(thread.accountId, thread.model).joinToString(" · "))
                     thread.costUsd?.takeIf { it > 0 }?.let { Info(Line.Zap, "$%.2f so far".format(it)) }
+                }
+                DropdownMenu(expanded = switching && access != null, onDismissRequest = { switching = false }) {
+                    for (to in ThreadAccess.CHOICES) {
+                        val now = to == access
+                        MenuItem(if (now) "${to.title} (now)" else to.title, if (now) Line.Lock else Line.LockOpen, enabled = !now) {
+                            switching = false; model.change(thread.threadId, ThreadChange.Access(to))
+                        }
+                    }
+                    Info(Line.ShieldAlert, "Full access is switched on from a computer.")
                 }
                 DropdownMenu(expanded = hibernate, onDismissRequest = { hibernate = false }) {
                     for (p in Hibernate.presets(Instant.now())) {
@@ -435,8 +452,8 @@ private fun ThreadBar(thread: PhoneThread?, back: () -> Unit, reviews: () -> Uni
 }
 
 @Composable
-private fun MenuItem(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    DropdownMenuItem(text = { Text(text) }, leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) }, onClick = onClick)
+private fun MenuItem(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(text) }, leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) }, onClick = onClick, enabled = enabled)
 }
 
 /** A line of what the thread is, under the menu's actions: not something to tap. */

@@ -188,6 +188,8 @@ sealed interface CommandKey {
     data class Share(val threadId: String) : CommandKey
     /** Model, effort, pool or login change on an existing thread (API 107). */
     data class Settings(val threadId: String) : CommandKey
+    /** Its access being switched (its value is the ThreadAccess asked for). */
+    data class Access(val threadId: String) : CommandKey
     /** An approval, question or secret card, by its approval id. */
     data class Card(val approvalId: String) : CommandKey
     /** Loading or answering one of the thread's design reviews. */
